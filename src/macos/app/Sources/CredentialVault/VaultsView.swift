@@ -92,9 +92,9 @@ struct VaultsView: View {
                 if let m = store.message { Text(m).foregroundStyle(.orange) }
                 Spacer()
                 HStack {
-                    Button { openShell(v.name) } label: { Label("Open shell", systemImage: "terminal") }
+                    Button { openWindow(id: "shell", value: v.name) } label: { Label("Open shell", systemImage: "terminal") }
                         .disabled(!v.open)
-                    Text(v.open ? "Opens Terminal inside the vault. Asks for Touch ID again; every command is logged." : "Unlock the vault to open a shell in it.")
+                    Text(v.open ? "A shell inside the vault, in this app. Asks for Touch ID again; every command is logged." : "Unlock the vault to open a shell in it.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -337,6 +337,7 @@ struct KubePanel: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
     @State private var contexts: [String] = []
+    @State private var pending: [String] = []
     @State private var kubeconfig = ""
     @State private var loading = false
     @State private var copied = false
@@ -366,6 +367,19 @@ struct KubePanel: View {
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     Button("Check again") { Task { await load() } }
                 } else {
+                    if !pending.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("New cluster addresses in this vault's kubeconfig", systemImage: "network.badge.shield.half.filled").foregroundStyle(.orange)
+                            ForEach(pending, id: \.self) { h in Text(h).font(.system(.caption, design: .monospaced)) }
+                            Text("The vault can't reach them until you allow it. Allow only clusters you added yourself.").font(.caption).foregroundStyle(.secondary)
+                            Button("Allow with Touch ID") {
+                                Task {
+                                    if await store.run(["op": "approve-hosts", "vault": vault.name, "hosts": pending]) != nil { await load() }
+                                }
+                            }
+                        }
+                        .padding(8).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
                     ForEach(contexts, id: \.self) { c in
                         HStack {
                             Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
@@ -373,8 +387,10 @@ struct KubePanel: View {
                         }
                     }
                     Text("Use them from any terminal:").font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        Text(exportLine).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    HStack(alignment: .top) {
+                        Text(exportLine).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                         Spacer()
                         Button(copied ? "Copied" : "Copy") {
                             NSPasteboard.general.clearContents()
@@ -383,7 +399,8 @@ struct KubePanel: View {
                         }
                     }
                     HStack {
-                        Text("Then: kubectl --context cv/\(vault.name)/\(contexts[0]) get ns").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text("Then: kubectl --context cv/\(vault.name)/\(contexts[0]) get ns").font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button("Refresh") { Task { await load() } }
                     }
@@ -394,9 +411,10 @@ struct KubePanel: View {
         .task(id: vault.open) { if vault.open { await load() } else { contexts = [] } }
     }
 
+    // $HOME, not ~: zsh doesn't expand ~ after the colon in KUBECONFIG.
     private var exportLine: String {
-        let p = kubeconfig.isEmpty ? "~/.cv/kube/config" : kubeconfig.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-        return "export KUBECONFIG=~/.kube/config:\(p)"
+        let p = kubeconfig.isEmpty ? "$HOME/.cv/kube/config" : kubeconfig.replacingOccurrences(of: NSHomeDirectory(), with: "$HOME")
+        return "export KUBECONFIG=\"$HOME/.kube/config:\(p)\""
     }
 
     private func load() async {
@@ -404,6 +422,7 @@ struct KubePanel: View {
         defer { loading = false }
         if let r = await store.run(["op": "kube-contexts", "vault": vault.name]) {
             contexts = r.contexts ?? []
+            pending = r.pending ?? []
             kubeconfig = r.kubeconfig ?? ""
         }
     }

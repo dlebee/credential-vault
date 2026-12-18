@@ -33,7 +33,7 @@ func TestEngineWithRealVault(t *testing.T) {
 		t.Skip("no vault images")
 	}
 	t.Setenv("CV_IMAGES", imgs)
-	testExtraAllow = []string{"127.0.0.1:*"}
+
 	t.Setenv("CV_HOME", t.TempDir())
 	vault.Use(&fake.Store{})
 	inR, inW := io.Pipe()
@@ -129,6 +129,19 @@ func TestEngineWithRealVault(t *testing.T) {
 	r = s.do(request{Op: "kube-contexts", Vault: "dev"})
 	if !r.OK || len(r.Contexts) != 1 || r.Contexts[0] != "fake" {
 		t.Fatalf("kube contexts: %+v", r)
+	}
+	clusterHost := strings.TrimPrefix(fakeCluster.URL, "https://")
+	if len(r.Pending) != 1 || r.Pending[0] != clusterHost {
+		t.Fatalf("the new cluster address should wait for approval: %+v", r.Pending)
+	}
+	if out, _ := exec.Command("kubectl", "--kubeconfig", r.Kubeconfig, "--context", "cv/dev/fake", "get", "--raw", "/api/v1/namespaces").CombinedOutput(); strings.Contains(string(out), "from-the-vault") {
+		t.Fatal("reached an unapproved cluster")
+	}
+	if a := s.do(request{Op: "approve-hosts", Vault: "dev", Hosts: r.Pending}); !a.OK {
+		t.Fatalf("approve: %+v", a)
+	}
+	if again := s.do(request{Op: "kube-contexts", Vault: "dev"}); len(again.Pending) != 0 {
+		t.Fatalf("still pending after approval: %v", again.Pending)
 	}
 	standin, _ := os.ReadFile(r.Kubeconfig)
 	if strings.Contains(string(standin), "vault-only-token") || strings.Contains(string(standin), base64.StdEncoding.EncodeToString(caPEM)) {

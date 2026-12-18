@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/src/core/keystore"
@@ -38,6 +39,9 @@ type Config struct {
 	// Recovery is the disk key sealed to the installation's recovery public
 	// key (from the 12-word phrase made by cv init).
 	Recovery *seal.Box `json:"recovery"`
+	// Approved are extra host:port entries the owner allowed with Touch ID,
+	// such as the API servers found in the vault's kubeconfig.
+	Approved []string `json:"approved,omitempty"`
 }
 
 // Status is a vault's config plus whether its window is open.
@@ -436,5 +440,34 @@ func SetProviders(name string, providers []string) error {
 		return err
 	}
 	cfg.Providers = providers
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// Approve adds host:port entries to the vault's network rules after Touch ID.
+func Approve(name string, hosts []string) error {
+	if len(hosts) == 0 {
+		return nil
+	}
+	reason := fmt.Sprintf("let vault %s reach %s", name, strings.Join(hosts, ", "))
+	if len(reason) > 160 {
+		reason = fmt.Sprintf("let vault %s reach %d new cluster addresses", name, len(hosts))
+	}
+	if err := Verify(name, reason); err != nil {
+		return err
+	}
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, h := range cfg.Approved {
+		have[h] = true
+	}
+	for _, h := range hosts {
+		if !have[h] {
+			cfg.Approved = append(cfg.Approved, h)
+			have[h] = true
+		}
+	}
 	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
 }

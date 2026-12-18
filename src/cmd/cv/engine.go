@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ type request struct {
 	Answers   []string `json:"answers,omitempty"`
 	Phrase    string   `json:"phrase,omitempty"`
 	Argv      []string `json:"argv,omitempty"`
+	Hosts     []string `json:"hosts,omitempty"`
 }
 
 type vaultInfo struct {
@@ -63,6 +65,7 @@ type response struct {
 	Exit        *int          `json:"exit,omitempty"`
 	Output      []string      `json:"output,omitempty"`
 	Contexts    []string      `json:"contexts,omitempty"`
+	Pending     []string      `json:"pending,omitempty"` // cluster addresses waiting for approval
 	Kubeconfig  string        `json:"kubeconfig,omitempty"`
 }
 
@@ -211,6 +214,60 @@ func (e *engine) syncKube() {
 	}
 }
 
+// reapplyAllow pushes a vault's current rules to its running VM. Holds e.mu.
+func (e *engine) reapplyAllow(name string) {
+	v, ok := e.vms[name]
+	if !ok {
+		return
+	}
+	list, _ := vault.List()
+	for _, s := range list {
+		if s.Name == name {
+			v.SetAllow(append(append(runner.AllowFor(s.Providers), s.Approved...), testExtraAllow...))
+		}
+	}
+}
+
+// clusterHosts asks the vault which API servers its kubeconfig names, and
+// returns the ones not yet approved.
+func (e *engine) pendingClusterHosts(name string, v runner.Vault) []string {
+	var hosts []string
+	v.Run([]string{"kubectl", "config", "view", "-o", "jsonpath={range .clusters[*]}{.cluster.server}{\"\\n\"}{end}"}, 30*time.Second, func(l string) {
+		u, err := url.Parse(strings.TrimSpace(l))
+		if err != nil || u.Host == "" || u.Scheme != "https" {
+			return
+		}
+		h := u.Host
+		if u.Port() == "" {
+			h += ":443"
+		}
+		hosts = append(hosts, strings.ToLower(h))
+	})
+	list, _ := vault.List()
+	var rules []string
+	for _, s := range list {
+		if s.Name == name {
+			rules = append(append(runner.AllowFor(s.Providers), s.Approved...), testExtraAllow...)
+		}
+	}
+	var pending []string
+	seen := map[string]bool{}
+	for _, h := range hosts {
+		ok := false
+		for _, r := range rules {
+			if runner.Match(r, h) {
+				ok = true
+				break
+			}
+		}
+		if !ok && !seen[h] {
+			seen[h] = true
+			pending = append(pending, h)
+		}
+	}
+	return pending
+}
+
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // refreshContexts asks the vault which contexts its kubeconfig has.
@@ -256,7 +313,14 @@ func (e *engine) handle(req request) response {
 		if err != nil {
 			return response{ID: req.ID, Error: err.Error(), Kind: kindOf(err)}
 		}
-		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath()}
+		var pending []string
+		e.mu.Lock()
+		v, ok := e.vms[req.Vault]
+		e.mu.Unlock()
+		if ok {
+			pending = e.pendingClusterHosts(req.Vault, v)
+		}
+		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath(), Pending: pending}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -332,11 +396,11 @@ func (e *engine) handle(req request) response {
 
 	case "unlock":
 		name := req.Vault
-		var providers []string
+		var allow []string
 		if list, err := vault.List(); err == nil {
 			for _, s := range list {
 				if s.Name == name {
-					providers = s.Providers
+					allow = append(runner.AllowFor(s.Providers), s.Approved...)
 				}
 			}
 		}
@@ -345,7 +409,7 @@ func (e *engine) handle(req request) response {
 			if _, running := e.vms[name]; running {
 				return nil // already running: Touch ID only extends the window
 			}
-			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: append(runner.AllowFor(providers), testExtraAllow...),
+			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: append(allow, testExtraAllow...),
 				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) },
 				OnCommand: func(cmd string) {
 					record(e.log, "vault.shell.command", name, nil, map[string]string{"command": cmd})
@@ -373,10 +437,17 @@ func (e *engine) handle(req request) response {
 		if err != nil {
 			return fail(err)
 		}
-		if v, ok := e.vms[req.Vault]; ok {
-			v.SetAllow(append(runner.AllowFor(req.Providers), testExtraAllow...))
-		}
+		e.reapplyAllow(req.Vault)
 		e.syncKube()
+		res.OK = true
+
+	case "approve-hosts":
+		err := vault.Approve(req.Vault, req.Hosts)
+		record(e.log, "vault.settings", req.Vault, err, map[string]string{"approved": strings.Join(req.Hosts, ",")})
+		if err != nil {
+			return fail(err)
+		}
+		e.reapplyAllow(req.Vault)
 		res.OK = true
 
 	case "set-window":

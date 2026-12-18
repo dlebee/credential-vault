@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Code-Hex/vz/v3"
+	"github.com/dlebee/credential-vault/src/core/runner"
 )
 
 // Images are the shared, read-only files every vault boots from.
@@ -316,26 +317,16 @@ func (v *VM) SetAllow(hosts []string) {
 func (v *VM) allowed(target string) bool {
 	v.allowMu.RLock()
 	defer v.allowMu.RUnlock()
-	if v.allow[target] {
-		return true
-	}
-	host, port, ok := strings.Cut(target, ":")
-	if !ok {
-		return false
-	}
-	if v.allow[host+":*"] {
-		return true
-	}
 	for a := range v.allow {
-		if suffix, ok := strings.CutPrefix(a, "*."); ok {
-			sh, sp, _ := strings.Cut(suffix, ":")
-			if sp == port && strings.HasSuffix(host, "."+sh) {
-				return true
-			}
+		if MatchRule(a, target) {
+			return true
 		}
 	}
 	return false
 }
+
+// MatchRule is runner.Match (kept here for the vm tests).
+func MatchRule(rule, target string) bool { return runner.Match(rule, target) }
 
 // Kube opens the vault's Kubernetes proxy (vsock 8443).
 func (v *VM) Kube() (net.Conn, error) { return v.connect(8443, 10*time.Second) }

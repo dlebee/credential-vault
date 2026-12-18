@@ -49,6 +49,7 @@ struct EngineResponse: Codable {
     let output: [String]?
     let contexts: [String]?
     let kubeconfig: String?
+    let pending: [String]?
 }
 
 struct EngineError: LocalizedError {

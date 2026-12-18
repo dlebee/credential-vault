@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -64,7 +65,6 @@ func RulesFor(providers []string) []Rule {
 			{"graph.microsoft.com:443", "Microsoft Graph (account details)", "Azure CLI"},
 		},
 		"kube-context": {
-			{"*.azmk8s.io:443", "AKS cluster API servers, including private clusters", "Kubernetes"},
 			{"login.microsoftonline.com:443", "Entra sign-in for kubelogin", "Kubernetes"},
 			{"management.azure.com:443", "az aks get-credentials", "Kubernetes"},
 		},
@@ -89,4 +89,24 @@ func AllowFor(providers []string) []string {
 		out = append(out, r.Host)
 	}
 	return out
+}
+
+// Match reports whether host:port target matches rule. In the host part,
+// "*.example.com" matches exactly one extra label (a.example.com) and
+// "**.example.com" any number (a.b.example.com); "host:*" matches any port.
+func Match(rule, target string) bool {
+	rh, rp, ok1 := strings.Cut(strings.ToLower(rule), ":")
+	th, tp, ok2 := strings.Cut(strings.ToLower(target), ":")
+	if !ok1 || !ok2 || (rp != "*" && rp != tp) {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(rh, "**."):
+		return strings.HasSuffix(th, rh[2:]) && len(th) > len(rh)-2
+	case strings.HasPrefix(rh, "*."):
+		rest, ok := strings.CutSuffix(th, rh[1:])
+		return ok && rest != "" && !strings.Contains(rest, ".")
+	default:
+		return rh == th
+	}
 }
