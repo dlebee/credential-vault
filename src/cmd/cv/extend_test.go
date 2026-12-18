@@ -62,3 +62,57 @@ func TestEveryPromptNamesTheVault(t *testing.T) {
 		}
 	}
 }
+
+// A vault can be created with, or changed to, a 1-4 minute window, and every
+// prompt and audit line says "1 minute", never "1 minutes".
+func TestShortWindowWording(t *testing.T) {
+	s, fs := start(t)
+	r := s.do(request{Op: "init-begin"})
+	s.do(request{Op: "init-confirm", Answers: []string{r.Words[r.Check[0]-1], r.Words[r.Check[1]-1]}})
+	if r := s.do(request{Op: "create", Vault: "dev", Minutes: 1}); !r.OK {
+		t.Fatalf("create with 1 minute: %+v", r)
+	}
+	if st := s.do(request{Op: "status"}); st.Vaults[0].Window != 1 {
+		t.Fatalf("window %d, want 1", st.Vaults[0].Window)
+	}
+	u := s.do(request{Op: "unlock", Vault: "dev"})
+	if !u.OK {
+		t.Fatalf("unlock: %+v", u)
+	}
+	if got := fs.Last(); !strings.HasPrefix(got, "unlock vault “dev” for 1 minute (asked by") {
+		t.Fatalf("unlock prompt: %q", got)
+	}
+	if left := time.Until(u.Until); left > time.Minute || left < 50*time.Second {
+		t.Fatalf("open for %v, want about a minute", left)
+	}
+	if e := s.do(request{Op: "extend", Vault: "dev"}); !e.OK || fs.Last() != "keep vault “dev” open for another 1 minute" {
+		t.Fatalf("extend: %+v, prompt %q", e, fs.Last())
+	}
+	for m := 1; m <= 4; m++ {
+		if r := s.do(request{Op: "set-window", Vault: "dev", Minutes: m}); !r.OK {
+			t.Fatalf("set-window %d: %+v", m, r)
+		}
+		if st := s.do(request{Op: "status"}); st.Vaults[0].Window != m {
+			t.Fatalf("window %d, want %d", st.Vaults[0].Window, m)
+		}
+	}
+	if r := s.do(request{Op: "set-window", Vault: "dev", Minutes: 0}); r.OK {
+		t.Fatal("accepted a 0-minute window")
+	}
+	if r := s.do(request{Op: "set-window", Vault: "dev", Minutes: 1}); !r.OK {
+		t.Fatalf("set-window 1: %+v", r)
+	}
+	ev := s.do(request{Op: "audit"})
+	found := false
+	for _, e := range ev.Audit {
+		if e.Detail["window"] == "1 minute" {
+			found = true
+		}
+		if strings.Contains(e.Detail["window"], "1 minutes") {
+			t.Errorf("audit says %q", e.Detail["window"])
+		}
+	}
+	if !found {
+		t.Error("no audit line with window \"1 minute\"")
+	}
+}

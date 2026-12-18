@@ -272,6 +272,11 @@ func TestMCPUnlockPromptAndSpoofing(t *testing.T) {
 	if !strings.Contains(fs.Last(), "for 10 minutes") {
 		t.Errorf("window not capped: %q", fs.Last())
 	}
+	m.call("lock_vault", map[string]any{"vault": "prod"})
+	m.call("unlock_vault", map[string]any{"vault": "prod", "reason": "az group list", "minutes": 1})
+	if !strings.Contains(fs.Last(), "for 1 minute because Claude asked") {
+		t.Errorf("1 minute: %q", fs.Last())
+	}
 
 	// Helper can't be Claude.
 	h, _ := dialMCP(t, toks["Helper"])

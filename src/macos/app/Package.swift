@@ -13,6 +13,11 @@ let package = Package(
             name: "CredentialVault",
             dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")],
             path: "Sources/CredentialVault"
-        )
+        ),
+        .testTarget(
+            name: "CredentialVaultTests",
+            dependencies: ["CredentialVault"],
+            path: "Tests/CredentialVaultTests"
+        ),
     ]
 )

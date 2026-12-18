@@ -95,9 +95,9 @@ final class Store: ObservableObject {
         return max(0, Int(until.timeIntervalSince(now)))
     }
 
-    /// Open vaults that lock within two minutes, soonest first.
+    /// Open vaults close to locking (UnlockWindow.bannerLead), soonest first.
     var expiringSoon: [VaultInfo] {
-        vaults.filter { (secondsLeft($0) ?? .max) <= 120 }
+        vaults.filter { v in secondsLeft(v).map { UnlockWindow.showsBanner(secondsLeft: $0, windowMinutes: v.windowMinutes) } ?? false }
               .sorted { (secondsLeft($0) ?? 0) < (secondsLeft($1) ?? 0) }
     }
 }
