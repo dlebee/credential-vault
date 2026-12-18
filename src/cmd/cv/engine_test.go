@@ -9,15 +9,21 @@ import (
 
 	"github.com/dlebee/credential-vault/src/core/audit"
 	"github.com/dlebee/credential-vault/src/core/keystore/fake"
+	"github.com/dlebee/credential-vault/src/core/runner"
 	"github.com/dlebee/credential-vault/src/core/vault"
+	"strings"
+	"sync"
+	"time"
 )
 
 // session drives the engine like the app does, one request at a time.
 type session struct {
-	t   *testing.T
-	in  *io.PipeWriter
-	out *bufio.Scanner
-	id  int
+	t      *testing.T
+	in     *io.PipeWriter
+	out    *bufio.Scanner
+	id     int
+	runner *fakeRunner
+	lines  []string
 }
 
 func start(t *testing.T) (*session, *fake.Store) {
@@ -26,9 +32,36 @@ func start(t *testing.T) (*session, *fake.Store) {
 	vault.Use(fs)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")})
-	return &session{t: t, in: inW, out: bufio.NewScanner(outR)}, fs
+	fr := &fakeRunner{}
+	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, fr.start)
+	return &session{t: t, in: inW, out: bufio.NewScanner(outR), runner: fr}, fs
 }
+
+// fakeRunner stands in for the VM: it records keys and echoes commands.
+type fakeRunner struct {
+	mu      sync.Mutex
+	started int
+	stopped int
+	keys    [][]byte
+}
+
+type fakeVault struct{ r *fakeRunner }
+
+func (r *fakeRunner) start(spec runner.Spec, key []byte) (runner.Vault, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.started++
+	r.keys = append(r.keys, append([]byte{}, key...))
+	return fakeVault{r}, nil
+}
+
+func (f fakeVault) Run(argv []string, _ time.Duration, onLine func(string)) (int, error) {
+	onLine("ran: " + strings.Join(argv, " "))
+	onLine("second line")
+	return 0, nil
+}
+
+func (f fakeVault) Stop() { f.r.mu.Lock(); f.r.stopped++; f.r.mu.Unlock() }
 
 func (s *session) do(req request) response {
 	s.t.Helper()
@@ -36,15 +69,22 @@ func (s *session) do(req request) response {
 	req.ID = s.id
 	b, _ := json.Marshal(req)
 	s.in.Write(append(b, '\n'))
-	if !s.out.Scan() {
-		s.t.Fatal("engine closed")
+	s.lines = nil
+	for {
+		if !s.out.Scan() {
+			s.t.Fatal("engine closed")
+		}
+		var res response
+		json.Unmarshal(s.out.Bytes(), &res)
+		if res.ID != s.id {
+			s.t.Fatalf("response id %d, want %d", res.ID, s.id)
+		}
+		if res.Event == "line" {
+			s.lines = append(s.lines, res.Line)
+			continue
+		}
+		return res
 	}
-	var res response
-	json.Unmarshal(s.out.Bytes(), &res)
-	if res.ID != s.id {
-		s.t.Fatalf("response id %d, want %d", res.ID, s.id)
-	}
-	return res
 }
 
 func TestEngineOnboardingAndVaults(t *testing.T) {
@@ -86,8 +126,29 @@ func TestEngineOnboardingAndVaults(t *testing.T) {
 	if r := s.do(request{Op: "status"}); len(r.Vaults) != 1 || !r.Vaults[0].Open || r.Vaults[0].Window != 10 {
 		t.Fatalf("status after unlock: %+v", r)
 	}
+	if s.runner.started != 1 || len(s.runner.keys[0]) != 32 {
+		t.Fatalf("unlock didn't boot the vault with its key: %+v", s.runner)
+	}
+	if r := s.do(request{Op: "status"}); !r.Vaults[0].Running {
+		t.Fatal("status doesn't show the vault running")
+	}
+	if r := s.do(request{Op: "unlock", Vault: "dev", Minutes: 5}); !r.OK || s.runner.started != 1 {
+		t.Fatalf("second unlock should extend, not reboot: %+v %d", r, s.runner.started)
+	}
+	if r := s.do(request{Op: "azure-account", Vault: "dev"}); !r.OK || len(s.lines) != 2 || s.lines[0] != "ran: az account show -o json" {
+		t.Fatalf("run streamed lines: %+v %v", r, s.lines)
+	}
+	if r := s.do(request{Op: "run", Vault: "dev", Argv: []string{"az", "account", "get-access-token", "-o", "tsv"}}); r.Kind != "refused" {
+		t.Fatalf("token command not refused: %+v", r)
+	}
 	if r := s.do(request{Op: "lock", Vault: "dev"}); !r.OK {
 		t.Fatal("lock")
+	}
+	if s.runner.stopped != 1 {
+		t.Fatal("lock didn't power the vault off")
+	}
+	if r := s.do(request{Op: "azure-login", Vault: "dev"}); r.Kind != "locked" {
+		t.Fatalf("command ran in a locked vault: %+v", r)
 	}
 
 	fs.Deny = true

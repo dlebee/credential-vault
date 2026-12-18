@@ -146,7 +146,7 @@ func main() {
 		}
 
 	case "engine":
-		runEngine(os.Stdin, os.Stdout, log)
+		runEngine(os.Stdin, os.Stdout, log, platform.StartVault)
 
 	case "help", "-h", "--help":
 		fmt.Print(usage)

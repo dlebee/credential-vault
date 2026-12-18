@@ -5,6 +5,9 @@ Milestone 1 is in:
 | Path | What it is |
 |---|---|
 | `cmd/cv/` | `cv`, the engine. The app runs `cv engine` and talks JSON lines to it. Its CLI commands are internal for now |
+| `guest/agent/` | The vault's `/init` inside the VM: takes the disk key over vsock, opens the encrypted data disk, relays network to the Mac, runs commands |
+| `macos/vm/` | Boots vault VMs on Virtualization.framework; the allowlisting, logging egress proxy |
+| `core/runner/` | The per-OS interface for running a vault |
 | `macos/app/` | The SwiftUI app: menu bar, onboarding wizard, vaults window, activity log |
 | `core/vault/` | Vaults on disk: create, unlock window, lock, destroy |
 | `core/seal/` | ECIES sealing (P-256 ECDH, HKDF-SHA256, AES-256-GCM), bound to the vault name |

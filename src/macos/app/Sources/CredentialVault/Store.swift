@@ -46,10 +46,10 @@ final class Store: ObservableObject {
     }
 
     @discardableResult
-    func run(_ fields: [String: Any]) async -> EngineResponse? {
+    func run(_ fields: [String: Any], onLine: ((String) -> Void)? = nil) async -> EngineResponse? {
         guard let engine else { return nil }
         do {
-            let r = try await engine.send(fields)
+            let r = try await engine.send(fields, onLine: onLine)
             message = nil
             await refresh()
             return r
@@ -58,6 +58,8 @@ final class Store: ObservableObject {
             case "denied": message = "Touch ID wasn't approved. The vault stays locked."
             case "invalidated": message = "Your fingerprints changed, so this vault's key no longer works. Use Recover with your 12 words."
             case "wrong-phrase": message = "Those are valid words, but not this Mac's recovery phrase."
+            case "locked": message = "Unlock the vault first."
+            case "refused": message = "Refused: that command would print a credential."
             default: message = e.message
             }
             await refresh()

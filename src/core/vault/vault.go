@@ -69,6 +69,9 @@ func Home() string {
 	return filepath.Join(d, ".cv")
 }
 
+// DataDisk is the vault's encrypted data disk file.
+func DataDisk(name string) string { return filepath.Join(vaultDir(name), "data.img") }
+
 func vaultDir(name string) string   { return filepath.Join(Home(), "vaults", name) }
 func windowFile(name string) string { return filepath.Join(Home(), "windows", name+".json") }
 func aad(name string) []byte        { return []byte("credential-vault:vault:" + name) }
@@ -210,6 +213,12 @@ func load(name string) (*Config, *keystore.Key, error) {
 // Unlock asks for Touch ID, recovers the disk key, and opens the window for d
 // (the vault's default when d is 0). Returns when the window closes.
 func Unlock(name string, d time.Duration, requester string) (time.Time, error) {
+	return UnlockAndUse(name, d, requester, nil)
+}
+
+// UnlockAndUse is Unlock, handing the disk key to use (which boots the vault)
+// before the window opens. The key is wiped as soon as use returns.
+func UnlockAndUse(name string, d time.Duration, requester string, use func(diskKey []byte) error) (time.Time, error) {
 	cfg, key, err := load(name)
 	if err != nil {
 		return time.Time{}, err
@@ -227,8 +236,13 @@ func Unlock(name string, d time.Duration, requester string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	// Milestone 1: no VM to hand the key to yet. Wipe it.
+	if use != nil {
+		err = use(diskKey)
+	}
 	seal.Wipe(diskKey)
+	if err != nil {
+		return time.Time{}, err
+	}
 
 	until := time.Now().Add(d).UTC()
 	if err := os.MkdirAll(filepath.Dir(windowFile(name)), 0o700); err != nil {

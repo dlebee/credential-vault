@@ -1,8 +1,11 @@
 package main
 
 // The engine: the app runs `cv engine` once and talks to it with one JSON
-// object per line on stdin/stdout. Secrets (the recovery phrase) only cross
-// this private pipe between the app and its own engine, never argv or disk.
+// object per line on stdin/stdout. Requests are handled concurrently; each
+// response carries its request's id. Commands run in a vault stream their
+// output as {"id", "event": "line", "line"} messages before the final
+// response. Secrets (the recovery phrase) only cross this private pipe
+// between the app and its own engine, never argv or disk.
 
 import (
 	"bufio"
@@ -11,11 +14,13 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dlebee/credential-vault/src/core/audit"
 	"github.com/dlebee/credential-vault/src/core/keystore"
 	"github.com/dlebee/credential-vault/src/core/recovery"
+	"github.com/dlebee/credential-vault/src/core/runner"
 	"github.com/dlebee/credential-vault/src/core/vault"
 )
 
@@ -27,6 +32,7 @@ type request struct {
 	Minutes   int      `json:"minutes,omitempty"`
 	Answers   []string `json:"answers,omitempty"`
 	Phrase    string   `json:"phrase,omitempty"`
+	Argv      []string `json:"argv,omitempty"`
 }
 
 type vaultInfo struct {
@@ -35,13 +41,14 @@ type vaultInfo struct {
 	Open      bool      `json:"open"`
 	OpenUntil time.Time `json:"openUntil,omitempty"`
 	Window    int       `json:"windowMinutes"`
+	Running   bool      `json:"running"`
 }
 
 type response struct {
 	ID          int           `json:"id"`
 	OK          bool          `json:"ok"`
 	Error       string        `json:"error,omitempty"`
-	Kind        string        `json:"kind,omitempty"` // denied, invalidated, wrong-phrase, error
+	Kind        string        `json:"kind,omitempty"` // denied, invalidated, wrong-phrase, locked, refused, error
 	Initialized bool          `json:"initialized,omitempty"`
 	Vaults      []vaultInfo   `json:"vaults,omitempty"`
 	Words       []string      `json:"words,omitempty"`
@@ -49,153 +56,353 @@ type response struct {
 	Until       time.Time     `json:"until,omitempty"`
 	Recovered   []string      `json:"recovered,omitempty"`
 	Audit       []audit.Entry `json:"audit,omitempty"`
+	Event       string        `json:"event,omitempty"` // "line": streamed output, more to come
+	Line        string        `json:"line,omitempty"`
+	Exit        *int          `json:"exit,omitempty"`
+	Output      []string      `json:"output,omitempty"`
 }
 
 const appRequester = "the credential-vault app"
 
-func runEngine(in io.Reader, out io.Writer, log audit.Log) {
+var (
+	errLocked  = errors.New("the vault is locked: unlock it first")
+	errRefused = errors.New("refused: that command would print a credential")
+)
+
+// Commands that would print a credential are never run for the app.
+var deniedCommands = [][]string{
+	{"az", "account", "get-access-token"},
+	{"kubectl", "config", "view", "--raw"},
+	{"kubelogin", "get-token"},
+}
+
+func refused(argv []string) bool {
+	joined := " " + strings.Join(argv, " ") + " "
+	for _, d := range deniedCommands {
+		if strings.Contains(joined, " "+strings.Join(d, " ")+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// engine holds the running vaults. A vault VM runs only while its window is
+// open: locking, destroying or the window ending powers it off.
+type engine struct {
+	log   audit.Log
+	start runner.Starter
+	mu    sync.Mutex // vault state and pending setup
+	outMu sync.Mutex
+	enc   *json.Encoder
+	vms   map[string]runner.Vault
+
+	pendingPhrase string
+	pendingCheck  []int
+}
+
+func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter) {
+	e := &engine{log: log, start: start, enc: json.NewEncoder(out), vms: map[string]runner.Vault{}}
+	// No VM outlives the engine, so no window does either.
+	if list, err := vault.List(); err == nil {
+		for _, s := range list {
+			if s.Open() {
+				vault.Lock(s.Name)
+			}
+		}
+	}
+	stop := make(chan struct{})
+	go e.watchWindows(stop)
+
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64*1024), 64*1024)
-	enc := json.NewEncoder(out)
-	var pendingPhrase string
-	var pendingCheck []int
-
+	var wg sync.WaitGroup
 	for sc.Scan() {
 		var req request
 		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
-			enc.Encode(response{Error: "bad request", Kind: "error"})
+			e.send(response{Error: "bad request", Kind: "error"})
 			continue
 		}
-		res := response{ID: req.ID}
-		fail := func(err error) {
-			res.OK, res.Error, res.Kind = false, err.Error(), kindOf(err)
-		}
-		switch req.Op {
-		case "status":
-			res.OK, res.Initialized = true, vault.Initialized()
-			list, err := vault.List()
-			if err != nil {
-				fail(err)
-				break
-			}
-			for _, s := range list {
-				vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes())}
-				if vi.Open {
-					vi.OpenUntil = s.OpenUntil
-				}
-				res.Vaults = append(res.Vaults, vi)
-			}
-
-		case "init-begin":
-			if vault.Initialized() {
-				fail(errors.New("already set up on this Mac"))
-				break
-			}
-			p, err := recovery.NewPhrase()
-			if err != nil {
-				fail(err)
-				break
-			}
-			a, b := pickTwo()
-			pendingPhrase, pendingCheck = p, []int{a + 1, b + 1}
-			res.OK, res.Words, res.Check = true, recovery.Words(p), pendingCheck
-
-		case "init-confirm":
-			if pendingPhrase == "" {
-				fail(errors.New("start setup first"))
-				break
-			}
-			ws := recovery.Words(pendingPhrase)
-			match := len(req.Answers) == 2
-			for i := 0; match && i < 2; i++ {
-				match = strings.ToLower(strings.TrimSpace(req.Answers[i])) == ws[pendingCheck[i]-1]
-			}
-			if !match {
-				pendingPhrase, pendingCheck = "", nil
-				err := errors.New("that word doesn't match your copy. Nothing was saved; you'll get a new phrase")
-				record(log, "setup.init", "", err, map[string]string{"via": "app"})
-				fail(err)
-				break
-			}
-			err := vault.Init(pendingPhrase)
-			pendingPhrase, pendingCheck = "", nil
-			record(log, "setup.init", "", err, map[string]string{"via": "app"})
-			if err != nil {
-				fail(err)
-				break
-			}
-			res.OK = true
-
-		case "create":
-			m := req.Minutes
-			if m <= 0 {
-				m = 10
-			}
-			_, err := vault.Create(req.Vault, req.Providers, time.Duration(m)*time.Minute)
-			record(log, "vault.create", req.Vault, err, map[string]string{"providers": strings.Join(req.Providers, ","), "via": "app"})
-			if err != nil {
-				fail(err)
-				break
-			}
-			res.OK = true
-
-		case "unlock":
-			until, err := vault.Unlock(req.Vault, time.Duration(req.Minutes)*time.Minute, appRequester)
-			var d map[string]string
-			if err == nil {
-				d = map[string]string{"until": until.Format(time.RFC3339)}
-			}
-			record(log, "vault.unlock", req.Vault, err, d)
-			if err != nil {
-				fail(err)
-				break
-			}
-			res.OK, res.Until = true, until
-
-		case "lock":
-			err := vault.Lock(req.Vault)
-			record(log, "vault.lock", req.Vault, err, nil)
-			if err != nil {
-				fail(err)
-				break
-			}
-			res.OK = true
-
-		case "destroy":
-			err := vault.Destroy(req.Vault)
-			record(log, "vault.destroy", req.Vault, err, nil)
-			if err != nil {
-				fail(err)
-				break
-			}
-			res.OK = true
-
-		case "recover":
-			names, err := vault.RecoverAll(req.Phrase)
-			record(log, "vault.recover", strings.Join(names, ","), err, map[string]string{"via": "app"})
-			if err != nil {
-				fail(err)
-				break
-			}
-			res.OK, res.Recovered = true, names
-
-		case "audit":
-			es, err := log.Read()
-			if err != nil {
-				fail(err)
-				break
-			}
-			if n, verr := log.Verify(); verr != nil {
-				fail(fmt.Errorf("audit log check failed after %d entries: %w", n, verr))
-				break
-			}
-			res.OK, res.Audit = true, es
-
-		default:
-			fail(fmt.Errorf("unknown op %q", req.Op))
-		}
-		enc.Encode(res)
+		wg.Add(1)
+		go func() { defer wg.Done(); e.send(e.handle(req)) }()
 	}
+	close(stop)
+	e.mu.Lock()
+	for name, v := range e.vms {
+		v.Stop()
+		vault.Lock(name)
+	}
+	e.vms = map[string]runner.Vault{}
+	e.mu.Unlock()
+	wg.Wait()
+}
+
+func (e *engine) send(r response) {
+	e.outMu.Lock()
+	defer e.outMu.Unlock()
+	e.enc.Encode(r)
+}
+
+// watchWindows powers a vault off when its window ends.
+func (e *engine) watchWindows(stop chan struct{}) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		e.mu.Lock() // read the list under the lock, so an unlock in progress can't race it
+		list, err := vault.List()
+		if err != nil {
+			e.mu.Unlock()
+			continue
+		}
+		for _, s := range list {
+			if v, ok := e.vms[s.Name]; ok && !s.Open() {
+				v.Stop()
+				delete(e.vms, s.Name)
+				vault.Lock(s.Name)
+				record(e.log, "vault.lock", s.Name, nil, map[string]string{"reason": "window ended; vault powered off"})
+			}
+		}
+		e.mu.Unlock()
+	}
+}
+
+func (e *engine) stopVM(name string) {
+	if v, ok := e.vms[name]; ok {
+		v.Stop()
+		delete(e.vms, name)
+	}
+}
+
+func (e *engine) handle(req request) response {
+	switch req.Op {
+	case "run", "azure-login", "azure-account":
+		return e.runIn(req) // long-running: doesn't hold the state lock
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	res := response{ID: req.ID}
+	fail := func(err error) response {
+		res.OK, res.Error, res.Kind = false, err.Error(), kindOf(err)
+		return res
+	}
+
+	switch req.Op {
+	case "status":
+		res.OK, res.Initialized = true, vault.Initialized()
+		list, err := vault.List()
+		if err != nil {
+			return fail(err)
+		}
+		for _, s := range list {
+			_, running := e.vms[s.Name]
+			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running}
+			if vi.Open {
+				vi.OpenUntil = s.OpenUntil
+			}
+			res.Vaults = append(res.Vaults, vi)
+		}
+
+	case "init-begin":
+		if vault.Initialized() {
+			return fail(errors.New("already set up on this Mac"))
+		}
+		p, err := recovery.NewPhrase()
+		if err != nil {
+			return fail(err)
+		}
+		a, b := pickTwo()
+		e.pendingPhrase, e.pendingCheck = p, []int{a + 1, b + 1}
+		res.OK, res.Words, res.Check = true, recovery.Words(p), e.pendingCheck
+
+	case "init-confirm":
+		if e.pendingPhrase == "" {
+			return fail(errors.New("start setup first"))
+		}
+		ws := recovery.Words(e.pendingPhrase)
+		match := len(req.Answers) == 2
+		for i := 0; match && i < 2; i++ {
+			match = strings.ToLower(strings.TrimSpace(req.Answers[i])) == ws[e.pendingCheck[i]-1]
+		}
+		phrase := e.pendingPhrase
+		e.pendingPhrase, e.pendingCheck = "", nil
+		if !match {
+			err := errors.New("that word doesn't match your copy. Nothing was saved; you'll get a new phrase")
+			record(e.log, "setup.init", "", err, map[string]string{"via": "app"})
+			return fail(err)
+		}
+		err := vault.Init(phrase)
+		record(e.log, "setup.init", "", err, map[string]string{"via": "app"})
+		if err != nil {
+			return fail(err)
+		}
+		res.OK = true
+
+	case "create":
+		m := req.Minutes
+		if m <= 0 {
+			m = 10
+		}
+		_, err := vault.Create(req.Vault, req.Providers, time.Duration(m)*time.Minute)
+		record(e.log, "vault.create", req.Vault, err, map[string]string{"providers": strings.Join(req.Providers, ","), "via": "app"})
+		if err != nil {
+			return fail(err)
+		}
+		res.OK = true
+
+	case "unlock":
+		name := req.Vault
+		var providers []string
+		if list, err := vault.List(); err == nil {
+			for _, s := range list {
+				if s.Name == name {
+					providers = s.Providers
+				}
+			}
+		}
+		t0 := time.Now()
+		until, err := vault.UnlockAndUse(name, time.Duration(req.Minutes)*time.Minute, appRequester, func(diskKey []byte) error {
+			if _, running := e.vms[name]; running {
+				return nil // already running: Touch ID only extends the window
+			}
+			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: runner.AllowFor(providers),
+				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) }}, diskKey)
+			if err != nil {
+				return err
+			}
+			e.vms[name] = v
+			return nil
+		})
+		d := map[string]string{}
+		if err == nil {
+			d["until"] = until.Format(time.RFC3339)
+			d["boot"] = time.Since(t0).Round(time.Millisecond).String()
+		}
+		record(e.log, "vault.unlock", name, err, d)
+		if err != nil {
+			return fail(err)
+		}
+		res.OK, res.Until = true, until
+
+	case "lock":
+		e.stopVM(req.Vault)
+		err := vault.Lock(req.Vault)
+		record(e.log, "vault.lock", req.Vault, err, map[string]string{"reason": "locked by you; vault powered off"})
+		if err != nil {
+			return fail(err)
+		}
+		res.OK = true
+
+	case "destroy":
+		e.stopVM(req.Vault)
+		err := vault.Destroy(req.Vault)
+		record(e.log, "vault.destroy", req.Vault, err, nil)
+		if err != nil {
+			return fail(err)
+		}
+		res.OK = true
+
+	case "recover":
+		for name := range e.vms {
+			e.stopVM(name)
+			vault.Lock(name)
+		}
+		names, err := vault.RecoverAll(req.Phrase)
+		record(e.log, "vault.recover", strings.Join(names, ","), err, map[string]string{"via": "app"})
+		if err != nil {
+			return fail(err)
+		}
+		res.OK, res.Recovered = true, names
+
+	case "audit":
+		es, err := e.log.Read()
+		if err != nil {
+			return fail(err)
+		}
+		if n, verr := e.log.Verify(); verr != nil {
+			return fail(fmt.Errorf("audit log check failed after %d entries: %w", n, verr))
+		}
+		res.OK, res.Audit = true, es
+
+	default:
+		return fail(fmt.Errorf("unknown op %q", req.Op))
+	}
+	return res
+}
+
+func (e *engine) recordEgress(name string, g runner.Egress) {
+	d := map[string]string{"target": g.Target}
+	var err error
+	if g.Allowed && g.Err == "" {
+		d["sent"] = fmt.Sprint(g.Sent)
+		d["received"] = fmt.Sprint(g.Received)
+		d["duration"] = g.Duration.Round(time.Millisecond).String()
+	} else {
+		err = errors.New(g.Err)
+	}
+	res := "ok"
+	if !g.Allowed {
+		res = "denied"
+	} else if err != nil {
+		res = "error"
+	}
+	if err != nil {
+		d["error"] = err.Error()
+	}
+	if _, aerr := e.log.Append(audit.Entry{Actor: "vault:" + name, Event: "vault.network", Vault: name, Result: res, Detail: d}); aerr != nil {
+		_ = aerr
+	}
+}
+
+// runIn runs a command inside a running vault, streaming its output.
+func (e *engine) runIn(req request) response {
+	res := response{ID: req.ID}
+	argv := req.Argv
+	timeout := 2 * time.Minute
+	switch req.Op {
+	case "azure-login":
+		argv, timeout = []string{"az", "login", "--use-device-code", "-o", "none"}, 15*time.Minute
+	case "azure-account":
+		argv = []string{"az", "account", "show", "-o", "json"}
+	}
+	if len(argv) == 0 {
+		res.Error, res.Kind = "no command", "error"
+		return res
+	}
+	if refused(argv) {
+		record(e.log, "vault.run", req.Vault, errRefused, map[string]string{"command": strings.Join(argv, " ")})
+		res.Error, res.Kind = errRefused.Error(), "refused"
+		return res
+	}
+	e.mu.Lock()
+	v, ok := e.vms[req.Vault]
+	e.mu.Unlock()
+	if !ok {
+		res.Error, res.Kind = errLocked.Error(), "locked"
+		return res
+	}
+	var lines []string
+	exit, err := v.Run(argv, timeout, func(l string) {
+		lines = append(lines, l)
+		e.send(response{ID: req.ID, Event: "line", Line: l})
+	})
+	d := map[string]string{"command": strings.Join(argv, " ")}
+	if err == nil {
+		d["exit"] = fmt.Sprint(exit)
+	}
+	record(e.log, "vault.run", req.Vault, err, d)
+	if err != nil {
+		res.Error, res.Kind = err.Error(), "error"
+		return res
+	}
+	res.OK, res.Exit, res.Output = exit == 0, &exit, lines
+	if exit != 0 {
+		res.Error, res.Kind = fmt.Sprintf("the command exited with code %d", exit), "error"
+	}
+	return res
 }
 
 func kindOf(err error) string {
@@ -206,6 +413,10 @@ func kindOf(err error) string {
 		return "invalidated"
 	case errors.Is(err, vault.ErrWrongPhrase):
 		return "wrong-phrase"
+	case errors.Is(err, errLocked):
+		return "locked"
+	case errors.Is(err, errRefused):
+		return "refused"
 	}
 	return "error"
 }

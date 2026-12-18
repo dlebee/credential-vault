@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 make build
+[ -f build/images/initramfs.gz ] || ./scripts/build-images.sh
 (cd src/macos/app && swift build -c release)
 APP=build/credential-vault.app
 rm -rf "$APP"
@@ -25,6 +26,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-codesign -s - -f "$APP/Contents/MacOS/cv"
+if [ -f build/images/base.ext4 ]; then
+  mkdir -p "$APP/Contents/Resources/vm"
+  for f in Image initramfs.gz base.ext4 SHA256SUMS; do cp -c build/images/$f "$APP/Contents/Resources/vm/$f" 2>/dev/null || cp build/images/$f "$APP/Contents/Resources/vm/$f"; done
+else
+  echo "warning: no vault images; run scripts/build-images.sh first" >&2
+fi
+codesign -s - -f --entitlements src/macos/vm/vm.entitlements "$APP/Contents/MacOS/cv"
 codesign -s - -f "$APP"
 echo "built $APP"

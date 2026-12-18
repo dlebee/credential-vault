@@ -1,12 +1,14 @@
 # credential-vault
 
-**Status: early macOS app, version 0.1. Not audited, not for real credentials yet.**
+**Status: early macOS app, version 0.2. Not audited, not for real credentials yet.**
 
-What works today: a macOS app with a menu bar icon and a vaults window. The first-run wizard shows a 12-word recovery phrase once and makes you type two words back. You can create vaults, unlock them with Touch ID for a time window, lock and destroy them, recover them all after a fingerprint change, and see a hash-chained activity log. The vault VM and signing in to the Azure CLI or kubectl inside it come next.
+What works today: a macOS app with a menu bar icon and a vaults window. The first-run wizard shows a 12-word recovery phrase once and makes you type two words back. You can create vaults, unlock them with Touch ID for a time window, lock and destroy them, recover them all after a fingerprint change, and see a hash-chained activity log. Unlocking boots the vault: a small Linux VM with no network card, whose data disk is encrypted with the key Touch ID releases. Inside it you can sign in to the Azure CLI (device code); its network goes only through an allowlisting proxy on the Mac, and every connection is logged. Kubernetes stand-in contexts come next.
 
 ```sh
 make test                 # unit and integration tests (no Touch ID needed)
+./scripts/build-images.sh # vault kernel, agent and base system (needs Docker)
 ./scripts/build-app.sh    # builds build/credential-vault.app
+make vmtest e2etest       # boots real vault VMs
 open build/credential-vault.app
 ```
 

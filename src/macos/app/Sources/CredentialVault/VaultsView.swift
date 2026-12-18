@@ -71,15 +71,15 @@ struct VaultsView: View {
                             .buttonStyle(.borderedProminent)
                     }
                 }
-                GroupBox("Inside this vault") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(v.providers ?? [], id: \.self) { p in
-                            Label(p == "azure-cli" ? "Azure CLI" : "Kubernetes contexts",
-                                  systemImage: p == "azure-cli" ? "cloud" : "square.stack.3d.up")
-                        }
-                        Text("Signing in inside the vault arrives with the vault VM, next.").font(.caption).foregroundStyle(.secondary)
+                if (v.providers ?? []).contains("azure-cli") {
+                    AzurePanel(vault: v).id(v.name)
+                }
+                if (v.providers ?? []).contains("kube-context") {
+                    GroupBox("Kubernetes contexts") {
+                        Text("Stand-in contexts for kubectl, k9s and Lens arrive next. They'll use the Azure login above.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
                 GroupBox("Unlock rules") {
                     Text("One touch opens it for \(v.windowMinutes) minutes, then it locks again.")
@@ -176,5 +176,80 @@ struct RecoverSheet: View {
             }
         }
         .padding(20).frame(width: 460)
+    }
+}
+
+struct AzurePanel: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var lines: [String] = []
+    @State private var busy = false
+    @State private var deviceURL: URL?
+    @State private var deviceCode: String?
+    @State private var account: String?
+
+    var body: some View {
+        GroupBox("Azure CLI") {
+            VStack(alignment: .leading, spacing: 10) {
+                if !vault.open {
+                    Text("Unlock the vault to sign in or use the Azure CLI. It runs inside the vault, and its login never leaves it.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack {
+                        Button(busy ? "Waiting for sign-in…" : "Sign in to Azure") { Task { await signIn() } }
+                            .buttonStyle(.borderedProminent).disabled(busy)
+                        Button("Check account") { Task { await check() } }.disabled(busy)
+                        if let account { Text(account).font(.callout).foregroundStyle(.green) }
+                    }
+                    if let deviceCode, let deviceURL {
+                        HStack(spacing: 12) {
+                            Text(deviceCode).font(.system(.title2, design: .monospaced)).bold().textSelection(.enabled)
+                            Button("Copy code") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(deviceCode, forType: .string)
+                            }
+                            Button("Open sign-in page") { NSWorkspace.shared.open(deviceURL) }
+                        }
+                        Text("Enter the code on the Microsoft page, sign in, and come back. This vault keeps the login; your Mac never sees it.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !lines.isEmpty {
+                        ScrollView {
+                            Text(lines.joined(separator: "\n")).font(.system(.caption, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                        }
+                        .frame(maxHeight: 110).padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+        }
+    }
+
+    private func signIn() async {
+        busy = true; lines = []; deviceCode = nil; account = nil
+        let r = await store.run(["op": "azure-login", "vault": vault.name]) { line in
+            lines.append(line)
+            if let m = line.range(of: #"https://\S+"#, options: .regularExpression) {
+                deviceURL = URL(string: String(line[m]))
+            }
+            if let m = line.range(of: #"code ([A-Z0-9]{6,})"#, options: .regularExpression) {
+                deviceCode = String(line[m].dropFirst(5))
+            }
+        }
+        busy = false; deviceCode = nil
+        if r != nil { await check() }
+    }
+
+    private func check() async {
+        var out: [String] = []
+        if await store.run(["op": "azure-account", "vault": vault.name], onLine: { out.append($0) }) != nil,
+           let data = out.joined(separator: "\n").data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let user = (obj["user"] as? [String: Any])?["name"] as? String ?? ""
+            account = "Signed in: \(user) · \(obj["name"] as? String ?? "")"
+        } else {
+            account = nil
+        }
     }
 }

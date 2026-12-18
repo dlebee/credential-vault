@@ -1,4 +1,4 @@
-.PHONY: build test clean
+.PHONY: build test clean vmtest e2etest
 
 LIB := src/macos/enclave/libcvenclave.a
 
@@ -17,3 +17,14 @@ test: $(LIB)
 
 clean:
 	rm -rf bin $(LIB)
+
+# Boots real vault VMs; needs build/images (scripts/build-images.sh).
+vmtest:
+	go test -c -tags integration -o build/vm.test ./src/macos/vm
+	codesign -s - -f --entitlements src/macos/vm/vm.entitlements build/vm.test
+	cd src/macos/vm && ../../../build/vm.test -test.v -test.timeout 10m
+
+e2etest:
+	go test -c -tags integration -o build/engine.test ./src/cmd/cv
+	codesign -s - -f --entitlements src/macos/vm/vm.entitlements build/engine.test
+	cd src/cmd/cv && ../../../build/engine.test -test.v -test.run RealVault -test.timeout 5m

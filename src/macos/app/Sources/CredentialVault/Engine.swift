@@ -10,6 +10,7 @@ struct VaultInfo: Codable, Identifiable, Equatable {
     let open: Bool
     let openUntil: Date?
     let windowMinutes: Int
+    let running: Bool?
 }
 
 struct AuditEntry: Codable, Identifiable {
@@ -35,6 +36,10 @@ struct EngineResponse: Codable {
     let until: Date?
     let recovered: [String]?
     let audit: [AuditEntry]?
+    let event: String?
+    let line: String?
+    let exit: Int?
+    let output: [String]?
 }
 
 struct EngineError: LocalizedError {
@@ -50,6 +55,7 @@ final class Engine {
     private var buffer = Data()
     private var nextID = 0
     private var waiting: [Int: CheckedContinuation<EngineResponse, Error>] = [:]
+    private var lineHandlers: [Int: (String) -> Void] = [:]
     private let lock = NSLock()
     private let decoder: JSONDecoder = {
         let d = JSONDecoder()
@@ -89,15 +95,22 @@ final class Engine {
         lock.unlock()
         for line in lines {
             guard let res = try? decoder.decode(EngineResponse.self, from: line) else { continue }
-            lock.lock()
-            let c = waiting.removeValue(forKey: res.id)
-            lock.unlock()
+            if res.event == "line" {
+                let h = lock.withLock { lineHandlers[res.id] }
+                if let h, let l = res.line { DispatchQueue.main.async { h(l) } }
+                continue
+            }
+            let c = lock.withLock { () -> CheckedContinuation<EngineResponse, Error>? in
+                lineHandlers.removeValue(forKey: res.id)
+                return waiting.removeValue(forKey: res.id)
+            }
             c?.resume(returning: res)
         }
     }
 
-    func send(_ fields: [String: Any]) async throws -> EngineResponse {
+    func send(_ fields: [String: Any], onLine: ((String) -> Void)? = nil) async throws -> EngineResponse {
         let id = lock.withLock { () -> Int in nextID += 1; return nextID }
+        if let onLine { lock.withLock { lineHandlers[id] = onLine } }
         var req = fields
         req["id"] = id
         let data = try JSONSerialization.data(withJSONObject: req) + Data([0x0A])
