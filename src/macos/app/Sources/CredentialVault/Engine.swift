@@ -1,0 +1,113 @@
+import Foundation
+
+// Talks to the bundled `cv engine` process: one JSON object per line.
+// All vault logic and crypto live in the engine (Go); this is only UI.
+
+struct VaultInfo: Codable, Identifiable, Equatable {
+    var id: String { name }
+    let name: String
+    let providers: [String]?
+    let open: Bool
+    let openUntil: Date?
+    let windowMinutes: Int
+}
+
+struct AuditEntry: Codable, Identifiable {
+    var id: Int { seq }
+    let seq: Int
+    let time: Date
+    let actor: String
+    let event: String
+    let vault: String?
+    let result: String
+    let detail: [String: String]?
+}
+
+struct EngineResponse: Codable {
+    let id: Int
+    let ok: Bool
+    let error: String?
+    let kind: String?
+    let initialized: Bool?
+    let vaults: [VaultInfo]?
+    let words: [String]?
+    let check: [Int]?
+    let until: Date?
+    let recovered: [String]?
+    let audit: [AuditEntry]?
+}
+
+struct EngineError: LocalizedError {
+    let message: String
+    let kind: String
+    var errorDescription: String? { message }
+}
+
+final class Engine {
+    private let process = Process()
+    private let input = Pipe()
+    private let output = Pipe()
+    private var buffer = Data()
+    private var nextID = 0
+    private var waiting: [Int: CheckedContinuation<EngineResponse, Error>] = [:]
+    private let lock = NSLock()
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .custom { dec in
+            let s = try dec.singleValueContainer().decode(String.self)
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = f.date(from: s) { return date }
+            f.formatOptions = [.withInternetDateTime]
+            if let date = f.date(from: s) { return date }
+            return Date.distantPast
+        }
+        return d
+    }()
+
+    init() throws {
+        let exe = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/cv")
+        process.executableURL = exe
+        process.arguments = ["engine"]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.standardError
+        output.fileHandleForReading.readabilityHandler = { [weak self] h in
+            self?.consume(h.availableData)
+        }
+        try process.run()
+    }
+
+    private func consume(_ data: Data) {
+        lock.lock()
+        buffer.append(data)
+        var lines: [Data] = []
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            lines.append(buffer.subdata(in: buffer.startIndex..<nl))
+            buffer.removeSubrange(buffer.startIndex...nl)
+        }
+        lock.unlock()
+        for line in lines {
+            guard let res = try? decoder.decode(EngineResponse.self, from: line) else { continue }
+            lock.lock()
+            let c = waiting.removeValue(forKey: res.id)
+            lock.unlock()
+            c?.resume(returning: res)
+        }
+    }
+
+    func send(_ fields: [String: Any]) async throws -> EngineResponse {
+        let id = lock.withLock { () -> Int in nextID += 1; return nextID }
+        var req = fields
+        req["id"] = id
+        let data = try JSONSerialization.data(withJSONObject: req) + Data([0x0A])
+        let res: EngineResponse = try await withCheckedThrowingContinuation { c in
+            lock.withLock { waiting[id] = c }
+            input.fileHandleForWriting.write(data)
+        }
+        if !res.ok {
+            throw EngineError(message: res.error ?? "Something went wrong", kind: res.kind ?? "error")
+        }
+        return res
+    }
+}

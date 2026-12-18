@@ -1,0 +1,73 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+final class Store: ObservableObject {
+    @Published var initialized = true
+    @Published var vaults: [VaultInfo] = []
+    @Published var now = Date()
+    @Published var message: String?
+    let engine: Engine?
+    private var timer: Timer?
+
+    init() {
+        engine = try? Engine()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.now = Date()
+                if self.vaults.contains(where: { $0.open && ($0.openUntil ?? .distantPast) <= self.now }) {
+                    await self.refresh()
+                }
+            }
+        }
+        Task { await refresh() }
+    }
+
+    func refresh() async {
+        guard let engine else { message = "The vault engine is missing from the app."; return }
+        if let r = try? await engine.send(["op": "status"]) {
+            initialized = r.initialized ?? false
+            vaults = r.vaults ?? []
+        }
+    }
+
+    func remaining(_ v: VaultInfo) -> String? {
+        guard v.open, let until = v.openUntil else { return nil }
+        let s = max(0, Int(until.timeIntervalSince(now)))
+        return String(format: "%02d:%02d", s / 60, s % 60)
+    }
+
+    var menuTitle: String {
+        let open = vaults.filter { $0.open }
+        guard let soonest = open.compactMap({ $0.openUntil }).min() else { return "" }
+        let s = max(0, Int(soonest.timeIntervalSince(now)))
+        return String(format: "%02d:%02d", s / 60, s % 60)
+    }
+
+    @discardableResult
+    func run(_ fields: [String: Any]) async -> EngineResponse? {
+        guard let engine else { return nil }
+        do {
+            let r = try await engine.send(fields)
+            message = nil
+            await refresh()
+            return r
+        } catch let e as EngineError {
+            switch e.kind {
+            case "denied": message = "Touch ID wasn't approved. The vault stays locked."
+            case "invalidated": message = "Your fingerprints changed, so this vault's key no longer works. Use Recover with your 12 words."
+            case "wrong-phrase": message = "Those are valid words, but not this Mac's recovery phrase."
+            default: message = e.message
+            }
+            await refresh()
+            return nil
+        } catch {
+            message = error.localizedDescription
+            return nil
+        }
+    }
+
+    func unlock(_ name: String) async { await run(["op": "unlock", "vault": name]) }
+    func lock(_ name: String) async { await run(["op": "lock", "vault": name]) }
+}

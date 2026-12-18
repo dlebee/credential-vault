@@ -4,10 +4,12 @@ Milestone 1 is in:
 
 | Path | What it is |
 |---|---|
-| `cmd/cv/` | The `cv` command |
+| `cmd/cv/` | `cv`, the engine. The app runs `cv engine` and talks JSON lines to it. Its CLI commands are internal for now |
+| `macos/app/` | The SwiftUI app: menu bar, onboarding wizard, vaults window, activity log |
 | `core/vault/` | Vaults on disk: create, unlock window, lock, destroy |
 | `core/seal/` | ECIES sealing (P-256 ECDH, HKDF-SHA256, AES-256-GCM), bound to the vault name |
 | `core/recovery/` | The 12-word recovery phrase (BIP-0039 words and checksum), turned into a P-256 key pair with Argon2id |
+| `core/keystore/fake/` | A software keystore for tests, so the tests need no Touch ID |
 | `core/keystore/` | The one interface each OS implements: a biometric-only hardware key |
 | `platform/` | Picks the keystore for the OS being built (Go build tags). Only macOS is implemented; other OSes compile and refuse |
 | `core/audit/` | Append-only, hash-chained audit log |

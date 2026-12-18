@@ -1,20 +1,14 @@
 # credential-vault
 
-**Status: milestone 1 of the macOS build. Not audited, not for real credentials yet.**
+**Status: early macOS app, version 0.1. Not audited, not for real credentials yet.**
 
-What works today: `cv create` makes a vault whose disk key is sealed to a Touch ID-only Secure Enclave key; `cv unlock` recovers it only after Touch ID and opens a time window; `cv lock`, `cv status`, `cv destroy`; a first-run wizard (`cv init`) that shows a 12-word recovery phrase once and makes you type two words back; `cv recover`, which brings back every vault with that phrase after a fingerprint change; and a hash-chained audit log (`cv audit verify`). The VM, the protected shell (`cv shell`) and the providers come next.
+What works today: a macOS app with a menu bar icon and a vaults window. The first-run wizard shows a 12-word recovery phrase once and makes you type two words back. You can create vaults, unlock them with Touch ID for a time window, lock and destroy them, recover them all after a fingerprint change, and see a hash-chained activity log. The vault VM and signing in to the Azure CLI or kubectl inside it come next.
 
 ```sh
-make build && make test
-./bin/cv init
-./bin/cv create prod --provider azure-cli --provider kube-context
-./bin/cv unlock prod --for 10m
-./bin/cv audit verify
+make test                 # unit and integration tests (no Touch ID needed)
+./scripts/build-app.sh    # builds build/credential-vault.app
+open build/credential-vault.app
 ```
-
-Keep powerful credentials on your Mac in sealed vaults that nothing can use without your fingerprint. That includes you, your AI agent and any process running as you.
-
-A **vault** is a tiny Linux VM managed by this app, with its own kernel and its own encrypted disk. You choose what goes inside: an Azure CLI login and Kubernetes contexts to start with. Nothing comes back out. Your Mac only sends requests into the vault and gets back results, and only during a short window that you open with Touch ID.
 
 ## Why
 
