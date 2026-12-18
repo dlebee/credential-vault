@@ -54,7 +54,7 @@ func Home() string {
 	return filepath.Join(d, ".cv")
 }
 
-func vaultDir(name string) string  { return filepath.Join(Home(), "vaults", name) }
+func vaultDir(name string) string   { return filepath.Join(Home(), "vaults", name) }
 func windowFile(name string) string { return filepath.Join(Home(), "windows", name+".json") }
 func aad(name string) []byte        { return []byte("credential-vault:vault:" + name) }
 
