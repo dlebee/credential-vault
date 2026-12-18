@@ -155,6 +155,8 @@ func record(l audit.Log, event, name string, err error, detail map[string]string
 		res = "error"
 		if errors.Is(err, enclave.ErrDenied) {
 			res = "denied"
+		} else if errors.Is(err, enclave.ErrInvalidated) {
+			res = "invalidated"
 		}
 		if detail == nil {
 			detail = map[string]string{}

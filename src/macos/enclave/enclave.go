@@ -23,6 +23,10 @@ type Key struct {
 // ErrDenied means Touch ID was cancelled or failed.
 var ErrDenied = errors.New("Touch ID was not approved")
 
+// ErrInvalidated means the key can never be used again: the Mac's Touch ID
+// fingerprints changed after the key was made. The vault must be destroyed.
+var ErrInvalidated = errors.New("this vault's key is permanently invalidated because Touch ID fingerprints changed; destroy it with cv destroy and create a new one")
+
 // helperPath finds cv-enclave next to the running executable, unless
 // CV_ENCLAVE overrides it (used by tests).
 func helperPath() (string, error) {
@@ -92,8 +96,11 @@ func Agree(k *Key, peer []byte, reason string) ([]byte, error) {
 		"peerPublicKey": base64.StdEncoding.EncodeToString(peer),
 		"reason":        reason,
 	})
-	if code == 3 {
+	switch code {
+	case 3:
 		return nil, fmt.Errorf("%w (%v)", ErrDenied, err)
+	case 4:
+		return nil, ErrInvalidated
 	}
 	if err != nil {
 		return nil, err

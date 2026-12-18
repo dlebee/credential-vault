@@ -4,7 +4,8 @@
 //   create  -> make a Secure Enclave P-256 key-agreement key that only Touch ID
 //              (current enrollment, no passcode fallback) can use. Prints the
 //              opaque key handle and the public key.
-//   agree   -> after a Touch ID prompt showing <reason>, do ECDH between the
+//   agree   -> (exit 3: Touch ID cancelled/failed; exit 4: key invalidated
+//              because fingerprints changed) after a Touch ID prompt showing <reason>, do ECDH between the
 //              Secure Enclave key and a peer public key, and print the shared
 //              secret. All other crypto (HKDF, AES-GCM) is done in Go.
 //
@@ -77,7 +78,15 @@ case "agree":
         let secret = try key.sharedSecretFromKeyAgreement(with: peer)
         let raw = secret.withUnsafeBytes { Data($0) }
         emit(AgreeOut(sharedSecret: raw.base64EncodedString()))
+    } catch let e as LAError {
+        fail("agree: \(e.localizedDescription)", code: 3) // cancelled or failed
     } catch {
+        let ns = error as NSError
+        if ns.domain == "CryptoTokenKit" && ns.code == -3 {
+            // The Secure Enclave refuses the key without prompting: with
+            // .biometryCurrentSet this happens once fingerprints change.
+            fail("key invalidated: Touch ID fingerprints changed since this vault was created", code: 4)
+        }
         fail("agree: \(error)", code: 3)
     }
 
