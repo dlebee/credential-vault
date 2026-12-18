@@ -33,10 +33,10 @@ struct TerminalHost: NSViewRepresentable {
         let tv = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
         tv.processDelegate = context.coordinator
         tv.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        let cv = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/cv").path
+        let cv = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/credential-vault.app/Contents/MacOS/credential-vault").path
         var env = ["TERM=xterm-256color", "LANG=en_US.UTF-8", "HOME=\(NSHomeDirectory())"]
         if let h = ProcessInfo.processInfo.environment["CV_HOME"] { env.append("CV_HOME=\(h)") }
-        tv.startProcess(executable: cv, args: ["shell", vault], environment: env, execName: "cv")
+        tv.startProcess(executable: cv, args: ["shell", vault], environment: env, execName: "credential-vault")
         DispatchQueue.main.async { tv.window?.makeFirstResponder(tv) }
         return tv
     }

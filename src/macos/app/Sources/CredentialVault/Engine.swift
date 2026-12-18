@@ -84,7 +84,7 @@ final class Engine {
     }()
 
     init() throws {
-        let exe = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/cv")
+        let exe = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/credential-vault.app/Contents/MacOS/credential-vault")
         process.executableURL = exe
         process.arguments = ["engine"]
         process.standardInput = input

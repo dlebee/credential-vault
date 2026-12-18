@@ -1,0 +1,47 @@
+# Releasing the macOS app
+
+Push a tag named `mac/v<version>`:
+
+```sh
+git tag mac/v0.3.0
+git push origin mac/v0.3.0
+```
+
+The `release-mac` workflow then:
+
+1. builds the vault images on Linux (arm64): the kernel, the vault agent, and the base system, which needs Docker;
+2. builds the app on macOS and signs it with the Developer ID, using the hardened runtime and a secure timestamp. The engine helper also gets the virtualization entitlement;
+3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
+4. publishes a GitHub Release with `credential-vault-<version>-macos-arm64.zip` and its SHA-256.
+
+## One-time setup (owner only)
+
+The signing setup matches `dlebee/k8s-buddy`, so it's the same certificate, Apple ID and app-specific password. GitHub never shows secret values again once saved, so they have to be added to this repository too, from wherever you keep them (for example 1Password). Never paste them into chats, issues or logs.
+
+**1. An environment named `release`** (Settings → Environments → New environment), with these **secrets**:
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERT_P12_BASE64` | The Developer ID Application certificate and its key, exported as `.p12`, then base64-encoded |
+| `MACOS_CERT_PASSWORD` | The `.p12` password |
+| `AC_APPLE_ID` | The Apple ID used for notarization |
+| `AC_APP_PASSWORD` | An app-specific password for that Apple ID (appleid.apple.com → Sign-In and Security) |
+
+You can set them from a terminal, where each command prompts for the value without echoing it:
+
+```sh
+gh secret set MACOS_CERT_P12_BASE64 --env release --repo dlebee/credential-vault
+gh secret set MACOS_CERT_PASSWORD  --env release --repo dlebee/credential-vault
+gh secret set AC_APPLE_ID          --env release --repo dlebee/credential-vault
+gh secret set AC_APP_PASSWORD      --env release --repo dlebee/credential-vault
+```
+
+**2. Repository variables** (not secret): `MACOS_SIGNING_IDENTITY` and `AC_TEAM_ID`, with the same values as in k8s-buddy.
+
+## Local signed build (optional)
+
+```sh
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" VERSION=0.3.0 ./scripts/build-app.sh
+```
+
+macOS may ask once to let `codesign` use the key in your keychain.
