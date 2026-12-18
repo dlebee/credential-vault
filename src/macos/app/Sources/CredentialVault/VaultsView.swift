@@ -778,7 +778,7 @@ struct GitHubPanel: View {
                         Spacer()
                         Button("Refresh") { Task { await check() } }
                     }.statusBar(.ok)
-                    Text("Use gh in the vault's Shell tab.").font(.caption).foregroundStyle(.secondary)
+                    Text("Use gh in the vault's Shell tab, or in Terminal (below).").font(.caption).foregroundStyle(.secondary)
                 } else if checked {
                     if let code, let url {
                         HStack(spacing: 12) {
@@ -796,6 +796,8 @@ struct GitHubPanel: View {
                         }.statusBar(.warn)
                     }
                 }
+                Divider().padding(.vertical, 4)
+                GhInTerminal()
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
         }
@@ -896,5 +898,50 @@ struct ExpiryBanner: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.orange.opacity(0.12))
+    }
+}
+
+/// "gh in Terminal": one switch. On links ~/.cv/bin/gh and adds the marked
+/// PATH line; off removes both. Problem rows (with Fix) show only when
+/// something drifted, like the Git tab's status. gh typed in Terminal then
+/// runs in the open vault that has the GitHub CLI (lab e19).
+struct GhInTerminal: View {
+    @EnvironmentObject var store: Store
+    @State private var on = false
+    @State private var checks: [CheckItem] = []
+    @State private var loaded = false
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(get: { on }, set: { v in Task { await run(v ? "cli-fix" : "cli-remove") } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("gh in Terminal")
+                    Text("gh typed in Terminal runs here, in the open vault, with this vault's sign-in.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch)
+            .disabled(!loaded || busy)
+            if on {
+                ForEach(checks.filter { !$0.ok }, id: \.self) { c in
+                    PluginStatus(kind: .warn, text: c.name + (c.detail.map { ": " + $0 } ?? ""),
+                                 action: (c.fix ?? false) ? "Fix" : nil) { Task { await run("cli-fix") } }
+                }
+                Text("A new Terminal window picks it up. No Touch ID while the vault is open; gh auth login or refresh asks for one. With two vaults open: CV_VAULT=name gh ….")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { await run("cli-check") }
+    }
+
+    private func run(_ op: String) async {
+        busy = true
+        if let r = await store.run(["op": op]) {
+            on = r.cliOn ?? false
+            checks = r.checks ?? []
+        }
+        loaded = true
+        busy = false
     }
 }

@@ -232,6 +232,7 @@ struct EngineResponse: Codable {
     let runtimes: [RuntimeState]?
     let git: GitState?
     let checks: [CheckItem]?
+    let cliOn: Bool?
     let vault: String?
     let pairs: [PairInfo]?
     let pairing: PairingResult?

@@ -59,3 +59,10 @@ What credential-vault does **not** fully defend against today. Each entry says w
 
 - **What:** `~/.cv/vaults/<v>/identity.json` holds account names and emails (GitHub login, Azure user plus subscription and tenant names, DigitalOcean and Linode emails, context names, git hosts). It must be readable while the vault is locked, so it isn't encrypted. Any process running as you can read it, as it can `vault.json`, and every paired app gets it through the tools.
 - **Narrowed by:** names only, never tokens or tenant and subscription IDs; 0600; cleared on sign-out detection and plugin removal; removed with the vault.
+
+## R10: gh in Terminal runs as any same-user process
+
+- **What:** while a vault with the GitHub CLI is open and "gh in Terminal" is on, any process running as you can run `~/.cv/bin/gh` (or dial `~/.cv/run/exec.sock`) and use the vault's GitHub sign-in, e.g. `gh api` with any endpoint the token allows. That's the same model as the stand-in kubeconfig and the git route: the unlock window is the consent.
+- **Narrowed by:** a locked vault refuses; changing the sign-in needs a fresh touch; commands that print the token are refused and token shapes are hidden in the output; the Mac can't inject `GH_TOKEN`, a pager, an editor or another host; every run is audited with the peer process. The deny list parses arguments and isn't a boundary on its own: gh aliases made earlier in the vault's Shell tab still expand inside the vault.
+- **Future work:** a per-run fresh touch as an option; refuse gh aliases inside the vault when streamed.
+

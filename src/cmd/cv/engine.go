@@ -98,7 +98,8 @@ type response struct {
 	Vault       string          `json:"vault,omitempty"`   // events: the vault an MCP client asks about
 	Pairs       []pairView      `json:"pairs,omitempty"`   // mcp-pairs
 	Pairing     *pairingResult  `json:"pairing,omitempty"` // mcp-pair-begin: shown once
-	MCPOn       bool            `json:"mcpOn,omitempty"`   // mcp-pairs: the MCP server is on
+	MCPOn       bool            `json:"mcpOn,omitempty"`
+	CLIOn       bool            `json:"cliOn,omitempty"`   // cli-check: the gh shim is installed   // mcp-pairs: the MCP server is on
 	Desktop     *desktopExt     `json:"desktop,omitempty"` // mcp-pairs: our Claude Desktop extension
 }
 
@@ -208,9 +209,10 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 	writeHelperPointer()
 	stop := make(chan struct{})
 	var bg sync.WaitGroup // stopped before runEngine returns, so nothing outlives it
-	bg.Add(4)
+	bg.Add(5)
 	go func() { defer bg.Done(); e.watchWindows(stop) }()
 	go func() { defer bg.Done(); e.serveShells(stop) }()
+	go func() { defer bg.Done(); e.serveExec(stop) }()
 	go func() { defer bg.Done(); e.serveMCP(stop) }()
 	go func() { defer bg.Done(); e.sendEvents(stop) }()
 	defer e.stopAgents()
@@ -531,6 +533,20 @@ func (e *engine) handle(req request) response {
 		return response{ID: req.ID, OK: true, Checks: e.kubeCheck(req.Vault)}
 	case "git-token-check":
 		return e.gitTokenCheck(req)
+	case "cli-check":
+		return response{ID: req.ID, OK: true, Checks: cliCheck(), CLIOn: cliOn()}
+	case "cli-fix", "cli-remove":
+		var err error
+		if req.Op == "cli-fix" {
+			err = cliFix()
+		} else {
+			err = cliRemove()
+		}
+		record(e.log, "vault.exec", "", err, map[string]string{"event": map[bool]string{true: "gh in Terminal turned on", false: "gh in Terminal turned off"}[req.Op == "cli-fix"]})
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true, Checks: cliCheck(), CLIOn: cliOn()}
 	case "git-check":
 		return response{ID: req.ID, OK: true, Checks: e.gitCheck(req.Vault)}
 	case "git-fix":

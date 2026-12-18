@@ -70,6 +70,10 @@ func main() {
 		cvexec() // a plugin launcher (runtimes.go), not /init
 		return
 	}
+	if filepath.Base(os.Args[0]) == "cv-open-url" {
+		cvOpenURL() // GH_BROWSER for the exec service (exec.go)
+		return
+	}
 	t0 := time.Now()
 	mount("devtmpfs", "/dev", "devtmpfs", 0, "")
 	mount("proc", "/proc", "proc", 0, "")
@@ -127,6 +131,8 @@ func main() {
 	startGitHTTP()
 	sfd := shellListen()
 	go shellService(sfd)
+	efd := execListen()
+	go execService(efd)
 	say("ready in %v", time.Since(t0).Round(time.Millisecond))
 	serveCommands()
 }
