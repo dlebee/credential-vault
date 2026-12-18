@@ -83,13 +83,34 @@ jobs:
           npx -y "$MCPB_CLI" sign dist/credential-vault.mcpb --cert "$d/cert.pem" --key "$d/key.pem" --intermediate "$d/chain.pem"
 
       - name: Verify the signature
+        # Not `mcpb verify`: it relies on node-forge's PKCS#7 verify(), which
+        # node-forge never implemented, so it reports every file unsigned.
+        # Check it ourselves: the PKCS#7 signature over the original zip, and
+        # macOS trusting the signer for code signing (what Claude checks).
         run: |
           set -euo pipefail
-          out="$(npx -y "$MCPB_CLI" verify dist/credential-vault.mcpb 2>&1)"
-          echo "$out"
-          # Must be trusted (signed), not self-signed or unsigned.
-          echo "$out" | grep -qi "self-signed" && { echo "::error::signature is self-signed"; exit 1; }
-          echo "$out" | grep -qx "Signature is valid" || { echo "::error::signature isn't trusted"; exit 1; }
+          d="$RUNNER_TEMP/mcpb-verify"
+          mkdir -p "$d"
+          python3 - "$d" <<'PY'
+          import struct, sys
+          d = sys.argv[1]
+          b = open("dist/credential-vault.mcpb", "rb").read()
+          assert b.endswith(b"MCPB_SIG_END"), "no signature block"
+          i = b.rindex(b"MCPB_SIG_V1")
+          n = struct.unpack("<I", b[i + 11:i + 15])[0]
+          sig = b[i + 15:i + 15 + n]
+          z = bytearray(b[:i])
+          # mcpb sign grew the zip comment length to cover the block: undo it.
+          e = z.rfind(b"PK\x05\x06")
+          cl = struct.unpack("<H", z[e + 20:e + 22])[0]
+          z[e + 20:e + 22] = struct.pack("<H", cl - (len(b) - i))
+          open(d + "/content.bin", "wb").write(z)
+          open(d + "/sig.der", "wb").write(sig)
+          PY
+          openssl cms -verify -binary -inform DER -in "$d/sig.der" -content "$d/content.bin" -noverify -out /dev/null
+          openssl pkcs7 -inform DER -in "$d/sig.der" -print_certs -out "$d/certs.pem"
+          openssl x509 -in "$d/certs.pem" -noout -subject -issuer
+          security verify-cert -c "$d/certs.pem" -p codeSign
 
       - name: Publish the release
         env:
