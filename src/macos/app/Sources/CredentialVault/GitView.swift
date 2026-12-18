@@ -10,12 +10,12 @@ struct GitPanel: View {
     @State private var draft: GitState?
     @State private var keys: [String] = []
     @State private var sock = ""
-    @State private var newHost = ""
     @State private var saving = false
+    @State private var adding = false
 
     private var dirty: Bool {
         guard let s = state, let d = draft else { return false }
-        return s.ssh != d.ssh || s.https != d.https || (s.hosts ?? []) != (d.hosts ?? []) ||
+        return s.ssh != d.ssh || (s.hosts ?? []) != (d.hosts ?? []) ||
             (s.global ?? false) != (d.global ?? false) || (s.folders ?? []) != (d.folders ?? [])
     }
 
@@ -25,7 +25,6 @@ struct GitPanel: View {
                 if let d = draft {
                     HStack(spacing: 18) {
                         Toggle("SSH keys", isOn: bind(\.ssh)).toggleStyle(.checkbox)
-                        Toggle("HTTPS", isOn: bind(\.https)).toggleStyle(.checkbox)
                         Spacer()
                         if dirty {
                             Button("Revert") { draft = state }
@@ -36,7 +35,7 @@ struct GitPanel: View {
                     Text("Saving asks for Touch ID when it lets git reach more (a new host, pushing, a new scope).")
                         .font(.caption).foregroundStyle(.secondary)
                     if d.ssh { Divider(); sshSection }
-                    if d.https { Divider(); httpsSection(d) }
+                    Divider(); httpsSection(d)
                 } else {
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(.secondary) }
                 }
@@ -44,6 +43,13 @@ struct GitPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
         }
         .task(id: vault.open) { await load() }
+        .sheet(isPresented: $adding) {
+            AddGitHostSheet(vault: vault, presets: state?.presets ?? [], existing: (draft?.hosts ?? []).map(\.host),
+                            hasGitHubCLI: (vault.providers ?? []).contains("github-cli")) { host in
+                Task { await addHost(host) }
+            }
+            .environmentObject(store)
+        }
     }
 
     private func bind(_ kp: WritableKeyPath<GitState, Bool>) -> Binding<Bool> {
@@ -73,39 +79,45 @@ struct GitPanel: View {
     // MARK: HTTPS
 
     @ViewBuilder private func httpsSection(_ d: GitState) -> some View {
-        Text("HTTPS").font(.headline)
-        Text("git on your Mac sends HTTPS requests through the vault, which adds the token. Your Mac only gets a local access key that works while the vault is unlocked.")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        ForEach(Array((d.hosts ?? []).enumerated()), id: \.offset) { i, h in
-            HStack(spacing: 10) {
-                Text(h.host).font(.system(.body, design: .monospaced)).frame(minWidth: 120, alignment: .leading)
-                Picker("Token", selection: hostBinding(i, \.token)) {
-                    Text("GitHub CLI's sign-in").tag("gh")
-                    Text("Token saved in the vault").tag("vault")
-                }
-                .frame(maxWidth: 260)
-                Toggle("Allow push", isOn: hostBinding(i, \.push)).toggleStyle(.checkbox)
-                Spacer()
-                Button(role: .destructive) { draft?.hosts?.remove(at: i) } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(.borderless)
-            }
-            if h.token == "gh" && !(vault.providers ?? []).contains("github-cli") {
-                Text("Add the GitHub CLI plugin and sign in there; its token is used inside the vault and never leaves it.")
-                    .font(.caption).foregroundStyle(.orange)
-            }
-            if h.token == "vault" {
-                Text("Save the token in the vault's Shell tab (typed at a hidden prompt):").font(.caption).foregroundStyle(.secondary)
-                CopyLine(text: "cv-git-token \(h.host)")
-            }
-        }
         HStack {
-            TextField("Add a host, such as github.com", text: $newHost).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-            Button("Add host") {
-                let h = newHost.trimmingCharacters(in: .whitespaces).lowercased()
-                guard !h.isEmpty, !(draft?.hosts ?? []).contains(where: { $0.host == h }) else { return }
-                draft?.hosts = (draft?.hosts ?? []) + [GitHostInfo(host: h, push: false, token: h == "github.com" ? "gh" : "vault")]
-                newHost = ""
+            Text("HTTPS hosts").font(.headline)
+            Spacer()
+            Button { adding = true } label: { Label("Add git host", systemImage: "plus") }
+        }
+        Text("git on your Mac sends HTTPS requests through the vault, which adds the token, and only for the hosts listed here. Your Mac only gets a local access key that works while the vault is unlocked. Nothing is installed in the vault for this.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if (d.hosts ?? []).isEmpty {
+            Text("No git hosts yet.").foregroundStyle(.secondary)
+        }
+        ForEach(Array((d.hosts ?? []).enumerated()), id: \.offset) { i, h in
+            let e = state?.entries?.first { $0.host == h.host }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Text(e?.name ?? h.host).fontWeight(.semibold).frame(minWidth: 100, alignment: .leading)
+                    Text((h.patterns ?? e?.patterns ?? [h.host]).joined(separator: ", ")).font(.system(.callout, design: .monospaced))
+                    Spacer()
+                    Toggle("Allow push", isOn: hostBinding(i, \.push)).toggleStyle(.checkbox)
+                    Button(role: .destructive) { draft?.hosts?.remove(at: i) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).accessibilityLabel("Remove \(e?.name ?? h.host)")
+                }
+                Text(h.token == "gh" ? "Token: GitHub CLI's sign-in in this vault" : "Token: set in the vault's Shell").font(.caption).foregroundStyle(.secondary)
+                if h.token == "gh" && !(vault.providers ?? []).contains("github-cli") {
+                    Text("Add the GitHub CLI plugin and sign in there; its token is used inside the vault and never leaves it.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                if let cmd = e?.tokenCommand {
+                    Text("In the vault's Shell, run this and paste the token at its hidden prompt (it's saved in \(e?.tokenFile ?? "the vault")):").font(.caption).foregroundStyle(.secondary)
+                    CopyLine(text: cmd)
+                    if !(vault.providers ?? []).contains("shell") {
+                        Text("The vault has no Shell yet: add the Shell plugin first.").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                if e?.wildcard == true, let a = e?.aliases?.first(where: { $0.path.isEmpty }) {
+                    Text("git can't rewrite a wildcard host, so name the vault in the remote:").font(.caption).foregroundStyle(.secondary)
+                    CopyLine(text: "git clone \(a.alias)<host>/owner/repo.git")
+                }
             }
+            .padding(.vertical, 4)
         }
         Divider()
         Text("Which repos use it").font(.headline)
@@ -126,10 +138,14 @@ struct GitPanel: View {
             if let line = state?.include?["folder:" + f] { includeLine(line) }
         }
         Button("Add folder…") { pickFolder() }
-        if let alias = state?.alias, let line = state?.include?["alias"] {
+        if let line = state?.include?["alias"], let entries = state?.entries, !entries.isEmpty {
             Text("Or name the vault in the remote itself:").font(.subheadline)
             includeLine(line)
-            CopyLine(text: "git clone \(alias)owner/repo.git")
+            ForEach(entries, id: \.self) { e in
+                ForEach(e.aliases ?? [], id: \.self) { a in
+                    CopyLine(text: "git clone \(a.alias)\(a.path.isEmpty ? "<host>/" : "")owner/repo.git")
+                }
+            }
         }
         if dirty { Text("Save to see the lines for your changes.").font(.caption).foregroundStyle(.orange) }
     }
@@ -172,11 +188,15 @@ struct GitPanel: View {
 
     private func save() async {
         guard let d = draft else { return }
+        await send(d)
+    }
+
+    private func send(_ d: GitState) async {
         saving = true
         defer { saving = false }
         let git: [String: Any] = [
-            "ssh": d.ssh, "https": d.https, "global": d.global ?? false, "folders": d.folders ?? [],
-            "hosts": (d.hosts ?? []).map { ["host": $0.host, "push": $0.push, "token": $0.token] },
+            "ssh": d.ssh, "global": d.global ?? false, "folders": d.folders ?? [],
+            "hosts": (d.hosts ?? []).map(\.asRequest),
         ]
         if let r = await store.run(["op": "git-set", "vault": vault.name, "git": git]), let g = r.git {
             state = g
@@ -184,8 +204,117 @@ struct GitPanel: View {
         }
     }
 
+    // Adding a host saves at once (with the rest as it was saved): the
+    // sheet already showed exactly which hosts get the token, and Touch ID
+    // follows.
+    private func addHost(_ h: GitHostInfo) async {
+        guard var d = state else { return }
+        d.hosts = (d.hosts ?? []) + [h]
+        await send(d)
+    }
+
     private func createKey() async {
         if await store.run(["op": "git-keygen", "vault": vault.name]) != nil { await load() }
+    }
+}
+
+// "Add git host": pick a preset (or type a custom pattern), see exactly the
+// hosts that will get the token, choose the token source and push, then
+// Touch ID.
+struct AddGitHostSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let vault: VaultInfo
+    let presets: [GitPreset]
+    let existing: [String]
+    let hasGitHubCLI: Bool
+    let onAdd: (GitHostInfo) -> Void
+    @State private var preset = "github"
+    @State private var custom = ""
+    @State private var token = "gh"
+    @State private var push = false
+    @State private var preview: GitEntry?
+    @State private var problem: String?
+
+    private var current: GitPreset? { presets.first { $0.id == preset } }
+    private var tokens: [String] { preset == "custom" ? ["vault"] : (current?.tokens ?? ["vault"]) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Add a git host to \(vault.name)").font(.title2).bold()
+            Picker("Host", selection: $preset) {
+                ForEach(presets) { p in Text(p.name).tag(p.id) }
+                Text("Custom…").tag("custom")
+            }
+            .pickerStyle(.radioGroup)
+            if preset == "custom" {
+                TextField("git.example.com, *.example.com or **.example.com", text: $custom)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
+                Text("*.example.com covers one more label (git.example.com); **.example.com any depth (a.b.example.com).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("Token", selection: $token) {
+                if tokens.contains("gh") { Text("GitHub CLI's sign-in in this vault").tag("gh") }
+                Text("A token set in the vault's Shell").tag("vault")
+            }
+            .frame(maxWidth: 420)
+            if token == "gh" && !hasGitHubCLI {
+                Text("Add the GitHub CLI plugin and sign in there for this to work.").font(.caption).foregroundStyle(.orange)
+            }
+            Toggle("Allow push", isOn: $push).toggleStyle(.checkbox)
+            GroupBox("The vault will add its token for these hosts, and only these") {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let preview {
+                        ForEach(preview.patterns ?? [preview.host], id: \.self) { Text($0).font(.system(.body, design: .monospaced)) }
+                        if let note = current?.note, preset != "custom" {
+                            Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else if let problem {
+                        Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(preset == "custom" ? "Type a host or a pattern." : "…").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Add with Touch ID") {
+                    guard let preview else { return }
+                    onAdd(GitHostInfo(host: preview.host, push: push, token: token, preset: preview.preset, patterns: preview.patterns))
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(preview == nil || existing.contains(preview?.host ?? ""))
+            }
+            if let p = preview, existing.contains(p.host) {
+                Text("\(p.name) is already a git host in this vault.").font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(24).frame(width: 520)
+        .task(id: "\(preset)|\(custom)|\(token)") {
+            if !tokens.contains(token) { token = tokens.first ?? "vault" }
+            await check()
+        }
+    }
+
+    // The engine says which hosts the entry covers (and refuses bad patterns).
+    private func check() async {
+        var h: [String: Any] = ["preset": preset, "token": token, "push": push]
+        if preset == "custom" {
+            guard !custom.trimmingCharacters(in: .whitespaces).isEmpty else { preview = nil; problem = nil; return }
+            h["host"] = custom
+        }
+        do {
+            guard let engine = store.engine else { return }
+            let r = try await engine.send(["op": "git-host-check", "git": ["hosts": [h]]])
+            preview = r.git?.entries?.first
+            problem = nil
+        } catch {
+            preview = nil
+            problem = error.localizedDescription
+        }
     }
 }
 
@@ -213,7 +342,7 @@ struct LinodePanel: View {
                         Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Not signed in to Linode in this vault.")
-                            Text("Create a personal access token in Linode Cloud Manager (My Profile → API Tokens), then in the vault's Shell tab run this and paste the token when it asks:")
+                            Text("Create a personal access token in Linode Cloud Manager (My Profile → API Tokens), then in the vault's Shell (add the Shell plugin if the vault has none) run this and paste the token when it asks:")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             CopyLine(text: "linode-cli configure --token")
                             Text("Linode has no device-code sign-in, so the token is pasted in the vault's own terminal; it never touches your Mac.")

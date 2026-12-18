@@ -93,28 +93,49 @@ func TestGitHTTPSInRealVault(t *testing.T) {
 		}
 	}
 	host := newGitHost(t, repos)
-	testGitUpstreams = map[string]string{"github.com": host.URL} // "github.com" is the local stand-in here
+	corp := newGitHost(t, repos) // a custom wildcard host's stand-in, with its own token
+	// "github.com" and "git.corp.test" are the local stand-ins here.
+	testGitUpstreams = map[string]string{"github.com": host.URL, "git.corp.test": corp.URL}
 	defer func() { testGitUpstreams = nil }()
+	servePins(t, "shell")
 
 	s.do(request{Op: "create", Vault: "g"})
 	s.do(request{Op: "unlock", Vault: "g"})
 	addPlugins(t, s, "g", "git")
-	// Test-only setup inside the vault: the stand-in's CA, and a token made
-	// there. Only its SHA-256 comes out, for the stand-in to check.
+	if r := s.do(request{Op: "plugins", Vault: "g"}); len(r.Runtimes) != 0 {
+		t.Fatalf("the Git plugin installed runtimes: %+v", r.Runtimes)
+	}
+	// Tokens are "set in the Shell", the way the Git tab says. Test-only:
+	// the stand-ins' CA too. Only the tokens' SHA-256 come out.
+	addPlugins(t, s, "g", "shell")
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: host.Certificate().Raw})
-	r := s.do(request{Op: "run", Vault: "g", Argv: []string{"sh", "-c", `set -e; umask 077; mkdir -p /root/.cv/git/tokens
+	ca = append(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: corp.Certificate().Raw})...)
+	ok, out := sh(s, "g", `set -e; umask 077; mkdir -p /root/.cv/git/tokens
 printf '%s' "$1" > /root/.cv/git/ca.pem
-head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' | sed 's/^/ghp_vault_/' > /root/.cv/git/tokens/github.com
-sha256sum < /root/.cv/git/tokens/github.com | cut -d' ' -f1`, "x", string(ca)}})
-	if !r.OK || len(s.lines) != 1 || len(s.lines[0]) != 64 {
-		t.Fatalf("token setup: %+v %q", r, s.lines)
+for k in github _.corp.test; do head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' | sed 's/^/ghp_vault_/' > /root/.cv/git/tokens/$k; done
+cd /root/.cv/git/tokens && sha256sum < github | cut -d' ' -f1 && sha256sum < _.corp.test | cut -d' ' -f1`, string(ca))
+	sums := strings.Split(out, "\n")
+	if !ok || len(sums) != 2 || len(sums[0]) != 64 || sums[0] == sums[1] {
+		t.Fatalf("token setup: %q", out)
 	}
 	host.mu.Lock()
-	host.wantSum = s.lines[0]
+	host.wantSum = sums[0]
 	host.mu.Unlock()
+	corp.mu.Lock()
+	corp.wantSum = sums[1]
+	corp.mu.Unlock()
+	// Then the Shell goes, and every runtime with it: git over HTTPS is
+	// the vault agent's own code and needs none.
+	if r := s.do(request{Op: "plugin-remove", Vault: "g", Provider: "shell"}); !r.OK {
+		t.Fatalf("remove the Shell: %+v", r)
+	}
+	if r := s.do(request{Op: "plugins", Vault: "g"}); len(r.Runtimes) != 0 {
+		t.Fatalf("runtimes left: %+v", r.Runtimes)
+	}
 
-	g := vault.Git{SSH: true, HTTPS: true, Global: true, Hosts: []vault.GitHost{{Host: "github.com", Token: "vault", Push: true}}}
-	r = s.do(request{Op: "git-set", Vault: "g", Git: &g})
+	g := vault.Git{SSH: true, Global: true, Hosts: []vault.GitHost{{Preset: "github", Token: "vault", Push: true},
+		{Preset: "custom", Host: "*.corp.test", Token: "vault"}}}
+	r := s.do(request{Op: "git-set", Vault: "g", Git: &g})
 	if !r.OK {
 		t.Fatalf("git-set: %+v", r)
 	}
@@ -154,6 +175,28 @@ sha256sum < /root/.cv/git/tokens/github.com | cut -d' ' -f1`, "x", string(ca)}})
 	if out, err := gitc(work, traceEnv, "ls-remote", "vault-github:owner/demo.git"); err != nil || !strings.Contains(out, "refs/heads/main") {
 		t.Fatalf("alias ls-remote: %v %s", err, out)
 	}
+	// The custom wildcard host: one label under corp.test, its own token.
+	if out, err := gitc(work, gitEnv, "ls-remote", "vault-corp-test:git.corp.test/owner/demo.git"); err != nil || !strings.Contains(out, "refs/heads/main") {
+		t.Fatalf("wildcard host ls-remote: %v %s", err, out)
+	}
+	for _, bad := range []string{"vault-corp-test:a.b.corp.test/owner/demo.git", "vault-corp-test:corp.test/owner/demo.git", "vault-corp-test:evil.example/owner/demo.git"} {
+		out, err := gitc(work, gitEnv, "ls-remote", bad)
+		if err == nil || !strings.Contains(out, "is not a git host in this vault") {
+			t.Fatalf("%s: %v %s", bad, err, out)
+		}
+	}
+	corp.mu.Lock()
+	host.mu.Lock()
+	for tok := range corp.seen {
+		if host.seen[tok] > 0 {
+			t.Fatal("one token reached both hosts")
+		}
+	}
+	if len(corp.seen) != 1 || corp.denied != 0 {
+		t.Fatalf("the wildcard host's stand-in: %d tokens, %d denied", len(corp.seen), corp.denied)
+	}
+	host.mu.Unlock()
+	corp.mu.Unlock()
 
 	// The token never appears on the Mac side: not in git's traces
 	// (redaction off), not in any file under ~/.cv or the work dir.

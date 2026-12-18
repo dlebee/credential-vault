@@ -180,3 +180,15 @@ func runtimeNames(rs []runtimeState) string {
 	}
 	return strings.Join(n, ",")
 }
+
+// withPin replaces one plugin's pin for the test, keeping the others.
+func withPin(t *testing.T, id string, p pluginPin) {
+	m := map[string]pluginPin{}
+	for k, v := range manifest {
+		m[k] = v
+	}
+	m[id] = p
+	old := manifest
+	manifest = m
+	t.Cleanup(func() { manifest = old })
+}

@@ -9,6 +9,8 @@ struct Plugin: Identifiable, Hashable {
 }
 
 let plugins: [Plugin] = [
+    Plugin(id: "shell", name: "Shell", symbol: "terminal",
+           blurb: "A bash shell inside the vault with ps, which, tar, less, vi and jq. Without it the vault has no shell."),
     Plugin(id: "azure-cli", name: "Azure CLI", symbol: "cloud",
            blurb: "Sign in to Azure inside the vault and run az; AKS clusters sign in through it."),
     Plugin(id: "kube-context", name: "Kubernetes", symbol: "square.stack.3d.up",
@@ -85,6 +87,8 @@ struct PluginTabs: View {
             return "kubectl is deleted from the vault and its network rules removed. Deleting the kubeconfig (~/.kube in the vault) also deletes every cluster's credentials and their approved addresses. This asks for Touch ID."
         case "git":
             return "Git's network rules and routing are removed. SSH keys stay in the vault. This asks for Touch ID."
+        case "shell":
+            return "bash and its tools are removed from the vault, with git in the Shell if you added it, and so are the runtimes no other plugin needs. Your files in the vault stay. This asks for Touch ID."
         default:
             return "Its tools and its sign-in inside the vault are deleted, and its network rules removed. You'd sign in again after adding it back. This asks for Touch ID."
         }
@@ -96,7 +100,7 @@ struct PluginTabs: View {
                 Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Reinstall needed").font(.headline)
-                    Text("\(p.name)'s tools aren't on this vault's disk (they used to come with the app). Your sign-in in the vault is kept. Reinstalling downloads \(p.name) \(st.pinned ?? "") (\(megabytes(st.size))) on your Mac, checks it, and copies it into the vault.")
+                    Text("\(p.name)'s tools aren't on this vault's disk: vaults no longer come with a system image, so each plugin brings what it needs. Your sign-in and files in the vault are kept. Reinstalling downloads \(p.name) \(st.pinned ?? "")\(runtimesNote(st.runtimes)) (\(megabytes(st.size))) on your Mac, checks it, and copies it into the vault.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button(busy == p.id ? "Installing…" : "Reinstall \(p.name)") { Task { await update(p) } }
                         .buttonStyle(.borderedProminent).disabled(busy != nil)
@@ -118,6 +122,7 @@ struct PluginTabs: View {
 
     @ViewBuilder private func panel(for id: String) -> some View {
         switch id {
+        case "shell": ShellPluginPanel(vault: vault, states: states, reload: { await loadStates() }).id(vault.name + "-shell")
         case "azure-cli": AzurePanel(vault: vault).id(vault.name + "-az")
         case "kube-context": KubePanel(vault: vault).id(vault.name + "-kube")
         case "github-cli": GitHubPanel(vault: vault).id(vault.name + "-gh")
@@ -180,7 +185,7 @@ struct PluginCatalog: View {
                 }
             }
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-            Text("Adding a plugin asks for Touch ID. Your Mac downloads its tools, checks them against the versions pinned in this app, and copies them into the vault; the vault itself never downloads anything.")
+            Text("Adding a plugin asks for Touch ID once. Your Mac downloads its tools and the runtimes they need, checks them against the versions pinned in this app, and copies them into the vault; the vault itself never downloads anything.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .task {
@@ -200,8 +205,13 @@ struct PluginCatalog: View {
                 Text(p.name).fontWeight(.semibold)
                 Text(p.blurb).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let i = info[p.id], let v = i.version {
-                    Text("Installs: \((i.tools ?? []).joined(separator: ", ")) \(v) (\(megabytes(i.size)) download)")
+                    let tools = (i.tools ?? []).isEmpty ? "" : (i.tools ?? []).joined(separator: ", ") + " "
+                    Text("Installs: \(tools)\(v) (\(megabytes(i.size)) download)")
                         .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    if let r = i.runtimes, !r.isEmpty {
+                        Text("Brings runtimes: \(r.joined(separator: ", ")) (shared; removed when no plugin needs them)")
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    }
                 }
                 Text(hosts(p)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -221,7 +231,7 @@ struct PluginCatalog: View {
 
     private func hosts(_ p: Plugin) -> String {
         if p.id == "kube-context" { return "Reaches: each cluster's address, once you allow it with Touch ID" }
-        if p.id == "git" { return "Reaches: nothing for SSH (signing happens through your Mac); each HTTPS git host you add" }
+        if p.id == "git" { return "Installs nothing in the vault. Reaches: nothing for SSH (signing happens through your Mac); each HTTPS git host you add" }
         guard let r = info[p.id]?.rules else { return "" }
         if r.isEmpty { return "Reaches: nothing" }
         return "Reaches: " + r.map(\.host).joined(separator: ", ")
@@ -414,5 +424,90 @@ struct ClusterPicker: View {
         }
         onDone()
         if failed.isEmpty { dismiss() }
+    }
+}
+
+func runtimesNote(_ r: [String]?) -> String {
+    guard let r, !r.isEmpty else { return "" }
+    return " with runtime\(r.count == 1 ? "" : "s") " + r.joined(separator: ", ")
+}
+
+// The Shell plugin's tab: what it holds, and optional extras.
+struct ShellPluginPanel: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    let states: [String: PluginState]
+    let reload: () async -> Void
+    @State private var busy: String?
+    @State private var runtimes: [RuntimeState] = []
+
+    private struct Extra: Identifiable {
+        let id: String
+        let name: String
+        let blurb: String
+    }
+    private let extras = [Extra(id: "shell-git", name: "git (in the shell)",
+                                blurb: "The git command inside the vault's Shell. Git on your Mac doesn't need it: the Git plugin works without it.")]
+
+    var body: some View {
+        GroupBox("Shell") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("bash with coreutils, ps, which, tar, less, vi and jq, in the vault. Open it from the Shell tab above; each shell asks for Touch ID and every command is logged.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Divider()
+                Text("Extras").font(.headline)
+                ForEach(extras) { x in
+                    let added = (vault.providers ?? []).contains(x.id)
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(x.name).fontWeight(.semibold)
+                            Text(x.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if added, let st = states[x.id], st.reinstall == true {
+                                Text("Reinstall needed").font(.caption).foregroundStyle(.orange)
+                            }
+                        }
+                        Spacer()
+                        if !vault.open {
+                            Text("Unlock to change").font(.caption).foregroundStyle(.secondary)
+                        } else if added {
+                            if states[x.id]?.reinstall == true {
+                                Button(busy == x.id ? "Installing…" : "Reinstall") { Task { await run("plugin-update", x.id) } }.disabled(busy != nil)
+                            }
+                            Button(busy == x.id ? "Removing…" : "Remove", role: .destructive) { Task { await run("plugin-remove", x.id) } }.disabled(busy != nil)
+                        } else {
+                            Button(busy == x.id ? "Installing…" : "Install") { Task { await run("plugin-add", x.id) } }.disabled(busy != nil)
+                        }
+                    }
+                }
+                if !runtimes.isEmpty {
+                    Divider()
+                    Text("Runtimes in this vault").font(.headline)
+                    ForEach(runtimes, id: \.self) { r in
+                        HStack {
+                            Text("\(r.name) \(r.installed)").font(.system(.callout, design: .monospaced))
+                            Spacer()
+                            Text("used by " + (r.usedBy ?? []).map { $0.replacingOccurrences(of: "plugin ", with: "").replacingOccurrences(of: "runtime ", with: "") }.joined(separator: ", "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("Shared by the plugins that need them, and removed with the last one.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+        }
+        .task(id: "\(vault.open)-\((vault.providers ?? []).joined(separator: ","))") { await loadRuntimes() }
+    }
+
+    private func loadRuntimes() async {
+        guard vault.open, let r = await store.run(["op": "plugins", "vault": vault.name]) else { runtimes = []; return }
+        runtimes = r.runtimes ?? []
+    }
+
+    private func run(_ op: String, _ id: String) async {
+        busy = id
+        defer { busy = nil }
+        _ = await store.run(["op": op, "vault": vault.name, "provider": id])
+        await reload()
+        await loadRuntimes()
     }
 }

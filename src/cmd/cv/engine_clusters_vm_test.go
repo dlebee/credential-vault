@@ -48,15 +48,15 @@ func TestClusterPickerInRealVault(t *testing.T) {
 	if r := s.do(request{Op: "unlock", Vault: "empty"}); !r.OK {
 		t.Fatalf("unlock: %+v", r)
 	}
-	if r := s.do(request{Op: "run", Vault: "empty", Argv: []string{"curl", "-sS", "--max-time", "10", "https://management.azure.com/"}}); r.OK {
-		t.Fatal("an empty vault reached management.azure.com")
+	// ... and has no tools at all, not even a shell (no base image).
+	for _, tool := range []string{"sh", "bash", "ls", "az", "kubectl", "kubelogin", "gh", "doctl", "linode-cli", "python3", "git"} {
+		r := s.do(request{Op: "run", Vault: "empty", Argv: []string{tool, "--version"}})
+		if r.OK || !strings.Contains(strings.Join(s.lines, " "), "not found in this vault") {
+			t.Fatalf("an empty vault has %s: %q", tool, s.lines)
+		}
 	}
-	t.Logf("empty vault, curl management.azure.com: %q", s.lines)
-	// ... and has no plugin tools at all.
-	s.do(request{Op: "run", Vault: "empty", Argv: []string{"sh", "-c", "for t in az kubectl kubelogin gh doctl linode-cli; do command -v $t || echo no-$t; done; ls /root/.cv/tools 2>&1"}})
-	t.Logf("empty vault tools: %q", s.lines)
-	if strings.Join(s.lines, " ") != "no-az no-kubectl no-kubelogin no-gh no-doctl no-linode-cli ls: cannot access '/root/.cv/tools': No such file or directory" {
-		t.Fatalf("an empty vault has tools: %q", s.lines)
+	if r := s.do(request{Op: "plugins", Vault: "empty"}); !r.OK || len(r.Runtimes) != 0 {
+		t.Fatalf("an empty vault has runtimes: %+v", r.Runtimes)
 	}
 	if r := s.do(request{Op: "kube-import", Vault: "empty", Content: "apiVersion: v1\nkind: Config\n"}); r.OK {
 		t.Fatal("kube-import without the Kubernetes plugin")
@@ -65,6 +65,10 @@ func TestClusterPickerInRealVault(t *testing.T) {
 	// Add Kubernetes: no fixed hosts; a cluster's address waits for approval.
 	servePins(t, "kube-context", "azure-cli")
 	addPlugins(t, s, "empty", "kube-context")
+	// kubectl is a static Go tool: it brings the certs runtime only.
+	if rts := runtimeNames(s.do(request{Op: "plugins", Vault: "empty"}).Runtimes); rts != "certs" {
+		t.Fatalf("Kubernetes brought %s", rts)
+	}
 	fakeCluster := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }))
 	defer fakeCluster.Close()
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fakeCluster.Certificate().Raw})
@@ -120,10 +124,10 @@ func TestClusterPickerInRealVault(t *testing.T) {
 	if strings.Contains(strings.Join(hosts, " "), clusterHost) || !strings.Contains(strings.Join(hosts, " "), "other.example:6443") {
 		t.Fatalf("cluster-remove left its address or dropped another: %v", hosts)
 	}
-	if r := s.do(request{Op: "run", Vault: "empty", Argv: []string{"curl", "-sS", "-k", "--max-time", "10", fakeCluster.URL}}); r.OK {
+	if r := s.do(request{Op: "run", Vault: "empty", Argv: []string{"kubectl", "--context", "other", "--server", fakeCluster.URL, "--insecure-skip-tls-verify", "--request-timeout", "10s", "get", "--raw", "/"}}); r.OK {
 		t.Fatalf("the vault still reaches the removed cluster: %q", s.lines)
 	}
-	t.Logf("curl to the removed cluster: %q", s.lines)
+	t.Logf("kubectl to the removed cluster: %q", s.lines)
 	s.do(request{Op: "run", Vault: "empty", Argv: []string{"kubectl", "config", "get-clusters"}})
 	t.Logf("clusters left: %q", s.lines)
 	if strings.Contains(strings.Join(s.lines, " "), "fake") {

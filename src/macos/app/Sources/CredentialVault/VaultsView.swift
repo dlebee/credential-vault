@@ -41,7 +41,8 @@ struct VaultsView: View {
                 }
                 Picker("", selection: $tab) {
                     Text("Vault").tag(0)
-                    Text("Shell").tag(2)
+                    // No Shell plugin, no bash in the vault: no Shell tab.
+                    if hasShell { Text("Shell").tag(2) }
                     Text("Network").tag(3)
                     Text("Activity").tag(1)
                     Text("Settings").tag(4)
@@ -71,7 +72,13 @@ struct VaultsView: View {
         }
         .onChange(of: store.vaults) { _, vs in if selection == nil { selection = vs.first?.name } }
         .onChange(of: tab) { _, t in if t == 1 || t == 3 { Task { await loadAudit() } } }
+        .onChange(of: hasShell) { _, has in if !has && tab == 2 { tab = 0 } }
+        .onChange(of: selection) { _, _ in if !hasShell && tab == 2 { tab = 0 } }
         .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
+    }
+
+    private var hasShell: Bool {
+        store.vaults.first(where: { $0.name == selection })?.providers?.contains("shell") ?? false
     }
 
     @ViewBuilder private var detail: some View {
@@ -577,14 +584,17 @@ struct ShellTabs: View {
                     .background(current == id ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 }
                 Button { add() } label: { Label("New shell", systemImage: "plus") }
-                    .disabled(!vault.open)
+                    .disabled(!vault.open || !hasShell)
                 Spacer()
                 Text("Each shell asks for Touch ID; every command is logged").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             Divider()
             Group {
-                if !vault.open {
+                if !hasShell {
+                    Text("Vault \(vault.name) has no shell. Add the Shell plugin from its Vault tab (+) to get bash and its tools.")
+                        .foregroundStyle(.secondary).padding(.top, 40)
+                } else if !vault.open {
                     VStack(spacing: 10) {
                         Text("Vault \(vault.name) is locked. Unlock it to open a shell.").foregroundStyle(.secondary)
                         Button("Unlock with Touch ID") { Task { await store.unlock(vault.name) } }.buttonStyle(.borderedProminent)
@@ -610,9 +620,12 @@ struct ShellTabs: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: vault.open) { _, open in if !open { sessions = []; current = nil } }
+        .onChange(of: hasShell) { _, has in if !has { sessions = []; current = nil } }
     }
 
-    private func add() { let id = UUID(); sessions.append(id); current = id }
+    private var hasShell: Bool { (vault.providers ?? []).contains("shell") }
+
+    private func add() { guard hasShell else { return }; let id = UUID(); sessions.append(id); current = id }
     private func close(_ id: UUID) {
         sessions.removeAll { $0 == id }
         if current == id { current = sessions.last }
@@ -800,7 +813,7 @@ struct DOPanel: View {
                         Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Not signed in to DigitalOcean in this vault.")
-                            Text("Create an API token in DigitalOcean (API → Tokens), then in the vault's Shell tab run this and paste the token at its hidden prompt:")
+                            Text("Create an API token in DigitalOcean (API → Tokens), then in the vault's Shell (add the Shell plugin if the vault has none) run this and paste the token at its hidden prompt:")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             CopyLine(text: "doctl auth init")
                             Button("Check again") { Task { await check() } }

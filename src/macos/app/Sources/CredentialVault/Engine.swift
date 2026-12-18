@@ -64,6 +64,7 @@ struct PluginInfo: Codable, Hashable {
     let version: String?   // pinned tools it installs
     let size: Int?         // their download size, in bytes
     let tools: [String]?
+    let runtimes: [String]? // shared runtimes it brings (glibc, Python, bash, CA roots…)
 }
 
 // One installed plugin's tools, as the vault's disk has them.
@@ -74,12 +75,28 @@ struct PluginState: Codable, Hashable {
     let reinstall: Bool?
     let update: Bool?
     let size: Int?
+    let runtimes: [String]?
+    let parent: String?     // an extra shown in its parent's tab (Shell's git)
+}
+
+struct RuntimeState: Codable, Hashable {
+    let name: String
+    let installed: String
+    let pinned: String?
+    let usedBy: [String]?
 }
 
 struct GitHostInfo: Codable, Hashable {
     var host: String
     var push: Bool
     var token: String      // "gh" or "vault"
+    var preset: String?    // github, gitlab, bitbucket, azure-devops, custom
+    var patterns: [String]?
+    var asRequest: [String: Any] {
+        var d: [String: Any] = ["host": host, "push": push, "token": token]
+        if let preset { d["preset"] = preset }
+        return d
+    }
 }
 
 // The Git plugin's setup and the include lines to show.
@@ -93,6 +110,36 @@ struct GitState: Codable {
     let include: [String: String]?
     let alias: String?
     let active: Bool?
+    let entries: [GitEntry]?
+    let presets: [GitPreset]?
+}
+
+struct GitAlias: Codable, Hashable {
+    let alias: String
+    let path: String
+}
+
+// One git host entry, as the Git tab shows it.
+struct GitEntry: Codable, Hashable {
+    let host: String
+    let preset: String?
+    let patterns: [String]?
+    let push: Bool
+    let token: String
+    let name: String
+    let aliases: [GitAlias]?
+    let tokenFile: String?
+    let tokenCommand: String?
+    let wildcard: Bool?
+}
+
+struct GitPreset: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let host: String
+    let patterns: [String]
+    let tokens: [String]
+    let note: String?
 }
 
 func megabytes(_ bytes: Int?) -> String {
@@ -135,6 +182,7 @@ struct EngineResponse: Codable {
     let failed: [String]?
     let catalog: [PluginInfo]?
     let plugins: [PluginState]?
+    let runtimes: [RuntimeState]?
     let git: GitState?
 }
 

@@ -80,8 +80,12 @@ func TestPluginInstallInRealVault(t *testing.T) {
 	s, _ := realEngine(t, "cvp")
 	v1, v2bad, v3 := fakeTool(t, "1.0"), fakeTool(t, "broken"), fakeTool(t, "3.0")
 	files := map[string][]byte{"/gh-1.0.tar.gz": v1, "/gh-2.0.tar.gz": v2bad, "/gh-3.0.tar.gz": v3}
+	servePins(t, "shell") // the Shell (for the checks below) from the local cache
 	srv := newFileServer(t, files)
-	useManifest(t, ghPin(srv.URL, "1.0", v1))
+	ghOnly := func(m map[string]pluginPin) {
+		withPin(t, "github-cli", m["github-cli"])
+	}
+	ghOnly(ghPin(srv.URL, "1.0", v1))
 
 	if r := s.do(request{Op: "create", Vault: "p"}); !r.OK {
 		t.Fatal(r.Error)
@@ -93,9 +97,10 @@ func TestPluginInstallInRealVault(t *testing.T) {
 		r := s.do(request{Op: "run", Vault: "p", Argv: []string{"sh", "-c", cmd}})
 		return r.OK, strings.Join(s.lines, "\n")
 	}
-	if ok, out := run("gh --version"); ok {
-		t.Fatalf("an empty vault has gh: %s", out)
+	if r := s.do(request{Op: "run", Vault: "p", Argv: []string{"gh", "--version"}}); r.OK {
+		t.Fatalf("an empty vault has gh: %q", s.lines)
 	}
+	addPlugins(t, s, "p", "shell")
 
 	// Add: downloaded on the Mac, streamed in, run in the vault.
 	addPlugins(t, s, "p", "github-cli")
@@ -105,8 +110,8 @@ func TestPluginInstallInRealVault(t *testing.T) {
 		t.Fatalf("after add: %q", out)
 	}
 	// The vault itself can't reach the download server.
-	if ok, out := run("curl -sS -k --max-time 10 " + srv.URL + "/gh-1.0.tar.gz -o /dev/null"); ok {
-		t.Fatalf("the vault reached the download server: %s", out)
+	if st := connectStatus(s, "p", strings.TrimPrefix(srv.URL, "https://")); !strings.HasPrefix(st, "HTTP/1.1 403") {
+		t.Fatalf("the vault reached the download server: %q", st)
 	}
 	v := s.do(request{Op: "status"}).Vaults[0]
 	for _, r := range v.Rules {
@@ -119,7 +124,7 @@ func TestPluginInstallInRealVault(t *testing.T) {
 	tampered := append([]byte{}, v1...)
 	tampered[len(tampered)/2] ^= 0xff
 	files["/gh-2.0.tar.gz"] = tampered
-	useManifest(t, ghPin(srv.URL, "2.0", v1))
+	ghOnly(ghPin(srv.URL, "2.0", v1))
 	r := s.do(request{Op: "plugin-update", Vault: "p", Provider: "github-cli"})
 	t.Logf("tampered update: %s", r.Error)
 	if r.OK || !strings.Contains(r.Error, "checksum mismatch") {
@@ -131,7 +136,7 @@ func TestPluginInstallInRealVault(t *testing.T) {
 
 	// Update to a build that doesn't run: refused, 1.0 keeps working.
 	files["/gh-2.0.tar.gz"] = v2bad
-	useManifest(t, ghPin(srv.URL, "2.0", v2bad))
+	ghOnly(ghPin(srv.URL, "2.0", v2bad))
 	r = s.do(request{Op: "plugin-update", Vault: "p", Provider: "github-cli"})
 	t.Logf("broken update: %s", r.Error)
 	if r.OK || !strings.Contains(r.Error, "does not run") || !strings.Contains(r.Error, "keeps GitHub CLI 1.0") {
@@ -142,8 +147,8 @@ func TestPluginInstallInRealVault(t *testing.T) {
 	}
 
 	// A real update: 3.0 is current, 1.0 kept for rollback.
-	useManifest(t, ghPin(srv.URL, "3.0", v3))
-	if p := s.do(request{Op: "plugins", Vault: "p"}).Plugins; len(p) != 1 || !p[0].Update || p[0].Installed != "1.0" {
+	ghOnly(ghPin(srv.URL, "3.0", v3))
+	if p := s.do(request{Op: "plugins", Vault: "p"}).Plugins; len(p) != 2 || p[1].ID != "github-cli" || !p[1].Update || p[1].Installed != "1.0" {
 		t.Fatalf("plugins before update: %+v", p)
 	}
 	if r := s.do(request{Op: "plugin-update", Vault: "p", Provider: "github-cli"}); !r.OK {
@@ -176,7 +181,7 @@ func TestPluginInstallInRealVault(t *testing.T) {
 	if ok, _ := run("test -e /root/.config/gh"); ok {
 		t.Fatal("gh's sign-in survived Remove")
 	}
-	if v := s.do(request{Op: "status"}).Vaults[0]; len(v.Providers) != 0 || len(v.Rules) != 0 {
+	if v := s.do(request{Op: "status"}).Vaults[0]; len(v.Providers) != 1 || v.Providers[0] != "shell" || len(v.Rules) != 0 {
 		t.Fatalf("after remove: %+v", v)
 	}
 	var events []string
@@ -196,7 +201,7 @@ func TestPluginInstallInRealVault(t *testing.T) {
 }
 
 // The real pinned Linode CLI (20 hashed wheels, installed offline into a
-// venv with the base image's Python), and its "not signed in" answer.
+// venv with the python runtime), and its "not signed in" answer.
 func TestLinodeInRealVault(t *testing.T) {
 	s, _ := realEngine(t, "cvl")
 	servePins(t, "linode", "kube-context")
