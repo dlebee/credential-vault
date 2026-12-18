@@ -21,11 +21,14 @@ MCP is **off** until you turn it on. While it's off, there's no `~/.cv/run/mcp.s
 
 ### Claude Desktop: one button
 
-Claude Desktop's own "Add custom connector" only takes remote URLs, so it can't reach `127.0.0.1`. Instead, **Add to Claude Desktop** (in a pairing's sheet) builds a Desktop Extension, `~/.cv/mcp/<name>.mcpb` (0600), and opens it in Claude, which shows its install dialog.
+Claude Desktop's own "Add custom connector" only takes remote URLs, so it can't reach `127.0.0.1`. Instead, Settings → MCP has **Add to Claude Desktop**, which installs a Desktop Extension (`.mcpb`):
 
-- It's built on the spot from what's compiled into the engine, so the app ships no extra file, and it's stamped with the app's version.
-- Its server is a two-line script that runs this app's own launcher (`credential-vault mcp`, stdio), with the pairing's code in `CV_MCP_TOKEN`. Nothing to type or paste.
-- Settings → MCP reads Claude's copy (`~/Library/Application Support/Claude/Claude Extensions/*/manifest.json`, read only) and shows its version and pairing. When it differs from the app's version, an **Update** or **Downgrade** button installs the app's copy again.
+- The extension holds **no secret**, so it's the same file for everyone. A `claude-desktop-extension/v<version>` tag builds it (`credential-vault mcpb-build`), signs it with the Developer ID certificate (`mcpb sign`) and publishes it as a release (`.github/workflows/release-desktop-extension.yml`). Claude Desktop checks that signature against the macOS trust store; a trusted signature should show as signed rather than unverified (not yet seen in a real install).
+- The app pins that release in `src/cmd/cv/manifest/desktop-extension.json` (version, URL, SHA-256, size), downloads it on the Mac, checks it and opens it in Claude, which shows its install dialog. Until a release is pinned, the app builds an **unsigned** copy itself, so Claude warns.
+- It connects as a pairing named **Claude Desktop**, which the button makes (or keeps). Its code is in `~/.cv/mcp/claude-desktop.token`; the extension's script reads it, and finds the app through `~/.cv/run/helper`, which the engine writes when it starts. Unpairing "Claude Desktop" cuts it off; the button makes a new pairing.
+- Settings reads Claude's installed copy (`~/Library/Application Support/Claude/Claude Extensions/*/manifest.json`, read only) and offers **Update** or **Downgrade** when its version differs from the pinned one.
+
+To release a new extension: push `claude-desktop-extension/v<version>`, copy the pin from the job summary into `desktop-extension.json`, and release the app.
 
 ### Two ways in, same rules
 

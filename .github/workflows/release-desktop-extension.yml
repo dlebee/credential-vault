@@ -1,0 +1,104 @@
+# Release the Claude Desktop extension: push a tag like claude-desktop-extension/v1.0.0.
+# Builds credential-vault.mcpb with `credential-vault mcpb-build` (it holds no
+# secret, so it is the same file for everyone), signs it with the Developer ID
+# certificate (`mcpb sign`, PKCS#7, checked by Claude Desktop against the
+# macOS trust store), checks the signature with `mcpb verify`, and publishes a
+# GitHub Release. Then pin it in src/cmd/cv/manifest/desktop-extension.json
+# (the job summary prints the pin) so the app downloads it.
+# Same secrets as release-mac (environment "release"): MACOS_CERT_P12_BASE64,
+# MACOS_CERT_PASSWORD.
+name: release-desktop-extension
+
+on:
+  push:
+    tags: ["claude-desktop-extension/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-desktop-extension-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  extension:
+    runs-on: macos-26 # mcpb verify checks the chain with macOS's `security verify-cert`
+    environment: release
+    permissions:
+      contents: write # create the release
+    env:
+      MCPB_CLI: "@anthropic-ai/mcpb@2.1.2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+
+      - name: Version from tag
+        id: v
+        run: echo "version=${GITHUB_REF_NAME#claude-desktop-extension/v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the extension
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go run ./src/cmd/cv mcpb-build --version "${{ steps.v.outputs.version }}" --out dist/credential-vault.mcpb
+          npx -y "$MCPB_CLI" info dist/credential-vault.mcpb
+
+      - name: Sign with the Developer ID certificate
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/mcpb-sign"
+          mkdir -p "$d"
+          trap 'rm -rf "$d"' EXIT
+          echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$d/cert.p12"
+          # LibreSSL and OpenSSL 3 differ on old p12 ciphers: try both.
+          p12() { openssl pkcs12 -in "$d/cert.p12" -passin env:MACOS_CERT_PASSWORD "$@" 2>/dev/null \
+                  || openssl pkcs12 -legacy -in "$d/cert.p12" -passin env:MACOS_CERT_PASSWORD "$@"; }
+          p12 -clcerts -nokeys -out "$d/cert.pem"
+          p12 -nocerts -nodes -out "$d/key.pem"
+          # The Developer ID intermediate: from the .p12 if it has it, else Apple's.
+          p12 -cacerts -nokeys -out "$d/chain.pem" || true
+          if ! grep -q "BEGIN CERTIFICATE" "$d/chain.pem" 2>/dev/null; then
+            issuer="$(openssl x509 -in "$d/cert.pem" -noout -issuer)"
+            case "$issuer" in
+              *G2*) ca=DeveloperIDG2CA.cer ;;
+              *)    ca=DeveloperIDCA.cer ;;
+            esac
+            curl -fsSL "https://www.apple.com/certificateauthority/$ca" -o "$d/ca.cer"
+            openssl x509 -inform DER -in "$d/ca.cer" -out "$d/chain.pem"
+          fi
+          npx -y "$MCPB_CLI" sign dist/credential-vault.mcpb --cert "$d/cert.pem" --key "$d/key.pem" --intermediate "$d/chain.pem"
+
+      - name: Verify the signature
+        run: |
+          set -euo pipefail
+          out="$(npx -y "$MCPB_CLI" verify dist/credential-vault.mcpb 2>&1)"
+          echo "$out"
+          # Must be trusted (signed), not self-signed or unsigned.
+          echo "$out" | grep -qi "self-signed" && { echo "::error::signature is self-signed"; exit 1; }
+          echo "$out" | grep -qx "Signature is valid" || { echo "::error::signature isn't trusted"; exit 1; }
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          v="${{ steps.v.outputs.version }}"
+          (cd dist && shasum -a 256 credential-vault.mcpb > SHA256SUMS)
+          sum="$(cut -d' ' -f1 dist/SHA256SUMS)"
+          size="$(stat -f %z dist/credential-vault.mcpb)"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/credential-vault.mcpb"
+          gh release create "$GITHUB_REF_NAME" dist/credential-vault.mcpb dist/SHA256SUMS \
+            --title "Claude Desktop extension $v" \
+            --notes "The credential-vault extension for Claude Desktop, signed with Developer ID. The app installs it from Settings → MCP → Add to Claude Desktop; you don't need to download it yourself."
+          {
+            echo "### Pin for src/cmd/cv/manifest/desktop-extension.json"
+            echo '```json'
+            printf '{\n  "version": "%s",\n  "url": "%s",\n  "sha256": "%s",\n  "size": %s\n}\n' "$v" "$url" "$sum" "$size"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -45,19 +45,16 @@ struct MCPSection: View {
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     }
                 }
-                if let d = desktop, d.installed {
-                    HStack(alignment: .firstTextBaseline) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Claude Desktop extension")
-                            Text(desktopLine(d)).font(.caption).foregroundStyle(d.version == d.current ? Color.secondary : Color.orange)
-                        }
-                        Spacer()
-                        if d.version != d.current, let id = d.pair ?? pairs.first?.id {
-                            Button(isOlder(d.version ?? "", than: d.current) ? "Update" : "Downgrade") {
-                                Task { desktopNote = await installInClaudeDesktop(store: store, pair: id) }
-                            }
-                        }
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Claude Desktop")
+                        Text(desktopLine).font(.caption)
+                            .foregroundStyle(desktop?.installed == true && desktop?.version != desktop?.current ? Color.orange : Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Spacer()
+                    Button(desktopButton) { Task { desktopNote = await installInClaudeDesktop(store: store); await load() } }
+                        .disabled(desktop?.installed == true && desktop?.version == desktop?.current)
                 }
                 HStack {
                     Spacer()
@@ -101,11 +98,17 @@ struct MCPSection: View {
         loaded = true
     }
 
-    private func desktopLine(_ d: DesktopExt) -> String {
-        let who = pairs.first(where: { $0.id == d.pair }).map { " · pairing \($0.name)" } ?? (d.pair == nil ? " · its pairing is gone: reinstall" : "")
+    private var desktopLine: String {
         if let note = desktopNote { return note }
-        if d.version == d.current { return "v\(d.current), up to date" + who }
-        return "v\(d.version ?? "?") installed, the app is v\(d.current)" + who
+        guard let d = desktop, d.installed else { return "One click installs the credential-vault extension in Claude Desktop. Its prompts say “Claude Desktop asked”." }
+        if d.version == d.current { return "Extension v\(d.current) installed, up to date." }
+        return "Extension v\(d.version ?? "?") installed; this app installs v\(d.current)."
+    }
+
+    private var desktopButton: String {
+        guard let d = desktop, d.installed else { return "Add to Claude Desktop" }
+        if d.version == d.current { return "Installed" }
+        return isOlder(d.version ?? "", than: d.current) ? "Update" : "Downgrade"
     }
 
     private func setOn(_ v: Bool) async {
@@ -169,24 +172,11 @@ struct AddPairingSheet: View {
 /// any app that takes them. The code is hidden until Reveal; Copy works
 /// either way.
 struct PairingDetails: View {
-    @EnvironmentObject var store: Store
     let result: PairingResult
     @State private var reveal = false
-    @State private var desktopNote: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Claude Desktop").font(.headline)
-                    Text(desktopNote ?? "Installs credential-vault as a Claude Desktop extension. Claude asks you to confirm.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                Button("Add to Claude Desktop") { Task { desktopNote = await installInClaudeDesktop(store: store, pair: result.pair.id) } }
-                    .buttonStyle(.borderedProminent)
-            }
-            Divider()
             HStack {
                 Text("Claude Code: run once in Terminal").font(.headline)
                 Spacer()
@@ -284,12 +274,13 @@ struct SignsInAs: View {
     }
 }
 
-/// Builds the pairing's Claude Desktop extension (stamped with the app's
-/// version) and opens it in Claude, which asks to install or replace it.
+/// Gets the Claude Desktop extension (the signed release this app pins, or a
+/// local unsigned copy) and opens it in Claude, which asks to install or
+/// replace it. The engine makes the "Claude Desktop" pairing it connects as.
 /// Returns a line for the UI.
 @MainActor
-func installInClaudeDesktop(store: Store, pair: String) async -> String {
-    guard let path = await store.run(["op": "mcp-desktop", "pair": pair])?.line else { return store.message ?? "Couldn't build the extension." }
+func installInClaudeDesktop(store: Store) async -> String {
+    guard let path = await store.run(["op": "mcp-desktop"])?.line else { return store.message ?? "Couldn't get the extension." }
     let file = URL(fileURLWithPath: path)
     let ws = NSWorkspace.shared
     guard let claude = ws.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") else {

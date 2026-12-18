@@ -205,6 +205,7 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 	e.mu.Lock()
 	e.syncKube()
 	e.mu.Unlock()
+	writeHelperPointer()
 	stop := make(chan struct{})
 	var bg sync.WaitGroup // stopped before runEngine returns, so nothing outlives it
 	bg.Add(4)
@@ -456,7 +457,7 @@ func (e *engine) handle(req request) response {
 		}
 		return response{ID: req.ID, OK: true}
 	case "mcp-desktop":
-		path, err := buildMCPB(req.Pair)
+		path, err := e.desktopExtension(context.Background())
 		if err != nil {
 			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
 		}

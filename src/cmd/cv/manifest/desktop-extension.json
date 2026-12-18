@@ -1,0 +1,7 @@
+{
+  "_comment": "The Claude Desktop extension the app installs: a claude-desktop-extension/v<version> release, built and signed by .github/workflows/release-desktop-extension.yml. Empty url: the app builds an unsigned copy itself.",
+  "version": "",
+  "url": "",
+  "sha256": "",
+  "size": 0
+}

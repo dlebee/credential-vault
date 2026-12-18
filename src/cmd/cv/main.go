@@ -53,6 +53,10 @@ func main() {
 		// ID, nothing written. It relays to the engine's mcp.sock.
 		os.Exit(runLauncher(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	if os.Args[1] == "mcpb-build" {
+		// For the claude-desktop-extension release: the extension file.
+		os.Exit(runMCPBBuild(os.Args[2:]))
+	}
 	vault.Use(platform.KeyStore())
 	if err := os.MkdirAll(vault.Home(), 0o700); err != nil {
 		die(err)
