@@ -252,6 +252,7 @@ struct AddClustersRow: View {
     let vault: VaultInfo
     let provider: String
     @State private var picking = false
+    @State private var openAfterAdd = false
 
     var body: some View {
         if (vault.providers ?? []).contains("kube-context") {
@@ -259,6 +260,7 @@ struct AddClustersRow: View {
                 Button("Add clusters to Kubernetes…") { picking = true }.disabled(!vault.open)
                 Spacer()
             }
+            .task { if openAfterAdd { openAfterAdd = false; picking = true } }
             .sheet(isPresented: $picking) {
                 ClusterPicker(vault: vault, provider: provider) {}.environmentObject(store)
             }
@@ -267,8 +269,13 @@ struct AddClustersRow: View {
                 Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
                 Text("Add Kubernetes to use these clusters.")
                 Spacer()
-                Button("Add Kubernetes") {
-                    Task { await store.run(["op": "plugin-add", "vault": vault.name, "provider": "kube-context"]) }
+                Button("Add Kubernetes and pick clusters…") {
+                    Task {
+                        if await store.run(["op": "plugin-add", "vault": vault.name, "provider": "kube-context"]) != nil {
+                            openAfterAdd = true
+                            await store.refresh()
+                        }
+                    }
                 }
             }
         }
