@@ -460,6 +460,8 @@ struct KubePanel: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("This vault's kubeconfig, for other apps and SDKs (only its clusters):").font(.caption).foregroundStyle(.secondary)
                         CopyLine(text: kubeconfig.isEmpty ? NSHomeDirectory() + "/.cv/kube/\(vault.name).kubeconfig" : kubeconfig)
+                        Text("Every vault's clusters in one file (shared):").font(.caption).foregroundStyle(.secondary)
+                        CopyLine(text: NSHomeDirectory() + "/.cv/kube/config")
                     }
                     DisclosureGroup("For k9s, Lens or every terminal") {
                         VStack(alignment: .leading, spacing: 4) {

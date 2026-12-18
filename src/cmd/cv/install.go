@@ -781,4 +781,13 @@ func (e *engine) pluginsOp(req request) response {
 }
 
 // cleanDownloads removes leftovers of downloads cut off by a crash.
-func cleanDownloads() { os.RemoveAll(downloadsDir()) }
+// Only leftovers older than an hour: another engine may still be using a
+// newer one.
+func cleanDownloads() {
+	es, _ := os.ReadDir(downloadsDir())
+	for _, e := range es {
+		if i, err := e.Info(); err == nil && time.Since(i.ModTime()) > time.Hour {
+			os.RemoveAll(filepath.Join(downloadsDir(), e.Name()))
+		}
+	}
+}

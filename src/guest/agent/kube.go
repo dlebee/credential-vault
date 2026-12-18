@@ -11,6 +11,8 @@ package main
 // HTTP/1.1. Incoming Authorization and Impersonate-* headers are dropped.
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +20,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +68,17 @@ func (kp *kubeProxy) proxyFor(ctx string) (*httputil.ReverseProxy, error) {
 		&clientcmd.ConfigOverrides{CurrentContext: ctx}).ClientConfig()
 	if err != nil {
 		return nil, fmt.Errorf("context %q: %w", ctx, err)
+	}
+	// Exec sign-ins (doctl for DOKS, kubelogin for AKS) are tools installed
+	// in the runtime root, which client-go can't start; run them there
+	// ourselves and send the token they return.
+	if ep := cfg.ExecProvider; ep != nil {
+		cfg.ExecProvider = nil
+		src := &execToken{cmd: ep.Command, args: ep.Args, apiVersion: ep.APIVersion}
+		for _, v := range ep.Env {
+			src.env = append(src.env, v.Name+"="+v.Value)
+		}
+		cfg.WrapTransport = func(rt http.RoundTripper) http.RoundTripper { return &bearerRT{rt: rt, src: src} }
 	}
 	egress, _ := url.Parse("http://127.0.0.1:3128")
 	cfg.Proxy = http.ProxyURL(egress)
@@ -197,3 +211,70 @@ func (l *vlistener) Accept() (net.Conn, error) {
 }
 func (l *vlistener) Close() error   { return unix.Close(l.fd) }
 func (l *vlistener) Addr() net.Addr { return vaddr{3, l.port} }
+
+// execToken runs a kubeconfig's exec sign-in inside the runtime root and
+// keeps the token until a minute before it expires.
+type execToken struct {
+	cmd        string
+	args, env  []string
+	apiVersion string
+	mu         sync.Mutex
+	token      string
+	until      time.Time
+}
+
+func (x *execToken) get() (string, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.token != "" && time.Now().Before(x.until) {
+		return x.token, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, x.cmd, x.args...)
+	info := fmt.Sprintf(`{"apiVersion":%q,"kind":"ExecCredential","spec":{"interactive":false}}`, x.apiVersion)
+	c.Env = append(append(append([]string(nil), env...), x.env...), "KUBERNETES_EXEC_INFO="+info)
+	rel, err := inRoot(c)
+	if err != nil {
+		return "", fmt.Errorf("%s isn't installed in this vault (%v)", x.cmd, err)
+	}
+	defer rel()
+	out, err := c.Output()
+	if err != nil {
+		msg := err.Error()
+		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+			msg = strings.TrimSpace(string(ee.Stderr))
+		}
+		return "", fmt.Errorf("%s sign-in failed: %s", x.cmd, msg)
+	}
+	var cred struct {
+		Status struct {
+			Token               string    `json:"token"`
+			ExpirationTimestamp time.Time `json:"expirationTimestamp"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(out, &cred); err != nil || cred.Status.Token == "" {
+		return "", fmt.Errorf("%s returned no token", x.cmd)
+	}
+	x.token = cred.Status.Token
+	x.until = time.Now().Add(10 * time.Minute)
+	if !cred.Status.ExpirationTimestamp.IsZero() {
+		x.until = cred.Status.ExpirationTimestamp.Add(-time.Minute)
+	}
+	return x.token, nil
+}
+
+type bearerRT struct {
+	rt  http.RoundTripper
+	src *execToken
+}
+
+func (b *bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	tok, err := b.src.get()
+	if err != nil {
+		return nil, err
+	}
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+tok)
+	return b.rt.RoundTrip(r)
+}
