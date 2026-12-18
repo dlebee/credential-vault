@@ -34,6 +34,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
 
+      - name: Use the newest Xcode # swiftc builds the Touch ID library cv links
+        run: |
+          set -euo pipefail
+          xc="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xc" ] && sudo xcode-select -s "$xc"
+          swift --version
+
       - name: Version from tag
         id: v
         run: echo "version=${GITHUB_REF_NAME#claude-desktop-extension/v}" >> "$GITHUB_OUTPUT"
@@ -42,7 +49,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          go run ./src/cmd/cv mcpb-build --version "${{ steps.v.outputs.version }}" --out dist/credential-vault.mcpb
+          make build
+          bin/cv mcpb-build --version "${{ steps.v.outputs.version }}" --out dist/credential-vault.mcpb
           npx -y "$MCPB_CLI" info dist/credential-vault.mcpb
 
       - name: Sign with the Developer ID certificate
