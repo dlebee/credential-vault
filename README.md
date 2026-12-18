@@ -47,3 +47,7 @@ macOS on Apple Silicon with Touch ID, and Apple's Virtualization.framework. Linu
 ## Known limits
 
 Read [audit/open-risks.md](audit/open-risks.md) before trusting this with anything. In short: while a vault is unlocked and running, an attacker with root or kernel-level control of your Mac could read its memory. Short windows and shutting the VM down at the end of each window keep that exposure small.
+
+## License
+
+[Apache-2.0](LICENSE). Free for anyone to use, change and share, commercially or not.
