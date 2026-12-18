@@ -97,10 +97,13 @@ jobs:
           n = struct.unpack("<I", b[i + 11:i + 15])[0]
           sig = b[i + 15:i + 15 + n]
           z = bytearray(b[:i])
-          # mcpb sign grew the zip comment length to cover the block: undo it.
+          # Newer mcpb sign grows the zip comment length to cover the block
+          # (2.1.2 doesn't): undo it only if it did. cms -verify below proves
+          # these are the signed bytes either way.
           e = z.rfind(b"PK\x05\x06")
           cl = struct.unpack("<H", z[e + 20:e + 22])[0]
-          z[e + 20:e + 22] = struct.pack("<H", cl - (len(b) - i))
+          if cl >= len(b) - i:
+              z[e + 20:e + 22] = struct.pack("<H", cl - (len(b) - i))
           open(d + "/content.bin", "wb").write(z)
           open(d + "/sig.der", "wb").write(sig)
           PY
