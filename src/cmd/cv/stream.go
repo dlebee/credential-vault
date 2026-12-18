@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -28,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dlebee/credential-vault/src/core/audit"
 	"github.com/dlebee/credential-vault/src/core/vault"
 )
 
@@ -438,7 +440,9 @@ func (e *engine) execClient(c net.Conn) {
 	detail := map[string]string{"command": line, "tty": strconv.FormatBool(h.TTY), "peer": peerName(c)}
 	refuse := func(vname, why string) {
 		detail["refused"] = why
-		record(e.log, "vault.exec", vname, nil, detail)
+		if _, err := e.log.Append(audit.Entry{Actor: "you", Event: "vault.exec", Vault: vname, Result: "refused", Detail: detail}); err != nil {
+			fmt.Fprintln(os.Stderr, "warning: could not write audit log:", err)
+		}
 		to.sendJSON('a', execAnswer{Error: why})
 	}
 	if why := st.Deny(h.Args); why != "" {
