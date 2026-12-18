@@ -456,7 +456,7 @@ func (e *engine) handle(req request) response {
 			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
 		}
 		ctxs, _ := e.refreshContexts(req.Vault)
-		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath()}
+		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: VaultKubeconfigPath(req.Vault)}
 	case "kube-check":
 		return response{ID: req.ID, OK: true, Checks: e.kubeCheck(req.Vault)}
 	case "kube-fix":
@@ -486,7 +486,7 @@ func (e *engine) handle(req request) response {
 		if ok {
 			pending = e.pendingClusterHosts(req.Vault, v)
 		}
-		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath(), Pending: pending}
+		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: VaultKubeconfigPath(req.Vault), Pending: pending}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

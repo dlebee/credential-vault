@@ -95,6 +95,9 @@ func TestKubeCheckAndFix(t *testing.T) {
 	if r := s.do(request{Op: "kube-fix", Vault: "dev"}); !allOK(r.Checks) {
 		t.Fatalf("fix: %+v", r.Checks)
 	}
+	if _, err := os.Stat(VaultKubeconfigPath("dev")); err != nil {
+		t.Fatal("no per-vault kubeconfig:", err)
+	}
 }
 
 // Azure DevOps organizations get their old <org>.visualstudio.com URLs

@@ -413,7 +413,7 @@ func (e *engine) clusterAdd(req request) response {
 		res.Error, res.Kind = err.Error(), kindOf(err)
 		return res
 	}
-	res.Contexts, res.Kubeconfig = ctxs, KubeconfigPath()
+	res.Contexts, res.Kubeconfig = ctxs, VaultKubeconfigPath(req.Vault)
 	res.Pending = e.pendingClusterHosts(req.Vault, v)
 	if added == 0 {
 		res.Error, res.Kind = "no cluster was added: "+strings.Join(res.Failed, "; "), "error"
@@ -536,6 +536,6 @@ func (e *engine) clusterRemove(req request) response {
 		res.Error, res.Kind = err.Error(), kindOf(err)
 		return res
 	}
-	res.OK, res.Contexts, res.Kubeconfig = true, ctxs, KubeconfigPath()
+	res.OK, res.Contexts, res.Kubeconfig = true, ctxs, VaultKubeconfigPath(req.Vault)
 	return res
 }

@@ -455,16 +455,18 @@ struct KubePanel: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Try it (click a cluster above to use it here):").font(.caption).foregroundStyle(.secondary)
-                        CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/config\" --context cv/\(vault.name)/\(shownContext) get ns")
+                        CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/\(vault.name).kubeconfig\" --context cv/\(vault.name)/\(shownContext) get ns")
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Kubeconfig file, for other apps and SDKs (full path):").font(.caption).foregroundStyle(.secondary)
-                        CopyLine(text: kubeconfig.isEmpty ? NSHomeDirectory() + "/.cv/kube/config" : kubeconfig)
+                        Text("This vault's kubeconfig, for other apps and SDKs (only its clusters):").font(.caption).foregroundStyle(.secondary)
+                        CopyLine(text: kubeconfig.isEmpty ? NSHomeDirectory() + "/.cv/kube/\(vault.name).kubeconfig" : kubeconfig)
                     }
                     DisclosureGroup("For k9s, Lens or every terminal") {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Add the vault's contexts next to your own, for example in ~/.zshrc:").font(.caption).foregroundStyle(.secondary)
+                            Text("Add this vault's contexts next to your own, for example in ~/.zshrc:").font(.caption).foregroundStyle(.secondary)
                             CopyLine(text: exportLine)
+                            Text("Or every vault's clusters at once, in one file:").font(.caption).foregroundStyle(.secondary)
+                            CopyLine(text: "export KUBECONFIG=\"$HOME/.kube/config:$HOME/.cv/kube/config\"")
                         }
                         .padding(.top, 4)
                     }
@@ -505,7 +507,7 @@ struct KubePanel: View {
 
     // $HOME, not ~: zsh doesn't expand ~ after the colon in KUBECONFIG.
     private var exportLine: String {
-        let p = kubeconfig.isEmpty ? "$HOME/.cv/kube/config" : kubeconfig.replacingOccurrences(of: NSHomeDirectory(), with: "$HOME")
+        let p = kubeconfig.isEmpty ? "$HOME/.cv/kube/\(vault.name).kubeconfig" : kubeconfig.replacingOccurrences(of: NSHomeDirectory(), with: "$HOME")
         return "export KUBECONFIG=\"$HOME/.kube/config:\(p)\""
     }
 

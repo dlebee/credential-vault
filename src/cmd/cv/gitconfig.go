@@ -252,6 +252,14 @@ func (e *engine) kubeCheck(name string) []checkItem {
 		if len(ctxs) > 0 {
 			add("It points at this vault's listener", strings.Contains(b, fmt.Sprintf("127.0.0.1:%d", ks.port)), "Out of date: Fix writes it again.", true)
 		}
+		vb, verr := readFileString(VaultKubeconfigPath(name))
+		vmissing := 0
+		for _, c := range ctxs {
+			if !strings.Contains(vb, "cv/"+name+"/"+c) {
+				vmissing++
+			}
+		}
+		add("This vault's own kubeconfig file", verr == nil && vmissing == 0, "Missing or out of date: Fix writes it again.", true)
 	}
 	return items
 }
