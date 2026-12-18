@@ -340,7 +340,6 @@ struct KubePanel: View {
     @State private var pending: [String] = []
     @State private var kubeconfig = ""
     @State private var loading = false
-    @State private var copied = false
 
     var body: some View {
         GroupBox("Kubernetes") {
@@ -381,26 +380,19 @@ struct KubePanel: View {
                         .padding(8).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                     }
                     ForEach(contexts, id: \.self) { c in
-                        HStack {
-                            Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
-                            Text("cv/\(vault.name)/\(c)").font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("cv/\(vault.name)/\(c)", systemImage: "square.stack.3d.up").font(.system(.body, design: .monospaced))
+                            CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/config\" --context cv/\(vault.name)/\(c) get ns")
                         }
                     }
-                    Text("Use them from any terminal:").font(.caption).foregroundStyle(.secondary)
-                    HStack(alignment: .top) {
-                        Text(exportLine).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-                        Spacer()
-                        Button(copied ? "Copied" : "Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(exportLine, forType: .string)
-                            copied = true
+                    DisclosureGroup("For k9s, Lens or every terminal") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Add the vault's contexts next to your own, for example in ~/.zshrc:").font(.caption).foregroundStyle(.secondary)
+                            CopyLine(text: exportLine)
                         }
+                        .padding(.top, 4)
                     }
                     HStack {
-                        Text("Then: kubectl --context cv/\(vault.name)/\(contexts[0]) get ns").font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button("Refresh") { Task { await load() } }
                     }
@@ -424,6 +416,26 @@ struct KubePanel: View {
             contexts = r.contexts ?? []
             pending = r.pending ?? []
             kubeconfig = r.kubeconfig ?? ""
+        }
+    }
+}
+
+// A command shown in full, wrapping, with a Copy button.
+struct CopyLine: View {
+    let text: String
+    @State private var copied = false
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            Button(copied ? "Copied" : "Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+            }
         }
     }
 }
