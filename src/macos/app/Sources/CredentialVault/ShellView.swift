@@ -5,28 +5,19 @@ import SwiftUI
 // The vault shell inside the app: a terminal view running the app's own
 // engine client (cv shell <vault>), which asks for a fresh Touch ID and
 // connects to the vault. Every command is logged by the engine.
-struct ShellView: View {
+struct ShellSession: View {
     let vault: String
     @State private var ended = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "lock.open.fill").foregroundStyle(.green)
-                Text("Shell in vault \(vault)").font(.headline)
-                Spacer()
-                Text("Every command is logged").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            Divider()
             TerminalHost(vault: vault, ended: $ended)
             if ended {
                 Divider()
-                Text("Session ended. Close this window, or open a new shell from the vault.")
+                Text("Session ended. Close this tab, or open a new shell with +.")
                     .font(.caption).foregroundStyle(.secondary).padding(8)
             }
         }
-        .frame(minWidth: 640, minHeight: 380)
     }
 }
 

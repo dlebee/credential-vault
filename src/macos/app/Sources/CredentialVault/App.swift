@@ -21,11 +21,6 @@ struct CredentialVaultApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        WindowGroup("Vault shell", id: "shell", for: String.self) { $name in
-            if let name { ShellView(vault: name) }
-        }
-        .defaultSize(width: 820, height: 520)
-
         Settings {
             SettingsView().environmentObject(store)
         }

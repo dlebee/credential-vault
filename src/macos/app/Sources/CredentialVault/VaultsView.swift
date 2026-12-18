@@ -35,10 +35,22 @@ struct VaultsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Picker("", selection: $tab) {
                     Text("Vault").tag(0)
+                    Text("Shell").tag(2)
+                    Text("Network").tag(3)
                     Text("Activity").tag(1)
                 }
-                .pickerStyle(.segmented).frame(width: 220).padding()
-                if tab == 0 { ScrollView { detail } } else { activity }
+                .pickerStyle(.segmented).frame(width: 380).padding()
+                ZStack(alignment: .topLeading) {
+                    // Shells stay alive while other tabs are shown.
+                    ForEach(store.vaults) { v in
+                        ShellTabs(vault: v)
+                            .opacity(tab == 2 && selection == v.name ? 1 : 0)
+                            .allowsHitTesting(tab == 2 && selection == v.name)
+                    }
+                    if tab == 0 { ScrollView { detail } }
+                    if tab == 3 { ScrollView { network } }
+                    if tab == 1 { activity }
+                }
             }
         }
         .task {
@@ -47,7 +59,7 @@ struct VaultsView: View {
             if selection == nil { selection = store.vaults.first?.name }
         }
         .onChange(of: store.vaults) { _, vs in if selection == nil { selection = vs.first?.name } }
-        .onChange(of: tab) { _, t in if t == 1 { Task { await loadAudit() } } }
+        .onChange(of: tab) { _, t in if t == 1 || t == 3 { Task { await loadAudit() } } }
         .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
     }
 
@@ -74,34 +86,61 @@ struct VaultsView: View {
                 if (v.providers ?? []).contains("kube-context") {
                     KubePanel(vault: v).id(v.name + "-kube")
                 }
-                DisclosureGroup("Network rules: what this vault can reach") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(v.rules ?? [], id: \.self) { r in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(r.host).font(.system(.caption, design: .monospaced)).frame(width: 230, alignment: .leading)
-                                Text("\(r.reason) · \(r.from)").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Text("Everything else is refused, and every connection, allowed or refused, is in Activity. The vault has no network card: this list is its only way out.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 4)
-                }
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in Settings.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let m = store.message { Text(m).foregroundStyle(.orange) }
                 Spacer()
-                HStack {
-                    Button { openWindow(id: "shell", value: v.name) } label: { Label("Open shell", systemImage: "terminal") }
-                        .disabled(!v.open)
-                    Text(v.open ? "A shell inside the vault, in this app. Asks for Touch ID again; every command is logged." : "Unlock the vault to open a shell in it.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)
         } else {
             ContentUnavailableView("No vault selected", systemImage: "lock", description: Text("Create one with New vault."))
+        }
+    }
+
+    @ViewBuilder private var network: some View {
+        if let v = store.vaults.first(where: { $0.name == selection }) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("What \(v.name) can reach").font(.title2).bold()
+                Text("The vault has no network card. These rules are its only way out; everything else is refused.")
+                    .foregroundStyle(.secondary)
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(v.rules ?? [], id: \.self) { r in
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(r.host).font(.system(.body, design: .monospaced)).frame(width: 300, alignment: .leading).textSelection(.enabled)
+                                VStack(alignment: .leading) {
+                                    Text(r.reason)
+                                    Text(r.from).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Divider()
+                        }
+                        Text("*.example.com matches one level (a.example.com); **.example.com any depth.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(6)
+                }
+                Text("Recent connections").font(.headline)
+                let conns = audit.filter { $0.event == "vault.network" && $0.vault == v.name }.suffix(40).reversed()
+                if conns.isEmpty {
+                    Text("None yet.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(conns)) { e in
+                        HStack {
+                            Image(systemName: e.result == "ok" ? "checkmark.circle" : "xmark.octagon")
+                                .foregroundStyle(e.result == "ok" ? Color.green : Color.red)
+                            Text(e.detail?["target"] ?? "").font(.system(.callout, design: .monospaced))
+                            Spacer()
+                            Text(e.result == "ok" ? "allowed" : (e.result == "denied" ? "refused" : e.result)).font(.caption)
+                            Text(e.time, format: .dateTime.hour().minute().second()).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Button("Refresh") { Task { await loadAudit() } }
+            }
+            .padding(24)
+            .frame(maxWidth: 760, alignment: .leading)
         }
     }
 
@@ -114,17 +153,6 @@ struct VaultsView: View {
             TableColumn("Detail") { e in Text(e.detail?["error"] ?? e.detail?["until"] ?? "").foregroundStyle(.secondary) }
         }
         .padding([.horizontal, .bottom])
-    }
-
-    private func openShell(_ name: String) {
-        let cv = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/cv").path
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cv/run")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let script = dir.appendingPathComponent("shell-\(name).command")
-        let body = "#!/bin/sh\nclear\nexec '\(cv)' shell '\(name)'\n"
-        try? body.write(to: script, atomically: true, encoding: .utf8)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-        NSWorkspace.shared.open(script)
     }
 
     private func loadAudit() async {
@@ -438,5 +466,64 @@ struct CopyLine: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
             }
         }
+    }
+}
+
+// Several shells per vault, as sub-tabs. Each starts with a fresh Touch ID.
+struct ShellTabs: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var sessions: [UUID] = []
+    @State private var current: UUID?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !vault.open {
+                ContentUnavailableView("Vault \(vault.name) is locked", systemImage: "lock",
+                                       description: Text("Unlock it to open a shell inside it."))
+            } else {
+                HStack(spacing: 6) {
+                    ForEach(Array(sessions.enumerated()), id: \.element) { i, id in
+                        HStack(spacing: 4) {
+                            Button("Shell \(i + 1)") { current = id }
+                                .buttonStyle(.plain).fontWeight(current == id ? .semibold : .regular)
+                            Button { close(id) } label: { Image(systemName: "xmark").font(.caption2) }
+                                .buttonStyle(.plain).accessibilityLabel("Close shell \(i + 1)")
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(current == id ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    Button { add() } label: { Image(systemName: "plus") }.accessibilityLabel("New shell")
+                    Spacer()
+                    Text("Each shell asks for Touch ID; every command is logged").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12).padding(.bottom, 8)
+                Divider()
+                if sessions.isEmpty {
+                    ContentUnavailableView {
+                        Label("No shell open", systemImage: "terminal")
+                    } description: {
+                        Text("Open a shell inside vault \(vault.name).")
+                    } actions: {
+                        Button("New shell") { add() }.buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    ZStack {
+                        ForEach(sessions, id: \.self) { id in
+                            ShellSession(vault: vault.name)
+                                .opacity(current == id ? 1 : 0)
+                                .allowsHitTesting(current == id)
+                        }
+                    }
+                }
+            }
+        }
+        .onChange(of: vault.open) { _, open in if !open { sessions = []; current = nil } }
+    }
+
+    private func add() { let id = UUID(); sessions.append(id); current = id }
+    private func close(_ id: UUID) {
+        sessions.removeAll { $0 == id }
+        if current == id { current = sessions.last }
     }
 }
