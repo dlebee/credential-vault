@@ -48,7 +48,7 @@ struct VaultsView: View {
                             .allowsHitTesting(tab == 2 && selection == v.name)
                     }
                     if tab == 0 { ScrollView { detail } }
-                    if tab == 3 { ScrollView { network } }
+                    if tab == 3 { network }
                     if tab == 1 { activity }
                 }
             }
@@ -104,7 +104,7 @@ struct VaultsView: View {
                 Text("What \(v.name) can reach").font(.title2).bold()
                 Text("The vault has no network card. These rules are its only way out; everything else is refused.")
                     .foregroundStyle(.secondary)
-                GroupBox {
+                GroupBox("Rules") {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(v.rules ?? [], id: \.self) { r in
                             HStack(alignment: .firstTextBaseline) {
@@ -121,26 +121,50 @@ struct VaultsView: View {
                     }
                     .padding(6)
                 }
-                Text("Recent connections").font(.headline)
-                let conns = audit.filter { $0.event == "vault.network" && $0.vault == v.name }.suffix(40).reversed()
-                if conns.isEmpty {
-                    Text("None yet.").foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(conns)) { e in
-                        HStack {
-                            Image(systemName: e.result == "ok" ? "checkmark.circle" : "xmark.octagon")
-                                .foregroundStyle(e.result == "ok" ? Color.green : Color.red)
-                            Text(e.detail?["target"] ?? "").font(.system(.callout, design: .monospaced))
-                            Spacer()
-                            Text(e.result == "ok" ? "allowed" : (e.result == "denied" ? "refused" : e.result)).font(.caption)
-                            Text(e.time, format: .dateTime.hour().minute().second()).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                HStack {
+                    Text("Connections").font(.headline)
+                    Spacer()
+                    Button("Refresh") { Task { await loadAudit() } }
                 }
-                Button("Refresh") { Task { await loadAudit() } }
+                Table(connections(v.name)) {
+                    TableColumn("Time") { c in Text(c.time, format: .dateTime.hour().minute().second()).monospacedDigit() }.width(80)
+                    TableColumn("Destination") { c in Text(c.target).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
+                    TableColumn("Result") { c in
+                        Label(c.result, systemImage: c.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                            .foregroundStyle(c.ok ? Color.green : Color.red)
+                    }.width(95)
+                    TableColumn("Sent") { c in Text(c.sent).monospacedDigit() }.width(70)
+                    TableColumn("Received") { c in Text(c.received).monospacedDigit() }.width(75)
+                    TableColumn("Duration") { c in Text(c.duration).monospacedDigit() }.width(70)
+                }
+                .frame(minHeight: 220)
             }
             .padding(24)
-            .frame(maxWidth: 760, alignment: .leading)
+        }
+    }
+
+    private struct Connection: Identifiable {
+        let id: Int
+        let time: Date
+        let target: String
+        let ok: Bool
+        let result: String
+        let sent: String
+        let received: String
+        let duration: String
+    }
+
+    private func connections(_ vault: String) -> [Connection] {
+        let bytes: (String?) -> String = { s in
+            guard let s, let n = Double(s) else { return "" }
+            return ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
+        }
+        return audit.filter { $0.event == "vault.network" && $0.vault == vault }.reversed().map { e in
+            Connection(id: e.seq, time: e.time, target: e.detail?["target"] ?? "",
+                       ok: e.result == "ok",
+                       result: e.result == "ok" ? "allowed" : (e.result == "denied" ? "refused" : e.result),
+                       sent: bytes(e.detail?["sent"]), received: bytes(e.detail?["received"]),
+                       duration: e.detail?["duration"] ?? "")
         }
     }
 
