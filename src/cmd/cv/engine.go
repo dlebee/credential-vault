@@ -29,6 +29,7 @@ import (
 )
 
 type request struct {
+	Host      string     `json:"host,omitempty"` // git-token-check: the git host entry
 	ID        int        `json:"id"`
 	Op        string     `json:"op"`
 	Vault     string     `json:"vault,omitempty"`
@@ -462,6 +463,8 @@ func (e *engine) handle(req request) response {
 		e.kubeFix()
 		record(e.log, "vault.kube", req.Vault, nil, map[string]string{"event": "setup fixed"})
 		return response{ID: req.ID, OK: true, Checks: e.kubeCheck(req.Vault)}
+	case "git-token-check":
+		return e.gitTokenCheck(req)
 	case "git-check":
 		return response{ID: req.ID, OK: true, Checks: e.gitCheck(req.Vault)}
 	case "git-fix":

@@ -71,9 +71,12 @@ type GitHost struct {
 	// Patterns are the hosts the vault adds this entry's token for
 	// ("*.x": one label, "**.x": any depth). Empty: Host only.
 	Patterns []string `json:"patterns,omitempty"`
-	Push     bool     `json:"push"`          // allow pushes
-	Token    string   `json:"token"`         // "gh" (GitHub CLI's sign-in in the vault) or "vault" (cv-git-token in the Shell)
-	URL      string   `json:"url,omitempty"` // tests only: where the host really is
+	Push     bool     `json:"push"`  // allow pushes
+	Token    string   `json:"token"` // "gh" (GitHub CLI's sign-in), "az" (Azure CLI's sign-in) or "vault" (cv-git-token in the Shell)
+	// Orgs: Azure DevOps organizations whose old <org>.visualstudio.com
+	// URLs git should send through the vault (git can't rewrite a wildcard).
+	Orgs []string `json:"orgs,omitempty"`
+	URL  string   `json:"url,omitempty"` // tests only: where the host really is
 	// Upstreams: tests only, where each concrete host of a pattern really is.
 	Upstreams map[string]string `json:"upstreams,omitempty"`
 }

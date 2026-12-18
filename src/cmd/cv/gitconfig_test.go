@@ -96,3 +96,31 @@ func TestKubeCheckAndFix(t *testing.T) {
 		t.Fatalf("fix: %+v", r.Checks)
 	}
 }
+
+// Azure DevOps organizations get their old <org>.visualstudio.com URLs
+// routed, since git can't rewrite *.visualstudio.com.
+func TestAzureDevOpsOrgsAreRouted(t *testing.T) {
+	s := ready(t, "git")
+	g := vault.Git{HTTPS: true, Global: true, Hosts: []vault.GitHost{{Preset: "azure-devops", Token: "az", Orgs: []string{"Gluwa", "marketucan", "gluwa"}}}}
+	r := s.do(request{Op: "git-set", Vault: "dev", Git: &g})
+	if !r.OK {
+		t.Fatalf("git-set: %+v", r)
+	}
+	b, _ := os.ReadFile(activeGitPath())
+	for _, want := range []string{"insteadOf = https://dev.azure.com/", "insteadOf = https://gluwa.visualstudio.com/", "insteadOf = https://marketucan.visualstudio.com/"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("active.gitconfig lacks %q:\n%s", want, b)
+		}
+	}
+	if strings.Count(string(b), "gluwa.visualstudio.com/\"]") != 1 {
+		t.Fatalf("duplicate org:\n%s", b)
+	}
+	bad := vault.Git{HTTPS: true, Hosts: []vault.GitHost{{Preset: "azure-devops", Token: "az", Orgs: []string{"evil.com/x"}}}}
+	if r := s.do(request{Op: "git-set", Vault: "dev", Git: &bad}); r.OK {
+		t.Fatal("accepted a bad organization name")
+	}
+	gh := vault.Git{HTTPS: true, Hosts: []vault.GitHost{{Preset: "github", Token: "gh", Orgs: []string{"x"}}}}
+	if r := s.do(request{Op: "git-set", Vault: "dev", Git: &gh}); r.OK {
+		t.Fatal("accepted organizations on GitHub")
+	}
+}

@@ -93,9 +93,11 @@ struct GitHostInfo: Codable, Hashable {
     var token: String      // "gh" or "vault"
     var preset: String?    // github, gitlab, bitbucket, azure-devops, custom
     var patterns: [String]?
+    var orgs: [String]?
     var asRequest: [String: Any] {
         var d: [String: Any] = ["host": host, "push": push, "token": token]
         if let preset { d["preset"] = preset }
+        if let orgs, !orgs.isEmpty { d["orgs"] = orgs }
         return d
     }
 }

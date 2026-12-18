@@ -308,6 +308,22 @@ func gitCred(c net.Conn) {
 		// One JSON line: the vault's git HTTPS hosts (see githttp.go).
 		line, _ := br.ReadString('\n')
 		fmt.Fprint(c, setGitHosts(line))
+	case op == "git-token-check":
+		// One line: the entry's host. Says whether its token source works,
+		// never the token itself.
+		line, _ := br.ReadString('\n')
+		host := strings.TrimSpace(line)
+		hosts, err := loadGitHosts()
+		h, ok := hosts[host]
+		if err != nil || !ok {
+			fmt.Fprint(c, "error not a git host in this vault\n")
+			return
+		}
+		if _, err := gitToken(host, h); err != nil {
+			fmt.Fprintf(c, "error %s\n", err)
+			return
+		}
+		fmt.Fprint(c, "ok\n")
 	case op == "pubkeys":
 		ss, _ := loadSigners()
 		for _, sg := range ss {

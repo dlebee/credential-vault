@@ -127,6 +127,21 @@ func normalizeGitHost(h vault.GitHost) (vault.GitHost, error) {
 			}
 		}
 	}
+	var orgs []string
+	for _, o := range h.Orgs {
+		o = strings.ToLower(strings.TrimSpace(o))
+		if o == "" || has(orgs, o) {
+			continue
+		}
+		if !gitOrgRE.MatchString(o) {
+			return h, fmt.Errorf("%q isn't an Azure DevOps organization name", o)
+		}
+		orgs = append(orgs, o)
+	}
+	h.Orgs = orgs
+	if len(orgs) > 0 && h.Preset != "azure-devops" {
+		return h, errors.New("organizations are only for Azure DevOps")
+	}
 	if h.Token != "gh" && h.Token != "vault" && h.Token != "az" {
 		return h, fmt.Errorf("%s: pick where its token comes from", h.Host)
 	}

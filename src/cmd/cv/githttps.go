@@ -33,6 +33,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -243,7 +244,7 @@ func gitSnippet(gs *gitServer, hosts []vault.GitHost, alias bool, title string) 
 			}
 			continue
 		}
-		for _, p := range h.HostPatterns() {
+		for _, p := range routedHosts(h) {
 			if isWildcard(p) {
 				fmt.Fprintf(&b, "# %s: hosts matching it go through the vault only by alias (git can't rewrite a wildcard)\n", p)
 				continue
@@ -271,7 +272,7 @@ func (e *engine) writeActiveGit(list []vault.Status) {
 		}
 		fmt.Fprintf(&b, "# Vault %q is unlocked: its git hosts go through it. Emptied when it locks.\n", s.Name)
 		for _, h := range gitHostsOf(s) {
-			for _, p := range h.HostPatterns() {
+			for _, p := range routedHosts(h) {
 				if isWildcard(p) {
 					continue // reachable by alias only
 				}
@@ -488,7 +489,7 @@ func (e *engine) gitSet(req request) response {
 		switch {
 		case !had:
 			ev = "git host added"
-		case o.Push != h.Push || o.Token != h.Token || strings.Join(o.HostPatterns(), ",") != strings.Join(h.HostPatterns(), ","):
+		case o.Push != h.Push || o.Token != h.Token || strings.Join(o.HostPatterns(), ",") != strings.Join(h.HostPatterns(), ",") || strings.Join(o.Orgs, ",") != strings.Join(h.Orgs, ","):
 			ev = "git host changed"
 		}
 		delete(old, h.Host)
@@ -544,4 +545,37 @@ func gitReason(name string, g vault.Git) string {
 		r += ": git on this Mac may use it for " + h
 	}
 	return r
+}
+
+// routedHosts is what git URLs get rewritten for: the entry's patterns, plus
+// <org>.visualstudio.com for each Azure DevOps organization named.
+func routedHosts(h vault.GitHost) []string {
+	out := append([]string(nil), h.HostPatterns()...)
+	if h.Preset == "azure-devops" {
+		for _, o := range h.Orgs {
+			out = append(out, strings.ToLower(o)+".visualstudio.com")
+		}
+	}
+	return out
+}
+
+var gitOrgRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,49}$`)
+
+// gitTokenCheck asks the vault whether a host's token source works (gh or
+// az signed in, or a Shell token saved), without the token leaving it.
+func (e *engine) gitTokenCheck(req request) response {
+	e.mu.Lock()
+	v, ok := e.vms[req.Vault]
+	e.mu.Unlock()
+	if !ok {
+		return response{ID: req.ID, Error: errLocked.Error(), Kind: "locked"}
+	}
+	out, err := v.Admin("git-token-check\n" + req.Host)
+	if err == nil && !strings.HasPrefix(out, "ok") {
+		err = errors.New(strings.TrimSpace(strings.TrimPrefix(out, "error ")))
+	}
+	if err != nil {
+		return response{ID: req.ID, OK: true, Checks: []checkItem{{Name: req.Host, OK: false, Detail: err.Error()}}}
+	}
+	return response{ID: req.ID, OK: true, Checks: []checkItem{{Name: req.Host, OK: true}}}
 }

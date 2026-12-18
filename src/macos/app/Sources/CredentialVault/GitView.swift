@@ -18,6 +18,11 @@ struct GitPanel: View {
     @State private var fixing = false
     /// The GitHub account gh is signed in as inside the vault; "" when it isn't signed in, nil before we know.
     @State private var ghUser: String?
+    /// Per host: nil while checking or unknown, "" when its sign-in works, else what's wrong.
+    @State private var hostCheck: [String: String] = [:]
+    @State private var checkingHost: Set<String> = []
+    @State private var editingOrgs: GitHostInfo?
+    @State private var orgsText = ""
     private var problem: CheckItem? { checks.first { !$0.ok } }
 
     private enum Scope: Hashable { case all, folders, alias }
@@ -52,6 +57,29 @@ struct GitPanel: View {
                             hasGitHubCLI: hasGH) { host in Task { await addHost(host) } }
                 .environmentObject(store)
         }
+        .sheet(item: Binding(get: { editingOrgs.map { IdentHost(h: $0) } }, set: { editingOrgs = $0?.h })) { x in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Azure DevOps organizations").font(.title3).bold()
+                Text("Remotes like https://<org>.visualstudio.com/… for these organizations go through the vault. dev.azure.com URLs always do.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TextField("gluwa, marketucan", text: $orgsText).textFieldStyle(.roundedBorder)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { editingOrgs = nil }
+                    Button("Save") {
+                        let orgs = orgsText.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
+                        editingOrgs = nil
+                        Task {
+                            var d = state!
+                            if let i = d.hosts?.firstIndex(where: { $0.host == x.h.host }) { d.hosts?[i].orgs = orgs }
+                            await send(d)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20).frame(width: 440)
+        }
         .confirmationDialog("Stop using \(vault.name) for \(removing.map(name) ?? "")?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("Remove host", role: .destructive) {
@@ -81,7 +109,7 @@ struct GitPanel: View {
         } else if let h = hosts.first(where: { $0.token == "vault" }), !hasShell {
             PluginStatus(kind: .warn, text: "\(name(h)) needs a token set in the vault's Shell: add the Shell first")
         } else {
-            PluginStatus(kind: .ok, text: readyText(s), action: "Check again", perform: { Task { await check() } })
+            PluginStatus(kind: .ok, text: readyText(s), action: "Check setup", perform: { Task { await check() } })
         }
     }
 
@@ -133,6 +161,25 @@ struct GitPanel: View {
                 }
                 Text("\(h.push ? "Push on" : "Push off") · " + tokenText(h))
                     .font(.caption).foregroundStyle(.secondary)
+                if let orgs = h.orgs, !orgs.isEmpty {
+                    Text("Organizations: " + orgs.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                } else if h.preset == "azure-devops" {
+                    Text("Add your organizations so <org>.visualstudio.com URLs use the vault too.").font(.caption).foregroundStyle(.orange)
+                }
+                if vault.open {
+                    HStack(spacing: 6) {
+                        if checkingHost.contains(h.host) {
+                            ProgressView().controlSize(.mini); Text("Checking…").font(.caption).foregroundStyle(.secondary)
+                        } else if let r = hostCheck[h.host] {
+                            Image(systemName: r.isEmpty ? "checkmark.circle" : "exclamationmark.triangle")
+                                .foregroundStyle(r.isEmpty ? Color.green : Color.orange).font(.caption)
+                            Text(r.isEmpty ? "Sign-in works" : r).font(.caption)
+                                .foregroundStyle(r.isEmpty ? Color.green : Color.orange).lineLimit(2)
+                        }
+                        Button("Check again") { Task { await checkHost(h) } }
+                            .buttonStyle(.link).font(.caption).disabled(checkingHost.contains(h.host))
+                    }
+                }
             }
             Spacer()
             Menu {
@@ -149,6 +196,9 @@ struct GitPanel: View {
                 }
                 if let cmd = e?.tokenCommand {
                     Button("Copy the token command for the Shell") { copy(cmd) }
+                }
+                if h.preset == "azure-devops" {
+                    Button("Organizations…") { orgsText = (h.orgs ?? []).joined(separator: ", "); editingOrgs = h }
                 }
                 Divider()
                 Button("Remove host…", role: .destructive) { removing = h }
@@ -269,6 +319,20 @@ struct GitPanel: View {
         }
     }
 
+    private func checkHost(_ h: GitHostInfo) async {
+        checkingHost.insert(h.host)
+        defer { checkingHost.remove(h.host) }
+        if h.token == "gh" { await loadGitHubUser() }
+        if let r = await store.run(["op": "git-token-check", "vault": vault.name, "host": h.host]), let c = r.checks?.first {
+            hostCheck[h.host] = c.ok ? "" : (c.detail ?? "Doesn't work")
+        }
+    }
+
+    private func checkHosts() async {
+        guard vault.open else { hostCheck = [:]; return }
+        for h in hosts { await checkHost(h) }
+    }
+
     private func loadGitHubUser() async {
         guard vault.open, hasGH, hosts.contains(where: { $0.token == "gh" }) else { ghUser = nil; return }
         var out: [String] = []
@@ -320,6 +384,7 @@ struct GitPanel: View {
         if let r = await store.run(["op": "git-https", "vault": vault.name]), let g = r.git { state = g }
         await check()
         await loadGitHubUser()
+        await checkHosts()
         if vault.open, let r = await store.run(["op": "git-keys", "vault": vault.name]) {
             keys = r.output ?? []
             sock = r.agent ?? ""
@@ -539,4 +604,9 @@ extension View {
         return self.padding(.horizontal, 12).padding(.vertical, 9)
             .background(c.opacity(kind == .info ? 0 : 0.12), in: RoundedRectangle(cornerRadius: 8))
     }
+}
+
+private struct IdentHost: Identifiable {
+    let h: GitHostInfo
+    var id: String { h.host }
 }
