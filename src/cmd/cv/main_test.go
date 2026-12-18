@@ -17,6 +17,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("CV_HOME", home)
+	// Never touch the user's git config: the engine writes include lines.
+	os.Setenv("GIT_CONFIG_GLOBAL", home+"/gitconfig")
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)

@@ -14,6 +14,9 @@ struct GitPanel: View {
     @State private var saving = false
     @State private var adding = false
     @State private var removing: GitHostInfo?
+    @State private var checks: [CheckItem] = []
+    @State private var fixing = false
+    private var problem: CheckItem? { checks.first { !$0.ok } }
 
     private enum Scope: Hashable { case all, folders, alias }
     private var scope: Scope {
@@ -58,7 +61,11 @@ struct GitPanel: View {
     // MARK: status
 
     @ViewBuilder private func status(_ s: GitState) -> some View {
-        if !vault.open {
+        if let p = problem {
+            PluginStatus(kind: .warn, text: p.name + (p.detail.map { ": " + $0 } ?? ""),
+                         action: p.fix == true ? (fixing ? "Fixing…" : "Fix") : "Check again",
+                         perform: { Task { p.fix == true ? await fix() : await check() } })
+        } else if !vault.open {
             PluginStatus(kind: .info, text: "Unlock the vault to use git through it")
         } else if hosts.isEmpty && !s.ssh {
             PluginStatus(kind: .info, text: "Add a git host, or turn on SSH keys")
@@ -67,7 +74,7 @@ struct GitPanel: View {
         } else if let h = hosts.first(where: { $0.token == "vault" }), !hasShell {
             PluginStatus(kind: .warn, text: "\(name(h)) needs a token set in the vault's Shell: add the Shell first")
         } else {
-            PluginStatus(kind: .ok, text: readyText(s))
+            PluginStatus(kind: .ok, text: readyText(s), action: "Check again", perform: { Task { await check() } })
         }
     }
 
@@ -215,7 +222,7 @@ struct GitPanel: View {
     @ViewBuilder private func advanced(_ s: GitState) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let lines = s.include, !lines.isEmpty {
-                Text("Lines in your git config that point at this vault:").font(.caption).foregroundStyle(.secondary)
+                Text("credential-vault keeps these lines in your git config itself, and removes them when you turn this off:").font(.caption).foregroundStyle(.secondary)
                 ForEach(lines.keys.sorted(), id: \.self) { k in CopyLine(text: lines[k]!) }
             }
             if s.ssh && !sock.isEmpty {
@@ -260,8 +267,19 @@ struct GitPanel: View {
 
     // MARK: engine
 
+    private func check() async {
+        if let r = await store.run(["op": "git-check", "vault": vault.name]) { checks = r.checks ?? [] }
+    }
+
+    private func fix() async {
+        fixing = true
+        defer { fixing = false }
+        if let r = await store.run(["op": "git-fix", "vault": vault.name]) { checks = r.checks ?? [] }
+    }
+
     private func load() async {
         if let r = await store.run(["op": "git-https", "vault": vault.name]), let g = r.git { state = g }
+        await check()
         if vault.open, let r = await store.run(["op": "git-keys", "vault": vault.name]) {
             keys = r.output ?? []
             sock = r.agent ?? ""
@@ -278,6 +296,7 @@ struct GitPanel: View {
             "hosts": (d.hosts ?? []).map(\.asRequest),
         ]
         if let r = await store.run(["op": "git-set", "vault": vault.name, "git": git]), let g = r.git { state = g }
+        await check()
         if d.ssh { await load() }
     }
 

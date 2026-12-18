@@ -159,6 +159,14 @@ struct AuditEntry: Codable, Identifiable {
     let detail: [String: String]?
 }
 
+/// One line of a plugin's setup check, with whether Fix can repair it.
+struct CheckItem: Codable, Hashable {
+    let name: String
+    let ok: Bool
+    let detail: String?
+    let fix: Bool?
+}
+
 struct EngineResponse: Codable {
     let id: Int
     let ok: Bool
@@ -185,6 +193,7 @@ struct EngineResponse: Codable {
     let plugins: [PluginState]?
     let runtimes: [RuntimeState]?
     let git: GitState?
+    let checks: [CheckItem]?
 }
 
 struct EngineError: LocalizedError {

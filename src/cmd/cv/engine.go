@@ -61,6 +61,7 @@ type vaultInfo struct {
 }
 
 type response struct {
+	Checks      []checkItem     `json:"checks,omitempty"`
 	ID          int             `json:"id"`
 	OK          bool            `json:"ok"`
 	Error       string          `json:"error,omitempty"`
@@ -277,6 +278,9 @@ func (e *engine) syncKube() {
 	}
 	e.syncAgents(list)
 	e.syncGit(list)
+	if _, _, err := e.syncGitConfig(list); err != nil {
+		record(e.log, "vault.git", "", err, map[string]string{"event": "git config sync"})
+	}
 	if len(e.kube) > 0 || fileExists(KubeconfigPath()) {
 		writeKubeconfig(e.kube, e.kctx)
 	}
@@ -452,6 +456,21 @@ func (e *engine) handle(req request) response {
 		}
 		ctxs, _ := e.refreshContexts(req.Vault)
 		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath()}
+	case "kube-check":
+		return response{ID: req.ID, OK: true, Checks: e.kubeCheck(req.Vault)}
+	case "kube-fix":
+		e.kubeFix()
+		record(e.log, "vault.kube", req.Vault, nil, map[string]string{"event": "setup fixed"})
+		return response{ID: req.ID, OK: true, Checks: e.kubeCheck(req.Vault)}
+	case "git-check":
+		return response{ID: req.ID, OK: true, Checks: e.gitCheck(req.Vault)}
+	case "git-fix":
+		err := e.gitFix(req.Vault)
+		record(e.log, "vault.git", req.Vault, err, map[string]string{"event": "setup fixed"})
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: kindOf(err)}
+		}
+		return response{ID: req.ID, OK: true, Checks: e.gitCheck(req.Vault)}
 	case "kube-contexts":
 		ctxs, err := e.refreshContexts(req.Vault)
 		if err != nil {
