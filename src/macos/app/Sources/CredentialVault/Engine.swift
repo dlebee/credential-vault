@@ -16,7 +16,8 @@ struct VaultInfo: Codable, Identifiable, Equatable {
     let cpus: Int?
 }
 
-struct NetRule: Codable, Equatable, Hashable {
+struct NetRule: Codable, Equatable, Hashable, Identifiable {
+    var id: String { host + "|" + from }
     let host: String
     let reason: String
     let from: String

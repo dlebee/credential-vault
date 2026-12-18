@@ -119,28 +119,21 @@ struct VaultsView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 260)
                 if networkView == 0 {
-                    ScrollView {
-                    GroupBox("Rules") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(v.rules ?? [], id: \.self) { r in
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(r.host).font(.system(.body, design: .monospaced))
-                                        .lineLimit(1).truncationMode(.middle)
-                                        .frame(minWidth: 300, idealWidth: 480, maxWidth: 560, alignment: .leading)
-                                        .textSelection(.enabled).help(r.host)
-                                    VStack(alignment: .leading) {
-                                        Text(r.reason)
-                                        Text(r.from).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Divider()
-                            }
-                            Text("*.example.com matches one level (a.example.com); **.example.com any depth.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        .padding(6)
+                    HStack {
+                        Text("*.example.com matches one level (a.example.com); **.example.com any depth.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\((v.rules ?? []).count) rules").font(.caption).foregroundStyle(.secondary)
                     }
+                    Table(v.rules ?? []) {
+                        TableColumn("Host") { r in
+                            Text(r.host).font(.system(.callout, design: .monospaced))
+                                .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(r.host)
+                        }.width(min: 220, ideal: 420)
+                        TableColumn("Why") { r in Text(r.reason).lineLimit(1).help(r.reason) }.width(min: 160, ideal: 320)
+                        TableColumn("Plugin") { r in Text(r.from).foregroundStyle(.secondary) }.width(min: 80, ideal: 110)
                     }
+                    .frame(minHeight: 300, maxHeight: .infinity)
                 } else {
                     HStack {
                         Text("Every connection the vault opened or was refused, newest first.").font(.caption).foregroundStyle(.secondary)
