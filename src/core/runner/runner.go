@@ -27,6 +27,8 @@ type Spec struct {
 	DataDisk string
 	Allow    []string // host:port the vault may reach
 	OnEgress func(Egress)
+	MemoryMB int // 0 = default
+	CPUs     int // 0 = default
 	// OnCommand is called with each command run in a vault shell.
 	OnCommand func(string)
 }

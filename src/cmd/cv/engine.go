@@ -36,6 +36,8 @@ type request struct {
 	Phrase    string   `json:"phrase,omitempty"`
 	Argv      []string `json:"argv,omitempty"`
 	Hosts     []string `json:"hosts,omitempty"`
+	MemoryMB  int      `json:"memoryMB,omitempty"`
+	CPUs      int      `json:"cpus,omitempty"`
 }
 
 type vaultInfo struct {
@@ -46,6 +48,8 @@ type vaultInfo struct {
 	Window    int           `json:"windowMinutes"`
 	Running   bool          `json:"running"`
 	Rules     []runner.Rule `json:"rules"`
+	MemoryMB  int           `json:"memoryMB"`
+	CPUs      int           `json:"cpus"`
 }
 
 type response struct {
@@ -278,6 +282,13 @@ func rulesWithApproved(providers, approved []string) []runner.Rule {
 	return rules
 }
 
+func orDefault(v, d int) int {
+	if v == 0 {
+		return d
+	}
+	return v
+}
+
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // refreshContexts asks the vault which contexts its kubeconfig has.
@@ -349,7 +360,8 @@ func (e *engine) handle(req request) response {
 		}
 		for _, s := range list {
 			_, running := e.vms[s.Name]
-			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running, Rules: rulesWithApproved(s.Providers, s.Approved)}
+			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running, Rules: rulesWithApproved(s.Providers, s.Approved),
+				MemoryMB: orDefault(s.MemoryMB, 1024), CPUs: orDefault(s.CPUs, 2)}
 			if vi.Open {
 				vi.OpenUntil = s.OpenUntil
 			}
@@ -407,10 +419,12 @@ func (e *engine) handle(req request) response {
 	case "unlock":
 		name := req.Vault
 		var allow []string
+		var memMB, cpus int
 		if list, err := vault.List(); err == nil {
 			for _, s := range list {
 				if s.Name == name {
 					allow = append(runner.AllowFor(s.Providers), s.Approved...)
+					memMB, cpus = s.MemoryMB, s.CPUs
 				}
 			}
 		}
@@ -420,6 +434,7 @@ func (e *engine) handle(req request) response {
 				return nil // already running: Touch ID only extends the window
 			}
 			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: append(allow, testExtraAllow...),
+				MemoryMB: memMB, CPUs: cpus,
 				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) },
 				OnCommand: func(cmd string) {
 					record(e.log, "vault.shell.command", name, nil, map[string]string{"command": cmd})
@@ -458,6 +473,14 @@ func (e *engine) handle(req request) response {
 			return fail(err)
 		}
 		e.reapplyAllow(req.Vault)
+		res.OK = true
+
+	case "set-resources":
+		err := vault.SetResources(req.Vault, req.MemoryMB, req.CPUs)
+		record(e.log, "vault.settings", req.Vault, err, map[string]string{"memory": fmt.Sprintf("%d MB", req.MemoryMB), "cpus": fmt.Sprint(req.CPUs)})
+		if err != nil {
+			return fail(err)
+		}
 		res.OK = true
 
 	case "set-window":

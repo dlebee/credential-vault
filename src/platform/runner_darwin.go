@@ -24,7 +24,8 @@ func Images() vm.Images {
 
 // StartVault boots a vault VM.
 func StartVault(spec runner.Spec, diskKey []byte) (runner.Vault, error) {
-	cfg := vm.Config{Images: Images(), DataDisk: spec.DataDisk, Allow: spec.Allow, OnCommand: spec.OnCommand}
+	cfg := vm.Config{Images: Images(), DataDisk: spec.DataDisk, Allow: spec.Allow, OnCommand: spec.OnCommand,
+		MemoryMB: uint64(spec.MemoryMB), CPUs: uint(spec.CPUs)}
 	if spec.OnEgress != nil {
 		cfg.OnEgress = func(e vm.Egress) {
 			spec.OnEgress(runner.Egress{Target: e.Target, Allowed: e.Allowed, Sent: e.Sent, Received: e.Received, Duration: e.Duration, Err: e.Err})

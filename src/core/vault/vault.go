@@ -42,6 +42,9 @@ type Config struct {
 	// Approved are extra host:port entries the owner allowed with Touch ID,
 	// such as the API servers found in the vault's kubeconfig.
 	Approved []string `json:"approved,omitempty"`
+	// MemoryMB and CPUs size the vault VM (0 = defaults: 1024 MB, 2 CPUs).
+	MemoryMB int `json:"memoryMB,omitempty"`
+	CPUs     int `json:"cpus,omitempty"`
 }
 
 // Status is a vault's config plus whether its window is open.
@@ -469,5 +472,22 @@ func Approve(name string, hosts []string) error {
 			have[h] = true
 		}
 	}
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// SetResources sizes the vault VM. It applies the next time the vault starts.
+// It needs no Touch ID: it doesn't change what the vault holds or reaches.
+func SetResources(name string, memoryMB, cpus int) error {
+	if memoryMB < 512 || memoryMB > 32768 {
+		return errors.New("memory must be between 512 MB and 32 GB")
+	}
+	if cpus < 1 || cpus > 16 {
+		return errors.New("CPUs must be between 1 and 16")
+	}
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	cfg.MemoryMB, cfg.CPUs = memoryMB, cpus
 	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
 }

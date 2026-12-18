@@ -12,6 +12,8 @@ struct VaultInfo: Codable, Identifiable, Equatable {
     let windowMinutes: Int
     let running: Bool?
     let rules: [NetRule]?
+    let memoryMB: Int?
+    let cpus: Int?
 }
 
 struct NetRule: Codable, Equatable, Hashable {

@@ -184,3 +184,18 @@ func TestSetWindow(t *testing.T) {
 		t.Fatalf("window %v", l[0].Window)
 	}
 }
+
+func TestSetResources(t *testing.T) {
+	setup(t)
+	Create("dev", nil, time.Minute)
+	if err := SetResources("dev", 256, 2); err == nil {
+		t.Fatal("accepted 256 MB")
+	}
+	if err := SetResources("dev", 4096, 4); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := List()
+	if l[0].MemoryMB != 4096 || l[0].CPUs != 4 {
+		t.Fatalf("got %d MB, %d CPUs", l[0].MemoryMB, l[0].CPUs)
+	}
+}

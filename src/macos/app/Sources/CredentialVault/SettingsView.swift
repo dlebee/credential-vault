@@ -23,6 +23,19 @@ struct SettingsView: View {
                                 Text("\(m) minutes").tag(m)
                             }
                         }
+                        Picker("Memory", selection: Binding(
+                            get: { v.memoryMB ?? 1024 },
+                            set: { m in Task { await store.run(["op": "set-resources", "vault": v.name, "memoryMB": m, "cpus": v.cpus ?? 2]) } })) {
+                            ForEach([512, 1024, 2048, 4096, 8192], id: \.self) { m in Text(m < 1024 ? "\(m) MB" : "\(m / 1024) GB").tag(m) }
+                        }
+                        Picker("CPUs", selection: Binding(
+                            get: { v.cpus ?? 2 },
+                            set: { c in Task { await store.run(["op": "set-resources", "vault": v.name, "memoryMB": v.memoryMB ?? 1024, "cpus": c]) } })) {
+                            ForEach([1, 2, 4, 8], id: \.self) { c in Text("\(c)").tag(c) }
+                        }
+                        if v.open {
+                            Text("Memory and CPU changes apply the next time the vault unlocks.").font(.caption).foregroundStyle(.secondary)
+                        }
                         HStack {
                             Text("Destroy this vault").foregroundStyle(.secondary)
                             Spacer()
@@ -62,7 +75,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .tabItem { Label("Recovery", systemImage: "key") }
         }
-        .frame(width: 540, height: 420)
+        .frame(width: 560, height: 520)
         .confirmationDialog("Destroy vault \(destroying ?? "")?", isPresented: Binding(get: { destroying != nil }, set: { if !$0 { destroying = nil } })) {
             Button("Destroy \(destroying ?? "")", role: .destructive) {
                 if let name = destroying { Task { await store.run(["op": "destroy", "vault": name]) } }
