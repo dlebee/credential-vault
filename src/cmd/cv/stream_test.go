@@ -482,3 +482,38 @@ func TestCLIPathCheckFix(t *testing.T) {
 		t.Error("still on")
 	}
 }
+
+// The GitHub CLI tab's switch: on is cli-fix, off is cli-remove; cli-check
+// reports on and lists only what's wrong.
+func TestGhInTerminalSwitch(t *testing.T) {
+	s, _ := start(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", "")
+	zrc := filepath.Join(home, ".zshrc")
+	os.WriteFile(zrc, []byte("export EDITOR=vim\n"), 0o600)
+	if r := s.do(request{Op: "cli-check"}); !r.OK || r.CLIOn {
+		t.Fatalf("off at first: %+v", r)
+	}
+	r := s.do(request{Op: "cli-fix"})
+	if !r.OK || !r.CLIOn || !allOK(r.Checks) {
+		t.Fatalf("on: %+v", r)
+	}
+	if b, _ := os.ReadFile(zrc); !strings.Contains(string(b), cliPathMark) || !strings.HasPrefix(string(b), "export EDITOR=vim\n") {
+		t.Errorf("zshrc after on: %q", b)
+	}
+	os.WriteFile(zrc, []byte("export EDITOR=vim\n"), 0o600) // drift: the line was removed
+	if r := s.do(request{Op: "cli-check"}); !r.CLIOn || allOK(r.Checks) {
+		t.Errorf("drift not reported: %+v", r)
+	}
+	r = s.do(request{Op: "cli-remove"})
+	if !r.OK || r.CLIOn {
+		t.Fatalf("off: %+v", r)
+	}
+	if b, _ := os.ReadFile(zrc); string(b) != "export EDITOR=vim\n" {
+		t.Errorf("zshrc after off: %q", b)
+	}
+	if _, err := os.Lstat(filepath.Join(vault.Home(), "bin", "gh")); err == nil {
+		t.Error("link left after off")
+	}
+}
