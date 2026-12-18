@@ -450,7 +450,7 @@ struct ShellPluginPanel: View {
                                 blurb: "The git command inside the vault's Shell. Git on your Mac doesn't need it: the Git plugin works without it.")]
 
     var body: some View {
-        GroupBox("Shell") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 Text("bash with coreutils, ps, which, tar, less, vi and jq, in the vault. Open it from the Shell tab above; each shell asks for Touch ID and every command is logged.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -1,194 +1,273 @@
 import SwiftUI
 
-// The Git tab: SSH keys made in the vault, and/or git over HTTPS where the
-// vault adds the token (lab e13). The app only shows the one-line include
-// to paste in Terminal; it never edits ~/.gitconfig itself.
+// The Git tab: git on this Mac uses the vault, over HTTPS (the vault adds
+// the token, lab e13) and/or SSH keys made in the vault. Layout: a status
+// line, the hosts as rows, one choice of which repos use it, SSH as a row,
+// and everything technical folded under Advanced. Changes apply at once;
+// the engine asks for Touch ID when one lets git reach more.
 struct GitPanel: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
     @State private var state: GitState?
-    @State private var draft: GitState?
     @State private var keys: [String] = []
     @State private var sock = ""
     @State private var saving = false
     @State private var adding = false
+    @State private var removing: GitHostInfo?
 
-    private var dirty: Bool {
-        guard let s = state, let d = draft else { return false }
-        return s.ssh != d.ssh || (s.hosts ?? []) != (d.hosts ?? []) ||
-            (s.global ?? false) != (d.global ?? false) || (s.folders ?? []) != (d.folders ?? [])
+    private enum Scope: Hashable { case all, folders, alias }
+    private var scope: Scope {
+        guard let s = state else { return .alias }
+        if s.global == true { return .all }
+        return (s.folders ?? []).isEmpty ? .alias : .folders
     }
+    private var hosts: [GitHostInfo] { state?.hosts ?? [] }
+    private var hasGH: Bool { (vault.providers ?? []).contains("github-cli") }
+    private var hasShell: Bool { (vault.providers ?? []).contains("shell") }
 
     var body: some View {
-        GroupBox("Git") {
-            VStack(alignment: .leading, spacing: 12) {
-                if let d = draft {
-                    HStack(spacing: 18) {
-                        Toggle("SSH keys", isOn: bind(\.ssh)).toggleStyle(.checkbox)
-                        Spacer()
-                        if dirty {
-                            Button("Revert") { draft = state }
-                            Button(saving ? "Saving…" : "Save") { Task { await save() } }
-                                .buttonStyle(.borderedProminent).disabled(saving)
-                        }
-                    }
-                    Text("Saving asks for Touch ID when it lets git reach more (a new host, pushing, a new scope).")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if d.ssh { Divider(); sshSection }
-                    Divider(); httpsSection(d)
-                } else {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(.secondary) }
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            if let s = state {
+                status(s)
+                hostsSection
+                if !hosts.isEmpty { scopeSection }
+                Divider()
+                sshRow(s)
+                Divider()
+                DisclosureGroup("Advanced: include lines, commands, file paths") { advanced(s) }
+                    .font(.callout)
+            } else {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(.secondary) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: vault.open) { await load() }
         .sheet(isPresented: $adding) {
-            AddGitHostSheet(vault: vault, presets: state?.presets ?? [], existing: (draft?.hosts ?? []).map(\.host),
-                            hasGitHubCLI: (vault.providers ?? []).contains("github-cli")) { host in
-                Task { await addHost(host) }
+            AddGitHostSheet(vault: vault, presets: state?.presets ?? [], existing: hosts.map(\.host),
+                            hasGitHubCLI: hasGH) { host in Task { await addHost(host) } }
+                .environmentObject(store)
+        }
+        .confirmationDialog("Stop using \(vault.name) for \(removing.map(name) ?? "")?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Remove host", role: .destructive) {
+                if let h = removing { Task { var d = state!; d.hosts = hosts.filter { $0 != h }; await send(d) } }
             }
-            .environmentObject(store)
         }
     }
 
-    private func bind(_ kp: WritableKeyPath<GitState, Bool>) -> Binding<Bool> {
-        Binding(get: { draft?[keyPath: kp] ?? false }, set: { draft?[keyPath: kp] = $0 })
-    }
+    // MARK: status
 
-    // MARK: SSH
-
-    @ViewBuilder private var sshSection: some View {
-        Text("SSH keys").font(.headline)
+    @ViewBuilder private func status(_ s: GitState) -> some View {
         if !vault.open {
-            Text("Unlock the vault to use its SSH keys. Private keys never leave the vault; your Mac only asks it to sign.").foregroundStyle(.secondary)
-        } else if keys.isEmpty {
-            HStack {
-                Text("No SSH key in this vault yet.")
-                Spacer()
-                Button("Create SSH key") { Task { await createKey() } }
-            }
+            PluginStatus(kind: .info, text: "Unlock the vault to use git through it")
+        } else if hosts.isEmpty && !s.ssh {
+            PluginStatus(kind: .info, text: "Add a git host, or turn on SSH keys")
+        } else if hosts.contains(where: { $0.token == "gh" }) && !hasGH {
+            PluginStatus(kind: .warn, text: "GitHub hosts use GitHub CLI's sign-in: add GitHub CLI to this vault")
+        } else if let h = hosts.first(where: { $0.token == "vault" }), !hasShell {
+            PluginStatus(kind: .warn, text: "\(name(h)) needs a token set in the vault's Shell: add the Shell first")
         } else {
-            Text("Public key: add it to GitHub (Settings → SSH and GPG keys)").font(.caption).foregroundStyle(.secondary)
-            ForEach(keys, id: \.self) { k in CopyLine(text: k) }
-            Text("Use it from any terminal:").font(.caption).foregroundStyle(.secondary)
-            CopyLine(text: "export SSH_AUTH_SOCK=\"\(sock)\"")
+            PluginStatus(kind: .ok, text: readyText(s))
         }
     }
 
-    // MARK: HTTPS
+    private func readyText(_ s: GitState) -> String {
+        var parts: [String] = []
+        if !hosts.isEmpty {
+            let names = hosts.map(name).joined(separator: ", ")
+            switch scope {
+            case .all: parts.append("git uses \(vault.name) for \(names) in every repo")
+            case .folders: parts.append("git uses \(vault.name) for \(names) in \((s.folders ?? []).count) folder\((s.folders ?? []).count == 1 ? "" : "s")")
+            case .alias: parts.append("git uses \(vault.name) for vault-github: remotes")
+            }
+        }
+        if s.ssh { parts.append(keys.isEmpty ? "SSH keys on, no key yet" : "SSH key ready") }
+        return "Ready: " + parts.joined(separator: "; ")
+    }
 
-    @ViewBuilder private func httpsSection(_ d: GitState) -> some View {
-        HStack {
-            Text("HTTPS hosts").font(.headline)
-            Spacer()
-            Button { adding = true } label: { Label("Add git host", systemImage: "plus") }
-        }
-        Text("git on your Mac sends HTTPS requests through the vault, which adds the token, and only for the hosts listed here. Your Mac only gets a local access key that works while the vault is unlocked. Nothing is installed in the vault for this.")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if (d.hosts ?? []).isEmpty {
-            Text("No git hosts yet.").foregroundStyle(.secondary)
-        }
-        ForEach(Array((d.hosts ?? []).enumerated()), id: \.offset) { i, h in
-            let e = state?.entries?.first { $0.host == h.host }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    Text(e?.name ?? h.host).fontWeight(.semibold).frame(minWidth: 100, alignment: .leading)
-                    Text((h.patterns ?? e?.patterns ?? [h.host]).joined(separator: ", ")).font(.system(.callout, design: .monospaced))
-                    Spacer()
-                    Toggle("Allow push", isOn: hostBinding(i, \.push)).toggleStyle(.checkbox)
-                    Button(role: .destructive) { draft?.hosts?.remove(at: i) } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.borderless).accessibilityLabel("Remove \(e?.name ?? h.host)")
-                }
-                Text(h.token == "gh" ? "Token: GitHub CLI's sign-in in this vault" : "Token: set in the vault's Shell").font(.caption).foregroundStyle(.secondary)
-                if h.token == "gh" && !(vault.providers ?? []).contains("github-cli") {
-                    Text("Add the GitHub CLI plugin and sign in there; its token is used inside the vault and never leaves it.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                if let cmd = e?.tokenCommand {
-                    Text("In the vault's Shell, run this and paste the token at its hidden prompt (it's saved in \(e?.tokenFile ?? "the vault")):").font(.caption).foregroundStyle(.secondary)
-                    CopyLine(text: cmd)
-                    if !(vault.providers ?? []).contains("shell") {
-                        Text("The vault has no Shell yet: add the Shell plugin first.").font(.caption).foregroundStyle(.orange)
+    // MARK: hosts
+
+    @ViewBuilder private var hostsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Hosts").font(.subheadline).foregroundStyle(.secondary)
+            if !hosts.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(hosts.enumerated()), id: \.offset) { i, h in
+                        if i > 0 { Divider() }
+                        hostRow(i, h)
                     }
                 }
-                if e?.wildcard == true, let a = e?.aliases?.first(where: { $0.path.isEmpty }) {
-                    Text("git can't rewrite a wildcard host, so name the vault in the remote:").font(.caption).foregroundStyle(.secondary)
-                    CopyLine(text: "git clone \(a.alias)<host>/owner/repo.git")
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 0.5))
+            }
+            Button { adding = true } label: { Label("Add host", systemImage: "plus") }
+                .disabled(!vault.open || saving)
+        }
+    }
+
+    private func hostRow(_ i: Int, _ h: GitHostInfo) -> some View {
+        let e = state?.entries?.first { $0.host == h.host }
+        return HStack(spacing: 12) {
+            Image(systemName: h.preset == "github" ? "chevron.left.forwardslash.chevron.right" : "server.rack")
+                .foregroundStyle(.secondary).frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(name(h))
+                    Text((h.patterns ?? e?.patterns ?? [h.host]).joined(separator: ", "))
+                        .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
                 }
+                Text("\(h.push ? "Push on" : "Push off") · token from \(h.token == "gh" ? "GitHub CLI" : "the vault's Shell")")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .padding(.vertical, 4)
+            Spacer()
+            Menu {
+                Button(h.push ? "Turn push off" : "Turn push on") {
+                    Task { var d = state!; d.hosts?[i].push.toggle(); await send(d) }
+                }
+                if let cmd = e?.tokenCommand {
+                    Button("Copy the token command for the Shell") { copy(cmd) }
+                }
+                Divider()
+                Button("Remove host…", role: .destructive) { removing = h }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).fixedSize().disabled(saving)
+            .accessibilityLabel("Options for \(name(h))")
         }
-        Divider()
-        Text("Which repos use it").font(.headline)
-        Toggle("Every https:// remote on these hosts, while this vault is unlocked", isOn: Binding(
-            get: { draft?.global ?? false }, set: { draft?.global = $0 })).toggleStyle(.checkbox)
-        Text("Locked, git goes back to your own login for them.").font(.caption).foregroundStyle(.secondary)
-        if (state?.global ?? false), let line = state?.include?["global"] {
-            includeLine(line)
-        }
-        Text("Repos in these folders:").font(.subheadline)
-        ForEach(draft?.folders ?? [], id: \.self) { f in
-            HStack {
-                Text(f).font(.system(.callout, design: .monospaced))
-                Spacer()
-                Button(role: .destructive) { draft?.folders?.removeAll { $0 == f } } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(.borderless)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+    }
+
+    // MARK: which repos
+
+    @ViewBuilder private var scopeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Use it for").font(.subheadline).foregroundStyle(.secondary)
+            Picker("", selection: Binding(get: { scope }, set: { setScope($0) })) {
+                Text("All repos").tag(Scope.all)
+                Text("Some folders").tag(Scope.folders)
+                Text("Only vault-github: remotes").tag(Scope.alias)
             }
-            if let line = state?.include?["folder:" + f] { includeLine(line) }
-        }
-        Button("Add folder…") { pickFolder() }
-        if let line = state?.include?["alias"], let entries = state?.entries, !entries.isEmpty {
-            Text("Or name the vault in the remote itself:").font(.subheadline)
-            includeLine(line)
-            ForEach(entries, id: \.self) { e in
-                ForEach(e.aliases ?? [], id: \.self) { a in
+            .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(saving || !vault.open)
+            switch scope {
+            case .all:
+                Text("While \(vault.name) is unlocked. Locked, git goes back to your own login.")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .folders:
+                ForEach(state?.folders ?? [], id: \.self) { f in
+                    HStack {
+                        Image(systemName: "folder").foregroundStyle(.secondary)
+                        Text(f).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button { Task { var d = state!; d.folders?.removeAll { $0 == f }; await send(d) } } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless).accessibilityLabel("Remove folder \(f)")
+                    }
+                }
+                Button("Add folder…") { pickFolder() }
+            case .alias:
+                if let a = state?.entries?.first?.aliases?.first {
+                    Text("Clone with the vault's name in the remote, for example:").font(.caption).foregroundStyle(.secondary)
                     CopyLine(text: "git clone \(a.alias)\(a.path.isEmpty ? "<host>/" : "")owner/repo.git")
                 }
             }
         }
-        if dirty { Text("Save to see the lines for your changes.").font(.caption).foregroundStyle(.orange) }
     }
 
-    private func includeLine(_ line: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Run once in Terminal (credential-vault doesn't edit your git config):").font(.caption).foregroundStyle(.secondary)
-            CopyLine(text: line)
+    private func setScope(_ sc: Scope) {
+        guard var d = state, sc != scope else { return }
+        switch sc {
+        case .all: d.global = true
+        case .folders:
+            d.global = false
+            if (d.folders ?? []).isEmpty {
+                guard let f = chooseFolder() else { return }
+                d.folders = [f]
+            }
+        case .alias: d.global = false; d.folders = []
+        }
+        Task { await send(d) }
+    }
+
+    // MARK: SSH
+
+    @ViewBuilder private func sshRow(_ s: GitState) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "key").foregroundStyle(.secondary).frame(width: 18)
+            Text("SSH keys")
+            Text(!s.ssh ? "off" : keys.isEmpty ? "no key yet" : "\(keys.count) key\(keys.count == 1 ? "" : "s")")
+                .font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if s.ssh {
+                if vault.open && keys.isEmpty {
+                    Button("Create key") { Task { await createKey() } }
+                } else if let k = keys.first {
+                    Button("Copy public key") { copy(k) }
+                }
+                Button("Turn off") { Task { var d = s; d.ssh = false; await send(d) } }.disabled(saving)
+            } else {
+                Button("Turn on") { Task { var d = s; d.ssh = true; await send(d) } }.disabled(saving || !vault.open)
+            }
         }
     }
 
-    private func hostBinding<T>(_ i: Int, _ kp: WritableKeyPath<GitHostInfo, T>) -> Binding<T> {
-        Binding(get: { draft!.hosts![i][keyPath: kp] }, set: { draft?.hosts?[i][keyPath: kp] = $0 })
+    // MARK: advanced
+
+    @ViewBuilder private func advanced(_ s: GitState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let lines = s.include, !lines.isEmpty {
+                Text("Lines in your git config that point at this vault:").font(.caption).foregroundStyle(.secondary)
+                ForEach(lines.keys.sorted(), id: \.self) { k in CopyLine(text: lines[k]!) }
+            }
+            if s.ssh && !sock.isEmpty {
+                Text("SSH from any terminal:").font(.caption).foregroundStyle(.secondary)
+                CopyLine(text: "export SSH_AUTH_SOCK=\"\(sock)\"")
+                ForEach(keys, id: \.self) { CopyLine(text: $0) }
+            }
+            ForEach(state?.entries ?? [], id: \.self) { e in
+                if let cmd = e.tokenCommand {
+                    Text("\(e.name): in the vault's Shell, run this and paste the token at its hidden prompt (saved in \(e.tokenFile ?? "the vault")):")
+                        .font(.caption).foregroundStyle(.secondary)
+                    CopyLine(text: cmd)
+                }
+            }
+        }
+        .padding(.top, 6)
     }
 
-    private func pickFolder() {
+    // MARK: helpers
+
+    private func name(_ h: GitHostInfo) -> String { state?.entries?.first { $0.host == h.host }?.name ?? h.host }
+
+    private func copy(_ s: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+    }
+
+    private func chooseFolder() -> String? {
         let panel = NSOpenPanel()
-        panel.title = "Repos in this folder use vault \(vault.name) for git over HTTPS"
+        panel.title = "Repos in this folder use vault \(vault.name) for git"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        if !(draft?.folders ?? []).contains(url.path) { draft?.folders = (draft?.folders ?? []) + [url.path] }
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    private func pickFolder() {
+        guard var d = state, let f = chooseFolder(), !(d.folders ?? []).contains(f) else { return }
+        d.folders = (d.folders ?? []) + [f]
+        Task { await send(d) }
     }
 
     // MARK: engine
 
     private func load() async {
-        if let r = await store.run(["op": "git-https", "vault": vault.name]), let g = r.git {
-            state = g
-            draft = g
-        }
+        if let r = await store.run(["op": "git-https", "vault": vault.name]), let g = r.git { state = g }
         if vault.open, let r = await store.run(["op": "git-keys", "vault": vault.name]) {
             keys = r.output ?? []
             sock = r.agent ?? ""
         } else {
             keys = []
         }
-    }
-
-    private func save() async {
-        guard let d = draft else { return }
-        await send(d)
     }
 
     private func send(_ d: GitState) async {
@@ -198,15 +277,10 @@ struct GitPanel: View {
             "ssh": d.ssh, "global": d.global ?? false, "folders": d.folders ?? [],
             "hosts": (d.hosts ?? []).map(\.asRequest),
         ]
-        if let r = await store.run(["op": "git-set", "vault": vault.name, "git": git]), let g = r.git {
-            state = g
-            draft = g
-        }
+        if let r = await store.run(["op": "git-set", "vault": vault.name, "git": git]), let g = r.git { state = g }
+        if d.ssh { await load() }
     }
 
-    // Adding a host saves at once (with the rest as it was saved): the
-    // sheet already showed exactly which hosts get the token, and Touch ID
-    // follows.
     private func addHost(_ h: GitHostInfo) async {
         guard var d = state else { return }
         d.hosts = (d.hosts ?? []) + [h]
@@ -216,6 +290,31 @@ struct GitPanel: View {
     private func createKey() async {
         if await store.run(["op": "git-keygen", "vault": vault.name]) != nil { await load() }
     }
+}
+
+/// One line at the top of a plugin tab: ready, something to fix, or a hint.
+struct PluginStatus: View {
+    enum Kind { case ok, warn, info }
+    let kind: Kind
+    let text: String
+    var action: String? = nil
+    var perform: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: kind == .ok ? "checkmark.circle" : kind == .warn ? "exclamationmark.triangle" : "info.circle")
+                .foregroundStyle(color)
+            Text(text).foregroundStyle(kind == .info ? Color.secondary : color)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            if let action, let perform { Button(action, action: perform) }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(color.opacity(kind == .info ? 0.0 : 0.12), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(kind == .info ? Color.secondary.opacity(0.3) : .clear, lineWidth: 0.5))
+    }
+
+    private var color: Color { kind == .ok ? .green : kind == .warn ? .orange : .secondary }
 }
 
 // "Add git host": pick a preset (or type a custom pattern), see exactly the
@@ -325,7 +424,7 @@ struct LinodePanel: View {
     @State private var checked = false
 
     var body: some View {
-        GroupBox("Linode (linode-cli)") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to see your Linode sign-in. linode-cli and its token live only in the vault.").foregroundStyle(.secondary)
@@ -335,7 +434,7 @@ struct LinodePanel: View {
                         Text("Signed in as \(account)")
                         Spacer()
                         Button("Refresh") { Task { await check() } }
-                    }
+                    }.statusBar(.ok)
                     AddClustersRow(vault: vault, provider: "linode")
                 } else if checked {
                     HStack(alignment: .top) {
@@ -349,7 +448,7 @@ struct LinodePanel: View {
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             Button("Check again") { Task { await check() } }
                         }
-                    }
+                    }.statusBar(.warn)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -367,5 +466,14 @@ struct LinodePanel: View {
             store.message = nil // not signed in is an answer, not an error
         }
         checked = true
+    }
+}
+
+extension View {
+    /// The tinted status line used at the top of plugin tabs.
+    func statusBar(_ kind: PluginStatus.Kind) -> some View {
+        let c: Color = kind == .ok ? .green : kind == .warn ? .orange : .secondary
+        return self.padding(.horizontal, 12).padding(.vertical, 9)
+            .background(c.opacity(kind == .info ? 0 : 0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 }

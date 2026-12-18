@@ -267,7 +267,7 @@ struct AzurePanel: View {
     @State private var checked = false
 
     var body: some View {
-        GroupBox("Azure CLI") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to see your Azure sign-in. The Azure CLI runs inside the vault, and its login never leaves it.")
@@ -283,7 +283,7 @@ struct AzurePanel: View {
                         }
                         Spacer()
                         Button("Refresh") { Task { await check() } }
-                    }
+                    }.statusBar(.ok)
                     AddClustersRow(vault: vault, provider: "azure-cli")
                 } else if checked || signingIn {
                     if !signingIn {
@@ -292,7 +292,7 @@ struct AzurePanel: View {
                             Text("Not signed in to Azure in this vault.")
                             Spacer()
                             Button("Sign in to Azure") { Task { await signIn() } }.buttonStyle(.borderedProminent)
-                        }
+                        }.statusBar(.warn)
                     } else {
                         Text("Waiting for you to sign in…").foregroundStyle(.secondary)
                     }
@@ -408,7 +408,7 @@ struct KubePanel: View {
     @State private var loading = false
 
     var body: some View {
-        GroupBox("Kubernetes") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to use its clusters. kubectl, k9s and Lens on your Mac go through the vault; the cluster credentials never leave it.")
@@ -726,7 +726,7 @@ struct GitHubPanel: View {
     @State private var url: URL?
 
     var body: some View {
-        GroupBox("GitHub CLI") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to see your GitHub sign-in. gh runs inside the vault; its token never leaves it.").foregroundStyle(.secondary)
@@ -738,7 +738,7 @@ struct GitHubPanel: View {
                         Text(status)
                         Spacer()
                         Button("Refresh") { Task { await check() } }
-                    }
+                    }.statusBar(.ok)
                     Text("Use gh in the vault's Shell tab.").font(.caption).foregroundStyle(.secondary)
                 } else if checked {
                     if let code, let url {
@@ -754,7 +754,7 @@ struct GitHubPanel: View {
                             Text("Not signed in to GitHub in this vault.")
                             Spacer()
                             Button("Sign in to GitHub") { Task { await signIn() } }.buttonStyle(.borderedProminent)
-                        }
+                        }.statusBar(.warn)
                     }
                 }
             }
@@ -795,7 +795,7 @@ struct DOPanel: View {
     @State private var checked = false
 
     var body: some View {
-        GroupBox("DigitalOcean (doctl)") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to see your DigitalOcean sign-in. doctl and its API token live only in the vault.").foregroundStyle(.secondary)
@@ -805,7 +805,7 @@ struct DOPanel: View {
                         Text("Signed in as \(account)")
                         Spacer()
                         Button("Refresh") { Task { await check() } }
-                    }
+                    }.statusBar(.ok)
                     AddClustersRow(vault: vault, provider: "digitalocean")
                 } else if checked {
                     HStack(alignment: .top) {
@@ -817,7 +817,7 @@ struct DOPanel: View {
                             CopyLine(text: "doctl auth init")
                             Button("Check again") { Task { await check() } }
                         }
-                    }
+                    }.statusBar(.warn)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
