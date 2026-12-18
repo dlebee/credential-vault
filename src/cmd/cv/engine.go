@@ -50,7 +50,8 @@ type request struct {
 	Confirm   bool       `json:"confirm,omitempty"`  // plugin-remove: the app confirmed deleting a kubeconfig
 	Git       *vault.Git `json:"git,omitempty"`      // git-set
 	Client    string     `json:"client,omitempty"`   // mcp-pair-begin: the name the user typed
-	Pair      string     `json:"pair,omitempty"`     // mcp-revoke: the pairing's id
+	Pair      string     `json:"pair,omitempty"`     // mcp-revoke, mcp-client: the pairing's id
+	On        bool       `json:"on,omitempty"`       // mcp-enable, mcp-client: on or off
 }
 
 type vaultInfo struct {
@@ -97,6 +98,8 @@ type response struct {
 	Vault       string          `json:"vault,omitempty"`   // events: the vault an MCP client asks about
 	Pairs       []pairView      `json:"pairs,omitempty"`   // mcp-pairs
 	Pairing     *pairingResult  `json:"pairing,omitempty"` // mcp-pair-begin: shown once
+	MCPOn       bool            `json:"mcpOn,omitempty"`   // mcp-pairs: the MCP server is on
+	Command     string          `json:"command,omitempty"` // mcp-pairs: the claude mcp add line
 }
 
 // pluginInfo is one plugin in the app's catalog, with the hosts it adds.
@@ -183,12 +186,13 @@ type engine struct {
 
 	mcp    mcpState      // the MCP server's memory (mcp.go)
 	events chan response // pushed to the app with id 0 (see push)
+	mcpChanged chan struct{} // MCP turned on or off (serveMCP)
 }
 
 func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter) {
 	e := &engine{log: log, start: start, enc: json.NewEncoder(out), vms: map[string]runner.Vault{},
 		kube: map[string]*kubeServer{}, kctx: loadAllContexts(), agents: map[string]net.Listener{},
-		git: map[string]*gitServer{}, missing: map[string]string{}, events: make(chan response, 64)}
+		git: map[string]*gitServer{}, missing: map[string]string{}, events: make(chan response, 64), mcpChanged: make(chan struct{}, 1)}
 	cleanDownloads()
 	// No VM outlives the engine, so no window does either.
 	if list, err := vault.List(); err == nil {
@@ -441,8 +445,18 @@ func (e *engine) handle(req request) response {
 			return response{ID: req.ID, Error: err.Error(), Kind: kindOf(err)}
 		}
 		return response{ID: req.ID, OK: true, Pairing: &r}
+	case "mcp-enable":
+		if err := e.setMCPEnabled(req.On); err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true, MCPOn: req.On}
+	case "mcp-client":
+		if err := e.setClientOff(req.Pair, !req.On); err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true}
 	case "mcp-pairs":
-		res := response{ID: req.ID, OK: true, Pairs: []pairView{}}
+		res := response{ID: req.ID, OK: true, Pairs: []pairView{}, MCPOn: mcpEnabled(), Command: mcpAddCommand()}
 		for _, p := range loadPairs() {
 			res.Pairs = append(res.Pairs, p.view())
 		}

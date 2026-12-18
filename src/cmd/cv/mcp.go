@@ -73,6 +73,19 @@ func (m *mcpState) init() {
 	}
 }
 
+func (m *mcpState) closeAll() {
+	m.mu.Lock()
+	m.init()
+	var ids []string
+	for id := range m.sessions {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.closeSessions(id)
+	}
+}
+
 func (m *mcpState) closeSessions(pairID string) {
 	m.mu.Lock()
 	m.init()
@@ -668,8 +681,38 @@ type rpcMsg struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
+// serveMCP listens on mcp.sock only while MCP is on (Settings → MCP). It
+// is off until the user turns it on; turning it off removes the socket and
+// closes every session.
 func (e *engine) serveMCP(stop chan struct{}) {
-	e.serveSocket(stop, mcpSockPath(), "engine.mcp-socket", e.mcpClient)
+	var inner chan struct{}
+	var done chan struct{}
+	off := func() {
+		if inner != nil {
+			close(inner)
+			<-done
+			inner = nil
+			e.mcp.closeAll()
+		}
+	}
+	defer off()
+	t := time.NewTicker(5 * time.Second) // also follows an edit by another engine
+	defer t.Stop()
+	for {
+		on := mcpEnabled()
+		if on && inner == nil {
+			inner, done = make(chan struct{}), make(chan struct{})
+			go func(in, d chan struct{}) { defer close(d); e.serveSocket(in, mcpSockPath(), "engine.mcp-socket", e.mcpClient) }(inner, done)
+		} else if !on {
+			off()
+		}
+		select {
+		case <-stop:
+			return
+		case <-e.mcpChanged:
+		case <-t.C:
+		}
+	}
 }
 
 // mcpClient serves one launcher: a hello line {"token"}, then JSON-RPC
@@ -690,37 +733,63 @@ func (e *engine) mcpClient(c net.Conn) {
 	}
 	json.Unmarshal(line, &hello)
 
-	e.mcp.mu.Lock()
-	e.mcp.init()
-	slow := e.mcp.badTokens >= badTokenFree && time.Since(e.mcp.lastBad) < badTokenGap
-	e.mcp.mu.Unlock()
-	p, ok := mcpPair{}, false
-	if !slow {
-		p, ok = pairFor(hello.Token)
-	}
-	if !ok {
-		e.mcp.mu.Lock()
-		e.mcp.badTokens++
-		e.mcp.lastBad = time.Now()
-		e.mcp.mu.Unlock()
-		why := "no pairing for that token"
-		if slow {
-			why = "too many wrong tokens; slowed down"
-		}
-		recordAs(e.log, "unknown", "mcp.refused", "", errors.New(why), map[string]string{"peer pid": strconv.Itoa(s.peerPID)})
-		s.write(map[string]string{"error": "not paired: pair this app in credential-vault → Settings → Paired apps"})
+	if !mcpEnabled() {
+		s.write(map[string]string{"error": "MCP is turned off: turn it on in credential-vault → Settings → MCP"})
 		return
 	}
-	s.pairID = p.ID
-	e.mcp.mu.Lock()
-	if e.mcp.sessions[p.ID] == nil {
-		e.mcp.sessions[p.ID] = map[*mcpSession]bool{}
+	auto := hello.Token == ""
+	p := mcpPair{}
+	if !auto {
+		e.mcp.mu.Lock()
+		e.mcp.init()
+		slow := e.mcp.badTokens >= badTokenFree && time.Since(e.mcp.lastBad) < badTokenGap
+		e.mcp.mu.Unlock()
+		ok := false
+		if !slow {
+			p, ok = pairFor(hello.Token)
+		}
+		if !ok {
+			e.mcp.mu.Lock()
+			e.mcp.badTokens++
+			e.mcp.lastBad = time.Now()
+			e.mcp.mu.Unlock()
+			why := "no pairing for that token"
+			if slow {
+				why = "too many wrong tokens; slowed down"
+			}
+			recordAs(e.log, "unknown", "mcp.refused", "", errors.New(why), map[string]string{"peer pid": strconv.Itoa(s.peerPID)})
+			s.write(map[string]string{"error": "not paired: that token isn't known to credential-vault; run `credential-vault mcp` with no token instead"})
+			return
+		}
+		if p.Off {
+			s.write(map[string]string{"error": p.Name + " is turned off in credential-vault → Settings → MCP"})
+			return
+		}
 	}
-	e.mcp.sessions[p.ID][s] = true
-	e.mcp.mu.Unlock()
-	defer func() { e.mcp.mu.Lock(); delete(e.mcp.sessions[p.ID], s); e.mcp.mu.Unlock() }()
-	s.write(map[string]string{"ok": "paired as " + p.Name})
-	touchPair(p.ID, "")
+	join := func(p mcpPair) {
+		s.pairID = p.ID
+		e.mcp.mu.Lock()
+		e.mcp.init()
+		if e.mcp.sessions[p.ID] == nil {
+			e.mcp.sessions[p.ID] = map[*mcpSession]bool{}
+		}
+		e.mcp.sessions[p.ID][s] = true
+		e.mcp.mu.Unlock()
+	}
+	defer func() {
+		if s.pairID != "" {
+			e.mcp.mu.Lock()
+			delete(e.mcp.sessions[s.pairID], s)
+			e.mcp.mu.Unlock()
+		}
+	}()
+	if auto {
+		s.write(map[string]string{"ok": "connected"})
+	} else {
+		join(p)
+		s.write(map[string]string{"ok": "paired as " + p.Name})
+		touchPair(p.ID, "")
+	}
 
 	var mu sync.Mutex
 	inflight := map[string]context.CancelFunc{}
@@ -744,14 +813,35 @@ func (e *engine) mcpClient(c net.Conn) {
 			reply(json.RawMessage("null"), nil, -32700, "expected one JSON-RPC 2.0 message per line")
 			continue
 		}
-		cur, ok := pairFor(hello.Token)
-		if !ok || cur.ID != p.ID {
+		if !mcpEnabled() {
 			if len(m.ID) > 0 {
-				reply(m.ID, nil, -32001, "this app was unpaired in credential-vault")
+				reply(m.ID, nil, -32001, "MCP was turned off in credential-vault")
 			}
 			break
 		}
-		p = cur
+		if auto && p.ID == "" && m.Method != "initialize" {
+			if len(m.ID) > 0 {
+				reply(m.ID, nil, -32002, "send initialize first")
+			}
+			continue
+		}
+		if p.ID != "" {
+			var cur mcpPair
+			var ok bool
+			if auto {
+				cur, ok = pairByID(p.ID)
+			} else {
+				cur, ok = pairFor(hello.Token)
+				ok = ok && cur.ID == p.ID
+			}
+			if !ok || cur.Off {
+				if len(m.ID) > 0 {
+					reply(m.ID, nil, -32001, p.Name+" was turned off in credential-vault → Settings → MCP")
+				}
+				break
+			}
+			p = cur
+		}
 		switch m.Method {
 		case "initialize":
 			var ip struct {
@@ -762,6 +852,15 @@ func (e *engine) mcpClient(c net.Conn) {
 				} `json:"clientInfo"`
 			}
 			json.Unmarshal(m.Params, &ip)
+			if auto && p.ID == "" {
+				np, err := autoPair(ip.ClientInfo.Name)
+				if err != nil {
+					reply(m.ID, nil, -32001, err.Error())
+					return
+				}
+				p = np
+				join(p)
+			}
 			ci := cleanReason(strings.TrimSpace(ip.ClientInfo.Name + " " + ip.ClientInfo.Version))
 			touchPair(p.ID, ci)
 			recordAs(e.log, "agent:"+p.Name, "mcp.connect", "", nil, map[string]string{"pair": p.ID, "clientInfo": ci, "peer pid": strconv.Itoa(s.peerPID)})

@@ -27,13 +27,43 @@ struct VaultsView: View {
                         Spacer()
                         Button { showNew = true } label: { Image(systemName: "plus") }
                             .buttonStyle(.borderless).help("New vault").accessibilityLabel("New vault")
-                        SettingsLink { Image(systemName: "gearshape") }
-                            .buttonStyle(.borderless).help("Settings: recovery and reset").accessibilityLabel("Settings")
                     }
+                }
+                Section {
+                    Label("Settings", systemImage: "gearshape").tag(VaultsView.settingsTag)
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
+            if selection == VaultsView.settingsTag {
+                VStack(spacing: 0) {
+                    AskingBanner()
+                    SettingsView()
+                }
+            } else {
+                vaultDetail
+            }
+        }
+        .task {
+            await store.refresh()
+            if !store.initialized { openWindow(id: "onboarding") }
+            if store.showSettings { selection = VaultsView.settingsTag; store.showSettings = false }
+            if selection == nil { selection = store.vaults.first?.name }
+        }
+        .onChange(of: store.showSettings) { _, show in
+            if show { selection = VaultsView.settingsTag; store.showSettings = false }
+        }
+        .onChange(of: store.vaults) { _, vs in if selection == nil { selection = vs.first?.name } }
+        .onChange(of: tab) { _, t in if t == 1 || t == 3 { Task { await loadAudit() } } }
+        .onChange(of: hasShell) { _, has in if !has && tab == 2 { tab = 0 } }
+        .onChange(of: selection) { _, _ in if !hasShell && tab == 2 { tab = 0 } }
+        .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
+    }
+
+    /// The sidebar's Settings row (vault names can't contain ":").
+    static let settingsTag = ":settings"
+
+    @ViewBuilder private var vaultDetail: some View {
             VStack(alignment: .leading, spacing: 0) {
                 AskingBanner()
                 ForEach(store.expiringSoon) { v in ExpiryBanner(vault: v) }
@@ -66,17 +96,6 @@ struct VaultsView: View {
                     }
                 }
             }
-        }
-        .task {
-            await store.refresh()
-            if !store.initialized { openWindow(id: "onboarding") }
-            if selection == nil { selection = store.vaults.first?.name }
-        }
-        .onChange(of: store.vaults) { _, vs in if selection == nil { selection = vs.first?.name } }
-        .onChange(of: tab) { _, t in if t == 1 || t == 3 { Task { await loadAudit() } } }
-        .onChange(of: hasShell) { _, has in if !has && tab == 2 { tab = 0 } }
-        .onChange(of: selection) { _, _ in if !hasShell && tab == 2 { tab = 0 } }
-        .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
     }
 
     private var hasShell: Bool {

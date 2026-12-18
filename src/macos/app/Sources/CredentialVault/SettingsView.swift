@@ -1,6 +1,7 @@
 import SwiftUI
 
-// App-wide settings (Cmd-,). Each vault's own settings live in its Settings tab.
+// App-wide settings, shown in the main window (the sidebar's Settings row,
+// Cmd-, or the menu). Each vault's own settings live in its Settings tab.
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @Environment(\.openWindow) private var openWindow
@@ -10,7 +11,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            PairedAppsSection()
+            MCPSection()
             Section("Recovery") {
                 HStack {
                     VStack(alignment: .leading) {
@@ -31,11 +32,11 @@ struct SettingsView: View {
                     Button("Reset…", role: .destructive) { askReset = true }
                 }
             }
-            Text("Each vault's unlock time, size and Destroy are in its Settings tab in the Vaults window.")
+            Text("Each vault's unlock time, size and Destroy are in its own Settings tab.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 560)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .confirmationDialog("Erase everything?", isPresented: $askReset, titleVisibility: .visible) {
             Button("Continue to erase…", role: .destructive) { showReset = true }
             Button("Cancel", role: .cancel) {}

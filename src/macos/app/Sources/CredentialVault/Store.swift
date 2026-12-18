@@ -10,6 +10,8 @@ final class Store: ObservableObject {
     /// While a paired app's unlock prompt is up: "Claude is trying to unlock
     /// vault “dev”…" and the app's reason, as the engine sent them.
     @Published var asking: (line: String, reason: String)?
+    /// Set to show the app's Settings in the main window (Cmd-, or the menu).
+    @Published var showSettings = false
     let engine: Engine?
     private var timer: Timer?
 

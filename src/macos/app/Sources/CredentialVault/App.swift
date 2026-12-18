@@ -10,6 +10,11 @@ struct CredentialVaultApp: App {
         }
         .defaultSize(width: 860, height: 600)
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                OpenSettingsButton().environmentObject(store)
+            }
+        }
 
         MenuBarExtra {
             MenuView().environmentObject(store)
@@ -20,10 +25,6 @@ struct CredentialVaultApp: App {
             }
         }
         .menuBarExtraStyle(.window)
-
-        Settings {
-            SettingsView().environmentObject(store)
-        }
 
         Window("Welcome to credential-vault", id: "onboarding") {
             OnboardingView().environmentObject(store)

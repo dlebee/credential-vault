@@ -22,6 +22,9 @@ import (
 func mcpSetup(t *testing.T) (*session, *fake.Store, map[string]string) {
 	t.Helper()
 	s, fs := start(t)
+	if r := s.do(request{Op: "mcp-enable", On: true}); !r.OK {
+		t.Fatal(r.Error)
+	}
 	r := s.do(request{Op: "init-begin"})
 	s.do(request{Op: "init-confirm", Answers: []string{r.Words[r.Check[0]-1], r.Words[r.Check[1]-1]}})
 	for _, v := range []struct {
@@ -199,17 +202,13 @@ func TestMCPUnknownTokenRefused(t *testing.T) {
 	if !strings.Contains(hello, "not paired") {
 		t.Fatalf("hello %q", hello)
 	}
-	_, hello = dialMCP(t, "")
-	if !strings.Contains(hello, "not paired") {
-		t.Fatalf("empty token: %q", hello)
-	}
 	n := 0
 	for _, e := range auditOf(t) {
 		if e.Event == "mcp.refused" && e.Actor == "unknown" {
 			n++
 		}
 	}
-	if n != 2 {
+	if n != 1 {
 		t.Errorf("%d mcp.refused entries", n)
 	}
 }
@@ -629,7 +628,7 @@ func TestMCPLauncherEndToEnd(t *testing.T) {
 	_, fs, _ := mcpSetup(t)
 	tokenFile := filepath.Join(mcpDir(), "claude.token")
 
-	cmd := exec.Command(bin, "mcp", "--token-file", tokenFile)
+	cmd := exec.Command(bin, "mcp") // no token: named by its clientInfo
 	cmd.Env = append(os.Environ(), "CV_HOME="+vault.Home())
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
@@ -681,7 +680,7 @@ func TestMCPLauncherEndToEnd(t *testing.T) {
 	if res["result"] != "unlocked" {
 		t.Fatalf("unlock_vault: %v", uv)
 	}
-	if got := fs.Last(); got != "unlock vault “dev” for 10 minutes because Claude asked: “run kubectl get pods”" {
+	if got := fs.Last(); got != "unlock vault “dev” for 10 minutes because Claude Code asked: “run kubectl get pods”" {
 		t.Fatalf("prompt %q", got)
 	}
 	stdin.Close()

@@ -8,8 +8,8 @@ package main
 // and tools/list, and every tool call says what to do, so the client shows
 // a reason instead of a dead server. It reconnects on the next message.
 //
-//	credential-vault mcp --token-file ~/.cv/mcp/claude-code.token
-//	CV_MCP_TOKEN_FILE=… credential-vault mcp        (or CV_MCP_TOKEN=cvp_…)
+//	credential-vault mcp                         (MCP on; named by clientInfo)
+//	credential-vault mcp --token-file <path>     (a paired client)
 
 import (
 	"bufio"
@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const launcherUsage = "usage: credential-vault mcp --token-file <path>  (or CV_MCP_TOKEN_FILE / CV_MCP_TOKEN)"
+const launcherUsage = "usage: credential-vault mcp [--token-file <path>]  (or CV_MCP_TOKEN_FILE / CV_MCP_TOKEN)"
 
 func readToken(args []string) (string, error) {
 	file := os.Getenv("CV_MCP_TOKEN_FILE")
@@ -53,10 +53,8 @@ func readToken(args []string) (string, error) {
 		}
 		return strings.TrimSpace(string(b)), nil
 	}
-	if t := strings.TrimSpace(os.Getenv("CV_MCP_TOKEN")); t != "" {
-		return t, nil
-	}
-	return "", errors.New(launcherUsage)
+	// No token: connect as the client says it is (MCP must be on).
+	return strings.TrimSpace(os.Getenv("CV_MCP_TOKEN")), nil
 }
 
 type mcpLauncher struct {
@@ -79,6 +77,9 @@ func (l *mcpLauncher) writeOut(b []byte) {
 func (l *mcpLauncher) connect() (net.Conn, error) {
 	c, err := net.DialTimeout("unix", l.sock, 2*time.Second)
 	if err != nil {
+		if _, e := os.Stat(socketPath()); e == nil {
+			return nil, errors.New("MCP is turned off: turn it on in credential-vault → Settings → MCP, then try again")
+		}
 		return nil, errors.New("credential-vault isn't running: open the credential-vault app, then try again")
 	}
 	b, _ := json.Marshal(map[string]string{"token": l.token})

@@ -44,16 +44,15 @@ Host root can't forge an approval without a finger, and a nonce can't be replaye
 
 Each vault has its own Secure Enclave keys, disk and window. A stopped vault costs only disk space. A running one costs a few hundred MB to 2 GB of RAM, depending on what it holds.
 
-## Pairing AI apps (MCP)
+## AI apps (MCP)
 
-An app can't just connect to the MCP socket and start asking for unlocks. **You** pair it first, in the app (details in [mcp.md](mcp.md)):
+MCP is off until you turn it on in **Settings → MCP**; only then does the engine listen on `~/.cv/run/mcp.sock` (details in [mcp.md](mcp.md)).
 
-1. **Settings → Paired apps → Pair an app…**: you type its name, such as "Claude Code". The name must be unique ASCII, 32 characters or fewer, and not reserved.
-2. Touch ID, a biometric-only check tied to no vault (`cv_enclave_verify`): "credential-vault is trying to let Claude Code see your vaults and ask to unlock them."
-3. The engine writes a random token to `~/.cv/mcp/claude-code.token` (0600) and keeps only its SHA-256 in `~/.cv/mcp/pairs.json`. The app shows the `claude mcp add …` line and the Claude Desktop JSON, which point at the token file. The token never passes through a tool result, so it never reaches a model.
-4. Every message on the socket is checked against the pairing again. **Revoke** in the same list removes it, deletes the token file and closes open sessions.
+1. You run the one `claude mcp add credential-vault -- "<helper>" mcp` line the app shows. There's no pairing step.
+2. An app is named by what it calls itself in `initialize` (`claude-code` → "Claude Code"), cut to plain ASCII, with reserved names refused. It's listed in Settings → MCP with an on/off switch; off closes its sessions and refuses it.
+3. Every message on the socket re-checks that MCP is on and the app isn't turned off.
 
-The client's name in every prompt and audit entry comes from its pairing record, never from the request: "unlock vault “dev” for 10 minutes because Claude asked: “…”". A paired app can still only *ask*. Each unlock still needs your finger, and runs the app's own unlock code (`unlockLocked`).
+The name goes into every prompt and audit entry: "unlock vault “dev” for 10 minutes because Claude Code asked: “…”". An app can only *ask*: each unlock still needs your finger, and runs the app's own unlock code (`unlockLocked`). Since an app names itself, any program running as you could claim a name; the touch is what protects you. Token pairings (`mcp --token-file`, a typed name) remain for a stronger name binding.
 
 ## Protected shell
 

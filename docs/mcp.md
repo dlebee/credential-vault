@@ -6,36 +6,23 @@ Design and study: lab e18 (`credential-vault-lab/e18-mcp-pairing/NOTES.md`). Cod
 
 ## Setup
 
-1. Open credential-vault → **Settings** (⌘,) → **Paired apps** → **Pair an app…**
-2. Type the name the prompts should show, such as `Claude Code` or `Claude`, and click **Pair with Touch ID**. The dialog reads:
+MCP is **off** until you turn it on. While it's off, there's no `~/.cv/run/mcp.sock` and the launcher answers every tool with "MCP is turned off".
 
-   > credential-vault is trying to let Claude Code see your vaults and ask to unlock them.
-   > Touch ID to allow this.
-
-3. The engine writes a token to `~/.cv/mcp/<name>.token` (for example `claude-code.token`, mode 0600, folder 0700). The token isn't shown and doesn't appear in what you paste. The sheet shows two snippets to copy:
-
-   **Claude Code**, in Terminal:
+1. Open credential-vault → **Settings** (the sidebar's last row, ⌘, or the menu bar's Settings…) → **MCP**, and turn on **Let AI apps use credential-vault**.
+2. Copy the line shown and run it once in Terminal. It's the same for everyone except the path, which the app fills in:
    ```
-   claude mcp add credential-vault -- "/Applications/credential-vault.app/Contents/Helpers/credential-vault.app/Contents/MacOS/credential-vault" mcp --token-file /Users/you/.cv/mcp/claude-code.token
+   claude mcp add credential-vault -- "/path/to/credential-vault.app/Contents/Helpers/credential-vault.app/Contents/MacOS/credential-vault" mcp
    ```
-   **Claude Desktop**: Settings → Developer → Edit Config, merge this into `claude_desktop_config.json`, then restart Claude:
-   ```json
-   {
-     "mcpServers": {
-       "credential-vault": {
-         "command": "/Applications/credential-vault.app/Contents/Helpers/credential-vault.app/Contents/MacOS/credential-vault",
-         "args": ["mcp", "--token-file", "/Users/you/.cv/mcp/claude.token"]
-       }
-     }
-   }
-   ```
-   The path is wherever the app actually runs from; the sheet fills in the real one. credential-vault never edits Claude's config itself.
+   For Claude Desktop, add the same command with `"args": ["mcp"]` to `claude_desktop_config.json`. credential-vault never edits Claude's config itself.
+3. That's all: no pairing step and no key. When the app first connects, it's listed under MCP by the name it gives itself (`claude-code` shows as **Claude Code**, `claude-ai` as **Claude**). That name is what Touch ID prompts quote.
 
-4. Each pairing has its own name and token. Pair Claude Code and Claude Desktop separately if you use both.
+Each listed app has a switch. **Off** closes its connections at once and refuses it until you turn it back on. **Forget** removes it from the list (it reappears if it connects again). Neither needs Touch ID, because they only take access away. Turning MCP off closes every connection and removes the socket.
 
-**Revoke** in Settings → Paired apps removes the pairing and deletes its token file. Open sessions are closed at once, and the token stops working on the next message. Revoking needs no Touch ID, because it only takes access away.
+**Why no pairing:** nothing an app is let in to do needs a secret. Reads return names only, and every unlock is a fresh Touch ID naming the app and quoting its reason. A token would only stop other programs running as you from *reading* the vault list; it would not stop an unlock, which needs your finger either way. The cost is that an app names itself (T2).
 
-The launcher (`credential-vault mcp`) is the engine's own signed binary. It holds nothing: it reads the token, connects to `~/.cv/run/mcp.sock` (0600, in the 0700 `run` folder) and relays JSON-RPC lines. If the app isn't running, it still answers `initialize` and `tools/list`, and every tool call returns "credential-vault isn't running: open the credential-vault app, then try again". It reconnects on the next call. The token can also come from `CV_MCP_TOKEN_FILE`, or as a last resort from `CV_MCP_TOKEN`, which ends up in the client's config.
+**Paired apps (still supported):** `credential-vault mcp --token-file <path>` connects as a pairing made with the engine's `mcp-pair-begin` op, whose name the user typed and whose token is a 256-bit secret stored as a hash. The app no longer shows a pairing sheet.
+
+The launcher (`credential-vault mcp`) is the engine's own signed binary. It holds nothing: it connects to `~/.cv/run/mcp.sock` (0600, in the 0700 `run` folder) and relays JSON-RPC lines. If the app isn't running, it still answers `initialize` and `tools/list`, and every tool call returns "credential-vault isn't running: open the credential-vault app, then try again". It reconnects on the next call. The token can also come from `CV_MCP_TOKEN_FILE`, or as a last resort from `CV_MCP_TOKEN`, which ends up in the client's config.
 
 ## Tools
 
@@ -107,7 +94,7 @@ Every call is in the hash-chained `~/.cv/audit.log`, actor `agent:<paired name>`
 | | Threat | What stops it | What's left |
 |---|---|---|---|
 | T1 | A paired app unlocks without you | Every unlock is a fresh Touch ID on the vault's key (reuse 0) | none: this is the one rule |
-| T2 | Paired app B shows up as "Claude" in the prompt | The name comes from the pairing the token maps to; there's no name argument; `clientInfo` is never used; names are unique ASCII; a reason can't contain prompt phrases or another client's name | Whoever holds Claude's token **is** Claude (T3) |
+| T2 | App B shows up as "Claude" in the prompt | With no token, the name is what the app calls itself (`clientInfo`), cut to plain ASCII, with reserved names (you, Touch ID, credential-vault…) refused; there's no name argument; a reason can't contain prompt phrases or another client's name | **Any program running as you can claim to be Claude Code.** You still have to touch, and the audit and peer pid show it. A paired token (typed name) is the stronger option |
 | T3 | Same-user malware reads Claude's token file and asks as Claude | You still have to touch. The app's line, the audit, `lastClientInfo` and the peer pid show it. Three denials pause the client, and only one prompt shows at a time | Binding a pairing to the client's code signature: future work ([known-risks R7](known-risks.md)) |
 | T4 | Malware edits `pairs.json` to add itself | Only token hashes are stored, so a copied file gives no token. The file is 0600 | Same-user processes can write it ([known-risks R8](known-risks.md)) |
 | T5 | The reason misleads you (bidi, newlines, fake quotes, "Touch ID to allow this") | Cleaning and refusal above; the reason is quoted as the app's words, 100 characters max | A persuasive but false reason. "The user taps on purpose" is out of scope |
