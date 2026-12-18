@@ -522,6 +522,7 @@ func (e *engine) gitSet(req request) response {
 		}
 	}
 	record(e.log, "vault.git", req.Vault, nil, d)
+	e.noteGitIdentity(req.Vault)
 	st := e.gitStateOf(s)
 	res.OK, res.Git = true, &st
 	return res

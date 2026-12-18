@@ -32,6 +32,7 @@ Usage:
   cv recover                        after a fingerprint change: type your recovery phrase,
                                     and every vault gets a new Touch ID key
   cv audit [verify]                 show or check the activity log
+  cv mcp --token-file <path>        MCP server over stdio for a paired client (see docs/mcp.md)
 
 Milestone 1: vaults hold a Touch ID-sealed disk key. The VM, the shell and
 the providers come next; see docs/architecture.md.
@@ -46,6 +47,11 @@ func main() {
 	if len(os.Args) < 2 {
 		fmt.Print(usage)
 		os.Exit(2)
+	}
+	if os.Args[1] == "mcp" {
+		// The MCP launcher Claude starts over stdio: no keystore, no Touch
+		// ID, nothing written. It relays to the engine's mcp.sock.
+		os.Exit(runLauncher(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	vault.Use(platform.KeyStore())
 	if err := os.MkdirAll(vault.Home(), 0o700); err != nil {
@@ -273,6 +279,12 @@ func parse(fs *flag.FlagSet, args []string) string {
 }
 
 func record(l audit.Log, event, name string, err error, detail map[string]string) {
+	recordAs(l, "you", event, name, err, detail)
+}
+
+// recordAs is record for another actor, such as "agent:Claude Code" for a
+// paired MCP client.
+func recordAs(l audit.Log, actor, event, name string, err error, detail map[string]string) {
 	res := "ok"
 	if err != nil {
 		res = "error"
@@ -282,13 +294,15 @@ func record(l audit.Log, event, name string, err error, detail map[string]string
 			res = "denied"
 		} else if errors.Is(err, keystore.ErrInvalidated) {
 			res = "invalidated"
+		} else if errors.Is(err, keystore.ErrCancelled) {
+			res = "withdrawn"
 		}
 		if detail == nil {
 			detail = map[string]string{}
 		}
 		detail["error"] = err.Error()
 	}
-	if _, aerr := l.Append(audit.Entry{Actor: "you", Event: event, Vault: name, Result: res, Detail: detail}); aerr != nil {
+	if _, aerr := l.Append(audit.Entry{Actor: actor, Event: event, Vault: name, Result: res, Detail: detail}); aerr != nil {
 		fmt.Fprintln(os.Stderr, "warning: could not write audit log:", aerr)
 	}
 }

@@ -697,6 +697,7 @@ func (e *engine) pluginRemove(req request) response {
 			res.Output = append(res.Output, done.State...)
 		}
 		record(e.log, "vault.plugin", req.Vault, nil, d)
+		e.forgetPlugin(req.Vault, x)
 		var left []string
 		for _, y := range rest {
 			if y != x {
