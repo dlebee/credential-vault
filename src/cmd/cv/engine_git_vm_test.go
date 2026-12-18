@@ -47,6 +47,12 @@ func TestGitAndGitHubInRealVault(t *testing.T) {
 	if r := s.do(request{Op: "unlock", Vault: "code"}); !r.OK {
 		t.Fatal(r.Error)
 	}
+	servePins(t, "github-cli", "digitalocean")
+	for _, id := range []string{"github-cli", "digitalocean"} {
+		if r := s.do(request{Op: "plugin-update", Vault: "code", Provider: id}); !r.OK {
+			t.Fatalf("install %s: %+v", id, r)
+		}
+	}
 
 	// Git: create a key inside the vault; only the public key comes out.
 	r = s.do(request{Op: "git-keygen", Vault: "code"})

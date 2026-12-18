@@ -1,6 +1,6 @@
 # Providers
 
-A provider handles one kind of credential. The supported providers are **built into** `cv` and the vault agent, with no separate downloads. They implement a common Go interface, so downloadable third-party plugins can be added later without changing the core.
+A provider (shown in the app as a **plugin**) handles one kind of credential. The supported providers are built into `cv` and the vault agent. Their **tools** are not in the vault image: adding a plugin downloads its pinned tools on the Mac, checks them, and installs them onto the vault's encrypted disk (see [architecture.md](architecture.md#plugin-tools-downloaded-on-the-mac-installed-per-vault)). A new vault starts with no plugins, no tools and no network rules. A format for third-party plugins is still being discussed (lab e15) and isn't built.
 
 ## Making them easy to use
 
@@ -27,6 +27,21 @@ Providers that depend on each other live in the **same** vault, with no bridging
 
 Stand-in contexts stay in sync with the vault. When a context is added inside the vault, its `cv/<vault>/<context>` stand-in appears in `~/.kube/config`, and when one is removed, its stand-in goes too.
 
+## Plugins today
+
+| Plugin | Tools installed in the vault | Network rules | Sign-in | Clusters |
+|---|---|---|---|---|
+| Azure CLI | az 2.94.1 (RPM), kubelogin 0.2.22 | login.microsoftonline.com, management.azure.com, graph.microsoft.com | `az login --use-device-code` from its tab | AKS in every subscription |
+| Kubernetes | kubectl 1.38.0 | each cluster's exact address, approved with Touch ID | from the cloud plugins, or an imported kubeconfig | Add clusters picker, Import, Remove |
+| GitHub CLI | gh 2.108.0 | github.com, api.github.com | device code from its tab | |
+| Git | none (git is in the base) | each HTTPS git host you add | SSH keys made in the vault; HTTPS token from GitHub CLI's sign-in or `cv-git-token` | |
+| DigitalOcean | doctl 2.19.0 | api.digitalocean.com | `doctl auth init` in the vault shell | DOKS |
+| Linode | linode-cli 5.71.0 (20 hashed wheels) | api.linode.com | `linode-cli configure --token` in the vault shell (no device code) | LKE |
+
+**Linode.** Its tab shows the account (`linode-cli account view`) or the instructions above. The cluster picker lists LKE clusters with `linode-cli lke clusters-list`; adding one runs `linode-cli lke kubeconfig-view <id>`, `base64 -d` and a `kubectl` merge into `/root/.kube/config`, all inside the vault in one script, so the kubeconfig (it holds the cluster's token) never reaches the output. LKE API servers are `<id>.<region>.linodelke.net`, two labels under the domain, so a wildcard would cover every customer's cluster: each cluster's exact host is approved with Touch ID instead. Commands that print a credential are refused for the app: `lke kubeconfig-view`, `get-kubeconfig`, `profile token-create`, `account client-create` and `client-reset-secret`, `object-storage keys-create`, `profile tfa-enable`, database `*-creds*`/`*credentials*` commands, and `configure` (interactive: use the shell).
+
+**Removing a cluster** deletes its context (and its cluster and user entries when nothing else uses them) and drops its approved address when no other cluster in the kubeconfig uses that address.
+
 ## Later
 
-Plugins come after the core works. Candidates: Git (HTTPS credentials and an SSH agent), GitHub CLI, Azure Key Vault secrets, AWS profiles, database credentials.
+Azure Key Vault secrets, AWS profiles, database credentials, and a plugin format for third parties (lab e15, to be discussed).

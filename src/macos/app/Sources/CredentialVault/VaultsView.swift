@@ -410,7 +410,7 @@ struct KubePanel: View {
                         Button("Import kubeconfig…") { importKubeconfig() }
                         Button("Check again") { Task { await load() } }
                     }
-                    Text("Add clusters lists them from the Azure CLI and DigitalOcean plugins in this vault.")
+                    Text("Add clusters lists them from the Azure CLI, DigitalOcean and Linode plugins in this vault.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     if !pending.isEmpty {
@@ -758,48 +758,6 @@ struct GitHubPanel: View {
             if all.contains("not logged") { store.message = nil }
         }
         checked = true
-    }
-}
-
-struct GitPanel: View {
-    @EnvironmentObject var store: Store
-    let vault: VaultInfo
-    @State private var keys: [String] = []
-    @State private var sock = ""
-
-    var body: some View {
-        GroupBox("Git (SSH keys)") {
-            VStack(alignment: .leading, spacing: 10) {
-                if !vault.open {
-                    Text("Unlock the vault to use its SSH keys. Private keys never leave the vault; your Mac only asks it to sign.").foregroundStyle(.secondary)
-                } else if keys.isEmpty {
-                    HStack {
-                        Text("No SSH key in this vault yet.")
-                        Spacer()
-                        Button("Create SSH key") { Task { await create() } }.buttonStyle(.borderedProminent)
-                    }
-                } else {
-                    Text("Public key: add it to GitHub (Settings → SSH and GPG keys)").font(.caption).foregroundStyle(.secondary)
-                    ForEach(keys, id: \.self) { k in CopyLine(text: k) }
-                    Text("Use it from any terminal:").font(.caption).foregroundStyle(.secondary)
-                    CopyLine(text: "export SSH_AUTH_SOCK=\"\(sock)\"")
-                    CopyLine(text: "SSH_AUTH_SOCK=\"\(sock)\" ssh -T git@github.com")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
-        }
-        .task(id: vault.open) { if vault.open { await load() } else { keys = [] } }
-    }
-
-    private func load() async {
-        if let r = await store.run(["op": "git-keys", "vault": vault.name]) {
-            keys = r.output ?? []
-            sock = r.agent ?? ""
-        }
-    }
-
-    private func create() async {
-        if await store.run(["op": "git-keygen", "vault": vault.name]) != nil { await load() }
     }
 }
 

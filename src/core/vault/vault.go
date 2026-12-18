@@ -45,6 +45,38 @@ type Config struct {
 	// MemoryMB and CPUs size the vault VM (0 = defaults: 1024 MB, 2 CPUs).
 	MemoryMB int `json:"memoryMB,omitempty"`
 	CPUs     int `json:"cpus,omitempty"`
+	// Git is how git on the Mac uses this vault (nil: SSH only, as vaults
+	// made before HTTPS had).
+	Git *Git `json:"git,omitempty"`
+}
+
+// Git is the Git plugin's setup: SSH keys (the Mac asks the vault to sign)
+// and/or HTTPS (the vault adds a token to git's requests; lab e13).
+type Git struct {
+	SSH   bool      `json:"ssh"`
+	HTTPS bool      `json:"https"`
+	Hosts []GitHost `json:"hosts,omitempty"`
+	// Global routes https://<host>/ remotes through this vault while it is
+	// unlocked (the engine-managed active.gitconfig).
+	Global bool `json:"global,omitempty"`
+	// Folders route remotes in repos under these folders (includeIf).
+	Folders []string `json:"folders,omitempty"`
+}
+
+// GitHost is one git host the vault serves over HTTPS.
+type GitHost struct {
+	Host  string `json:"host"`          // github.com
+	Push  bool   `json:"push"`          // allow pushes
+	Token string `json:"token"`         // "gh" (GitHub CLI's sign-in in the vault) or "vault" (cv-git-token)
+	URL   string `json:"url,omitempty"` // tests only: where the host really is
+}
+
+// GitOf is the vault's git setup, with the default for older vaults.
+func (c Config) GitOf() Git {
+	if c.Git == nil {
+		return Git{SSH: true}
+	}
+	return *c.Git
 }
 
 // Status is a vault's config plus whether its window is open.
@@ -65,7 +97,7 @@ func Use(s keystore.Store) { keys = s }
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // Known providers for milestone 1.
-var Providers = map[string]bool{"azure-cli": true, "kube-context": true, "git": true, "github-cli": true, "digitalocean": true}
+var Providers = map[string]bool{"azure-cli": true, "kube-context": true, "git": true, "github-cli": true, "digitalocean": true, "linode": true}
 
 // Home is ~/.cv, or $CV_HOME.
 func Home() string {
@@ -144,7 +176,7 @@ func Create(name string, providers []string, window time.Duration) (*Config, err
 	}
 	for _, p := range providers {
 		if !Providers[p] {
-			return nil, fmt.Errorf("unknown provider %q (supported: azure-cli, kube-context, git, github-cli, digitalocean)", p)
+			return nil, fmt.Errorf("unknown provider %q (supported: azure-cli, kube-context, git, github-cli, digitalocean, linode)", p)
 		}
 	}
 	recPub, err := recoveryPublicKey()
@@ -443,6 +475,93 @@ func SetProviders(name string, providers []string) error {
 		return err
 	}
 	cfg.Providers = providers
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// WriteProviders changes what a vault holds without asking for Touch ID.
+// Only for callers that just asked for it themselves (vault.Verify) with a
+// prompt naming the change, such as adding a plugin with its install.
+func WriteProviders(name string, providers []string) error {
+	for _, p := range providers {
+		if !Providers[p] {
+			return fmt.Errorf("unknown provider %q", p)
+		}
+	}
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	cfg.Providers = providers
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// Unapprove drops approved host:port entries. It narrows what the vault
+// reaches, so it needs no Touch ID.
+func Unapprove(name string, hosts []string) error {
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	drop := map[string]bool{}
+	for _, h := range hosts {
+		drop[h] = true
+	}
+	var keep []string
+	for _, h := range cfg.Approved {
+		if !drop[h] {
+			keep = append(keep, h)
+		}
+	}
+	cfg.Approved = keep
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// ClearApproved drops every approved host (no Touch ID: it narrows).
+func ClearApproved(name string) error {
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	cfg.Approved = nil
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// SetGit changes the Git plugin's setup. Adding an HTTPS host widens what
+// the vault reaches, so a change that adds hosts or turns on pushing asks
+// for Touch ID with the given reason; anything else is written directly.
+func SetGit(name string, g Git, reason string) error {
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	old := cfg.GitOf()
+	widens := false
+	had := map[string]GitHost{}
+	if old.HTTPS {
+		for _, h := range old.Hosts {
+			had[h.Host] = h
+		}
+	}
+	if g.HTTPS {
+		for _, h := range g.Hosts {
+			o, ok := had[h.Host]
+			if !ok || (h.Push && !o.Push) || h.URL != o.URL {
+				widens = true
+			}
+		}
+	}
+	if (g.SSH && !old.SSH) || (g.Global && !old.Global) || len(g.Folders) > len(old.Folders) {
+		widens = true
+	}
+	if widens {
+		if err := Verify(name, reason); err != nil {
+			return err
+		}
+		if cfg, _, err = load(name); err != nil {
+			return err
+		}
+	}
+	cfg.Git = &g
 	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
 }
 

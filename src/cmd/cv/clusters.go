@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -20,16 +21,16 @@ import (
 // cluster is one cluster a cloud plugin can see, and also one pick for
 // cluster-add.
 type cluster struct {
-	Provider      string `json:"provider"`               // azure-cli or digitalocean
+	Provider      string `json:"provider"`               // azure-cli, digitalocean or linode
 	Name          string `json:"name"`                   // cluster name
-	ID            string `json:"id,omitempty"`           // DigitalOcean cluster ID
+	ID            string `json:"id,omitempty"`           // DigitalOcean or Linode cluster ID
 	Subscription  string `json:"subscription,omitempty"` // Azure subscription ID
 	ResourceGroup string `json:"resourceGroup,omitempty"`
 	Location      string `json:"location,omitempty"`
 	Version       string `json:"version,omitempty"`
 }
 
-// clusterGroup is an Azure subscription, or the DigitalOcean account.
+// clusterGroup is an Azure subscription, or the DigitalOcean or Linode account.
 type clusterGroup struct {
 	Name     string    `json:"name"`
 	ID       string    `json:"id,omitempty"`
@@ -47,7 +48,7 @@ type clusterSource struct {
 }
 
 // clusterClouds are the plugins that can list clusters, in display order.
-var clusterClouds = []string{"azure-cli", "digitalocean"}
+var clusterClouds = []string{"azure-cli", "digitalocean", "linode"}
 
 // subscriptionsAtOnce bounds the parallel `az aks list` calls.
 const subscriptionsAtOnce = 6
@@ -133,6 +134,8 @@ func (e *engine) clusterSources(req request) response {
 			src = azureClusters(v)
 		case "digitalocean":
 			src = doClusters(v)
+		case "linode":
+			src = linodeClusters(v)
 		}
 		for _, g := range src.Groups {
 			n += len(g.Clusters)
@@ -246,6 +249,83 @@ func doClusters(v runner.Vault) clusterSource {
 	return src
 }
 
+// linodeNotSignedIn tells a missing or rejected Linode token from other
+// failures. With no config, linode-cli starts its setup and hits EOF.
+func linodeNotSignedIn(out string) bool {
+	out = strings.ToLower(out)
+	for _, m := range []string{"linode-cli configure", "no default user", "personal access token", "eoferror", "eof when reading",
+		"invalid token", "401", "unauthorized", "not configured", "token"} {
+		if strings.Contains(out, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func linodeClusters(v runner.Vault) clusterSource {
+	src := clusterSource{Provider: "linode", Groups: []clusterGroup{}}
+	lines, code, err := runCapture(v, []string{"linode-cli", "lke", "clusters-list", "--json"}, time.Minute)
+	if err != nil {
+		src.Error = err.Error()
+		return src
+	}
+	var list []struct {
+		ID      json.Number `json:"id"`
+		Label   string      `json:"label"`
+		Region  string      `json:"region"`
+		Version string      `json:"k8s_version"`
+	}
+	perr := parseJSONOut(lines, &list)
+	if code != 0 || perr != nil {
+		if linodeNotSignedIn(strings.Join(lines, " ")) {
+			src.NotSignedIn = true
+		} else {
+			src.Error = lastLines(lines, code)
+		}
+		return src
+	}
+	src.SignedIn = true
+	g := clusterGroup{Name: "Linode", Clusters: []cluster{}}
+	for _, c := range list {
+		g.Clusters = append(g.Clusters, cluster{Provider: "linode", Name: c.Label, ID: c.ID.String(), Location: c.Region, Version: c.Version})
+	}
+	src.Groups = append(src.Groups, g)
+	return src
+}
+
+// linodeAddScript fetches an LKE cluster's kubeconfig inside the vault,
+// decodes it and merges it into /root/.kube/config. The kubeconfig (it
+// holds the cluster's token) never reaches the output.
+const linodeAddScript = `set -eu
+umask 077
+mkdir -p /root/.kube
+f=/root/.kube/.linode-$1.yaml
+trap 'rm -f "$f" "$f.b64"' EXIT
+linode-cli lke kubeconfig-view "$1" --text --no-headers > "$f.b64"
+base64 -d "$f.b64" > "$f"
+kubectl config view --kubeconfig "$f" -o name >/dev/null
+if [ -f /root/.kube/config ]; then
+  KUBECONFIG="/root/.kube/config:$f" kubectl config view --flatten --raw > /root/.kube/config.new
+else
+  cp "$f" /root/.kube/config.new
+fi
+mv /root/.kube/config.new /root/.kube/config
+sync
+echo added
+`
+
+func digits(s string) bool {
+	if s == "" || len(s) > 20 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // safeArg keeps a picked value from being read as a flag or holding
 // anything a cloud name never does.
 func safeArg(s string) bool {
@@ -290,6 +370,10 @@ func (e *engine) clusterAdd(req request) response {
 		case "digitalocean":
 			if safeArg(c.ID) {
 				argv = []string{"doctl", "kubernetes", "cluster", "kubeconfig", "save", c.ID}
+			}
+		case "linode":
+			if digits(c.ID) {
+				argv = []string{"/bin/sh", "-c", linodeAddScript, "linode-add", c.ID}
 			}
 		}
 		label := c.Name
@@ -339,6 +423,19 @@ func (e *engine) clusterAdd(req request) response {
 	return res
 }
 
+// serverHost is a kubeconfig server URL as a network rule (host:port).
+func serverHost(server string) string {
+	u, err := url.Parse(strings.TrimSpace(server))
+	if err != nil || u.Host == "" || u.Scheme != "https" {
+		return ""
+	}
+	h := strings.ToLower(u.Host)
+	if u.Port() == "" {
+		h += ":443"
+	}
+	return h
+}
+
 func (e *engine) clusterRemove(req request) response {
 	res := response{ID: req.ID}
 	e.mu.Lock()
@@ -362,6 +459,12 @@ func (e *engine) clusterRemove(req request) response {
 		return fail(err)
 	}
 	var cfg struct {
+		Clusters []struct {
+			Name    string `json:"name"`
+			Cluster struct {
+				Server string `json:"server"`
+			} `json:"cluster"`
+		} `json:"clusters"`
 		Contexts []struct {
 			Name    string `json:"name"`
 			Context struct {
@@ -403,7 +506,31 @@ func (e *engine) clusterRemove(req request) response {
 			return fail(err)
 		}
 	}
-	record(e.log, "vault.kube", req.Vault, nil, map[string]string{"event": "cluster removed", "context": req.Context, "cluster": clusterName, "user": userName})
+	d := map[string]string{"event": "cluster removed", "context": req.Context, "cluster": clusterName, "user": userName}
+	// Its address leaves the network rules when no other cluster uses it.
+	if clusterName != "" && usedC[clusterName] == 1 {
+		var gone string
+		left := map[string]bool{}
+		for _, c := range cfg.Clusters {
+			h := serverHost(c.Cluster.Server)
+			if c.Name == clusterName {
+				gone = h
+			} else if h != "" {
+				left[h] = true
+			}
+		}
+		if s, ok := statusOf(req.Vault); ok && gone != "" && !left[gone] && has(s.Approved, gone) {
+			err := vault.Unapprove(req.Vault, []string{gone})
+			if err == nil {
+				e.mu.Lock()
+				e.reapplyAllow(req.Vault)
+				e.mu.Unlock()
+				d["address removed"] = gone
+			}
+			record(e.log, "vault.settings", req.Vault, err, map[string]string{"removed": gone, "why": "its cluster was removed"})
+		}
+	}
+	record(e.log, "vault.kube", req.Vault, nil, d)
 	ctxs, err := e.refreshContexts(req.Vault)
 	if err != nil {
 		res.Error, res.Kind = err.Error(), kindOf(err)

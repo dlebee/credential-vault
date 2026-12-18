@@ -44,11 +44,15 @@ const (
 )
 
 var env = []string{
-	"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root",
+	"PATH=" + vaultPath, "HOME=/root",
 	"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128",
 	"AZURE_CORE_COLLECT_TELEMETRY=no", "LANG=C.UTF-8",
 	"GH_TELEMETRY=false", "DO_NOT_TRACK=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1",
 }
+
+// vaultPath puts the plugins' tools (shims on the encrypted disk, lab e14)
+// and the agent's helpers first.
+const vaultPath = "/root/.cv/bin:/run/cv/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 func say(f string, a ...any) { fmt.Printf("[vault] "+f+"\n", a...) }
 
@@ -109,11 +113,13 @@ func main() {
 		poweroff()
 	}
 	os.Chmod("/root", 0o700)
+	cleanStaging() // an install cut off by a lock leaves its staging folder
 	loopbackUp()
 	go relay()
 	startCommandLog()
 	startKubeProxy()
 	startGitServices()
+	startGitHTTP()
 	sfd := shellListen()
 	go shellService(sfd)
 	say("ready in %v", time.Since(t0).Round(time.Millisecond))

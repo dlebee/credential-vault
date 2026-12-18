@@ -2,7 +2,9 @@
 # Builds the files every vault boots from, into build/images/:
 #   Image         Alpine linux-virt 7.3.9 arm64 kernel (unpacked from EFI zboot)
 #   initramfs.gz  the vault agent (src/guest/agent) as /init, plus 13 kernel modules
-#   base.ext4     read-only system: Azure Linux 3 with az, kubectl, kubelogin
+#   base.ext4     read-only system: minimal Azure Linux 3 with git (about 175 MB,
+#                 lab e14). No plugin tools: they're installed per vault, from
+#                 files the engine downloads on the Mac (src/cmd/cv/install.go).
 # Needs Docker for base.ext4. Downloads are pinned by SHA-256.
 set -eu
 cd "$(dirname "$0")/.."
@@ -43,7 +45,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$T/init" ./s
 # Base system: build once; rebuild with REBUILD_BASE=1.
 if [ ! -f "$OUT/base.ext4" ] || [ "${REBUILD_BASE:-}" = 1 ]; then
   docker build --platform linux/arm64 -q -t credential-vault-base images/base >/dev/null
-  CID=$(docker create --platform linux/arm64 credential-vault-base)
+  CID=$(docker create --platform linux/arm64 credential-vault-base /bin/true)
   docker export "$CID" -o "$T/rootfs.tar"
   docker rm "$CID" >/dev/null
   docker run --rm --platform linux/arm64 -v "$T":/w -v "$PWD/$OUT":/o credential-vault-base sh -c \

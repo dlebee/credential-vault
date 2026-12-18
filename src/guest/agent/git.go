@@ -13,6 +13,11 @@ package main
 //   vsock 1028  admin, one request per connection:
 //                 "keygen <name>\n" -> new ed25519 key, answers its public key
 //                 "pubkeys\n"       -> one public key per line
+//                 "kube-import\n<base64>\n"  -> merge a kubeconfig
+//                 "install\n<json>\n<files>" -> install a plugin's tools (plugins.go)
+//                 "tools\n"         -> installed plugin versions, JSON
+//                 "remove\n<json>\n" -> delete a plugin's tools and sign-in
+//                 "git-https\n<json>\n" -> set the git HTTPS hosts (githttp.go)
 
 import (
 	"bufio"
@@ -281,6 +286,18 @@ func gitCred(c net.Conn) {
 			return
 		}
 		fmt.Fprint(c, kubeImport(data))
+	case op == "install":
+		// A JSON header line, then the files (lab e14; the engine downloaded them).
+		fmt.Fprint(c, installTool(br))
+	case op == "tools":
+		fmt.Fprint(c, installedTools())
+	case op == "remove":
+		line, _ := br.ReadString('\n')
+		fmt.Fprint(c, removeTool(line))
+	case op == "git-https":
+		// One JSON line: the vault's git HTTPS hosts (see githttp.go).
+		line, _ := br.ReadString('\n')
+		fmt.Fprint(c, setGitHosts(line))
 	case op == "pubkeys":
 		ss, _ := loadSigners()
 		for _, sg := range ss {
@@ -323,6 +340,9 @@ func gitCred(c net.Conn) {
 // kubeImport merges a kubeconfig into /root/.kube/config with kubectl (the
 // new file wins on name clashes it doesn't share), keeping credentials inline.
 func kubeImport(data []byte) string {
+	if _, err := exec.LookPath("kubectl"); err != nil {
+		return "error kubectl isn't in this vault: add or reinstall the Kubernetes plugin first\n"
+	}
 	os.MkdirAll("/root/.kube", 0o700)
 	tmp := "/root/.kube/.import.yaml"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {

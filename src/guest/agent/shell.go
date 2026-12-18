@@ -119,7 +119,7 @@ func shellSession(c *os.File) {
 	}
 	cmd := exec.Command("/bin/bash", "--rcfile", "/run/cv/bashrc", "-i")
 	cmd.Dir = "/root"
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root", "USER=root", "LOGNAME=root",
+	cmd.Env = []string{"PATH=" + vaultPath, "HOME=/root", "USER=root", "LOGNAME=root",
 		"SHELL=/bin/bash", "TERM=" + in.Term,
 		"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128", "NO_PROXY=",
 		"AZURE_CORE_COLLECT_TELEMETRY=no", "GH_TELEMETRY=false", "DO_NOT_TRACK=1", "GH_NO_UPDATE_NOTIFIER=1", "PS1=vault \\W ▸ "}
@@ -174,6 +174,7 @@ func shellSession(c *os.File) {
 const cmdLogPort = 1026
 
 const bashrc = `[ -f /etc/bashrc ] && . /etc/bashrc
+case ":$PATH:" in *:/root/.cv/bin:*) ;; *) PATH=/root/.cv/bin:/run/cv/bin:$PATH ;; esac
 HISTFILE=/root/.bash_history
 HISTCONTROL=
 __cv_log() { local c; c=$(HISTTIMEFORMAT= builtin history 1 | sed -E 's/^ *[0-9]+ *//'); [ -n "$c" ] && [ "$c" != "$__cv_last" ] && printf '%s\n' "$c" > /run/cv/cmdlog; __cv_last=$c; }

@@ -71,3 +71,48 @@ A vault has no direct network. All traffic leaves through one egress proxy run b
 - logs each connection: destination, time, bytes, and the command that caused it.
 
 It logs connection details, not content. Logging content would mean intercepting TLS, and the log would then be full of tokens.
+
+## Plugin tools: downloaded on the Mac, installed per vault
+
+The vault's base image (`images/base`, about 175 MB) holds only what the agent and git need: Azure Linux 3 with bash, coreutils, e2fsprogs, sed, findutils, tar/gzip/unzip, libarchive (`bsdtar`), curl, CA roots and git (which brings python3 and perl). No `az`, `kubectl`, `kubelogin`, `gh`, `doctl` or `linode-cli`. **A new vault starts empty:** no tools and no network rules.
+
+Adding a plugin from the vault's **+** tab (lab e14, decided 2026-12-18):
+
+1. **One Touch ID.** The prompt names the plugin, its pinned version and download size, and the hosts the vault may reach afterwards.
+2. **The engine downloads on the Mac.** The pins (URL, SHA-256, exact size, how to unpack, the tool's check command) are in `src/cmd/cv/manifest/plugins.json`, compiled into the engine binary. Each file is fetched with Go's `net/http` (TLS verified, https-only redirects, capped at the pinned size) into a temporary folder under `~/.cv/downloads`, and its SHA-256 is checked. A mismatch stops the install before anything reaches the vault. The folder is removed afterwards and at every engine start.
+3. **Streamed into the vault** over the admin port (vsock 1028, op `install`: a JSON header, then the files). The vault never gets a download host in its rules.
+4. **The vault checks the SHA-256 again**, unpacks into `/root/.cv/tools/<plugin>/.staging-<version>/` on the encrypted disk (tar.gz, zip, a relocatable RPM through `bsdtar`, or hashed wheels into an offline venv with `pip --no-index --require-hashes`), and runs the tool's check. Only then does it move the folder to `/root/.cv/tools/<plugin>/<version>/`, switch the `current` symlink atomically, and write shims in `/root/.cv/bin` (first on the agent's PATH and the shell's). The previous version is kept for rollback; older ones are deleted.
+5. **Then the plugin's network rules turn on** (`vault.json` providers).
+
+| Plugin | Pinned tools | Download | Unpacked |
+|---|---|---|---|
+| Kubernetes | kubectl 1.38.0 | 54 MB | binary |
+| Azure CLI | Microsoft's az 2.94.1 RPM for Azure Linux 3, kubelogin 0.2.22 | 53 + 21 MB | RPM via bsdtar (uses the base's Python 3.12), zip |
+| GitHub CLI | gh 2.108.0 | 13 MB | tar.gz |
+| DigitalOcean | doctl 2.19.0 | 22 MB | tar.gz |
+| Linode | linode-cli 5.71.0, 20 wheels with locked hashes | 4 MB | offline venv |
+| Git | none: git is in the base | | |
+
+**Update** installs the newly pinned version the same way. If the new version doesn't run (before or after the switch), the vault keeps or switches back to the old one. **Remove** (Touch ID) deletes `/root/.cv/tools/<plugin>`, its shims and its sign-in (`~/.azure`, `~/.config/gh`, `~/.config/doctl`, `~/.config/linode-cli`; for Kubernetes `~/.kube` only when you confirm, which also drops the clusters' approved addresses), then the plugin and its rules. **Staging folders** left by a cut-off install are deleted at every unlock (boot) and before every install.
+
+**Vaults from before** still list their plugins, but the new base has no tools. On unlock, `plugins` finds a plugin with no `current` version, and its tab shows **Reinstall needed** with one button (Touch ID, then the same install). Nothing downloads without a touch.
+
+Every step is audited: `vault.plugin` entries for install, update and remove (version, files with SHA-256 prefixes, result, duration; sign-in paths deleted), and `vault.settings` for the rules.
+
+## Git over HTTPS
+
+Besides SSH keys, the Git plugin can carry git's HTTPS traffic (lab e13):
+
+```
+git (Mac) ──http──► 127.0.0.1:<port> (engine, per vault) ──vsock 1029──► vault git proxy ──https──► github.com
+   X-CV-Token: cv_<local>         checks + strips it                       adds Basic x-access-token:<token>
+```
+
+- **In the vault** (`src/core/gitproxy`): only smart-HTTP and Git LFS paths (`info/refs?service=…`, `git-upload-pack`, `git-receive-pack`, `info/lfs/…`), no dumb HTTP, no `..`, only hosts set up for the vault. A per-host **push switch**. An upstream **401 becomes a 403** with a text message, so git never asks a credential helper or the Keychain. One shared HTTP transport (one per request leaked a vsock slot per request). Same-host LFS hrefs are rewritten back to the Mac listener without their per-action `Authorization`. Every request is audited (method, kind, repo, status, bytes, duration; denials with their reason).
+- **The token** is read inside the vault for each request: from GitHub CLI's sign-in in the same vault (`gh auth token`, run by the agent, never by the engine), or from a token saved in the vault shell with `cv-git-token <host>` (hidden prompt, `~/.cv/git/tokens/<host>` on the encrypted disk). It never reaches the Mac.
+- **On the Mac**, the engine keeps a plain-HTTP listener on `127.0.0.1` per vault (stable port) that needs a random local token (`~/.cv/vaults/<v>/git.token`) in `X-CV-Token`, compared in constant time and stripped. Locked: 503 with a one-line message.
+- **Scope**, chosen in the Git tab. The app shows the exact one-line `git config --global --add …` include to paste; it never edits `~/.gitconfig` itself:
+  - *global while unlocked:* include `~/.cv/git/active.gitconfig`. The engine fills it with `https://<host>/` rules on unlock, and empties it on lock (before the VM stops), at the end of the window and at engine start, so locked falls back to your own git login;
+  - *a folder:* `includeIf "gitdir:<folder>/"` of `~/.cv/git/<vault>.gitconfig`;
+  - *an alias:* include `~/.cv/git/<vault>-alias.gitconfig`, then use `vault-github:owner/repo`. Alias rules never go in the active file: without a rule, git would read `vault-github:` as an SSH host.
+- Adding a host, turning pushing on or adding a scope asks for Touch ID; each host joins the vault's rules as `<host>:443`.

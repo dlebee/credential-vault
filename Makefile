@@ -27,4 +27,4 @@ vmtest:
 e2etest:
 	go test -c -tags integration -o build/engine.test ./src/cmd/cv
 	codesign -s - -f --entitlements src/macos/vm/vm.entitlements build/engine.test
-	cd src/cmd/cv && ../../../build/engine.test -test.v -test.run "RealVault|InRealVault" -test.timeout 5m
+	cd src/cmd/cv && ../../../build/engine.test -test.v -test.run "RealVault|InRealVault" -test.timeout 20m

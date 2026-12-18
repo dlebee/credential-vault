@@ -58,11 +58,19 @@ func TestClusterPickerInRealVault(t *testing.T) {
 		t.Fatal("an empty vault reached management.azure.com")
 	}
 	t.Logf("empty vault, curl management.azure.com: %q", s.lines)
+	// ... and has no plugin tools at all.
+	s.do(request{Op: "run", Vault: "empty", Argv: []string{"sh", "-c", "for t in az kubectl kubelogin gh doctl linode-cli; do command -v $t || echo no-$t; done; ls /root/.cv/tools 2>&1"}})
+	t.Logf("empty vault tools: %q", s.lines)
+	if strings.Join(s.lines, " ") != "no-az no-kubectl no-kubelogin no-gh no-doctl no-linode-cli ls: cannot access '/root/.cv/tools': No such file or directory" {
+		t.Fatalf("an empty vault has tools: %q", s.lines)
+	}
+	if r := s.do(request{Op: "kube-import", Vault: "empty", Content: "apiVersion: v1\nkind: Config\n"}); r.OK {
+		t.Fatal("kube-import without the Kubernetes plugin")
+	}
 
 	// Add Kubernetes: no fixed hosts; a cluster's address waits for approval.
-	if r := s.do(request{Op: "set-providers", Vault: "empty", Providers: []string{"kube-context"}}); !r.OK {
-		t.Fatalf("add kube-context: %+v", r)
-	}
+	servePins(t, "kube-context", "azure-cli")
+	addPlugins(t, s, "empty", "kube-context")
 	fakeCluster := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }))
 	defer fakeCluster.Close()
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fakeCluster.Certificate().Raw})
@@ -91,9 +99,7 @@ func TestClusterPickerInRealVault(t *testing.T) {
 	}
 
 	// Add Azure CLI: its hosts join the rules, and the picker says it isn't signed in.
-	if r := s.do(request{Op: "set-providers", Vault: "empty", Providers: []string{"kube-context", "azure-cli"}}); !r.OK {
-		t.Fatalf("add azure-cli: %+v", r)
-	}
+	addPlugins(t, s, "empty", "azure-cli")
 	v = s.do(request{Op: "status"}).Vaults[0]
 	t.Logf("with azure-cli: %d rules", len(v.Rules))
 	if len(v.Rules) != 5 {
@@ -105,11 +111,25 @@ func TestClusterPickerInRealVault(t *testing.T) {
 		t.Fatalf("cluster-sources should say azure-cli isn't signed in: %+v", r)
 	}
 
-	// Remove one cluster: its context, cluster and user leave the kubeconfig.
+	// Remove one cluster: its context, cluster and user leave the kubeconfig,
+	// and its address leaves the vault's rules.
 	r = s.do(request{Op: "cluster-remove", Vault: "empty", Context: "fake"})
 	if !r.OK || len(r.Contexts) != 1 || r.Contexts[0] != "other" {
 		t.Fatalf("cluster-remove: %+v", r)
 	}
+	v = s.do(request{Op: "status"}).Vaults[0]
+	hosts = nil
+	for _, rule := range v.Rules {
+		hosts = append(hosts, rule.Host)
+	}
+	t.Logf("rules after removing cluster fake: %v", hosts)
+	if strings.Contains(strings.Join(hosts, " "), clusterHost) || !strings.Contains(strings.Join(hosts, " "), "other.example:6443") {
+		t.Fatalf("cluster-remove left its address or dropped another: %v", hosts)
+	}
+	if r := s.do(request{Op: "run", Vault: "empty", Argv: []string{"curl", "-sS", "-k", "--max-time", "10", fakeCluster.URL}}); r.OK {
+		t.Fatalf("the vault still reaches the removed cluster: %q", s.lines)
+	}
+	t.Logf("curl to the removed cluster: %q", s.lines)
 	s.do(request{Op: "run", Vault: "empty", Argv: []string{"kubectl", "config", "get-clusters"}})
 	t.Logf("clusters left: %q", s.lines)
 	if strings.Contains(strings.Join(s.lines, " "), "fake") {

@@ -50,6 +50,21 @@ func TestEngineWithRealVault(t *testing.T) {
 	if r := s.do(request{Op: "unlock", Vault: "dev"}); !r.OK {
 		t.Fatalf("unlock: %s", r.Error)
 	}
+	// The base image has no plugin tools: a vault whose plugins were added
+	// before (here: at create) shows "Reinstall needed" until they're installed.
+	r = s.do(request{Op: "plugins", Vault: "dev"})
+	if !r.OK || len(r.Plugins) != 2 || !r.Plugins[0].Reinstall || !r.Plugins[1].Reinstall {
+		t.Fatalf("plugins before reinstall: %+v", r)
+	}
+	servePins(t, "azure-cli", "kube-context")
+	for _, id := range []string{"azure-cli", "kube-context"} {
+		if r := s.do(request{Op: "plugin-update", Vault: "dev", Provider: id}); !r.OK {
+			t.Fatalf("reinstall %s: %+v", id, r)
+		}
+	}
+	if r := s.do(request{Op: "plugins", Vault: "dev"}); r.Plugins[0].Reinstall || r.Plugins[0].Installed != "2.94.1" || r.Plugins[1].Installed != "1.38.0" {
+		t.Fatalf("plugins after reinstall: %+v", r.Plugins)
+	}
 	r = s.do(request{Op: "azure-account", Vault: "dev"})
 	t.Logf("az account show before login: ok=%v kind=%s err=%q lines=%q", r.OK, r.Kind, r.Error, strings.Join(s.lines, " | "))
 	if r.Kind == "locked" {

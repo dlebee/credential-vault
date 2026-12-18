@@ -61,6 +61,43 @@ struct ClusterSource: Codable, Hashable {
 struct PluginInfo: Codable, Hashable {
     let id: String
     let rules: [NetRule]
+    let version: String?   // pinned tools it installs
+    let size: Int?         // their download size, in bytes
+    let tools: [String]?
+}
+
+// One installed plugin's tools, as the vault's disk has them.
+struct PluginState: Codable, Hashable {
+    let id: String
+    let installed: String?
+    let pinned: String?
+    let reinstall: Bool?
+    let update: Bool?
+    let size: Int?
+}
+
+struct GitHostInfo: Codable, Hashable {
+    var host: String
+    var push: Bool
+    var token: String      // "gh" or "vault"
+}
+
+// The Git plugin's setup and the include lines to show.
+struct GitState: Codable {
+    var ssh: Bool
+    var https: Bool
+    var hosts: [GitHostInfo]?
+    var global: Bool?
+    var folders: [String]?
+    let port: Int?
+    let include: [String: String]?
+    let alias: String?
+    let active: Bool?
+}
+
+func megabytes(_ bytes: Int?) -> String {
+    guard let b = bytes else { return "" }
+    return b < 1_048_576 ? "\(b / 1024) KB" : "\((b + 524_288) / 1_048_576) MB"
 }
 
 struct AuditEntry: Codable, Identifiable {
@@ -97,6 +134,8 @@ struct EngineResponse: Codable {
     let sources: [ClusterSource]?
     let failed: [String]?
     let catalog: [PluginInfo]?
+    let plugins: [PluginState]?
+    let git: GitState?
 }
 
 struct EngineError: LocalizedError {

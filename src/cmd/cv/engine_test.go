@@ -49,6 +49,11 @@ type fakeRunner struct {
 	// script, when set, answers commands; ok=false falls back to the echo.
 	script func(argv []string) (lines []string, code int, ok bool)
 	ran    [][]string
+	// admin answers admin ops (default: "tools" is empty, anything else a key).
+	admin func(op string) (string, error)
+	// stream answers AdminStream; it gets the whole body.
+	stream  func(op string, body []byte) (string, error)
+	allowed [][]string // every SetAllow, in order
 }
 
 type fakeVault struct{ r *fakeRunner }
@@ -88,11 +93,43 @@ func (f fakeVault) Shell() (io.ReadWriteCloser, error) {
 
 func (f fakeVault) Kube() (net.Conn, error) { return nil, errors.New("fake: no kube") }
 
-func (f fakeVault) SetAllow([]string) {}
+func (f fakeVault) SetAllow(h []string) {
+	f.r.mu.Lock()
+	f.r.allowed = append(f.r.allowed, append([]string{}, h...))
+	f.r.mu.Unlock()
+}
+
+func (f fakeVault) AdminStream(op string, body io.Reader, _ time.Duration) (string, error) {
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
+	}
+	f.r.mu.Lock()
+	st := f.r.stream
+	f.r.mu.Unlock()
+	if st == nil {
+		return "error no installer in this fake\n", nil
+	}
+	return st(op, b)
+}
+
+func (f fakeVault) GitHTTP() (net.Conn, error) { return nil, errors.New("fake: no git proxy") }
 
 func (f fakeVault) SSHAgent() (net.Conn, error) { return nil, errors.New("fake: no agent") }
 
 func (f fakeVault) Admin(op string) (string, error) {
+	f.r.mu.Lock()
+	ad := f.r.admin
+	f.r.mu.Unlock()
+	if ad != nil {
+		return ad(op)
+	}
+	switch {
+	case op == "tools":
+		return "{}\n", nil
+	case strings.HasPrefix(op, "git-https\n"):
+		return "ok\n", nil
+	}
 	return "ssh-ed25519 AAAAfake vault:test\n", nil
 }
 

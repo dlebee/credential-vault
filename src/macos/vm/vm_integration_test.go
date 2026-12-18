@@ -5,7 +5,10 @@
 package vm
 
 import (
+	"bytes"
 	"crypto/rand"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,8 +57,9 @@ func TestVaultVM(t *testing.T) {
 	}
 	t.Logf("first boot (formats the data disk): %v", time.Since(t0).Round(time.Millisecond))
 
-	if code, out := run(t, v, "az", "version", "-o", "tsv"); code != 0 || !strings.Contains(out, "2.") {
-		t.Fatalf("az version: %d %s", code, out)
+	// The minimal base: git, no plugin tools (they're installed per vault).
+	if code, out := run(t, v, "sh", "-c", "git --version && ! command -v az && ! command -v kubectl && echo minimal"); code != 0 || !strings.Contains(out, "minimal") {
+		t.Fatalf("base image: %d %s", code, out)
 	}
 	if _, out := run(t, v, "ls", "/sys/class/net"); strings.TrimSpace(out) != "lo" {
 		t.Fatalf("network devices: %q", out)
@@ -118,4 +122,63 @@ func TestVaultVM(t *testing.T) {
 		t.Fatalf("data lost after a wrong-key attempt: %q", out)
 	}
 	v4.Stop()
+}
+
+// A rule removed while a tunnel to its host is open closes the tunnel
+// (lab e14, Q5): a slow download from a local server stops at once.
+func TestSetAllowCutsOpenTunnel(t *testing.T) {
+	im := images(t)
+	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 200; i++ {
+			if _, err := w.Write(bytes.Repeat([]byte("x"), 1024)); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+		}
+	}))
+	defer slow.Close()
+	target := strings.TrimPrefix(slow.URL, "https://")
+	key := make([]byte, 32)
+	rand.Read(key)
+	var mu sync.Mutex
+	var egress []Egress
+	v, err := Start(Config{Images: im, DataDisk: filepath.Join(t.TempDir(), "data.img"), Allow: []string{target},
+		OnEgress: func(e Egress) { mu.Lock(); egress = append(egress, e); mu.Unlock() }}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Stop()
+	done := make(chan string, 1)
+	t0 := time.Now()
+	go func() {
+		_, out := run(t, v, "sh", "-c", "curl -sk -o /dev/null -w '%{size_download}' "+slow.URL+" ; echo \" exit=$?\"")
+		done <- out
+	}()
+	time.Sleep(2 * time.Second) // the download is running (it needs 10 s)
+	v.SetAllow(nil)
+	var out string
+	select {
+	case out = <-done:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the open tunnel survived its rule's removal")
+	}
+	t.Logf("download cut after %v: %s", time.Since(t0).Round(time.Millisecond), out)
+	if strings.HasPrefix(out, "204800") {
+		t.Fatalf("the whole file came through: %s", out)
+	}
+	if code, _ := run(t, v, "curl", "-sk", "-o", "/dev/null", "--max-time", "5", slow.URL); code == 0 {
+		t.Fatal("a new connection got through after the rule was removed")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	cut := false
+	for _, e := range egress {
+		if e.Target == target && strings.Contains(e.Err, "rule was removed") {
+			cut = true
+		}
+	}
+	if !cut {
+		t.Fatalf("egress log: %+v", egress)
+	}
 }

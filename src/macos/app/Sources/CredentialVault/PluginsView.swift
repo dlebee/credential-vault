@@ -16,9 +16,11 @@ let plugins: [Plugin] = [
     Plugin(id: "github-cli", name: "GitHub CLI", symbol: "chevron.left.forwardslash.chevron.right",
            blurb: "Sign in to GitHub inside the vault and run gh; the token never leaves it."),
     Plugin(id: "git", name: "Git", symbol: "key",
-           blurb: "SSH keys made inside the vault; your Mac only asks it to sign."),
+           blurb: "SSH keys made inside the vault, and/or git over HTTPS with a token only the vault holds."),
     Plugin(id: "digitalocean", name: "DigitalOcean", symbol: "drop",
            blurb: "Run doctl with an API token kept in the vault; DOKS clusters sign in through it."),
+    Plugin(id: "linode", name: "Linode", symbol: "server.rack",
+           blurb: "Run linode-cli with a personal access token kept in the vault; LKE clusters sign in through it."),
 ]
 
 func pluginName(_ id: String) -> String { plugins.first { $0.id == id }?.name ?? id }
@@ -29,6 +31,8 @@ struct PluginTabs: View {
     let vault: VaultInfo
     @State private var selected = ""
     @State private var confirmRemove: Plugin?
+    @State private var states: [String: PluginState] = [:]
+    @State private var busy: String?
 
     private var installed: [Plugin] { plugins.filter { (vault.providers ?? []).contains($0.id) } }
 
@@ -40,9 +44,14 @@ struct PluginTabs: View {
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             if selected == "+" || installed.isEmpty {
-                PluginCatalog(vault: vault) { added in selected = added }
+                PluginCatalog(vault: vault) { added in selected = added; Task { await loadStates() } }
             } else if let p = installed.first(where: { $0.id == selected }) {
-                panel(for: p.id)
+                if let st = states[p.id], st.reinstall == true {
+                    reinstallBanner(p, st)
+                } else {
+                    if let st = states[p.id], st.update == true { updateBanner(p, st) }
+                    panel(for: p.id)
+                }
                 HStack {
                     Spacer()
                     Button("Remove \(p.name)…", role: .destructive) { confirmRemove = p }
@@ -51,16 +60,59 @@ struct PluginTabs: View {
         }
         .onAppear { pickDefault() }
         .onChange(of: vault.providers ?? []) { _, _ in pickDefault() }
+        .task(id: "\(vault.open)-\((vault.providers ?? []).joined(separator: ","))") {
+            if vault.open { await loadStates() } else { states = [:] }
+        }
         .confirmationDialog("Remove \(confirmRemove?.name ?? "") from \(vault.name)?",
                             isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } })) {
             if let p = confirmRemove {
-                Button("Remove \(p.name)", role: .destructive) { Task { await remove(p) } }
+                if p.id == "kube-context" {
+                    Button("Remove Kubernetes and delete its kubeconfig", role: .destructive) { Task { await remove(p, confirm: true) } }
+                    Button("Remove Kubernetes, keep the kubeconfig") { Task { await remove(p, confirm: false) } }
+                } else {
+                    Button("Remove \(p.name)", role: .destructive) { Task { await remove(p, confirm: false) } }
+                }
             }
         } message: {
-            // TODO: real deletion of the plugin's tool state (its logins and files
-            // inside the vault) comes with the install flow (lab e14). For now
-            // Remove only takes the plugin and its network rules away.
-            Text("Its logins in this vault will be deleted, and its network rules removed. This asks for Touch ID.")
+            Text(removeMessage(confirmRemove))
+        }
+    }
+
+    private func removeMessage(_ p: Plugin?) -> String {
+        guard let p else { return "" }
+        switch p.id {
+        case "kube-context":
+            return "kubectl is deleted from the vault and its network rules removed. Deleting the kubeconfig (~/.kube in the vault) also deletes every cluster's credentials and their approved addresses. This asks for Touch ID."
+        case "git":
+            return "Git's network rules and routing are removed. SSH keys stay in the vault. This asks for Touch ID."
+        default:
+            return "Its tools and its sign-in inside the vault are deleted, and its network rules removed. You'd sign in again after adding it back. This asks for Touch ID."
+        }
+    }
+
+    private func reinstallBanner(_ p: Plugin, _ st: PluginState) -> some View {
+        GroupBox {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Reinstall needed").font(.headline)
+                    Text("\(p.name)'s tools aren't on this vault's disk (they used to come with the app). Your sign-in in the vault is kept. Reinstalling downloads \(p.name) \(st.pinned ?? "") (\(megabytes(st.size))) on your Mac, checks it, and copies it into the vault.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(busy == p.id ? "Installing…" : "Reinstall \(p.name)") { Task { await update(p) } }
+                        .buttonStyle(.borderedProminent).disabled(busy != nil)
+                }
+                Spacer()
+            }
+            .padding(6)
+        }
+    }
+
+    private func updateBanner(_ p: Plugin, _ st: PluginState) -> some View {
+        HStack {
+            Image(systemName: "arrow.up.circle").foregroundStyle(Color.accentColor)
+            Text("\(p.name) \(st.installed ?? "") is installed; this app pins \(st.pinned ?? "").").font(.callout)
+            Spacer()
+            Button(busy == p.id ? "Updating…" : "Update") { Task { await update(p) } }.disabled(busy != nil)
         }
     }
 
@@ -71,6 +123,7 @@ struct PluginTabs: View {
         case "github-cli": GitHubPanel(vault: vault).id(vault.name + "-gh")
         case "git": GitPanel(vault: vault).id(vault.name + "-git")
         case "digitalocean": DOPanel(vault: vault).id(vault.name + "-do")
+        case "linode": LinodePanel(vault: vault).id(vault.name + "-linode")
         default: EmptyView()
         }
     }
@@ -80,27 +133,42 @@ struct PluginTabs: View {
         if !installed.contains(where: { $0.id == selected }) { selected = installed.first?.id ?? "+" }
     }
 
-    private func remove(_ p: Plugin) async {
-        let rest = (vault.providers ?? []).filter { $0 != p.id }
-        if await store.run(["op": "set-providers", "vault": vault.name, "providers": rest]) != nil {
+    private func loadStates() async {
+        guard vault.open else { return }
+        if let r = await store.run(["op": "plugins", "vault": vault.name]) {
+            states = Dictionary(uniqueKeysWithValues: (r.plugins ?? []).map { ($0.id, $0) })
+        }
+    }
+
+    private func update(_ p: Plugin) async {
+        busy = p.id
+        defer { busy = nil }
+        _ = await store.run(["op": "plugin-update", "vault": vault.name, "provider": p.id])
+        await loadStates()
+    }
+
+    private func remove(_ p: Plugin, confirm: Bool) async {
+        if await store.run(["op": "plugin-remove", "vault": vault.name, "provider": p.id, "confirm": confirm]) != nil {
             selected = installed.first { $0.id != p.id }?.id ?? "+"
         }
     }
 }
 
-// The "+" tab: every plugin, like adding a connector. Adding asks for Touch ID.
+// The "+" tab: every plugin, like adding a connector. Adding asks for Touch
+// ID once: the engine downloads the plugin's pinned tools on the Mac, checks
+// them, installs them in the vault, then turns on its network rules.
 struct PluginCatalog: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
     var onAdded: (String) -> Void
-    @State private var rules: [String: [NetRule]] = [:]
+    @State private var info: [String: PluginInfo] = [:]
     @State private var adding: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if (vault.providers ?? []).isEmpty {
                 Text("No plugins yet").font(.title3).bold()
-                Text("A vault starts empty and can't reach anything. Add the tools you want to keep in it.")
+                Text("A vault starts empty: no tools, and it can't reach anything. Add the tools you want to keep in it.")
                     .foregroundStyle(.secondary)
             } else {
                 Text("Add a plugin").font(.title3).bold()
@@ -112,32 +180,39 @@ struct PluginCatalog: View {
                 }
             }
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-            Text("Adding a plugin asks for Touch ID, since it changes what the vault can reach.")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("Adding a plugin asks for Touch ID. Your Mac downloads its tools, checks them against the versions pinned in this app, and copies them into the vault; the vault itself never downloads anything.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .task {
             if let r = await store.run(["op": "catalog"]) {
-                rules = Dictionary(uniqueKeysWithValues: (r.catalog ?? []).map { ($0.id, $0.rules) })
+                info = Dictionary(uniqueKeysWithValues: (r.catalog ?? []).map { ($0.id, $0) })
             }
         }
     }
 
     private func row(_ p: Plugin) -> some View {
         let installed = (vault.providers ?? []).contains(p.id)
+        let hasTools = info[p.id]?.version != nil
         return HStack(alignment: .top, spacing: 12) {
             Image(systemName: p.symbol).font(.title2).frame(width: 32)
                 .foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 3) {
                 Text(p.name).fontWeight(.semibold)
                 Text(p.blurb).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let i = info[p.id], let v = i.version {
+                    Text("Installs: \((i.tools ?? []).joined(separator: ", ")) \(v) (\(megabytes(i.size)) download)")
+                        .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                }
                 Text(hosts(p)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             if installed {
                 Label("Added", systemImage: "checkmark").foregroundStyle(.secondary)
+            } else if hasTools && !vault.open {
+                Text("Unlock to add").font(.caption).foregroundStyle(.secondary)
             } else {
-                Button(adding == p.id ? "Waiting for Touch ID…" : "Add") { Task { await add(p) } }
+                Button(adding == p.id ? "Installing…" : "Add") { Task { await add(p) } }
                     .disabled(adding != nil)
             }
         }
@@ -146,21 +221,22 @@ struct PluginCatalog: View {
 
     private func hosts(_ p: Plugin) -> String {
         if p.id == "kube-context" { return "Reaches: each cluster's address, once you allow it with Touch ID" }
-        guard let r = rules[p.id] else { return "" }
-        if r.isEmpty { return "Reaches: nothing (signing happens through your Mac)" }
+        if p.id == "git" { return "Reaches: nothing for SSH (signing happens through your Mac); each HTTPS git host you add" }
+        guard let r = info[p.id]?.rules else { return "" }
+        if r.isEmpty { return "Reaches: nothing" }
         return "Reaches: " + r.map(\.host).joined(separator: ", ")
     }
 
     private func add(_ p: Plugin) async {
         adding = p.id
         defer { adding = nil }
-        if await store.run(["op": "set-providers", "vault": vault.name, "providers": (vault.providers ?? []) + [p.id]]) != nil {
+        if await store.run(["op": "plugin-add", "vault": vault.name, "provider": p.id]) != nil {
             onAdded(p.id)
         }
     }
 }
 
-// Shown in the Azure CLI and DigitalOcean tabs: their clusters go to Kubernetes.
+// Shown in the Azure CLI, DigitalOcean and Linode tabs: their clusters go to Kubernetes.
 struct AddClustersRow: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
@@ -182,7 +258,7 @@ struct AddClustersRow: View {
                 Text("Add Kubernetes to use these clusters.")
                 Spacer()
                 Button("Add Kubernetes") {
-                    Task { await store.run(["op": "set-providers", "vault": vault.name, "providers": (vault.providers ?? []) + ["kube-context"]]) }
+                    Task { await store.run(["op": "plugin-add", "vault": vault.name, "provider": "kube-context"]) }
                 }
             }
         }
@@ -219,7 +295,7 @@ struct ClusterPicker: View {
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Asking your cloud accounts in the vault…").foregroundStyle(.secondary) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if sources.isEmpty {
-                    Text("No cloud plugin in this vault lists clusters. Add Azure CLI or DigitalOcean from the + tab.")
+                    Text("No cloud plugin in this vault lists clusters. Add Azure CLI, DigitalOcean or Linode from the + tab.")
                         .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {

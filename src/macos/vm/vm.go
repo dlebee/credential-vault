@@ -5,6 +5,8 @@
 //
 //	1023  the disk key, sent once at boot
 //	1024  commands, output streamed back line by line
+//	1028  admin (keys, kubeconfig import, plugin installs streamed from the Mac)
+//	1029  git smart-HTTP proxy (the vault adds the git token)
 //	3128  egress: the guest's HTTPS proxy traffic, checked against an allowlist
 //
 // Proven in lab experiments e01–e04.
@@ -65,6 +67,7 @@ type VM struct {
 	slots     chan struct{}
 	allowMu   sync.RWMutex
 	allow     map[string]bool
+	open      tunnels
 	cfg       Config
 	once      sync.Once
 }
@@ -309,8 +312,8 @@ func (v *VM) Stop() {
 	})
 }
 
-// allowed matches exact host:port entries and "*.suffix:port" wildcards.
-// SetAllow replaces the allowlist; new connections use it at once.
+// SetAllow replaces the allowlist. New connections use it at once, and
+// open tunnels to targets it no longer allows are closed (lab e14, Q5).
 func (v *VM) SetAllow(hosts []string) {
 	m := map[string]bool{}
 	for _, h := range hosts {
@@ -319,7 +322,12 @@ func (v *VM) SetAllow(hosts []string) {
 	v.allowMu.Lock()
 	v.allow = m
 	v.allowMu.Unlock()
+	for _, t := range v.open.cutUnless(v.allowed) {
+		v.report(Egress{Target: t, Allowed: true, Err: "closed: its rule was removed"})
+	}
 }
+
+// allowed matches exact host:port entries and "*.suffix:port" wildcards.
 
 func (v *VM) allowed(target string) bool {
 	v.allowMu.RLock()
@@ -353,6 +361,28 @@ func (v *VM) Admin(op string) (string, error) {
 	b, err := io.ReadAll(io.LimitReader(c, 256*1024))
 	return string(b), err
 }
+
+// AdminStream sends op, then body, to the admin service, and returns the
+// answer. The guest reads a body of the length its header announces.
+func (v *VM) AdminStream(op string, body io.Reader, timeout time.Duration) (string, error) {
+	c, err := v.connect(1028, 10*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(timeout))
+	if _, err := c.Write([]byte(op + "\n")); err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(c, body); err != nil {
+		return "", fmt.Errorf("sending to the vault: %w", err)
+	}
+	b, err := io.ReadAll(io.LimitReader(c, 256*1024))
+	return string(b), err
+}
+
+// GitHTTP opens the vault's git smart-HTTP proxy (vsock 1029).
+func (v *VM) GitHTTP() (net.Conn, error) { return v.connect(1029, 10*time.Second) }
 
 // Kube opens the vault's Kubernetes proxy (vsock 8443).
 func (v *VM) Kube() (net.Conn, error) { return v.connect(8443, 10*time.Second) }
@@ -457,6 +487,11 @@ func (v *VM) egress(c net.Conn) {
 		return
 	}
 	defer up.Close()
+	tun := v.open.add(target, c, up)
+	// A rule removed between the check and here: cut it now.
+	if !v.allowed(target) {
+		v.open.cutUnless(v.allowed)
+	}
 	c.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
 	t0 := time.Now()
 	var sent, recv int64
@@ -473,5 +508,9 @@ func (v *VM) egress(c net.Conn) {
 		cw.CloseWrite()
 	}
 	<-done
-	v.report(Egress{Target: target, Allowed: true, Sent: sent, Received: recv, Duration: time.Since(t0)})
+	g := Egress{Target: target, Allowed: true, Sent: sent, Received: recv, Duration: time.Since(t0)}
+	if v.open.remove(tun) {
+		g.Err = "closed: its rule was removed"
+	}
+	v.report(g)
 }
