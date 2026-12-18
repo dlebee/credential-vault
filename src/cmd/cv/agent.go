@@ -21,10 +21,8 @@ func agentSocket(name string) string { return filepath.Join(vault.Home(), "agent
 func (e *engine) syncAgents(list []vault.Status) {
 	want := map[string]bool{}
 	for _, s := range list {
-		for _, p := range s.Providers {
-			if p == "git" {
-				want[s.Name] = true
-			}
+		if has(s.Providers, "git") && s.GitOf().SSH {
+			want[s.Name] = true
 		}
 	}
 	for name, ln := range e.agents {

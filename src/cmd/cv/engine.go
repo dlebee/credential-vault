@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -29,18 +30,24 @@ import (
 )
 
 type request struct {
-	ID        int      `json:"id"`
-	Op        string   `json:"op"`
-	Vault     string   `json:"vault,omitempty"`
-	Providers []string `json:"providers,omitempty"`
-	Minutes   int      `json:"minutes,omitempty"`
-	Answers   []string `json:"answers,omitempty"`
-	Phrase    string   `json:"phrase,omitempty"`
-	Argv      []string `json:"argv,omitempty"`
-	Hosts     []string `json:"hosts,omitempty"`
-	Content   string   `json:"content,omitempty"` // kubeconfig to import
-	MemoryMB  int      `json:"memoryMB,omitempty"`
-	CPUs      int      `json:"cpus,omitempty"`
+	Host      string     `json:"host,omitempty"` // git-token-check: the git host entry
+	ID        int        `json:"id"`
+	Op        string     `json:"op"`
+	Vault     string     `json:"vault,omitempty"`
+	Providers []string   `json:"providers,omitempty"`
+	Minutes   int        `json:"minutes,omitempty"`
+	Answers   []string   `json:"answers,omitempty"`
+	Phrase    string     `json:"phrase,omitempty"`
+	Argv      []string   `json:"argv,omitempty"`
+	Hosts     []string   `json:"hosts,omitempty"`
+	Content   string     `json:"content,omitempty"` // kubeconfig to import
+	MemoryMB  int        `json:"memoryMB,omitempty"`
+	CPUs      int        `json:"cpus,omitempty"`
+	Provider  string     `json:"provider,omitempty"` // cluster-sources: only this cloud plugin
+	Clusters  []cluster  `json:"clusters,omitempty"` // cluster-add: the picks
+	Context   string     `json:"context,omitempty"`  // cluster-remove
+	Confirm   bool       `json:"confirm,omitempty"`  // plugin-remove: the app confirmed deleting a kubeconfig
+	Git       *vault.Git `json:"git,omitempty"`      // git-set
 }
 
 type vaultInfo struct {
@@ -56,26 +63,46 @@ type vaultInfo struct {
 }
 
 type response struct {
-	ID          int           `json:"id"`
-	OK          bool          `json:"ok"`
-	Error       string        `json:"error,omitempty"`
-	Kind        string        `json:"kind,omitempty"` // denied, invalidated, wrong-phrase, locked, refused, error
-	Initialized bool          `json:"initialized,omitempty"`
-	Vaults      []vaultInfo   `json:"vaults,omitempty"`
-	Words       []string      `json:"words,omitempty"`
-	Check       []int         `json:"check,omitempty"` // 1-based word numbers to confirm
-	Until       time.Time     `json:"until,omitempty"`
-	Recovered   []string      `json:"recovered,omitempty"`
-	Audit       []audit.Entry `json:"audit,omitempty"`
-	Event       string        `json:"event,omitempty"` // "line": streamed output, more to come
-	Line        string        `json:"line,omitempty"`
-	Exit        *int          `json:"exit,omitempty"`
-	Output      []string      `json:"output,omitempty"`
-	Contexts    []string      `json:"contexts,omitempty"`
-	Agent       string        `json:"agent,omitempty"`   // SSH_AUTH_SOCK for the vault's keys
-	Pending     []string      `json:"pending,omitempty"` // cluster addresses waiting for approval
-	Kubeconfig  string        `json:"kubeconfig,omitempty"`
+	Checks      []checkItem     `json:"checks,omitempty"`
+	ID          int             `json:"id"`
+	OK          bool            `json:"ok"`
+	Error       string          `json:"error,omitempty"`
+	Kind        string          `json:"kind,omitempty"` // denied, invalidated, wrong-phrase, locked, refused, error
+	Initialized bool            `json:"initialized,omitempty"`
+	Vaults      []vaultInfo     `json:"vaults,omitempty"`
+	Words       []string        `json:"words,omitempty"`
+	Check       []int           `json:"check,omitempty"` // 1-based word numbers to confirm
+	Until       time.Time       `json:"until,omitempty"`
+	Recovered   []string        `json:"recovered,omitempty"`
+	Audit       []audit.Entry   `json:"audit,omitempty"`
+	Event       string          `json:"event,omitempty"` // "line": streamed output, more to come
+	Line        string          `json:"line,omitempty"`
+	Exit        *int            `json:"exit,omitempty"`
+	Output      []string        `json:"output,omitempty"`
+	Contexts    []string        `json:"contexts,omitempty"`
+	Agent       string          `json:"agent,omitempty"`   // SSH_AUTH_SOCK for the vault's keys
+	Pending     []string        `json:"pending,omitempty"` // cluster addresses waiting for approval
+	Kubeconfig  string          `json:"kubeconfig,omitempty"`
+	Sources     []clusterSource `json:"sources,omitempty"` // cluster-sources
+	Failed      []string        `json:"failed,omitempty"`  // cluster-add: picks that couldn't be added
+	Catalog     []pluginInfo    `json:"catalog,omitempty"`
+	Plugins     []pluginState   `json:"plugins,omitempty"`  // plugins: installed versions, reinstall needed
+	Runtimes    []runtimeState  `json:"runtimes,omitempty"` // plugins: the vault's runtimes and their users
+	Git         *gitState       `json:"git,omitempty"`
 }
+
+// pluginInfo is one plugin in the app's catalog, with the hosts it adds.
+type pluginInfo struct {
+	ID       string        `json:"id"`
+	Rules    []runner.Rule `json:"rules"`
+	Version  string        `json:"version,omitempty"` // the pinned tools it installs
+	Size     int64         `json:"size,omitempty"`    // their download size, runtimes included
+	Tools    []string      `json:"tools,omitempty"`
+	Runtimes []string      `json:"runtimes,omitempty"` // runtimes it brings (with their dependencies)
+}
+
+// catalogOrder is the order plugins appear in, as tabs and in the catalog.
+var catalogOrder = []string{"shell", "azure-cli", "kube-context", "github-cli", "git", "digitalocean", "linode", "shell-git"}
 
 const appRequester = "the credential-vault app"
 
@@ -102,6 +129,14 @@ var deniedCommands = [][]string{
 	{"gh", "auth", "git-credential"},
 	{"gh", "config", "get", "oauth_token"},
 	{"doctl", "auth", "token"},
+	{"linode-cli", "lke", "kubeconfig-view"}, // base64 kubeconfig with the cluster token
+	{"linode-cli", "get-kubeconfig"},         // --dry-run prints it
+	{"linode-cli", "profile", "token-create"},
+	{"linode-cli", "account", "client-create"},
+	{"linode-cli", "account", "client-reset-secret"},
+	{"linode-cli", "object-storage", "keys-create"},
+	{"linode-cli", "profile", "tfa-enable"},
+	{"linode-cli", "configure"}, // interactive: run it in the vault shell
 }
 
 func refused(argv []string) bool {
@@ -110,6 +145,10 @@ func refused(argv []string) bool {
 		if strings.Contains(joined, " "+strings.Join(d, " ")+" ") {
 			return true
 		}
+	}
+	// Database credentials (mysql-creds-view and the like).
+	if len(argv) > 0 && argv[0] == "linode-cli" && (strings.Contains(joined, "creds") || strings.Contains(joined, "credentials") || strings.Contains(joined, "secret")) {
+		return true
 	}
 	return false
 }
@@ -126,6 +165,10 @@ type engine struct {
 	kube   map[string]*kubeServer
 	agents map[string]net.Listener
 	kctx   map[string][]string // kube contexts found inside each vault
+	git    map[string]*gitServer
+	// installing serializes plugin installs and removals per vault.
+	installing map[string]*sync.Mutex
+	missing    map[string]string // reinstall-needed plugins last audited, per vault
 
 	pendingPhrase string
 	pendingCheck  []int
@@ -133,7 +176,9 @@ type engine struct {
 
 func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter) {
 	e := &engine{log: log, start: start, enc: json.NewEncoder(out), vms: map[string]runner.Vault{},
-		kube: map[string]*kubeServer{}, kctx: map[string][]string{}, agents: map[string]net.Listener{}}
+		kube: map[string]*kubeServer{}, kctx: loadAllContexts(), agents: map[string]net.Listener{},
+		git: map[string]*gitServer{}, missing: map[string]string{}}
+	cleanDownloads()
 	// No VM outlives the engine, so no window does either.
 	if list, err := vault.List(); err == nil {
 		for _, s := range list {
@@ -146,8 +191,10 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 	e.syncKube()
 	e.mu.Unlock()
 	stop := make(chan struct{})
-	go e.watchWindows(stop)
-	go e.serveShells(stop)
+	var bg sync.WaitGroup // stopped before runEngine returns, so nothing outlives it
+	bg.Add(2)
+	go func() { defer bg.Done(); e.watchWindows(stop) }()
+	go func() { defer bg.Done(); e.serveShells(stop) }()
 	defer e.stopAgents()
 
 	sc := bufio.NewScanner(in)
@@ -163,12 +210,15 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 		go func() { defer wg.Done(); e.send(e.handle(req)) }()
 	}
 	close(stop)
+	bg.Wait()
 	e.mu.Lock()
-	for name, v := range e.vms {
-		v.Stop()
+	for name := range e.vms {
+		e.stopVM(name)
 		vault.Lock(name)
 	}
-	e.vms = map[string]runner.Vault{}
+	for _, gs := range e.git {
+		gs.srv.Close()
+	}
 	e.mu.Unlock()
 	wg.Wait()
 }
@@ -196,9 +246,8 @@ func (e *engine) watchWindows(stop chan struct{}) {
 			continue
 		}
 		for _, s := range list {
-			if v, ok := e.vms[s.Name]; ok && !s.Open() {
-				v.Stop()
-				delete(e.vms, s.Name)
+			if _, ok := e.vms[s.Name]; ok && !s.Open() {
+				e.stopVM(s.Name)
 				vault.Lock(s.Name)
 				record(e.log, "vault.lock", s.Name, nil, map[string]string{"reason": "window ended; vault powered off"})
 			}
@@ -230,6 +279,10 @@ func (e *engine) syncKube() {
 		e.startKube(name)
 	}
 	e.syncAgents(list)
+	e.syncGit(list)
+	if _, _, err := e.syncGitConfig(list); err != nil {
+		record(e.log, "vault.git", "", err, map[string]string{"event": "git config sync"})
+	}
 	if len(e.kube) > 0 || fileExists(KubeconfigPath()) {
 		writeKubeconfig(e.kube, e.kctx)
 	}
@@ -241,12 +294,19 @@ func (e *engine) reapplyAllow(name string) {
 	if !ok {
 		return
 	}
-	list, _ := vault.List()
-	for _, s := range list {
-		if s.Name == name {
-			v.SetAllow(append(append(runner.AllowFor(s.Providers), s.Approved...), testExtraAllow...))
-		}
+	if s, ok := statusOf(name); ok {
+		v.SetAllow(allowList(s))
 	}
+}
+
+// allowList is every host:port a vault may reach: its plugins' rules, the
+// cluster addresses approved with Touch ID, and its git HTTPS hosts.
+func allowList(s vault.Status) []string {
+	out := append(runner.AllowFor(s.Providers), s.Approved...)
+	for _, r := range gitRules(s) {
+		out = append(out, r.Host)
+	}
+	return append(out, testExtraAllow...)
 }
 
 // clusterHosts asks the vault which API servers its kubeconfig names, and
@@ -264,12 +324,9 @@ func (e *engine) pendingClusterHosts(name string, v runner.Vault) []string {
 		}
 		hosts = append(hosts, strings.ToLower(h))
 	})
-	list, _ := vault.List()
 	var rules []string
-	for _, s := range list {
-		if s.Name == name {
-			rules = append(append(runner.AllowFor(s.Providers), s.Approved...), testExtraAllow...)
-		}
+	if s, ok := statusOf(name); ok {
+		rules = allowList(s)
 	}
 	var pending []string
 	seen := map[string]bool{}
@@ -289,14 +346,14 @@ func (e *engine) pendingClusterHosts(name string, v runner.Vault) []string {
 	return pending
 }
 
-// rulesWithApproved is the plugins' rules plus the addresses the owner
-// approved with Touch ID (such as clusters from the vault's kubeconfig).
-func rulesWithApproved(providers, approved []string) []runner.Rule {
-	rules := runner.RulesFor(providers)
-	for _, h := range approved {
+// rulesOf is the plugins' rules plus the addresses the owner approved with
+// Touch ID (such as clusters from the vault's kubeconfig) and git hosts.
+func rulesOf(s vault.Status) []runner.Rule {
+	rules := runner.RulesFor(s.Providers)
+	for _, h := range s.Approved {
 		rules = append(rules, runner.Rule{Host: h, Reason: "cluster in this vault's kubeconfig, approved by you", From: "Kubernetes"})
 	}
-	return rules
+	return append(rules, gitRules(s)...)
 }
 
 func orDefault(v, d int) int {
@@ -326,34 +383,73 @@ func (e *engine) refreshContexts(name string) ([]string, error) {
 		return nil, err
 	}
 	if code != 0 {
-		out = nil // no kubeconfig yet
+		// kubectl failed (not installed yet, or no kubeconfig): keep the
+		// clusters we knew rather than wiping the Mac's kubeconfig files.
+		e.mu.Lock()
+		known := append([]string(nil), e.kctx[name]...)
+		e.mu.Unlock()
+		return known, nil
 	}
 	e.mu.Lock()
 	e.kctx[name] = out
+	saveContexts(name, out)
 	e.syncKube()
 	e.mu.Unlock()
 	return out, nil
 }
 
+// stopVM powers a vault off. Git stops routing through it first (e13 G3).
+// Callers hold e.mu.
 func (e *engine) stopVM(name string) {
-	if v, ok := e.vms[name]; ok {
-		v.Stop()
-		delete(e.vms, name)
+	v, ok := e.vms[name]
+	if !ok {
+		return
 	}
+	delete(e.vms, name)
+	delete(e.missing, name)
+	list, _ := vault.List()
+	e.writeActiveGit(list)
+	if gs, ok := e.git[name]; ok {
+		gs.tr.CloseIdleConnections()
+	}
+	v.Stop()
 }
 
 func (e *engine) handle(req request) response {
 	switch req.Op {
-	case "run", "azure-login", "azure-account", "github-login", "github-status", "do-account":
+	case "run", "azure-login", "azure-account", "github-login", "github-status", "do-account", "linode-account":
 		return e.runIn(req) // long-running: doesn't hold the state lock
 	case "git-keys", "git-keygen":
 		return e.gitOp(req)
+	case "cluster-sources":
+		return e.clusterSources(req)
+	case "cluster-add":
+		return e.clusterAdd(req)
+	case "cluster-remove":
+		return e.clusterRemove(req)
+	case "plugins":
+		return e.pluginsOp(req)
+	case "plugin-add":
+		return e.pluginAdd(req)
+	case "plugin-update":
+		return e.pluginUpdate(req)
+	case "plugin-remove":
+		return e.pluginRemove(req)
+	case "git-https":
+		return e.gitGet(req)
+	case "git-set":
+		return e.gitSet(req)
+	case "git-host-check":
+		return e.gitHostCheck(req)
 	case "kube-import":
 		e.mu.Lock()
 		v, ok := e.vms[req.Vault]
 		e.mu.Unlock()
 		if !ok {
 			return response{ID: req.ID, Error: errLocked.Error(), Kind: "locked"}
+		}
+		if p, _ := providersOf(req.Vault); !has(p, "kube-context") {
+			return response{ID: req.ID, Error: "add Kubernetes to this vault first", Kind: "error"}
 		}
 		if len(req.Content) == 0 || len(req.Content) > 1<<20 {
 			return response{ID: req.ID, Error: "the kubeconfig is empty or larger than 1 MB", Kind: "error"}
@@ -367,7 +463,24 @@ func (e *engine) handle(req request) response {
 			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
 		}
 		ctxs, _ := e.refreshContexts(req.Vault)
-		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath()}
+		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: VaultKubeconfigPath(req.Vault)}
+	case "kube-check":
+		return response{ID: req.ID, OK: true, Checks: e.kubeCheck(req.Vault)}
+	case "kube-fix":
+		e.kubeFix()
+		record(e.log, "vault.kube", req.Vault, nil, map[string]string{"event": "setup fixed"})
+		return response{ID: req.ID, OK: true, Checks: e.kubeCheck(req.Vault)}
+	case "git-token-check":
+		return e.gitTokenCheck(req)
+	case "git-check":
+		return response{ID: req.ID, OK: true, Checks: e.gitCheck(req.Vault)}
+	case "git-fix":
+		err := e.gitFix(req.Vault)
+		record(e.log, "vault.git", req.Vault, err, map[string]string{"event": "setup fixed"})
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: kindOf(err)}
+		}
+		return response{ID: req.ID, OK: true, Checks: e.gitCheck(req.Vault)}
 	case "kube-contexts":
 		ctxs, err := e.refreshContexts(req.Vault)
 		if err != nil {
@@ -380,7 +493,7 @@ func (e *engine) handle(req request) response {
 		if ok {
 			pending = e.pendingClusterHosts(req.Vault, v)
 		}
-		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath(), Pending: pending}
+		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: VaultKubeconfigPath(req.Vault), Pending: pending}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -399,7 +512,7 @@ func (e *engine) handle(req request) response {
 		}
 		for _, s := range list {
 			_, running := e.vms[s.Name]
-			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running, Rules: rulesWithApproved(s.Providers, s.Approved),
+			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running, Rules: rulesOf(s),
 				MemoryMB: orDefault(s.MemoryMB, 1024), CPUs: orDefault(s.CPUs, 2)}
 			if vi.Open {
 				vi.OpenUntil = s.OpenUntil
@@ -459,25 +572,26 @@ func (e *engine) handle(req request) response {
 		name := req.Vault
 		var allow []string
 		var memMB, cpus int
-		if list, err := vault.List(); err == nil {
-			for _, s := range list {
-				if s.Name == name {
-					allow = append(runner.AllowFor(s.Providers), s.Approved...)
-					memMB, cpus = s.MemoryMB, s.CPUs
-				}
-			}
+		st, known := statusOf(name)
+		if known {
+			allow = allowList(st)
+			memMB, cpus = st.MemoryMB, st.CPUs
 		}
 		t0 := time.Now()
 		until, err := vault.UnlockAndUse(name, time.Duration(req.Minutes)*time.Minute, appRequester, func(diskKey []byte) error {
 			if _, running := e.vms[name]; running {
 				return nil // already running: Touch ID only extends the window
 			}
-			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: append(allow, testExtraAllow...),
+			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: allow,
 				MemoryMB: memMB, CPUs: cpus,
 				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) },
 				OnCommand: func(cmd string) {
 					if g, ok := strings.CutPrefix(cmd, "[git-audit] "); ok {
-						record(e.log, "vault.git", name, nil, map[string]string{"event": g})
+						ev := "vault.git"
+						if strings.HasPrefix(g, "plugin ") {
+							ev = "vault.plugin"
+						}
+						record(e.log, ev, name, nil, map[string]string{"event": g})
 						return
 					}
 					record(e.log, "vault.shell.command", name, nil, map[string]string{"command": cmd})
@@ -496,6 +610,16 @@ func (e *engine) handle(req request) response {
 		record(e.log, "vault.unlock", name, err, d)
 		if err != nil {
 			return fail(err)
+		}
+		if v, ok := e.vms[name]; ok && len(gitHostsOf(st)) > 0 {
+			if gerr := pushGitHosts(v, st); gerr != nil {
+				record(e.log, "vault.git", name, gerr, map[string]string{"event": "git hosts sent to the vault"})
+			}
+		}
+		list, _ := vault.List()
+		e.writeActiveGit(list)
+		if has(providersOrNil(name), "kube-context") {
+			go e.refreshContexts(name) // the cluster list, fresh from the vault
 		}
 		res.OK, res.Until = true, until
 
@@ -534,6 +658,21 @@ func (e *engine) handle(req request) response {
 		}
 		res.OK = true
 
+	case "extend":
+		if _, ok := e.vms[req.Vault]; !ok {
+			return fail(errLocked)
+		}
+		until, err := vault.Extend(req.Vault)
+		d := map[string]string{"event": "window extended"}
+		if err == nil {
+			d["until"] = until.Format(time.RFC3339)
+		}
+		record(e.log, "vault.unlock", req.Vault, err, d)
+		if err != nil {
+			return fail(err)
+		}
+		res.OK, res.Until = true, until
+
 	case "lock":
 		e.stopVM(req.Vault)
 		err := vault.Lock(req.Vault)
@@ -550,6 +689,8 @@ func (e *engine) handle(req request) response {
 		if err != nil {
 			return fail(err)
 		}
+		delete(e.kctx, req.Vault)
+		os.Remove(contextsPath(req.Vault))
 		e.syncKube()
 		res.OK = true
 
@@ -575,8 +716,38 @@ func (e *engine) handle(req request) response {
 		if err != nil {
 			return fail(err)
 		}
+		e.kctx = map[string][]string{}
+		if fs, _ := filepath.Glob(filepath.Join(kubeDir(), "*.contexts.json")); fs != nil {
+			for _, f := range fs {
+				os.Remove(f)
+			}
+		}
 		e.syncKube()
 		os.Remove(KubeconfigPath())
+		res.OK = true
+
+	case "catalog":
+		for _, id := range catalogOrder {
+			if p, ok := pinFor(id); ok && p.Parent != "" {
+				continue // an extra: offered in its parent's tab
+			}
+			if vault.Providers[id] {
+				pi := pluginInfo{ID: id, Rules: append([]runner.Rule{}, runner.RulesFor([]string{id})...)}
+				if p, ok := pinFor(id); ok {
+					pi.Runtimes, _ = runtimeOrder(p.Runtimes)
+					pi.Version, pi.Size = p.Version, p.size()+runtimesSize(pi.Runtimes)
+					for _, a := range p.Artifacts {
+						if a.Bin != "" {
+							pi.Tools = append(pi.Tools, a.Bin)
+						}
+					}
+					if n, _, ok := strings.Cut(p.Entry, "="); ok {
+						pi.Tools = append(pi.Tools, n)
+					}
+				}
+				res.Catalog = append(res.Catalog, pi)
+			}
+		}
 		res.OK = true
 
 	case "audit":
@@ -635,6 +806,8 @@ func (e *engine) runIn(req request) response {
 		argv = []string{"gh", "auth", "status", "--hostname", "github.com"}
 	case "do-account":
 		argv = []string{"doctl", "account", "get", "--format", "Email,Status", "--no-header"}
+	case "linode-account":
+		argv = []string{"linode-cli", "account", "view", "--text", "--no-headers", "--format", "email"}
 	}
 	if req.Op == "run" && !testAllowRun {
 		res.Error, res.Kind = "arbitrary commands are not available; use the vault shell", "refused"

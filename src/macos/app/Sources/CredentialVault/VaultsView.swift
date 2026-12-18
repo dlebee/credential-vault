@@ -35,13 +35,15 @@ struct VaultsView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
             VStack(alignment: .leading, spacing: 0) {
+                ForEach(store.expiringSoon) { v in ExpiryBanner(vault: v) }
                 if let v = store.vaults.first(where: { $0.name == selection }) {
                     VaultBar(vault: v)
                     Divider()
                 }
                 Picker("", selection: $tab) {
                     Text("Vault").tag(0)
-                    Text("Shell").tag(2)
+                    // No Shell plugin, no bash in the vault: no Shell tab.
+                    if hasShell { Text("Shell").tag(2) }
                     Text("Network").tag(3)
                     Text("Activity").tag(1)
                     Text("Settings").tag(4)
@@ -71,7 +73,13 @@ struct VaultsView: View {
         }
         .onChange(of: store.vaults) { _, vs in if selection == nil { selection = vs.first?.name } }
         .onChange(of: tab) { _, t in if t == 1 || t == 3 { Task { await loadAudit() } } }
+        .onChange(of: hasShell) { _, has in if !has && tab == 2 { tab = 0 } }
+        .onChange(of: selection) { _, _ in if !hasShell && tab == 2 { tab = 0 } }
         .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
+    }
+
+    private var hasShell: Bool {
+        store.vaults.first(where: { $0.name == selection })?.providers?.contains("shell") ?? false
     }
 
     @ViewBuilder private var detail: some View {
@@ -85,21 +93,7 @@ struct VaultsView: View {
                     }
                     Spacer()
                 }
-                if (v.providers ?? []).contains("azure-cli") {
-                    AzurePanel(vault: v).id(v.name)
-                }
-                if (v.providers ?? []).contains("kube-context") {
-                    KubePanel(vault: v).id(v.name + "-kube")
-                }
-                if (v.providers ?? []).contains("github-cli") {
-                    GitHubPanel(vault: v).id(v.name + "-gh")
-                }
-                if (v.providers ?? []).contains("git") {
-                    GitPanel(vault: v).id(v.name + "-git")
-                }
-                if (v.providers ?? []).contains("digitalocean") {
-                    DOPanel(vault: v).id(v.name + "-do")
-                }
+                PluginTabs(vault: v).id(v.name + "-plugins")
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in the Settings tab.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -111,46 +105,54 @@ struct VaultsView: View {
         }
     }
 
+    @State private var networkView = 0
+
     @ViewBuilder private var network: some View {
         if let v = store.vaults.first(where: { $0.name == selection }) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("What \(v.name) can reach").font(.title2).bold()
                 Text("The vault has no network card. These rules are its only way out; everything else is refused.")
                     .foregroundStyle(.secondary)
-                GroupBox("Rules") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(v.rules ?? [], id: \.self) { r in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(r.host).font(.system(.body, design: .monospaced)).frame(width: 300, alignment: .leading).textSelection(.enabled)
-                                VStack(alignment: .leading) {
-                                    Text(r.reason)
-                                    Text(r.from).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Divider()
-                        }
+                Picker("", selection: $networkView) {
+                    Text("Rules").tag(0)
+                    Text("Activity").tag(1)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 260)
+                if networkView == 0 {
+                    HStack {
                         Text("*.example.com matches one level (a.example.com); **.example.com any depth.")
                             .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\((v.rules ?? []).count) rules").font(.caption).foregroundStyle(.secondary)
                     }
-                    .padding(6)
+                    Table(v.rules ?? []) {
+                        TableColumn("Host") { r in
+                            Text(r.host).font(.system(.callout, design: .monospaced))
+                                .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(r.host)
+                        }.width(min: 220, ideal: 420)
+                        TableColumn("Why") { r in Text(r.reason).lineLimit(1).help(r.reason) }.width(min: 160, ideal: 320)
+                        TableColumn("Plugin") { r in Text(r.from).foregroundStyle(.secondary) }.width(min: 80, ideal: 110)
+                    }
+                    .frame(minHeight: 300, maxHeight: .infinity)
+                } else {
+                    HStack {
+                        Text("Every connection the vault opened or was refused, newest first.").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Refresh") { Task { await loadAudit() } }
+                    }
+                    Table(connections(v.name)) {
+                        TableColumn("Time") { c in Text(c.time, format: .dateTime.hour().minute().second()).monospacedDigit() }.width(80)
+                        TableColumn("Destination") { c in Text(c.target).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
+                        TableColumn("Result") { c in
+                            Label(c.result, systemImage: c.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                                .foregroundStyle(c.ok ? Color.green : Color.red)
+                        }.width(95)
+                        TableColumn("Sent") { c in Text(c.sent).monospacedDigit() }.width(70)
+                        TableColumn("Received") { c in Text(c.received).monospacedDigit() }.width(75)
+                        TableColumn("Duration") { c in Text(c.duration).monospacedDigit() }.width(70)
+                    }
+                    .frame(minHeight: 300, maxHeight: .infinity)
                 }
-                HStack {
-                    Text("Connections").font(.headline)
-                    Spacer()
-                    Button("Refresh") { Task { await loadAudit() } }
-                }
-                Table(connections(v.name)) {
-                    TableColumn("Time") { c in Text(c.time, format: .dateTime.hour().minute().second()).monospacedDigit() }.width(80)
-                    TableColumn("Destination") { c in Text(c.target).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
-                    TableColumn("Result") { c in
-                        Label(c.result, systemImage: c.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                            .foregroundStyle(c.ok ? Color.green : Color.red)
-                    }.width(95)
-                    TableColumn("Sent") { c in Text(c.sent).monospacedDigit() }.width(70)
-                    TableColumn("Received") { c in Text(c.received).monospacedDigit() }.width(75)
-                    TableColumn("Duration") { c in Text(c.duration).monospacedDigit() }.width(70)
-                }
-                .frame(minHeight: 220)
             }
             .padding(24)
         }
@@ -201,36 +203,18 @@ struct NewVaultSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var azure = true
-    @State private var kube = true
-    @State private var github = false
-    @State private var git = false
-    @State private var digitalocean = false
     var body: some View {
         Form {
             TextField("Name", text: $name)
-            Toggle("Azure CLI", isOn: $azure)
-            Toggle("Kubernetes contexts", isOn: $kube)
-            Toggle("GitHub CLI", isOn: $github)
-            Toggle("Git (SSH keys)", isOn: $git)
-            Toggle("DigitalOcean (doctl)", isOn: $digitalocean)
-            if kube && !azure {
-                Text("For AKS clusters, add Azure CLI too: AKS sign-in (kubelogin) goes through it.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            Text("A new vault starts empty and can't reach anything. Add plugins from its + tab.")
+                .font(.caption).foregroundStyle(.secondary)
             if let m = store.message { Text(m).foregroundStyle(.orange) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Create") {
                     Task {
-                        var p: [String] = []
-                        if azure { p.append("azure-cli") }
-                        if kube { p.append("kube-context") }
-                        if github { p.append("github-cli") }
-                        if git { p.append("git") }
-                        if digitalocean { p.append("digitalocean") }
-                        if await store.run(["op": "create", "vault": name.lowercased(), "providers": p]) != nil { dismiss() }
+                        if await store.run(["op": "create", "vault": name.lowercased(), "providers": [String]()]) != nil { dismiss() }
                     }
                 }
                 .buttonStyle(.borderedProminent).disabled(name.isEmpty)
@@ -283,7 +267,7 @@ struct AzurePanel: View {
     @State private var checked = false
 
     var body: some View {
-        GroupBox("Azure CLI") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to see your Azure sign-in. The Azure CLI runs inside the vault, and its login never leaves it.")
@@ -299,7 +283,8 @@ struct AzurePanel: View {
                         }
                         Spacer()
                         Button("Refresh") { Task { await check() } }
-                    }
+                    }.statusBar(.ok)
+                    AddClustersRow(vault: vault, provider: "azure-cli")
                 } else if checked || signingIn {
                     if !signingIn {
                         HStack {
@@ -307,7 +292,7 @@ struct AzurePanel: View {
                             Text("Not signed in to Azure in this vault.")
                             Spacer()
                             Button("Sign in to Azure") { Task { await signIn() } }.buttonStyle(.borderedProminent)
-                        }
+                        }.statusBar(.warn)
                     } else {
                         Text("Waiting for you to sign in…").foregroundStyle(.secondary)
                     }
@@ -412,12 +397,18 @@ struct KubePanel: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
     @State private var contexts: [String] = []
+    @State private var exampleContext: String?
+    /// The cluster the example command uses: the one clicked, else the first.
+    private var shownContext: String {
+        if let c = exampleContext, contexts.contains(c) { return c }
+        return contexts.first ?? ""
+    }
     @State private var pending: [String] = []
     @State private var kubeconfig = ""
     @State private var loading = false
 
     var body: some View {
-        GroupBox("Kubernetes") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to use its clusters. kubectl, k9s and Lens on your Mac go through the vault; the cluster credentials never leave it.")
@@ -427,11 +418,12 @@ struct KubePanel: View {
                 } else if contexts.isEmpty {
                     Text("No clusters in this vault yet.").foregroundStyle(.secondary)
                     HStack {
-                        Button("Import kubeconfig…") { importKubeconfig() }.buttonStyle(.borderedProminent)
+                        Button("Add clusters…") { picking = true }.buttonStyle(.borderedProminent)
+                        Button("Import kubeconfig…") { importKubeconfig() }
                         Button("Check again") { Task { await load() } }
                     }
-                    Text("Or in the vault's shell: az aks get-credentials -g <group> -n <cluster> (AKS, with Azure CLI in this vault).")
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("Add clusters lists them from the Azure CLI, DigitalOcean and Linode plugins in this vault.")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
                     if !pending.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -446,24 +438,42 @@ struct KubePanel: View {
                         }
                         .padding(8).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    ForEach(contexts, id: \.self) { c in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label("cv/\(vault.name)/\(c)", systemImage: "square.stack.3d.up").font(.system(.body, design: .monospaced))
-                            CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/config\" --context cv/\(vault.name)/\(c) get ns")
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(contexts, id: \.self) { c in
+                            HStack {
+                                Label("cv/\(vault.name)/\(c)", systemImage: "square.stack.3d.up")
+                                    .font(.system(.body, design: .monospaced))
+                                    .foregroundStyle(c == shownContext ? Color.primary : Color.secondary)
+                                Spacer()
+                                Button("Remove…") { removing = c }.buttonStyle(.borderless)
+                            }
+                            .padding(.vertical, 4).padding(.horizontal, 6)
+                            .background(c == shownContext ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                            .onTapGesture { exampleContext = c }
                         }
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Kubeconfig file, for other apps and SDKs (full path):").font(.caption).foregroundStyle(.secondary)
-                        CopyLine(text: kubeconfig.isEmpty ? NSHomeDirectory() + "/.cv/kube/config" : kubeconfig)
+                        Text("Try it (click a cluster above to use it here):").font(.caption).foregroundStyle(.secondary)
+                        CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/\(vault.name).kubeconfig\" --context cv/\(vault.name)/\(shownContext) get ns")
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("This vault's kubeconfig, for other apps and SDKs (only its clusters):").font(.caption).foregroundStyle(.secondary)
+                        CopyLine(text: kubeconfig.isEmpty ? NSHomeDirectory() + "/.cv/kube/\(vault.name).kubeconfig" : kubeconfig)
+                        Text("Every vault's clusters in one file (shared):").font(.caption).foregroundStyle(.secondary)
+                        CopyLine(text: NSHomeDirectory() + "/.cv/kube/config")
                     }
                     DisclosureGroup("For k9s, Lens or every terminal") {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Add the vault's contexts next to your own, for example in ~/.zshrc:").font(.caption).foregroundStyle(.secondary)
+                            Text("Add this vault's contexts next to your own, for example in ~/.zshrc:").font(.caption).foregroundStyle(.secondary)
                             CopyLine(text: exportLine)
+                            Text("Or every vault's clusters at once, in one file:").font(.caption).foregroundStyle(.secondary)
+                            CopyLine(text: "export KUBECONFIG=\"$HOME/.kube/config:$HOME/.cv/kube/config\"")
                         }
                         .padding(.top, 4)
                     }
                     HStack {
+                        Button("Add clusters…") { picking = true }
                         Button("Import kubeconfig…") { importKubeconfig() }
                         Spacer()
                         Button("Refresh") { Task { await load() } }
@@ -474,11 +484,32 @@ struct KubePanel: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
         }
         .task(id: vault.open) { if vault.open { await load() } else { contexts = [] } }
+        .sheet(isPresented: $picking) {
+            ClusterPicker(vault: vault) { Task { await load() } }.environmentObject(store)
+        }
+        .confirmationDialog("Remove cluster \(removing ?? "")?",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            if let c = removing {
+                Button("Remove \(c)", role: .destructive) {
+                    Task {
+                        if let r = await store.run(["op": "cluster-remove", "vault": vault.name, "context": c]) {
+                            contexts = r.contexts ?? []
+                        }
+                        await load()
+                    }
+                }
+            }
+        } message: {
+            Text("Its context, cluster and credentials are deleted from the vault's kubeconfig.")
+        }
     }
+
+    @State private var picking = false
+    @State private var removing: String?
 
     // $HOME, not ~: zsh doesn't expand ~ after the colon in KUBECONFIG.
     private var exportLine: String {
-        let p = kubeconfig.isEmpty ? "$HOME/.cv/kube/config" : kubeconfig.replacingOccurrences(of: NSHomeDirectory(), with: "$HOME")
+        let p = kubeconfig.isEmpty ? "$HOME/.cv/kube/\(vault.name).kubeconfig" : kubeconfig.replacingOccurrences(of: NSHomeDirectory(), with: "$HOME")
         return "export KUBECONFIG=\"$HOME/.kube/config:\(p)\""
     }
 
@@ -556,14 +587,17 @@ struct ShellTabs: View {
                     .background(current == id ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 }
                 Button { add() } label: { Label("New shell", systemImage: "plus") }
-                    .disabled(!vault.open)
+                    .disabled(!vault.open || !hasShell)
                 Spacer()
                 Text("Each shell asks for Touch ID; every command is logged").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             Divider()
             Group {
-                if !vault.open {
+                if !hasShell {
+                    Text("Vault \(vault.name) has no shell. Add the Shell plugin from its Vault tab (+) to get bash and its tools.")
+                        .foregroundStyle(.secondary).padding(.top, 40)
+                } else if !vault.open {
                     VStack(spacing: 10) {
                         Text("Vault \(vault.name) is locked. Unlock it to open a shell.").foregroundStyle(.secondary)
                         Button("Unlock with Touch ID") { Task { await store.unlock(vault.name) } }.buttonStyle(.borderedProminent)
@@ -589,9 +623,12 @@ struct ShellTabs: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: vault.open) { _, open in if !open { sessions = []; current = nil } }
+        .onChange(of: hasShell) { _, has in if !has { sessions = []; current = nil } }
     }
 
-    private func add() { let id = UUID(); sessions.append(id); current = id }
+    private var hasShell: Bool { (vault.providers ?? []).contains("shell") }
+
+    private func add() { guard hasShell else { return }; let id = UUID(); sessions.append(id); current = id }
     private func close(_ id: UUID) {
         sessions.removeAll { $0 == id }
         if current == id { current = sessions.last }
@@ -625,11 +662,8 @@ struct VaultBar: View {
     }
 }
 
-// One vault's settings, as a tab in the vault window.
-let allProviders: [(String, String)] = [
-    ("azure-cli", "Azure CLI"), ("kube-context", "Kubernetes contexts"),
-    ("github-cli", "GitHub CLI"), ("git", "Git (SSH keys)"), ("digitalocean", "DigitalOcean (doctl)"),
-]
+// One vault's settings, as a tab in the vault window. Plugins are added and
+// removed in the Vault tab, not here.
 
 struct VaultSettings: View {
     @EnvironmentObject var store: Store
@@ -640,18 +674,6 @@ struct VaultSettings: View {
 
     var body: some View {
         Form {
-            Section("What's inside") {
-                ForEach(allProviders, id: \.0) { id, label in
-                    Toggle(label, isOn: Binding(
-                        get: { (vault.providers ?? []).contains(id) },
-                        set: { on in
-                            var p = vault.providers ?? []
-                            if on { p.append(id) } else { p.removeAll { $0 == id } }
-                            Task { await store.run(["op": "set-providers", "vault": vault.name, "providers": p]) }
-                        }))
-                }
-                Text("Changing this asks for Touch ID, since it changes what the vault can reach.").font(.caption).foregroundStyle(.secondary)
-            }
             Section("Unlock") {
                 Picker("Stays open for", selection: Binding(
                     get: { vault.windowMinutes },
@@ -708,7 +730,7 @@ struct GitHubPanel: View {
     @State private var url: URL?
 
     var body: some View {
-        GroupBox("GitHub CLI") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to see your GitHub sign-in. gh runs inside the vault; its token never leaves it.").foregroundStyle(.secondary)
@@ -720,7 +742,7 @@ struct GitHubPanel: View {
                         Text(status)
                         Spacer()
                         Button("Refresh") { Task { await check() } }
-                    }
+                    }.statusBar(.ok)
                     Text("Use gh in the vault's Shell tab.").font(.caption).foregroundStyle(.secondary)
                 } else if checked {
                     if let code, let url {
@@ -736,7 +758,7 @@ struct GitHubPanel: View {
                             Text("Not signed in to GitHub in this vault.")
                             Spacer()
                             Button("Sign in to GitHub") { Task { await signIn() } }.buttonStyle(.borderedProminent)
-                        }
+                        }.statusBar(.warn)
                     }
                 }
             }
@@ -770,48 +792,6 @@ struct GitHubPanel: View {
     }
 }
 
-struct GitPanel: View {
-    @EnvironmentObject var store: Store
-    let vault: VaultInfo
-    @State private var keys: [String] = []
-    @State private var sock = ""
-
-    var body: some View {
-        GroupBox("Git (SSH keys)") {
-            VStack(alignment: .leading, spacing: 10) {
-                if !vault.open {
-                    Text("Unlock the vault to use its SSH keys. Private keys never leave the vault; your Mac only asks it to sign.").foregroundStyle(.secondary)
-                } else if keys.isEmpty {
-                    HStack {
-                        Text("No SSH key in this vault yet.")
-                        Spacer()
-                        Button("Create SSH key") { Task { await create() } }.buttonStyle(.borderedProminent)
-                    }
-                } else {
-                    Text("Public key: add it to GitHub (Settings → SSH and GPG keys)").font(.caption).foregroundStyle(.secondary)
-                    ForEach(keys, id: \.self) { k in CopyLine(text: k) }
-                    Text("Use it from any terminal:").font(.caption).foregroundStyle(.secondary)
-                    CopyLine(text: "export SSH_AUTH_SOCK=\"\(sock)\"")
-                    CopyLine(text: "SSH_AUTH_SOCK=\"\(sock)\" ssh -T git@github.com")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
-        }
-        .task(id: vault.open) { if vault.open { await load() } else { keys = [] } }
-    }
-
-    private func load() async {
-        if let r = await store.run(["op": "git-keys", "vault": vault.name]) {
-            keys = r.output ?? []
-            sock = r.agent ?? ""
-        }
-    }
-
-    private func create() async {
-        if await store.run(["op": "git-keygen", "vault": vault.name]) != nil { await load() }
-    }
-}
-
 struct DOPanel: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
@@ -819,7 +799,7 @@ struct DOPanel: View {
     @State private var checked = false
 
     var body: some View {
-        GroupBox("DigitalOcean (doctl)") {
+        Group {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
                     Text("Unlock the vault to see your DigitalOcean sign-in. doctl and its API token live only in the vault.").foregroundStyle(.secondary)
@@ -829,21 +809,19 @@ struct DOPanel: View {
                         Text("Signed in as \(account)")
                         Spacer()
                         Button("Refresh") { Task { await check() } }
-                    }
-                    Text("Add a DOKS cluster in the vault's Shell tab:").font(.caption).foregroundStyle(.secondary)
-                    CopyLine(text: "doctl kubernetes cluster kubeconfig save <cluster-name>")
-                    Text("It then appears under Kubernetes; allow its address once with Touch ID.").font(.caption).foregroundStyle(.secondary)
+                    }.statusBar(.ok)
+                    AddClustersRow(vault: vault, provider: "digitalocean")
                 } else if checked {
                     HStack(alignment: .top) {
                         Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Not signed in to DigitalOcean in this vault.")
-                            Text("Create an API token in DigitalOcean (API → Tokens), then in the vault's Shell tab run this and paste the token at its hidden prompt:")
+                            Text("Create an API token in DigitalOcean (API → Tokens), then in the vault's Shell (add the Shell plugin if the vault has none) run this and paste the token at its hidden prompt:")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             CopyLine(text: "doctl auth init")
                             Button("Check again") { Task { await check() } }
                         }
-                    }
+                    }.statusBar(.warn)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -861,5 +839,27 @@ struct DOPanel: View {
             store.message = nil // not signed in is an answer, not an error
         }
         checked = true
+    }
+}
+
+/// Shown at the top of the window while a vault has two minutes or less left.
+struct ExpiryBanner: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var busy = false
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "timer").foregroundStyle(.orange)
+            Text("Vault \u{201C}\(vault.name)\u{201D} locks in \(store.remaining(vault) ?? "")")
+                .monospacedDigit()
+            Spacer()
+            Button(busy ? "Waiting for Touch ID…" : "Keep open \(vault.windowMinutes) more minutes") {
+                Task { busy = true; await store.extend(vault.name); busy = false }
+            }
+            .buttonStyle(.borderedProminent).disabled(busy)
+            Button("Lock now") { Task { await store.lock(vault.name) } }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(Color.orange.opacity(0.12))
     }
 }

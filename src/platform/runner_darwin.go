@@ -19,7 +19,7 @@ func Images() vm.Images {
 		exe, _ = filepath.EvalSymlinks(exe)
 		dir = filepath.Join(filepath.Dir(exe), "..", "Resources", "vm")
 	}
-	return vm.Images{Kernel: filepath.Join(dir, "Image"), Initrd: filepath.Join(dir, "initramfs.gz"), Base: filepath.Join(dir, "base.ext4")}
+	return vm.Images{Kernel: filepath.Join(dir, "Image"), Initrd: filepath.Join(dir, "initramfs.gz")}
 }
 
 // StartVault boots a vault VM.

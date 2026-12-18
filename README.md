@@ -6,7 +6,7 @@ What works today: a macOS app with a menu bar icon and a vaults window. The firs
 
 ```sh
 make test                 # unit and integration tests (no Touch ID needed)
-./scripts/build-images.sh # vault kernel, agent and base system (needs Docker)
+./scripts/build-images.sh # vault kernel and initramfs (agent, mke2fs, TLS roots); no base image, no Docker
 ./scripts/build-app.sh    # builds build/credential-vault.app
 make vmtest e2etest       # boots real vault VMs
 open build/credential-vault.app

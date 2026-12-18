@@ -1,0 +1,310 @@
+{
+ "_comment": "Pinned plugin tools (labs e14, e16). The engine downloads each file on the Mac, checks size and SHA-256, and streams it into the vault. SHA-256 values come from the publishers' checksum files (kubectl, kubelogin, gh, doctl), Microsoft's RPM download (az) and PyPI's metadata (linode-cli wheels, locked with --require-hashes). \"runtimes\" are the shared layers each plugin needs (runtimes.json); Shell and its git extra are runtimes only. The az RPM starts through a launcher (no bash script).",
+ "plugins": {
+  "kube-context": {
+   "name": "Kubernetes",
+   "version": "1.38.0",
+   "state": [
+    ".kube"
+   ],
+   "check": [
+    [
+     "kubectl",
+     "version",
+     "--client"
+    ]
+   ],
+   "artifacts": [
+    {
+     "url": "https://dl.k8s.io/release/v1.38.0/bin/linux/arm64/kubectl",
+     "sha256": "221b7e17e75568a6b65f8c73e8c2db5392784c0083328b83e9c80e603817eee0",
+     "size": 56557728,
+     "kind": "binary",
+     "bin": "kubectl"
+    }
+   ],
+   "runtimes": [
+    "certs"
+   ]
+  },
+  "azure-cli": {
+   "name": "Azure CLI",
+   "version": "2.94.1",
+   "state": [
+    ".azure"
+   ],
+   "check": [
+    [
+     "az",
+     "version",
+     "-o",
+     "none"
+    ],
+    [
+     "kubelogin",
+     "--version"
+    ]
+   ],
+   "artifacts": [
+    {
+     "url": "https://packages.microsoft.com/azurelinux/3.0/prod/ms-oss/aarch64/Packages/a/azure-cli-2.94.1-1.azl3.aarch64.rpm",
+     "sha256": "b9f1f6551d193b437d5f23b913dab062274a45246ce82c18d4b971842e8be2a0",
+     "size": 55439582,
+     "kind": "rpm",
+     "member": "usr/bin/az",
+     "bin": "az"
+    },
+    {
+     "url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-linux-arm64.zip",
+     "sha256": "306a31d80af443d06fb71e04d2feaf65a6c9cf2e7e806e87b895b77fe2093ea6",
+     "size": 22143258,
+     "kind": "zip",
+     "member": "bin/linux_arm64/kubelogin",
+     "bin": "kubelogin"
+    }
+   ],
+   "runtimes": [
+    "libc",
+    "python",
+    "certs"
+   ],
+   "launcher": {
+    "env": [
+     "PYTHONPATH=$ROOT/usr/lib/az/lib/python3.12/site-packages",
+     "AZ_INSTALLER=RPM"
+    ],
+    "exec": [
+     "python3.12",
+     "-sm",
+     "azure.cli"
+    ]
+   }
+  },
+  "github-cli": {
+   "name": "GitHub CLI",
+   "version": "2.108.0",
+   "state": [
+    ".config/gh"
+   ],
+   "check": [
+    [
+     "gh",
+     "--version"
+    ]
+   ],
+   "artifacts": [
+    {
+     "url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.tar.gz",
+     "sha256": "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02",
+     "size": 13866349,
+     "kind": "tar.gz",
+     "member": "gh_2.108.0_linux_arm64/bin/gh",
+     "bin": "gh"
+    }
+   ],
+   "runtimes": [
+    "certs"
+   ]
+  },
+  "digitalocean": {
+   "name": "DigitalOcean",
+   "version": "2.19.0",
+   "state": [
+    ".config/doctl"
+   ],
+   "check": [
+    [
+     "doctl",
+     "version"
+    ]
+   ],
+   "artifacts": [
+    {
+     "url": "https://github.com/digitalocean/doctl/releases/download/v2.19.0/doctl-2.19.0-linux-arm64.tar.gz",
+     "sha256": "5c3ed193c8ad4ac85f6e80de1b756511183ea6e0a7f8af66dbfc1465c911c162",
+     "size": 23337611,
+     "kind": "tar.gz",
+     "member": "doctl",
+     "bin": "doctl"
+    }
+   ],
+   "runtimes": [
+    "certs"
+   ]
+  },
+  "linode": {
+   "name": "Linode",
+   "version": "5.71.0",
+   "state": [
+    ".config/linode-cli"
+   ],
+   "entry": "linode-cli=linodecli",
+   "check": [
+    [
+     "linode-cli",
+     "--version"
+    ]
+   ],
+   "artifacts": [
+    {
+     "url": "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl",
+     "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026",
+     "size": 134521,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+     "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f",
+     "size": 127913,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/12/9b/2e28514323a452c444c0c0f27a6aae1d6d74a5b255e2cb6d09dbea3c06c5/charset_normalizer-3.5.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+     "sha256": "70f65dd0c2ed79ea2d9776096e9c7d25e398c2c03eb31877753598d201d91784",
+     "size": 239885,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+     "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+     "size": 37515,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+     "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+     "size": 78784,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/82/c6/dddba524648da23345e446e6413530474e19e44122dba752d34ae7c4ae57/httpx-0.29.0-py3-none-any.whl",
+     "sha256": "6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1",
+     "size": 73532,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+     "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4",
+     "size": 70668,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/77/9b/c249b2184553b93215837c97f7ad0ba6cffc8f54892f1395cd306cd169ca/linode_cli-5.71.0-py3-none-any.whl",
+     "sha256": "00cd189793d1f9b4c7ba50fa1778af9ffc0e7fcf7d4233a19f97183119c44950",
+     "size": 282354,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/a4/3f/82b7c60765f9c8360fc84ca29affcffd3f50ef5653178ccc053989329e35/linode_metadata-0.5.0-py3-none-any.whl",
+     "sha256": "b856800dab4354f1db94e9efc0fa8299ed5dd519bc958065d576527d7ff75c8d",
+     "size": 19875,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/18/9e/fe8e0e95757f448e97099819bdfcd0efeea28b85abb4944c13fa9165fe16/markdown_it_py-4.4.0-py3-none-any.whl",
+     "sha256": "54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad",
+     "size": 100181,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+     "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+     "size": 9979,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/51/01/c7bbf0531b03fd5305c9338fb358b71f8c87dd5791145f3771c051ece4be/openapi3-1.8.2-py2.py3-none-any.whl",
+     "sha256": "0d8fd34f304b61bc64b1f48ed6c6dbcc03ca04a29bcfa84e40ec5d87648e4399",
+     "size": 27264,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+     "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+     "size": 140049,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl",
+     "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
+     "size": 1250147,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/b1/e4/507b557e0f2a8dcddb14bb951bcf2ac04afc229e73c7256ccbc3a930ca58/pytimeparse-1.1.10-py3-none-any.whl",
+     "sha256": "a9f9117a02eaa32efd268e70af29bc3ec1e84f473d3edef6d9809b36793b1c5d",
+     "size": 10661,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/6d/43/ac844358abf2146e2a1d89981af725d447dcce9a4dcd28e817a9f0c0c403/pyyaml-6.0.5-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+     "sha256": "aabd838ca752102019b47c6306198daae637831f1baa181ffbeb6d4f14ac612d",
+     "size": 815143,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+     "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+     "size": 73075,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+     "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+     "size": 310654,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+     "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+     "size": 45571,
+     "kind": "wheel"
+    },
+    {
+     "url": "https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl",
+     "sha256": "12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435",
+     "size": 137362,
+     "kind": "wheel"
+    }
+   ],
+   "runtimes": [
+    "libc",
+    "python",
+    "certs"
+   ]
+  },
+  "shell": {
+   "name": "Shell",
+   "version": "5.2.15-3",
+   "state": [],
+   "runtimes": [
+    "libc",
+    "shell"
+   ],
+   "check": [
+    [
+     "bash",
+     "-c",
+     "ps --version && which which && tar --version && less --version && vi --version && jq --version"
+    ]
+   ],
+   "artifacts": []
+  },
+  "shell-git": {
+   "name": "git in the Shell",
+   "version": "2.45.4-4",
+   "state": [],
+   "runtimes": [
+    "git"
+   ],
+   "parent": "shell",
+   "check": [
+    [
+     "git",
+     "--version"
+    ]
+   ],
+   "artifacts": []
+  }
+ }
+}

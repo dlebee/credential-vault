@@ -36,7 +36,7 @@ func start(t *testing.T) (*session, *fake.Store) {
 	outR, outW := io.Pipe()
 	testAllowRun = true
 	fr := &fakeRunner{}
-	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, fr.start)
+	goEngine(t, inR, inW, outR, outW, fr.start)
 	return &session{t: t, in: inW, out: bufio.NewScanner(outR), runner: fr}, fs
 }
 
@@ -46,6 +46,17 @@ type fakeRunner struct {
 	started int
 	stopped int
 	keys    [][]byte
+	// script, when set, answers commands; ok=false falls back to the echo.
+	script func(argv []string) (lines []string, code int, ok bool)
+	ran    [][]string
+	// admin answers admin ops (default: "tools" is empty, anything else a key).
+	admin func(op string) (string, error)
+	// stream answers AdminStream; it gets the whole body.
+	stream  func(op string, body []byte) (string, error)
+	allowed [][]string // every SetAllow, in order
+	// rts stands in for the vault's runtimes: runtime-install adds, runtime-remove takes away.
+	rts      map[string]installedRuntime
+	rtEvents []string // "install <name>" / "remove <name>", in order
 }
 
 type fakeVault struct{ r *fakeRunner }
@@ -59,6 +70,18 @@ func (r *fakeRunner) start(spec runner.Spec, key []byte) (runner.Vault, error) {
 }
 
 func (f fakeVault) Run(argv []string, _ time.Duration, onLine func(string)) (int, error) {
+	f.r.mu.Lock()
+	f.r.ran = append(f.r.ran, argv)
+	script := f.r.script
+	f.r.mu.Unlock()
+	if script != nil {
+		if lines, code, ok := script(argv); ok {
+			for _, l := range lines {
+				onLine(l)
+			}
+			return code, nil
+		}
+	}
 	onLine("ran: " + strings.Join(argv, " "))
 	onLine("second line")
 	return 0, nil
@@ -73,11 +96,86 @@ func (f fakeVault) Shell() (io.ReadWriteCloser, error) {
 
 func (f fakeVault) Kube() (net.Conn, error) { return nil, errors.New("fake: no kube") }
 
-func (f fakeVault) SetAllow([]string) {}
+func (f fakeVault) SetAllow(h []string) {
+	f.r.mu.Lock()
+	f.r.allowed = append(f.r.allowed, append([]string{}, h...))
+	f.r.mu.Unlock()
+}
+
+func (f fakeVault) AdminStream(op string, body io.Reader, _ time.Duration) (string, error) {
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
+	}
+	if op == "runtime-install" {
+		line, _, _ := strings.Cut(string(b), "\n")
+		var h struct {
+			Name    string   `json:"name"`
+			Version string   `json:"version"`
+			Deps    []string `json:"deps"`
+		}
+		json.Unmarshal([]byte(line), &h)
+		f.r.mu.Lock()
+		defer f.r.mu.Unlock()
+		if f.r.rts == nil {
+			f.r.rts = map[string]installedRuntime{}
+		}
+		for _, d := range h.Deps {
+			if _, ok := f.r.rts[d]; !ok {
+				return "error runtime " + h.Name + " needs runtime " + d + " first\n", nil
+			}
+		}
+		f.r.rts[h.Name] = installedRuntime{Version: h.Version, Deps: h.Deps}
+		f.r.rtEvents = append(f.r.rtEvents, "install "+h.Name)
+		return "ok runtime " + h.Name + "\n", nil
+	}
+	f.r.mu.Lock()
+	st := f.r.stream
+	f.r.mu.Unlock()
+	if st == nil {
+		return "error no installer in this fake\n", nil
+	}
+	return st(op, b)
+}
+
+func (f fakeVault) GitHTTP() (net.Conn, error) { return nil, errors.New("fake: no git proxy") }
 
 func (f fakeVault) SSHAgent() (net.Conn, error) { return nil, errors.New("fake: no agent") }
 
 func (f fakeVault) Admin(op string) (string, error) {
+	f.r.mu.Lock()
+	ad := f.r.admin
+	if op == "runtimes" {
+		b, _ := json.Marshal(f.r.rts)
+		f.r.mu.Unlock()
+		if f.r.rts == nil {
+			return "{}\n", nil
+		}
+		return string(b) + "\n", nil
+	}
+	if n, ok := strings.CutPrefix(op, "runtime-remove\n"); ok {
+		defer f.r.mu.Unlock()
+		for m, r := range f.r.rts {
+			for _, d := range r.Deps {
+				if d == n {
+					return "error runtime " + n + " is in use by runtime " + m + "\n", nil
+				}
+			}
+		}
+		delete(f.r.rts, n)
+		f.r.rtEvents = append(f.r.rtEvents, "remove "+n)
+		return "ok removed " + n + "\n", nil
+	}
+	f.r.mu.Unlock()
+	if ad != nil {
+		return ad(op)
+	}
+	switch {
+	case op == "tools":
+		return "{}\n", nil
+	case strings.HasPrefix(op, "git-https\n"):
+		return "ok\n", nil
+	}
 	return "ssh-ed25519 AAAAfake vault:test\n", nil
 }
 
@@ -224,4 +322,24 @@ func TestRunOpDisabledOutsideTests(t *testing.T) {
 	if r := s.do(request{Op: "run", Vault: "dev", Argv: []string{"cat", "/root/.config/gh/hosts.yml"}}); r.Kind != "refused" {
 		t.Fatalf("generic run allowed: %+v", r)
 	}
+}
+
+// goEngine runs an engine for a test and stops it before the test's temp
+// home goes: no engine goroutine may outlive its test or its CV_HOME (one
+// that did replaced the real app's ~/.cv/run/engine.sock on 2026-12-18).
+func goEngine(t *testing.T, inR *io.PipeReader, inW *io.PipeWriter, outR *io.PipeReader, outW *io.PipeWriter, start runner.Starter) {
+	done := make(chan struct{})
+	go func() {
+		runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, start)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		inW.Close()
+		go io.Copy(io.Discard, outR)
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Error("the engine did not stop")
+		}
+	})
 }

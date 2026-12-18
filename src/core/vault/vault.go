@@ -45,6 +45,56 @@ type Config struct {
 	// MemoryMB and CPUs size the vault VM (0 = defaults: 1024 MB, 2 CPUs).
 	MemoryMB int `json:"memoryMB,omitempty"`
 	CPUs     int `json:"cpus,omitempty"`
+	// Git is how git on the Mac uses this vault (nil: SSH only, as vaults
+	// made before HTTPS had).
+	Git *Git `json:"git,omitempty"`
+}
+
+// Git is the Git plugin's setup: SSH keys (the Mac asks the vault to sign)
+// and/or HTTPS (the vault adds a token to git's requests; lab e13).
+type Git struct {
+	SSH   bool      `json:"ssh"`
+	HTTPS bool      `json:"https"`
+	Hosts []GitHost `json:"hosts,omitempty"`
+	// Global routes https://<host>/ remotes through this vault while it is
+	// unlocked (the engine-managed active.gitconfig).
+	Global bool `json:"global,omitempty"`
+	// Folders route remotes in repos under these folders (includeIf).
+	Folders []string `json:"folders,omitempty"`
+}
+
+// GitHost is one git host entry the vault serves over HTTPS: a preset
+// (GitHub, GitLab, Bitbucket, Azure DevOps) or a custom host pattern.
+type GitHost struct {
+	Host   string `json:"host"`             // the entry's name: the preset's main host (github.com) or the custom pattern
+	Preset string `json:"preset,omitempty"` // github, gitlab, bitbucket, azure-devops, custom; "" in vaults from before presets
+	// Patterns are the hosts the vault adds this entry's token for
+	// ("*.x": one label, "**.x": any depth). Empty: Host only.
+	Patterns []string `json:"patterns,omitempty"`
+	Push     bool     `json:"push"`  // allow pushes
+	Token    string   `json:"token"` // "gh" (GitHub CLI's sign-in), "az" (Azure CLI's sign-in) or "vault" (cv-git-token in the Shell)
+	// Orgs: Azure DevOps organizations whose old <org>.visualstudio.com
+	// URLs git should send through the vault (git can't rewrite a wildcard).
+	Orgs []string `json:"orgs,omitempty"`
+	URL  string   `json:"url,omitempty"` // tests only: where the host really is
+	// Upstreams: tests only, where each concrete host of a pattern really is.
+	Upstreams map[string]string `json:"upstreams,omitempty"`
+}
+
+// HostPatterns is every host the entry covers.
+func (h GitHost) HostPatterns() []string {
+	if len(h.Patterns) > 0 {
+		return h.Patterns
+	}
+	return []string{h.Host}
+}
+
+// GitOf is the vault's git setup, with the default for older vaults.
+func (c Config) GitOf() Git {
+	if c.Git == nil {
+		return Git{SSH: true}
+	}
+	return *c.Git
 }
 
 // Status is a vault's config plus whether its window is open.
@@ -65,7 +115,8 @@ func Use(s keystore.Store) { keys = s }
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // Known providers for milestone 1.
-var Providers = map[string]bool{"azure-cli": true, "kube-context": true, "git": true, "github-cli": true, "digitalocean": true}
+var Providers = map[string]bool{"azure-cli": true, "kube-context": true, "git": true, "github-cli": true, "digitalocean": true, "linode": true,
+	"shell": true, "shell-git": true}
 
 // Home is ~/.cv, or $CV_HOME.
 func Home() string {
@@ -144,7 +195,7 @@ func Create(name string, providers []string, window time.Duration) (*Config, err
 	}
 	for _, p := range providers {
 		if !Providers[p] {
-			return nil, fmt.Errorf("unknown provider %q (supported: azure-cli, kube-context, git, github-cli, digitalocean)", p)
+			return nil, fmt.Errorf("unknown provider %q (supported: shell, azure-cli, kube-context, git, github-cli, digitalocean, linode)", p)
 		}
 	}
 	recPub, err := recoveryPublicKey()
@@ -233,7 +284,7 @@ func UnlockAndUse(name string, d time.Duration, requester string, use func(diskK
 	if d <= 0 {
 		d = cfg.Window
 	}
-	reason := fmt.Sprintf("unlock vault %s for %s (asked by %s)", name, human(d), requester)
+	reason := fmt.Sprintf("unlock %s for %s (asked by %s)", Label(name), human(d), requester)
 	shared, err := keys.Agree(key, cfg.DiskKey.Ephemeral, reason)
 	if err != nil {
 		return time.Time{}, err
@@ -410,13 +461,45 @@ func Verify(name, reason string) error {
 	return err
 }
 
+// Label is how Touch ID prompts name a vault, so every prompt says which one.
+func Label(name string) string { return "vault \u201c" + name + "\u201d" }
+
+// Extend keeps an open vault open for one more window from now. It asks for
+// a fresh Touch ID, like the unlock itself: staying open longer is the owner's call.
+func Extend(name string) (time.Time, error) {
+	cfg, _, err := load(name)
+	if err != nil {
+		return time.Time{}, err
+	}
+	open := false
+	if list, err := List(); err == nil {
+		for _, st := range list {
+			if st.Name == name && st.Open() {
+				open = true
+			}
+		}
+	}
+	if !open {
+		return time.Time{}, errors.New("the vault is locked: unlock it instead")
+	}
+	d := cfg.Window
+	if d <= 0 {
+		d = 10 * time.Minute
+	}
+	if err := Verify(name, fmt.Sprintf("keep %s open for another %s", Label(name), human(d))); err != nil {
+		return time.Time{}, err
+	}
+	until := time.Now().Add(d).UTC()
+	return until, writeJSON(windowFile(name), map[string]time.Time{"openUntil": until})
+}
+
 // SetWindow changes how long one unlock keeps the vault open. It asks for
 // Touch ID: a longer window weakens the vault, so only the owner may change it.
 func SetWindow(name string, d time.Duration) error {
 	if d < time.Minute || d > 24*time.Hour {
 		return errors.New("the window must be between 1 minute and 24 hours")
 	}
-	if err := Verify(name, fmt.Sprintf("let vault %s stay open for %s per unlock", name, human(d))); err != nil {
+	if err := Verify(name, fmt.Sprintf("let %s stay open for %s per unlock", Label(name), human(d))); err != nil {
 		return err
 	}
 	cfg, _, err := load(name)
@@ -435,7 +518,7 @@ func SetProviders(name string, providers []string) error {
 			return fmt.Errorf("unknown provider %q", p)
 		}
 	}
-	if err := Verify(name, fmt.Sprintf("change what vault %s holds and can reach", name)); err != nil {
+	if err := Verify(name, fmt.Sprintf("change which plugins %s has and what it can reach", Label(name))); err != nil {
 		return err
 	}
 	cfg, _, err := load(name)
@@ -446,14 +529,102 @@ func SetProviders(name string, providers []string) error {
 	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
 }
 
+// WriteProviders changes what a vault holds without asking for Touch ID.
+// Only for callers that just asked for it themselves (vault.Verify) with a
+// prompt naming the change, such as adding a plugin with its install.
+func WriteProviders(name string, providers []string) error {
+	for _, p := range providers {
+		if !Providers[p] {
+			return fmt.Errorf("unknown provider %q", p)
+		}
+	}
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	cfg.Providers = providers
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// Unapprove drops approved host:port entries. It narrows what the vault
+// reaches, so it needs no Touch ID.
+func Unapprove(name string, hosts []string) error {
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	drop := map[string]bool{}
+	for _, h := range hosts {
+		drop[h] = true
+	}
+	var keep []string
+	for _, h := range cfg.Approved {
+		if !drop[h] {
+			keep = append(keep, h)
+		}
+	}
+	cfg.Approved = keep
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// ClearApproved drops every approved host (no Touch ID: it narrows).
+func ClearApproved(name string) error {
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	cfg.Approved = nil
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
+// SetGit changes the Git plugin's setup. Adding an HTTPS host widens what
+// the vault reaches, so a change that adds hosts or turns on pushing asks
+// for Touch ID with the given reason; anything else is written directly.
+func SetGit(name string, g Git, reason string) error {
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	old := cfg.GitOf()
+	widens := false
+	had := map[string]GitHost{}
+	if old.HTTPS {
+		for _, h := range old.Hosts {
+			had[h.Host] = h
+		}
+	}
+	if g.HTTPS {
+		for _, h := range g.Hosts {
+			o, ok := had[h.Host]
+			if !ok || (h.Push && !o.Push) || h.URL != o.URL || h.Token != o.Token ||
+				strings.Join(h.HostPatterns(), ",") != strings.Join(o.HostPatterns(), ",") || len(h.Upstreams) != len(o.Upstreams) {
+				widens = true
+			}
+		}
+	}
+	if (g.SSH && !old.SSH) || (g.Global && !old.Global) || len(g.Folders) > len(old.Folders) {
+		widens = true
+	}
+	if widens {
+		if err := Verify(name, reason); err != nil {
+			return err
+		}
+		if cfg, _, err = load(name); err != nil {
+			return err
+		}
+	}
+	cfg.Git = &g
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
+
 // Approve adds host:port entries to the vault's network rules after Touch ID.
 func Approve(name string, hosts []string) error {
 	if len(hosts) == 0 {
 		return nil
 	}
-	reason := fmt.Sprintf("let vault %s reach %s", name, strings.Join(hosts, ", "))
+	reason := fmt.Sprintf("let %s reach %s", Label(name), strings.Join(hosts, ", "))
 	if len(reason) > 160 {
-		reason = fmt.Sprintf("let vault %s reach %d new cluster addresses", name, len(hosts))
+		reason = fmt.Sprintf("let %s reach %d new cluster addresses", Label(name), len(hosts))
 	}
 	if err := Verify(name, reason); err != nil {
 		return err

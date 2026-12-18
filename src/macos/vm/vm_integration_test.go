@@ -2,6 +2,8 @@
 
 // Boots a real vault VM. Needs build/images (scripts/build-images.sh) and a
 // test binary signed with the virtualization entitlement: make vmtest.
+// Network rules and runtimes are tested through the engine (src/cmd/cv,
+// make e2etest), which installs what the vault needs.
 package vm
 
 import (
@@ -9,15 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
 
 func images(t *testing.T) Images {
 	root, _ := filepath.Abs("../../../build/images")
-	im := Images{Kernel: root + "/Image", Initrd: root + "/initramfs.gz", Base: root + "/base.ext4"}
-	if _, err := os.Stat(im.Base); err != nil {
+	im := Images{Kernel: root + "/Image", Initrd: root + "/initramfs.gz"}
+	if _, err := os.Stat(im.Initrd); err != nil {
 		t.Skip("no vault images; run scripts/build-images.sh")
 	}
 	return im
@@ -38,11 +39,7 @@ func TestVaultVM(t *testing.T) {
 	dir := t.TempDir()
 	key := make([]byte, 32)
 	rand.Read(key)
-	var mu sync.Mutex
-	var egress []Egress
-	cfg := Config{Images: im, DataDisk: filepath.Join(dir, "data.img"),
-		Allow:    []string{"login.microsoftonline.com:443"},
-		OnEgress: func(e Egress) { mu.Lock(); egress = append(egress, e); mu.Unlock() }}
+	cfg := Config{Images: im, DataDisk: filepath.Join(dir, "data.img"), Allow: []string{"login.microsoftonline.com:443"}}
 	if os.Getenv("CV_CONSOLE") != "" {
 		cfg.Console = os.Stderr
 	}
@@ -54,50 +51,40 @@ func TestVaultVM(t *testing.T) {
 	}
 	t.Logf("first boot (formats the data disk): %v", time.Since(t0).Round(time.Millisecond))
 
-	if code, out := run(t, v, "az", "version", "-o", "tsv"); code != 0 || !strings.Contains(out, "2.") {
-		t.Fatalf("az version: %d %s", code, out)
+	// No base image (lab e16): an empty vault has no shell and no tools.
+	for _, argv := range [][]string{{"sh", "-c", "true"}, {"bash"}, {"ls", "/"}, {"az", "version"}} {
+		if code, out := run(t, v, argv...); code != 127 || !strings.Contains(out, "not found in this vault") {
+			t.Fatalf("%v in an empty vault: %d %q", argv, code, out)
+		}
 	}
-	if _, out := run(t, v, "ls", "/sys/class/net"); strings.TrimSpace(out) != "lo" {
-		t.Fatalf("network devices: %q", out)
+	// What the vault keeps is on the encrypted disk: an SSH key made there.
+	pub, err := v.Admin("keygen marker-key-42")
+	if err != nil || !strings.HasPrefix(pub, "ssh-ed25519 ") {
+		t.Fatalf("keygen: %v %q", err, pub)
 	}
-	if code, out := run(t, v, "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration"); code != 0 || out != "200" {
-		t.Fatalf("allowed site: %d %s", code, out)
-	}
-	if code, _ := run(t, v, "curl", "-sS", "-o", "/dev/null", "https://example.com/"); code == 0 {
-		t.Fatal("example.com was reachable")
-	}
-	run(t, v, "sh", "-c", "echo vault-secret-marker-42 > /root/marker && sync")
 	v.Stop()
 	time.Sleep(500 * time.Millisecond)
 
-	mu.Lock()
-	var sawAllow, sawDeny bool
-	for _, e := range egress {
-		if e.Target == "login.microsoftonline.com:443" && e.Allowed && e.Received > 0 {
-			sawAllow = true
-		}
-		if e.Target == "example.com:443" && !e.Allowed {
-			sawDeny = true
-		}
-	}
-	mu.Unlock()
-	if !sawAllow || !sawDeny {
-		t.Fatalf("egress log incomplete: %+v", egress)
-	}
-
 	raw, _ := os.ReadFile(cfg.DataDisk)
-	if strings.Contains(string(raw), "vault-secret-marker-42") {
+	if strings.Contains(string(raw), "marker-key-42") || strings.Contains(string(raw), "openssh-key-v1") {
 		t.Fatal("plaintext found in the data disk file")
 	}
 
+	pubkeys := func(v *VM) string {
+		out, err := v.Admin("pubkeys")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
 	t0 = time.Now()
 	v2, err := Start(cfg, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("second boot: %v", time.Since(t0).Round(time.Millisecond))
-	if _, out := run(t, v2, "cat", "/root/marker"); strings.TrimSpace(out) != "vault-secret-marker-42" {
-		t.Fatalf("data did not survive a restart: %q", out)
+	if !strings.Contains(pubkeys(v2), strings.Fields(pub)[1]) {
+		t.Fatal("data did not survive a restart")
 	}
 	v2.Stop()
 	time.Sleep(500 * time.Millisecond)
@@ -105,7 +92,7 @@ func TestVaultVM(t *testing.T) {
 	wrong := make([]byte, 32)
 	rand.Read(wrong)
 	if v3, err := Start(cfg, wrong); err == nil {
-		_, out := run(t, v3, "cat", "/root/marker")
+		out := pubkeys(v3)
 		v3.Stop()
 		t.Fatalf("wrong key opened the vault: %q", out)
 	}
@@ -114,8 +101,8 @@ func TestVaultVM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("right key after a wrong-key attempt: %v", err)
 	}
-	if _, out := run(t, v4, "cat", "/root/marker"); strings.TrimSpace(out) != "vault-secret-marker-42" {
-		t.Fatalf("data lost after a wrong-key attempt: %q", out)
+	if !strings.Contains(pubkeys(v4), strings.Fields(pub)[1]) {
+		t.Fatal("data lost after a wrong-key attempt")
 	}
 	v4.Stop()
 }

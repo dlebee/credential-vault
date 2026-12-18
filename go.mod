@@ -9,6 +9,7 @@ require (
 
 require (
 	github.com/Code-Hex/vz/v3 v3.8.0
+	github.com/klauspost/compress v1.21.0
 	golang.org/x/sys v0.51.0
 	k8s.io/client-go v0.34.3
 )

@@ -9,7 +9,7 @@ git push origin mac/v0.3.0
 
 The `release-mac` workflow then:
 
-1. builds the vault images on Linux (arm64): the kernel, the vault agent, and the base system, which needs Docker;
+1. builds the vault images on Linux (arm64), with no Docker: the kernel and the initramfs (the vault agent, mke2fs and the agent's TLS roots, extracted from the pinned `certs` runtime). There is no base image: plugins bring their runtimes when they're added;
 2. builds the app on macOS and signs it with the Developer ID, using the hardened runtime and a secure timestamp. The engine helper also gets the virtualization entitlement;
 3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
 4. packs it in a DMG (the app next to an Applications shortcut, window from `packaging/macos/dmg`), then signs, notarizes and staples the DMG too;

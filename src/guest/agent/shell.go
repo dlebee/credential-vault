@@ -119,12 +119,24 @@ func shellSession(c *os.File) {
 	}
 	cmd := exec.Command("/bin/bash", "--rcfile", "/run/cv/bashrc", "-i")
 	cmd.Dir = "/root"
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root", "USER=root", "LOGNAME=root",
+	cmd.Env = []string{"PATH=" + vaultPath, "HOME=/root", "USER=root", "LOGNAME=root",
 		"SHELL=/bin/bash", "TERM=" + in.Term,
 		"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128", "NO_PROXY=",
 		"AZURE_CORE_COLLECT_TELEMETRY=no", "GH_TELEMETRY=false", "DO_NOT_TRACK=1", "GH_NO_UPDATE_NOTIFIER=1", "PS1=vault \\W ▸ "}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s, s, s
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if !shellInstalled() {
+		s.Close()
+		fmt.Fprint(c, noShellMsg+"\r\n")
+		return
+	}
+	release, rerr := inRoot(cmd)
+	if rerr != nil {
+		s.Close()
+		fmt.Fprintf(c, "%s (%v)\r\n", noShellMsg, rerr)
+		return
+	}
+	defer release()
 	if err := cmd.Start(); err != nil {
 		s.Close()
 		fmt.Fprintf(c, "[guest] bash: %v\r\n", err)
@@ -167,6 +179,16 @@ func shellSession(c *os.File) {
 	unix.Shutdown(int(c.Fd()), unix.SHUT_RDWR)
 }
 
+// noShellMsg is what the shell port answers in a vault without the Shell
+// plugin: nothing is preinstalled (lab e16), users choose.
+const noShellMsg = "[vault] This vault has no shell. Add the Shell plugin (the + tab in the app) to get bash and its tools."
+
+// shellInstalled: the Shell plugin is on the disk (plugins.go).
+func shellInstalled() bool {
+	_, err := os.Stat(toolsDir + "/shell/current/runtimes.json")
+	return err == nil
+}
+
 // Command log: bash reports each command it runs (PROMPT_COMMAND writes the
 // last history entry to a FIFO), and the agent forwards it to the host on
 // vsock 1026. This logs what actually ran, including lines recalled from
@@ -174,6 +196,7 @@ func shellSession(c *os.File) {
 const cmdLogPort = 1026
 
 const bashrc = `[ -f /etc/bashrc ] && . /etc/bashrc
+case ":$PATH:" in *:/root/.cv/bin:*) ;; *) PATH=/root/.cv/bin:/run/cv/bin:$PATH ;; esac
 HISTFILE=/root/.bash_history
 HISTCONTROL=
 __cv_log() { local c; c=$(HISTTIMEFORMAT= builtin history 1 | sed -E 's/^ *[0-9]+ *//'); [ -n "$c" ] && [ "$c" != "$__cv_last" ] && printf '%s\n' "$c" > /run/cv/cmdlog; __cv_last=$c; }

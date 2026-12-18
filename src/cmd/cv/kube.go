@@ -19,6 +19,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"hash/fnv"
@@ -220,6 +221,11 @@ func kubeStatus(w http.ResponseWriter, code int, msg string) {
 
 // writeKubeconfig writes the stand-in kubeconfig for every kube vault:
 // contexts maps vault name to the context names inside it.
+// VaultKubeconfigPath is one vault's own kubeconfig: only its clusters.
+func VaultKubeconfigPath(vault string) string { return filepath.Join(kubeDir(), vault+".kubeconfig") }
+
+// writeKubeconfig writes the shared file with every vault's clusters, and
+// one file per vault with only its own, and removes files of vaults gone.
 func writeKubeconfig(servers map[string]*kubeServer, contexts map[string][]string) error {
 	if err := os.MkdirAll(kubeDir(), 0o700); err != nil {
 		return err
@@ -229,8 +235,32 @@ func writeKubeconfig(servers map[string]*kubeServer, contexts map[string][]strin
 		vaults = append(vaults, v)
 	}
 	sort.Strings(vaults)
+	if err := writeFileAtomic(KubeconfigPath(), kubeconfigText(vaults, servers, contexts)); err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	for _, v := range vaults {
+		keep[VaultKubeconfigPath(v)] = true
+		if err := writeFileAtomic(VaultKubeconfigPath(v), kubeconfigText([]string{v}, servers, contexts)); err != nil {
+			return err
+		}
+	}
+	old, _ := filepath.Glob(filepath.Join(kubeDir(), "*.kubeconfig"))
+	for _, f := range old {
+		if !keep[f] {
+			os.Remove(f)
+		}
+	}
+	return nil
+}
+
+func kubeconfigText(vaults []string, servers map[string]*kubeServer, contexts map[string][]string) string {
 	var b strings.Builder
-	b.WriteString("# Written by credential-vault. Holds no cluster credentials: only local\n# access tokens for the vaults. Real credentials stay inside each vault.\napiVersion: v1\nkind: Config\nclusters:\n")
+	b.WriteString("# Written by credential-vault. Holds no cluster credentials: only local\n# access tokens for the vaults. Real credentials stay inside each vault.\napiVersion: v1\nkind: Config\n")
+	if len(vaults) == 1 && len(contexts[vaults[0]]) > 0 {
+		fmt.Fprintf(&b, "current-context: cv/%s/%s\n", vaults[0], contexts[vaults[0]][0])
+	}
+	b.WriteString("clusters:\n")
 	for _, v := range vaults {
 		for _, c := range contexts[v] {
 			fmt.Fprintf(&b, "- name: cv/%s/%s\n  cluster:\n    server: https://127.0.0.1:%d\n    certificate-authority-data: %s\n", v, c, servers[v].port, base64.StdEncoding.EncodeToString(servers[v].ca))
@@ -248,9 +278,41 @@ func writeKubeconfig(servers map[string]*kubeServer, contexts map[string][]strin
 			fmt.Fprintf(&b, "- name: cv/%s/%s\n  context:\n    cluster: cv/%s/%s\n    user: cv/%s/%s\n", v, c, v, c, v, c)
 		}
 	}
-	tmp := KubeconfigPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+	return b.String()
+}
+
+func writeFileAtomic(p, s string) error {
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(s), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, KubeconfigPath())
+	return os.Rename(tmp, p)
+}
+
+// Cluster (context) names per vault, kept so the Mac's kubeconfig files
+// still list a vault's clusters after a restart or while it's locked.
+// Names only: no credentials.
+func contextsPath(vault string) string { return filepath.Join(kubeDir(), vault+".contexts.json") }
+
+func saveContexts(vault string, ctxs []string) {
+	os.MkdirAll(kubeDir(), 0o700)
+	b, _ := json.Marshal(ctxs)
+	writeFileAtomic(contextsPath(vault), string(b))
+}
+
+func loadAllContexts() map[string][]string {
+	m := map[string][]string{}
+	fs, _ := filepath.Glob(filepath.Join(kubeDir(), "*.contexts.json"))
+	for _, f := range fs {
+		var c []string
+		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &c) == nil {
+			m[strings.TrimSuffix(filepath.Base(f), ".contexts.json")] = c
+		}
+	}
+	return m
+}
+
+func providersOrNil(name string) []string {
+	p, _ := providersOf(name)
+	return p
 }

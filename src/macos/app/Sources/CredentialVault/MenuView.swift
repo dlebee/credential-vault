@@ -59,7 +59,7 @@ struct VaultRow: View {
             Circle().fill(vault.open ? Color.green : Color.secondary.opacity(0.5)).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
                 Text(vault.name).fontWeight(.semibold)
-                Text((vault.providers ?? []).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                Text((vault.providers ?? []).isEmpty ? "No plugins" : (vault.providers ?? []).map(pluginName).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             if let r = store.remaining(vault) {

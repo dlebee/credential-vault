@@ -43,8 +43,14 @@ type Vault interface {
 	// Admin sends one request to the vault's admin service: "keygen <name>",
 	// "pubkeys", or "kube-import\n<base64 kubeconfig>".
 	Admin(op string) (string, error)
+	// AdminStream sends one admin request followed by a body of known
+	// length (a plugin install: a JSON header line, then the files), and
+	// returns the answer. timeout bounds the whole exchange.
+	AdminStream(op string, body io.Reader, timeout time.Duration) (string, error)
 	// Kube opens the vault's Kubernetes proxy.
 	Kube() (net.Conn, error)
+	// GitHTTP opens the vault's git smart-HTTP proxy (one HTTP/1.1 connection).
+	GitHTTP() (net.Conn, error)
 	// Acquire reserves a connection slot (false: too many at once).
 	Acquire() (release func(), ok bool)
 	// SetAllow replaces the network allowlist of a running vault.
@@ -75,6 +81,10 @@ func RulesFor(providers []string) []Rule {
 		},
 		"digitalocean": {
 			{"api.digitalocean.com:443", "DigitalOcean API (doctl, and kube tokens for DOKS)", "DigitalOcean"},
+			{"cloud.digitalocean.com:443", "DigitalOcean token check (doctl auth init)", "DigitalOcean"},
+		},
+		"linode": {
+			{"api.linode.com:443", "Linode API (linode-cli, and LKE kubeconfigs)", "Linode"},
 		},
 		"github-cli": {
 			{"github.com:443", "GitHub sign-in (device code) and git over HTTPS", "GitHub CLI"},

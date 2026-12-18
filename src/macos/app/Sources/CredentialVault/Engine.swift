@@ -16,10 +16,138 @@ struct VaultInfo: Codable, Identifiable, Equatable {
     let cpus: Int?
 }
 
-struct NetRule: Codable, Equatable, Hashable {
+struct NetRule: Codable, Equatable, Hashable, Identifiable {
+    var id: String { host + "|" + from }
     let host: String
     let reason: String
     let from: String
+}
+
+// A cluster a cloud plugin in the vault can see; also one pick for cluster-add.
+struct ClusterInfo: Codable, Hashable {
+    let provider: String
+    let name: String
+    let id: String?
+    let subscription: String?
+    let resourceGroup: String?
+    let location: String?
+    let version: String?
+    var key: String { [provider, subscription ?? "", resourceGroup ?? "", name, id ?? ""].joined(separator: "|") }
+    var asRequest: [String: Any] {
+        var d: [String: Any] = ["provider": provider, "name": name]
+        if let id { d["id"] = id }
+        if let subscription { d["subscription"] = subscription }
+        if let resourceGroup { d["resourceGroup"] = resourceGroup }
+        return d
+    }
+}
+
+// An Azure subscription, or the DigitalOcean account.
+struct ClusterGroup: Codable, Hashable {
+    let name: String
+    let id: String?
+    let error: String?
+    let clusters: [ClusterInfo]?
+}
+
+// One cloud plugin's answer to cluster-sources.
+struct ClusterSource: Codable, Hashable {
+    let provider: String
+    let signedIn: Bool
+    let notSignedIn: Bool?
+    let error: String?
+    let groups: [ClusterGroup]?
+}
+
+struct PluginInfo: Codable, Hashable {
+    let id: String
+    let rules: [NetRule]
+    let version: String?   // pinned tools it installs
+    let size: Int?         // their download size, in bytes
+    let tools: [String]?
+    let runtimes: [String]? // shared runtimes it brings (glibc, Python, bash, CA roots…)
+}
+
+// One installed plugin's tools, as the vault's disk has them.
+struct PluginState: Codable, Hashable {
+    let id: String
+    let installed: String?
+    let pinned: String?
+    let reinstall: Bool?
+    let update: Bool?
+    let size: Int?
+    let runtimes: [String]?
+    let parent: String?     // an extra shown in its parent's tab (Shell's git)
+}
+
+struct RuntimeState: Codable, Hashable {
+    let name: String
+    let installed: String
+    let pinned: String?
+    let usedBy: [String]?
+}
+
+struct GitHostInfo: Codable, Hashable {
+    var host: String
+    var push: Bool
+    var token: String      // "gh" or "vault"
+    var preset: String?    // github, gitlab, bitbucket, azure-devops, custom
+    var patterns: [String]?
+    var orgs: [String]?
+    var asRequest: [String: Any] {
+        var d: [String: Any] = ["host": host, "push": push, "token": token]
+        if let preset { d["preset"] = preset }
+        if let orgs, !orgs.isEmpty { d["orgs"] = orgs }
+        return d
+    }
+}
+
+// The Git plugin's setup and the include lines to show.
+struct GitState: Codable {
+    var ssh: Bool
+    var https: Bool
+    var hosts: [GitHostInfo]?
+    var global: Bool?
+    var folders: [String]?
+    let port: Int?
+    let include: [String: String]?
+    let alias: String?
+    let active: Bool?
+    let entries: [GitEntry]?
+    let presets: [GitPreset]?
+}
+
+struct GitAlias: Codable, Hashable {
+    let alias: String
+    let path: String
+}
+
+// One git host entry, as the Git tab shows it.
+struct GitEntry: Codable, Hashable {
+    let host: String
+    let preset: String?
+    let patterns: [String]?
+    let push: Bool
+    let token: String
+    let name: String
+    let aliases: [GitAlias]?
+    let tokenFile: String?
+    let tokenCommand: String?
+    let wildcard: Bool?
+}
+
+struct GitPreset: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let host: String
+    let patterns: [String]
+    let tokens: [String]
+    let note: String?
+}
+
+func megabytes(_ bytes: Int?) -> String {
+    guard let b = bytes else { return "" }
+    return b < 1_048_576 ? "\(b / 1024) KB" : "\((b + 524_288) / 1_048_576) MB"
 }
 
 struct AuditEntry: Codable, Identifiable {
@@ -31,6 +159,14 @@ struct AuditEntry: Codable, Identifiable {
     let vault: String?
     let result: String
     let detail: [String: String]?
+}
+
+/// One line of a plugin's setup check, with whether Fix can repair it.
+struct CheckItem: Codable, Hashable {
+    let name: String
+    let ok: Bool
+    let detail: String?
+    let fix: Bool?
 }
 
 struct EngineResponse: Codable {
@@ -53,6 +189,13 @@ struct EngineResponse: Codable {
     let kubeconfig: String?
     let pending: [String]?
     let agent: String?
+    let sources: [ClusterSource]?
+    let failed: [String]?
+    let catalog: [PluginInfo]?
+    let plugins: [PluginState]?
+    let runtimes: [RuntimeState]?
+    let git: GitState?
+    let checks: [CheckItem]?
 }
 
 struct EngineError: LocalizedError {

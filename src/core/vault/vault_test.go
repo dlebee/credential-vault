@@ -65,7 +65,7 @@ func TestUnlockLockDeny(t *testing.T) {
 	if d := time.Until(until); d < 9*time.Minute || d > 10*time.Minute {
 		t.Fatalf("default window %v", d)
 	}
-	if !strings.Contains(fs.Prompts[0], "unlock vault dev for 10 minutes (asked by tests)") {
+	if !strings.Contains(fs.Prompts[0], "unlock vault \u201cdev\u201d for 10 minutes (asked by tests)") {
 		t.Fatalf("prompt text %q", fs.Prompts[0])
 	}
 	l, _ := List()
