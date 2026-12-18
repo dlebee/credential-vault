@@ -268,6 +268,16 @@ func (e *engine) pendingClusterHosts(name string, v runner.Vault) []string {
 	return pending
 }
 
+// rulesWithApproved is the plugins' rules plus the addresses the owner
+// approved with Touch ID (such as clusters from the vault's kubeconfig).
+func rulesWithApproved(providers, approved []string) []runner.Rule {
+	rules := runner.RulesFor(providers)
+	for _, h := range approved {
+		rules = append(rules, runner.Rule{Host: h, Reason: "cluster in this vault's kubeconfig, approved by you", From: "Kubernetes"})
+	}
+	return rules
+}
+
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // refreshContexts asks the vault which contexts its kubeconfig has.
@@ -339,7 +349,7 @@ func (e *engine) handle(req request) response {
 		}
 		for _, s := range list {
 			_, running := e.vms[s.Name]
-			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running, Rules: runner.RulesFor(s.Providers)}
+			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running, Rules: rulesWithApproved(s.Providers, s.Approved)}
 			if vi.Open {
 				vi.OpenUntil = s.OpenUntil
 			}
