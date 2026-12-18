@@ -7,6 +7,7 @@
 package vault
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/json"
@@ -277,6 +278,15 @@ func Unlock(name string, d time.Duration, requester string) (time.Time, error) {
 // UnlockAndUse is Unlock, handing the disk key to use (which boots the vault)
 // before the window opens. The key is wiped as soon as use returns.
 func UnlockAndUse(name string, d time.Duration, requester string, use func(diskKey []byte) error) (time.Time, error) {
+	return UnlockAsked(context.Background(), name, d, func(label, dur string) string {
+		return fmt.Sprintf("unlock %s for %s (asked by %s)", label, dur, requester)
+	}, use)
+}
+
+// UnlockAsked is UnlockAndUse with the Touch ID reason built by reason
+// (from the vault's label and the window's length, e.g. "10 minutes"), and
+// a prompt that is withdrawn when ctx ends (keystore.ErrCancelled).
+func UnlockAsked(ctx context.Context, name string, d time.Duration, reason func(label, dur string) string, use func(diskKey []byte) error) (time.Time, error) {
 	cfg, key, err := load(name)
 	if err != nil {
 		return time.Time{}, err
@@ -284,8 +294,7 @@ func UnlockAndUse(name string, d time.Duration, requester string, use func(diskK
 	if d <= 0 {
 		d = cfg.Window
 	}
-	reason := fmt.Sprintf("unlock %s for %s (asked by %s)", Label(name), human(d), requester)
-	shared, err := keys.Agree(key, cfg.DiskKey.Ephemeral, reason)
+	shared, err := keys.AgreeContext(ctx, key, cfg.DiskKey.Ephemeral, reason(Label(name), human(d)))
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -432,6 +441,9 @@ func writeJSON(path string, v any) error {
 }
 
 func human(d time.Duration) string {
+	if d == time.Minute {
+		return "1 minute"
+	}
 	if d%time.Minute == 0 {
 		return fmt.Sprintf("%d minutes", int(d.Minutes()))
 	}
@@ -460,6 +472,13 @@ func Verify(name, reason string) error {
 	seal.Wipe(shared)
 	return err
 }
+
+// VerifyUser asks for a biometric-only Touch ID not tied to any vault, for
+// approvals that belong to no vault (pairing an MCP client).
+func VerifyUser(ctx context.Context, reason string) error { return keys.Verify(ctx, reason) }
+
+// Human is how prompts say a window's length ("10 minutes").
+func Human(d time.Duration) string { return human(d) }
 
 // Label is how Touch ID prompts name a vault, so every prompt says which one.
 func Label(name string) string { return "vault \u201c" + name + "\u201d" }

@@ -2,7 +2,11 @@
 
 package platform
 
-import "github.com/dlebee/credential-vault/src/core/keystore"
+import (
+	"context"
+
+	"github.com/dlebee/credential-vault/src/core/keystore"
+)
 
 // KeyStore returns a keystore that refuses everything: no implementation
 // for this OS yet (Windows: TPM + Windows Hello is planned).
@@ -15,3 +19,7 @@ func (unsupported) Create() (*keystore.Key, error) { return nil, keystore.ErrUns
 func (unsupported) Agree(*keystore.Key, []byte, string) ([]byte, error) {
 	return nil, keystore.ErrUnsupported
 }
+func (unsupported) AgreeContext(context.Context, *keystore.Key, []byte, string) ([]byte, error) {
+	return nil, keystore.ErrUnsupported
+}
+func (unsupported) Verify(context.Context, string) error { return keystore.ErrUnsupported }
