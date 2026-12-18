@@ -111,46 +111,56 @@ struct VaultsView: View {
         }
     }
 
+    @State private var networkView = 0
+
     @ViewBuilder private var network: some View {
         if let v = store.vaults.first(where: { $0.name == selection }) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("What \(v.name) can reach").font(.title2).bold()
                 Text("The vault has no network card. These rules are its only way out; everything else is refused.")
                     .foregroundStyle(.secondary)
-                GroupBox("Rules") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(v.rules ?? [], id: \.self) { r in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(r.host).font(.system(.body, design: .monospaced)).frame(width: 300, alignment: .leading).textSelection(.enabled)
-                                VStack(alignment: .leading) {
-                                    Text(r.reason)
-                                    Text(r.from).font(.caption).foregroundStyle(.secondary)
+                Picker("", selection: $networkView) {
+                    Text("Rules").tag(0)
+                    Text("Activity").tag(1)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 260)
+                if networkView == 0 {
+                    GroupBox("Rules") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(v.rules ?? [], id: \.self) { r in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(r.host).font(.system(.body, design: .monospaced)).frame(width: 300, alignment: .leading).textSelection(.enabled)
+                                    VStack(alignment: .leading) {
+                                        Text(r.reason)
+                                        Text(r.from).font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
+                                Divider()
                             }
-                            Divider()
+                            Text("*.example.com matches one level (a.example.com); **.example.com any depth.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-                        Text("*.example.com matches one level (a.example.com); **.example.com any depth.")
-                            .font(.caption).foregroundStyle(.secondary)
+                        .padding(6)
                     }
-                    .padding(6)
+                } else {
+                    HStack {
+                        Text("Every connection the vault opened or was refused, newest first.").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Refresh") { Task { await loadAudit() } }
+                    }
+                    Table(connections(v.name)) {
+                        TableColumn("Time") { c in Text(c.time, format: .dateTime.hour().minute().second()).monospacedDigit() }.width(80)
+                        TableColumn("Destination") { c in Text(c.target).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
+                        TableColumn("Result") { c in
+                            Label(c.result, systemImage: c.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                                .foregroundStyle(c.ok ? Color.green : Color.red)
+                        }.width(95)
+                        TableColumn("Sent") { c in Text(c.sent).monospacedDigit() }.width(70)
+                        TableColumn("Received") { c in Text(c.received).monospacedDigit() }.width(75)
+                        TableColumn("Duration") { c in Text(c.duration).monospacedDigit() }.width(70)
+                    }
+                    .frame(minHeight: 300, maxHeight: .infinity)
                 }
-                HStack {
-                    Text("Connections").font(.headline)
-                    Spacer()
-                    Button("Refresh") { Task { await loadAudit() } }
-                }
-                Table(connections(v.name)) {
-                    TableColumn("Time") { c in Text(c.time, format: .dateTime.hour().minute().second()).monospacedDigit() }.width(80)
-                    TableColumn("Destination") { c in Text(c.target).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
-                    TableColumn("Result") { c in
-                        Label(c.result, systemImage: c.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                            .foregroundStyle(c.ok ? Color.green : Color.red)
-                    }.width(95)
-                    TableColumn("Sent") { c in Text(c.sent).monospacedDigit() }.width(70)
-                    TableColumn("Received") { c in Text(c.received).monospacedDigit() }.width(75)
-                    TableColumn("Duration") { c in Text(c.duration).monospacedDigit() }.width(70)
-                }
-                .frame(minHeight: 220)
             }
             .padding(24)
         }
