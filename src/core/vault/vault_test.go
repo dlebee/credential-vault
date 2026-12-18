@@ -199,3 +199,36 @@ func TestSetResources(t *testing.T) {
 		t.Fatalf("got %d MB, %d CPUs", l[0].MemoryMB, l[0].CPUs)
 	}
 }
+
+// Windows of 1 to 4 minutes are valid, and the prompt says "1 minute", not
+// "1 minutes". Under a minute, over a day or part-minutes are not.
+func TestShortWindows(t *testing.T) {
+	fs, _ := setup(t)
+	if _, err := Create("dev", nil, time.Minute); err != nil {
+		t.Fatalf("create with a 1-minute window: %v", err)
+	}
+	for _, d := range []time.Duration{30 * time.Second, 90 * time.Second, 25 * time.Hour} {
+		if _, err := Create("bad", nil, d); err == nil {
+			t.Errorf("created a vault with a %v window", d)
+		}
+		if err := SetWindow("dev", d); err == nil {
+			t.Errorf("accepted a %v window", d)
+		}
+	}
+	want := map[int]string{1: "1 minute", 2: "2 minutes", 3: "3 minutes", 4: "4 minutes"}
+	for m := 1; m <= 4; m++ {
+		d := time.Duration(m) * time.Minute
+		if err := SetWindow("dev", d); err != nil {
+			t.Fatalf("set %d-minute window: %v", m, err)
+		}
+		if got := fs.Last(); got != "let vault “dev” stay open for "+want[m]+" per unlock" {
+			t.Errorf("prompt for %d: %q", m, got)
+		}
+		if l, _ := List(); l[0].Window != d {
+			t.Errorf("window %v, want %v", l[0].Window, d)
+		}
+		if Human(d) != want[m] {
+			t.Errorf("Human(%v) = %q", d, Human(d))
+		}
+	}
+}

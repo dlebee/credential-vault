@@ -194,6 +194,9 @@ func Create(name string, providers []string, window time.Duration) (*Config, err
 	if err := checkName(name); err != nil {
 		return nil, err
 	}
+	if err := CheckWindow(window); err != nil {
+		return nil, err
+	}
 	for _, p := range providers {
 		if !Providers[p] {
 			return nil, fmt.Errorf("unknown provider %q (supported: shell, azure-cli, kube-context, git, github-cli, digitalocean, linode)", p)
@@ -512,11 +515,20 @@ func Extend(name string) (time.Time, error) {
 	return until, writeJSON(windowFile(name), map[string]time.Time{"openUntil": until})
 }
 
+// CheckWindow says whether d can be a vault's unlock window: whole minutes
+// from 1 minute to 24 hours.
+func CheckWindow(d time.Duration) error {
+	if d < time.Minute || d > 24*time.Hour || d%time.Minute != 0 {
+		return errors.New("the window must be whole minutes between 1 minute and 24 hours")
+	}
+	return nil
+}
+
 // SetWindow changes how long one unlock keeps the vault open. It asks for
 // Touch ID: a longer window weakens the vault, so only the owner may change it.
 func SetWindow(name string, d time.Duration) error {
-	if d < time.Minute || d > 24*time.Hour {
-		return errors.New("the window must be between 1 minute and 24 hours")
+	if err := CheckWindow(d); err != nil {
+		return err
 	}
 	if err := Verify(name, fmt.Sprintf("let %s stay open for %s per unlock", Label(name), human(d))); err != nil {
 		return err

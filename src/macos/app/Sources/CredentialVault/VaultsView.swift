@@ -129,7 +129,7 @@ struct VaultsView: View {
                 }
                 PluginTabs(vault: v).id(v.name + "-plugins")
                 SignsInAs(vault: v)
-                Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in the Settings tab.")
+                Text("One touch opens it for \(UnlockWindow.text(minutes: v.windowMinutes)), then it locks and powers off. Change it in the Settings tab.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
             }
@@ -705,7 +705,7 @@ struct VaultSettings: View {
     let vault: VaultInfo
     var onDestroyed: () -> Void
     @State private var confirmDestroy = false
-    private let windows = [5, 10, 15, 30, 60]
+    private let windows = UnlockWindow.choices
 
     var body: some View {
         Form {
@@ -714,7 +714,7 @@ struct VaultSettings: View {
                     get: { vault.windowMinutes },
                     set: { m in Task { await store.run(["op": "set-window", "vault": vault.name, "minutes": m]) } })) {
                     ForEach(windows.contains(vault.windowMinutes) ? windows : (windows + [vault.windowMinutes]).sorted(), id: \.self) { m in
-                        Text("\(m) minutes").tag(m)
+                        Text(UnlockWindow.text(minutes: m)).tag(m)
                     }
                 }
                 Text("Changing this asks for Touch ID.").font(.caption).foregroundStyle(.secondary)
@@ -879,7 +879,7 @@ struct DOPanel: View {
     }
 }
 
-/// Shown at the top of the window while a vault has two minutes or less left.
+/// Shown at the top of the window as a vault nears its lock (Store.expiringSoon).
 struct ExpiryBanner: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
@@ -890,7 +890,7 @@ struct ExpiryBanner: View {
             Text("Vault \u{201C}\(vault.name)\u{201D} locks in \(store.remaining(vault) ?? "")")
                 .monospacedDigit()
             Spacer()
-            Button(busy ? "Waiting for Touch ID…" : "Keep open \(vault.windowMinutes) more minutes") {
+            Button(busy ? "Waiting for Touch ID…" : "Keep open \(UnlockWindow.text(minutes: vault.windowMinutes)) more") {
                 Task { busy = true; await store.extend(vault.name); busy = false }
             }
             .buttonStyle(.borderedProminent).disabled(busy)

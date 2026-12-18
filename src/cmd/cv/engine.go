@@ -681,7 +681,7 @@ func (e *engine) handle(req request) response {
 
 	case "set-window":
 		err := vault.SetWindow(req.Vault, time.Duration(req.Minutes)*time.Minute)
-		record(e.log, "vault.settings", req.Vault, err, map[string]string{"window": fmt.Sprintf("%d minutes", req.Minutes)})
+		record(e.log, "vault.settings", req.Vault, err, map[string]string{"window": vault.Human(time.Duration(req.Minutes) * time.Minute)})
 		if err != nil {
 			return fail(err)
 		}

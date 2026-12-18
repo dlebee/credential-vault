@@ -208,6 +208,18 @@ func TestExecRefuses(t *testing.T) {
 	if r := execAs(t, execHello{Tool: "az", Args: []string{"account", "get-access-token"}}, ""); r.ans.OK {
 		t.Error("az was streamed")
 	}
+	refused := 0
+	for _, a := range execAudit(t) {
+		if a.Detail["refused"] != "" {
+			refused++
+			if a.Result != "refused" {
+				t.Errorf("refused run audited as %q: %v", a.Result, a.Detail)
+			}
+		}
+	}
+	if refused == 0 {
+		t.Error("no refused runs in the audit")
+	}
 }
 
 func TestExecFreshTouch(t *testing.T) {
