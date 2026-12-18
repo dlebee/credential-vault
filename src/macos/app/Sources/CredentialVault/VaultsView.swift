@@ -436,6 +436,10 @@ struct KubePanel: View {
                             CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/config\" --context cv/\(vault.name)/\(c) get ns")
                         }
                     }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Kubeconfig file, for other apps and SDKs (full path):").font(.caption).foregroundStyle(.secondary)
+                        CopyLine(text: kubeconfig.isEmpty ? NSHomeDirectory() + "/.cv/kube/config" : kubeconfig)
+                    }
                     DisclosureGroup("For k9s, Lens or every terminal") {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Add the vault's contexts next to your own, for example in ~/.zshrc:").font(.caption).foregroundStyle(.secondary)
