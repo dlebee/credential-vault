@@ -45,6 +45,7 @@ struct VaultsView: View {
                 }
                 .pickerStyle(.segmented).frame(width: 380).padding()
                 ZStack(alignment: .topLeading) {
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                     // Shells stay alive while other tabs are shown.
                     ForEach(store.vaults) { v in
                         ShellTabs(vault: v)
@@ -498,6 +499,7 @@ struct CopyLine: View {
 }
 
 // Several shells per vault, as sub-tabs. Each starts with a fresh Touch ID.
+// The tab bar stays at the top; the terminal fills the rest.
 struct ShellTabs: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
@@ -506,42 +508,39 @@ struct ShellTabs: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !vault.open {
-                ContentUnavailableView {
-                    Label("Vault \(vault.name) is locked", systemImage: "lock")
-                } description: {
-                    Text("Unlock it to open a shell inside it.")
-                } actions: {
-                    Button("Unlock with Touch ID") { Task { await store.unlock(vault.name) } }.buttonStyle(.borderedProminent)
-                }
-            } else {
-                HStack(spacing: 6) {
-                    ForEach(Array(sessions.enumerated()), id: \.element) { i, id in
-                        HStack(spacing: 4) {
-                            Button("Shell \(i + 1)") { current = id }
-                                .buttonStyle(.plain).fontWeight(current == id ? .semibold : .regular)
-                            Button { close(id) } label: { Image(systemName: "xmark").font(.caption2) }
-                                .buttonStyle(.plain).accessibilityLabel("Close shell \(i + 1)")
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(current == id ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            HStack(spacing: 6) {
+                ForEach(Array(sessions.enumerated()), id: \.element) { i, id in
+                    HStack(spacing: 4) {
+                        Button("Shell \(i + 1)") { current = id }
+                            .buttonStyle(.plain).fontWeight(current == id ? .semibold : .regular)
+                        Button { close(id) } label: { Image(systemName: "xmark").font(.caption2) }
+                            .buttonStyle(.plain).accessibilityLabel("Close shell \(i + 1)")
                     }
-                    Button { add() } label: { Image(systemName: "plus") }.accessibilityLabel("New shell")
-                    Spacer()
-                    Text("Each shell asks for Touch ID; every command is logged").font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(current == id ? Color.accentColor.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 }
-                .padding(.horizontal, 12).padding(.bottom, 8)
-                Divider()
-                if sessions.isEmpty {
-                    ContentUnavailableView {
-                        Label("No shell open", systemImage: "terminal")
-                    } description: {
-                        Text("Open a shell inside vault \(vault.name).")
-                    } actions: {
+                Button { add() } label: { Label("New shell", systemImage: "plus") }
+                    .disabled(!vault.open)
+                Spacer()
+                Text("Each shell asks for Touch ID; every command is logged").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            Divider()
+            Group {
+                if !vault.open {
+                    VStack(spacing: 10) {
+                        Text("Vault \(vault.name) is locked. Unlock it to open a shell.").foregroundStyle(.secondary)
+                        Button("Unlock with Touch ID") { Task { await store.unlock(vault.name) } }.buttonStyle(.borderedProminent)
+                    }
+                    .padding(.top, 40)
+                } else if sessions.isEmpty {
+                    VStack(spacing: 10) {
+                        Text("No shell open in vault \(vault.name).").foregroundStyle(.secondary)
                         Button("New shell") { add() }.buttonStyle(.borderedProminent)
                     }
+                    .padding(.top, 40)
                 } else {
-                    ZStack {
+                    ZStack(alignment: .topLeading) {
                         ForEach(sessions, id: \.self) { id in
                             ShellSession(vault: vault.name)
                                 .opacity(current == id ? 1 : 0)
@@ -550,7 +549,9 @@ struct ShellTabs: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: vault.open) { _, open in if !open { sessions = []; current = nil } }
     }
 

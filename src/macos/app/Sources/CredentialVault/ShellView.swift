@@ -12,12 +12,14 @@ struct ShellSession: View {
     var body: some View {
         VStack(spacing: 0) {
             TerminalHost(vault: vault, ended: $ended)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             if ended {
                 Divider()
                 Text("Session ended. Close this tab, or open a new shell with +.")
                     .font(.caption).foregroundStyle(.secondary).padding(8)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
