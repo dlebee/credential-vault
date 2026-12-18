@@ -1,3 +1,5 @@
+//go:build darwin
+
 // Package enclave wraps the Secure Enclave and Touch ID code in enclave.swift,
 // which is built into a static library (make build) and linked into cv. There
 // is no helper process: the ECDH result stays in this process's memory.
@@ -16,21 +18,17 @@ import (
 	"errors"
 	"fmt"
 	"unsafe"
+
+	"github.com/dlebee/credential-vault/src/core/keystore"
 )
 
-// Key is a Secure Enclave key as stored on disk: an opaque handle that only
-// this Mac's Secure Enclave can use, plus its public key (X9.63, 65 bytes).
-type Key struct {
-	Handle    []byte
-	PublicKey []byte
-}
+// Store is the macOS keystore: Secure Enclave keys behind Touch ID.
+type Store struct{}
 
-// ErrDenied means Touch ID was cancelled or failed.
-var ErrDenied = errors.New("Touch ID was not approved")
+var _ keystore.Store = Store{}
 
-// ErrInvalidated means the key can never be used again: the Mac's Touch ID
-// fingerprints changed after the key was made. The vault must be destroyed.
-var ErrInvalidated = errors.New("this vault's key is permanently invalidated because Touch ID fingerprints changed; destroy it with cv destroy and create a new one")
+// Name implements keystore.Store.
+func (Store) Name() string { return "Touch ID" }
 
 func takeErr(p *C.char) string {
 	if p == nil {
@@ -42,14 +40,14 @@ func takeErr(p *C.char) string {
 }
 
 // Create makes a new Touch ID-only Secure Enclave key. No prompt is shown.
-func Create() (*Key, error) {
+func (Store) Create() (*keystore.Key, error) {
 	var h, p *C.uint8_t
 	var hl, pl C.long
 	var cerr *C.char
 	if rc := C.cv_enclave_create(&h, &hl, &p, &pl, &cerr); rc != 0 {
 		return nil, fmt.Errorf("secure enclave: %s", takeErr(cerr))
 	}
-	k := &Key{
+	k := &keystore.Key{
 		Handle:    C.GoBytes(unsafe.Pointer(h), C.int(hl)),
 		PublicKey: C.GoBytes(unsafe.Pointer(p), C.int(pl)),
 	}
@@ -64,7 +62,7 @@ func Create() (*Key, error) {
 // Agree shows a Touch ID prompt with reason, then returns the ECDH shared
 // secret between the enclave key and peer (an X9.63 P-256 public key).
 // The caller should wipe the result after use.
-func Agree(k *Key, peer []byte, reason string) ([]byte, error) {
+func (Store) Agree(k *keystore.Key, peer []byte, reason string) ([]byte, error) {
 	if len(k.Handle) == 0 || len(peer) == 0 {
 		return nil, errors.New("secure enclave: empty key")
 	}
@@ -80,10 +78,10 @@ func Agree(k *Key, peer []byte, reason string) ([]byte, error) {
 	case 0:
 		return out, nil
 	case 3:
-		return nil, fmt.Errorf("%w (%s)", ErrDenied, takeErr(cerr))
+		return nil, fmt.Errorf("%w (%s)", keystore.ErrDenied, takeErr(cerr))
 	case 4:
 		takeErr(cerr)
-		return nil, ErrInvalidated
+		return nil, keystore.ErrInvalidated
 	default:
 		return nil, fmt.Errorf("secure enclave: %s", takeErr(cerr))
 	}

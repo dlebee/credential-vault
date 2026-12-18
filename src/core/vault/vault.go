@@ -7,6 +7,7 @@
 package vault
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -17,9 +18,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/dlebee/credential-vault/src/core/keystore"
 	"github.com/dlebee/credential-vault/src/core/recovery"
 	"github.com/dlebee/credential-vault/src/core/seal"
-	"github.com/dlebee/credential-vault/src/macos/enclave"
 )
 
 // Config is the vault's description. It holds no secrets.
@@ -34,9 +35,9 @@ type Config struct {
 	// so key changes are a single atomic write.
 	Handle  []byte    `json:"enclaveHandle"`
 	DiskKey *seal.Box `json:"diskKey"` // sealed to PublicKey
-	// Recovery is the disk key sealed with the recovery code, or nil when
-	// the vault was created with recovery turned off.
-	Recovery *recovery.Box `json:"recovery,omitempty"`
+	// Recovery is the disk key sealed to the installation's recovery public
+	// key (from the 12-word phrase made by cv init).
+	Recovery *seal.Box `json:"recovery"`
 }
 
 // Status is a vault's config plus whether its window is open.
@@ -47,6 +48,12 @@ type Status struct {
 
 // Open reports whether the window is open now.
 func (s Status) Open() bool { return time.Now().Before(s.OpenUntil) }
+
+// keys is the OS keystore, set by the program at start (see Use).
+var keys keystore.Store
+
+// Use sets the OS keystore. cv calls it once with platform.KeyStore().
+func Use(s keystore.Store) { keys = s }
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
@@ -73,30 +80,73 @@ func checkName(name string) error {
 	return nil
 }
 
-// Create makes a new vault: a Touch ID-only Secure Enclave key and a random
-// 32-byte disk key sealed to it. No Touch ID prompt is needed to create.
-// With withRecovery, the disk key is also sealed with a new recovery code,
-// which is returned once and never stored.
-func Create(name string, providers []string, window time.Duration, withRecovery bool) (*Config, string, error) {
-	cfg, code, err := create(name, providers, window, withRecovery)
-	return cfg, code, err
+// recoveryFile holds the installation's recovery public key. The phrase
+// itself is never stored.
+func recoveryFile() string { return filepath.Join(Home(), "recovery.json") }
+
+type recoveryInfo struct {
+	PublicKey []byte    `json:"publicKey"`
+	Created   time.Time `json:"created"`
 }
 
-func create(name string, providers []string, window time.Duration, withRecovery bool) (*Config, string, error) {
+// Initialized reports whether cv init has run.
+func Initialized() bool {
+	_, err := os.Stat(recoveryFile())
+	return err == nil
+}
+
+// Init records the recovery public key derived from phrase. It runs once.
+func Init(phrase string) error {
+	if Initialized() {
+		return errors.New("already set up: this Mac has a recovery phrase")
+	}
+	priv, err := recovery.Derive(phrase)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(Home(), 0o700); err != nil {
+		return err
+	}
+	return writeJSON(recoveryFile(), recoveryInfo{PublicKey: priv.PublicKey().Bytes(), Created: time.Now().UTC()})
+}
+
+func recoveryPublicKey() ([]byte, error) {
+	b, err := os.ReadFile(recoveryFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("not set up yet: run cv init first")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ri recoveryInfo
+	if err := json.Unmarshal(b, &ri); err != nil || len(ri.PublicKey) != 65 {
+		return nil, errors.New("recovery.json is damaged")
+	}
+	return ri.PublicKey, nil
+}
+
+// Create makes a new vault: a Touch ID-only Secure Enclave key and a random
+// 32-byte disk key sealed to it, plus a second copy sealed to the recovery
+// public key. No Touch ID prompt and no recovery phrase are needed.
+func Create(name string, providers []string, window time.Duration) (*Config, error) {
 	if err := checkName(name); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	for _, p := range providers {
 		if !Providers[p] {
-			return nil, "", fmt.Errorf("unknown provider %q (supported: azure-cli, kube-context)", p)
+			return nil, fmt.Errorf("unknown provider %q (supported: azure-cli, kube-context)", p)
 		}
+	}
+	recPub, err := recoveryPublicKey()
+	if err != nil {
+		return nil, err
 	}
 	dir := vaultDir(name)
 	if _, err := os.Stat(dir); err == nil {
-		return nil, "", fmt.Errorf("vault %q already exists", name)
+		return nil, fmt.Errorf("vault %q already exists", name)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	ok := false
 	defer func() {
@@ -105,41 +155,35 @@ func create(name string, providers []string, window time.Duration, withRecovery 
 		}
 	}()
 
-	key, err := enclave.Create()
+	key, err := keys.Create()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	diskKey := make([]byte, 32)
 	if _, err := rand.Read(diskKey); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer seal.Wipe(diskKey)
 	box, err := seal.Seal(key.PublicKey, diskKey, aad(name))
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	var code string
-	var rec *recovery.Box
-	if withRecovery {
-		if code, err = recovery.NewCode(); err != nil {
-			return nil, "", err
-		}
-		if rec, err = recovery.Seal(code, diskKey, aad(name)); err != nil {
-			return nil, "", err
-		}
+	rec, err := seal.Seal(recPub, diskKey, aad(name))
+	if err != nil {
+		return nil, err
 	}
 	cfg := &Config{
-		Name: name, Created: time.Now().UTC(), Providers: providers,
-		Window: window, PublicKey: key.PublicKey, Handle: key.Handle, DiskKey: box, Recovery: rec,
+		Name: name, Created: time.Now().UTC(), Providers: providers, Window: window,
+		PublicKey: key.PublicKey, Handle: key.Handle, DiskKey: box, Recovery: rec,
 	}
 	if err := writeJSON(filepath.Join(dir, "vault.json"), cfg); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	ok = true
-	return cfg, code, nil
+	return cfg, nil
 }
 
-func load(name string) (*Config, *enclave.Key, error) {
+func load(name string) (*Config, *keystore.Key, error) {
 	if err := checkName(name); err != nil {
 		return nil, nil, err
 	}
@@ -160,7 +204,7 @@ func load(name string) (*Config, *enclave.Key, error) {
 			return nil, nil, err
 		}
 	}
-	return &cfg, &enclave.Key{Handle: cfg.Handle, PublicKey: cfg.PublicKey}, nil
+	return &cfg, &keystore.Key{Handle: cfg.Handle, PublicKey: cfg.PublicKey}, nil
 }
 
 // Unlock asks for Touch ID, recovers the disk key, and opens the window for d
@@ -174,7 +218,7 @@ func Unlock(name string, d time.Duration, requester string) (time.Time, error) {
 		d = cfg.Window
 	}
 	reason := fmt.Sprintf("unlock vault %s for %s (asked by %s)", name, human(d), requester)
-	shared, err := enclave.Agree(key, cfg.DiskKey.Ephemeral, reason)
+	shared, err := keys.Agree(key, cfg.DiskKey.Ephemeral, reason)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -193,50 +237,67 @@ func Unlock(name string, d time.Duration, requester string) (time.Time, error) {
 	return until, writeJSON(windowFile(name), map[string]time.Time{"openUntil": until})
 }
 
-// Recover opens the vault with its recovery code, without Touch ID, then
-// gives it a new Touch ID key (current fingerprints) and a new recovery
-// code, which is returned. The old key handle and the old code stop working.
-func Recover(name, code string) (string, error) {
-	cfg, _, err := load(name)
+// RecoverAll opens every vault with the recovery phrase, without Touch ID,
+// and gives each a new Touch ID key for the current fingerprints. The phrase
+// stays the same. Each vault is switched with one atomic write, so a crash
+// part-way leaves every vault usable with either Touch ID or the phrase.
+func RecoverAll(phrase string) ([]string, error) {
+	recPub, err := recoveryPublicKey()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if cfg.Recovery == nil {
-		return "", fmt.Errorf("vault %q was created without a recovery code; destroy it and create a new one", name)
-	}
-	diskKey, err := recovery.Open(cfg.Recovery, code, aad(name))
+	priv, err := recovery.Derive(phrase)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer seal.Wipe(diskKey)
-	key, err := enclave.Create()
+	if string(priv.PublicKey().Bytes()) != string(recPub) {
+		return nil, ErrWrongPhrase
+	}
+	list, err := List()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	box, err := seal.Seal(key.PublicKey, diskKey, aad(name))
-	if err != nil {
-		return "", err
+	var done []string
+	for _, st := range list {
+		cfg := st.Config
+		if cfg.Recovery == nil {
+			continue
+		}
+		eph, err := ecdh.P256().NewPublicKey(cfg.Recovery.Ephemeral)
+		if err != nil {
+			return done, fmt.Errorf("vault %s: %w", cfg.Name, err)
+		}
+		shared, err := priv.ECDH(eph)
+		if err != nil {
+			return done, fmt.Errorf("vault %s: %w", cfg.Name, err)
+		}
+		diskKey, err := seal.Open(cfg.Recovery, recPub, shared, aad(cfg.Name))
+		seal.Wipe(shared)
+		if err != nil {
+			return done, fmt.Errorf("vault %s: %w", cfg.Name, err)
+		}
+		key, err := keys.Create()
+		if err != nil {
+			seal.Wipe(diskKey)
+			return done, err
+		}
+		box, err := seal.Seal(key.PublicKey, diskKey, aad(cfg.Name))
+		seal.Wipe(diskKey)
+		if err != nil {
+			return done, err
+		}
+		cfg.PublicKey, cfg.Handle, cfg.DiskKey = key.PublicKey, key.Handle, box
+		if err := writeJSON(filepath.Join(vaultDir(cfg.Name), "vault.json"), &cfg); err != nil {
+			return done, err
+		}
+		os.Remove(windowFile(cfg.Name))
+		done = append(done, cfg.Name)
 	}
-	newCode, err := recovery.NewCode()
-	if err != nil {
-		return "", err
-	}
-	rec, err := recovery.Seal(newCode, diskKey, aad(name))
-	if err != nil {
-		return "", err
-	}
-	cfg.PublicKey, cfg.Handle, cfg.DiskKey, cfg.Recovery = key.PublicKey, key.Handle, box, rec
-	// One atomic write switches key, sealed disk key and recovery box together.
-	// If cv dies before printing the new code, the vault still opens with
-	// Touch ID (the new key matches the current fingerprints).
-	dir := vaultDir(name)
-	if err := writeJSON(filepath.Join(dir, "vault.json"), cfg); err != nil {
-		return "", err
-	}
-	os.Remove(filepath.Join(dir, "enclave.handle"))
-	os.Remove(windowFile(name))
-	return newCode, nil
+	return done, nil
 }
+
+// ErrWrongPhrase means the phrase is valid words but not this Mac's phrase.
+var ErrWrongPhrase = errors.New("that is a valid phrase, but not the recovery phrase for this Mac")
 
 // Lock closes the window now. It needs no Touch ID.
 func Lock(name string) error {

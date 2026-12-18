@@ -7,7 +7,9 @@ Milestone 1 is in:
 | `cmd/cv/` | The `cv` command |
 | `core/vault/` | Vaults on disk: create, unlock window, lock, destroy |
 | `core/seal/` | ECIES sealing (P-256 ECDH, HKDF-SHA256, AES-256-GCM), bound to the vault name |
-| `core/recovery/` | Recovery codes: 160-bit generated code, Argon2id, AES-256-GCM |
+| `core/recovery/` | The 12-word recovery phrase (BIP-0039 words and checksum), turned into a P-256 key pair with Argon2id |
+| `core/keystore/` | The one interface each OS implements: a biometric-only hardware key |
+| `platform/` | Picks the keystore for the OS being built (Go build tags). Only macOS is implemented; other OSes compile and refuse |
 | `core/audit/` | Append-only, hash-chained audit log |
 | `macos/enclave/` | `enclave.swift`, the only native code (Secure Enclave key + Touch ID ECDH), built as a static library and linked into `cv` through cgo. There's no helper process |
 

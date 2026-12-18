@@ -1,129 +1,120 @@
-// Package recovery implements vault recovery codes: a generated 160-bit code,
-// stretched with Argon2id, that seals a second copy of a vault's disk key.
-// It is the one way into a vault that skips Touch ID, for after a fingerprint
-// change or a broken sensor. Codes are shown once, never stored, and replaced
-// on every use. Proven in lab experiment e09.
+// Package recovery implements the recovery phrase: 12 words (BIP-0039 list,
+// with its checksum) made once for the whole installation. The phrase
+// deterministically gives a P-256 key pair (Argon2id, then HKDF). Only the
+// public key is stored; every vault seals a copy of its disk key to it, so
+// creating a vault never needs the phrase. Typing the phrase into cv recover
+// opens every vault without Touch ID and gives each a new Touch ID key.
+// Proven in lab experiments e09 and e10.
 package recovery
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
 	"errors"
+	"fmt"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
 )
 
-// Crockford base32: no I, L, O or U, so codes are easy to read and type.
-const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+//go:embed english.txt
+var wordFile string
 
-// Box is a disk key sealed with a recovery code.
-type Box struct {
-	Salt       []byte `json:"salt"`
-	Time       uint32 `json:"argon2Time"`
-	MemoryKiB  uint32 `json:"argon2MemoryKiB"`
-	Nonce      []byte `json:"nonce"`
-	Ciphertext []byte `json:"ciphertext"`
-}
-
-// Default Argon2id cost: about half a second on Apple Silicon (e09).
-const (
-	defaultTime      = 3
-	defaultMemoryKiB = 256 * 1024
+var (
+	words = strings.Fields(wordFile)
+	index = func() map[string]int {
+		m := make(map[string]int, len(words))
+		for i, w := range words {
+			m[w] = i
+		}
+		return m
+	}()
 )
 
-// ErrWrongCode means the code didn't open the box.
-var ErrWrongCode = errors.New("that recovery code doesn't open this vault")
+// Argon2id cost: about half a second on Apple Silicon (e09, e10).
+const (
+	kdfTime      = 3
+	kdfMemoryKiB = 256 * 1024
+	kdfSalt      = "credential-vault/recovery/v1"
+)
 
-// NewCode returns a fresh 160-bit code as 8 groups of 4 characters.
-func NewCode() (string, error) {
-	b := make([]byte, 20)
-	if _, err := rand.Read(b); err != nil {
+// NewPhrase returns 12 words: 128 random bits plus a 4-bit checksum.
+func NewPhrase() (string, error) {
+	ent := make([]byte, 16)
+	if _, err := rand.Read(ent); err != nil {
 		return "", err
 	}
-	var sb strings.Builder
-	acc, bits, n := 0, 0, 0
-	for _, x := range b {
-		acc = acc<<8 | int(x)
-		bits += 8
-		for bits >= 5 {
-			bits -= 5
-			if n > 0 && n%4 == 0 {
-				sb.WriteByte('-')
+	h := sha256.Sum256(ent)
+	bits := append(ent, h[0])
+	out := make([]string, 12)
+	for i := range out {
+		v := 0
+		for j := 0; j < 11; j++ {
+			b := i*11 + j
+			v = v<<1 | int(bits[b/8]>>(7-b%8)&1)
+		}
+		out[i] = words[v]
+	}
+	return strings.Join(out, " "), nil
+}
+
+// Words splits a phrase into its normalized words.
+func Words(phrase string) []string { return strings.Fields(strings.ToLower(phrase)) }
+
+// Check returns the phrase's entropy, or an error naming the problem
+// (wrong count, unknown word, or a typo caught by the checksum).
+func Check(phrase string) ([]byte, error) {
+	ws := Words(phrase)
+	if len(ws) != 12 {
+		return nil, fmt.Errorf("a recovery phrase has 12 words, this has %d", len(ws))
+	}
+	bits := make([]byte, 17)
+	for i, w := range ws {
+		v, ok := index[w]
+		if !ok {
+			return nil, fmt.Errorf("word %d (%q) is not a recovery word; check the spelling", i+1, w)
+		}
+		for j := 0; j < 11; j++ {
+			if v>>(10-j)&1 == 1 {
+				b := i*11 + j
+				bits[b/8] |= 1 << (7 - b%8)
 			}
-			sb.WriteByte(alphabet[(acc>>bits)&31])
-			n++
 		}
 	}
-	return sb.String(), nil
-}
-
-// Normalize accepts any case, spaces and dashes, and read-alike letters.
-func Normalize(code string) string {
-	r := strings.NewReplacer("-", "", " ", "", "\t", "", "I", "1", "L", "1", "O", "0")
-	return r.Replace(strings.ToUpper(strings.TrimSpace(code)))
-}
-
-// Valid reports whether code has the right length and alphabet.
-func Valid(code string) bool {
-	c := Normalize(code)
-	if len(c) != 32 {
-		return false
+	h := sha256.Sum256(bits[:16])
+	if h[0]>>4 != bits[16]>>4 {
+		return nil, errors.New("one of the words is wrong or out of order (checksum mismatch)")
 	}
-	for _, ch := range c {
-		if !strings.ContainsRune(alphabet, ch) {
-			return false
+	return bits[:16], nil
+}
+
+// Derive turns a phrase into its recovery key pair.
+func Derive(phrase string) (*ecdh.PrivateKey, error) {
+	ent, err := Check(phrase)
+	if err != nil {
+		return nil, err
+	}
+	seed := argon2.IDKey(ent, []byte(kdfSalt), kdfTime, kdfMemoryKiB, 1, 32)
+	defer wipe(seed)
+	for i := byte(0); i < 32; i++ {
+		k, err := hkdf.Key(sha256.New, seed, []byte{i}, "credential-vault/recovery/p256", 32)
+		if err != nil {
+			return nil, err
+		}
+		priv, err := ecdh.P256().NewPrivateKey(k)
+		wipe(k)
+		if err == nil {
+			return priv, nil
 		}
 	}
-	return true
+	return nil, errors.New("recovery: could not derive a key")
 }
 
-func gcmFor(code string, salt []byte, t, m uint32) (cipher.AEAD, error) {
-	k := argon2.IDKey([]byte(Normalize(code)), salt, t, m, 1, 32)
-	blk, err := aes.NewCipher(k)
-	for i := range k {
-		k[i] = 0
+func wipe(b []byte) {
+	for i := range b {
+		b[i] = 0
 	}
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(blk)
-}
-
-// Seal seals secret with code. aad binds the box to its vault.
-func Seal(code string, secret, aad []byte) (*Box, error) {
-	if !Valid(code) {
-		return nil, errors.New("recovery: malformed code")
-	}
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		return nil, err
-	}
-	g, err := gcmFor(code, salt, defaultTime, defaultMemoryKiB)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, g.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return &Box{Salt: salt, Time: defaultTime, MemoryKiB: defaultMemoryKiB, Nonce: nonce,
-		Ciphertext: g.Seal(nil, nonce, secret, aad)}, nil
-}
-
-// Open recovers the secret from b with code.
-func Open(b *Box, code string, aad []byte) ([]byte, error) {
-	if !Valid(code) {
-		return nil, ErrWrongCode
-	}
-	g, err := gcmFor(code, b.Salt, b.Time, b.MemoryKiB)
-	if err != nil {
-		return nil, err
-	}
-	out, err := g.Open(nil, b.Nonce, b.Ciphertext, aad)
-	if err != nil {
-		return nil, ErrWrongCode
-	}
-	return out, nil
 }

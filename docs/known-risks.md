@@ -33,12 +33,12 @@ What credential-vault does **not** fully defend against today. Each entry says w
 - **What:** after a Touch ID approval, the ECDH result and the disk key sit briefly in the memory of the `cv` process. Root can read any process's memory. (Earlier builds also passed the result through a pipe from a helper process. That is gone: the Swift code is now linked into `cv`.)
 - **Narrowed by:** the secret exists only after a Touch ID approval, and it's wiped right after use. Signing `cv` with the hardened runtime stops non-root debuggers and code injection. Beyond that, root on the Mac is treated as game over, as R1 says.
 
-## R6: The recovery code skips Touch ID
+## R6: The recovery phrase skips Touch ID
 
-- **What:** anyone with a vault's recovery code *and* its `vault.json` can open the vault without Touch ID.
+- **What:** anyone with the 12-word recovery phrase *and* this Mac's `~/.cv` files can open every vault without Touch ID. There's one phrase per Mac, not one per vault: vaults keep tools apart from each other, they don't give each tool a different level of protection.
 - **Narrowed by:**
-  - the code is 160 random bits, stretched with Argon2id (~0.5 s per try);
-  - it's shown once and never stored;
-  - it's read from a hidden prompt, never from the command line;
-  - it's replaced on every use, and every attempt is audited.
-- Keep codes off the Mac. Create sensitive vaults with `--no-recovery`: losing one only means signing in again.
+  - 128 random bits plus a checksum, stretched with Argon2id (~0.5 s per try);
+  - shown once, never stored, and only its public key is kept;
+  - read from a hidden prompt, never from the command line;
+  - every recovery attempt is audited.
+- Keep the phrase off the Mac. Losing a vault only means signing in again.

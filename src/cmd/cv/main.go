@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,22 +13,24 @@ import (
 	"time"
 
 	"github.com/dlebee/credential-vault/src/core/audit"
+	"github.com/dlebee/credential-vault/src/core/keystore"
 	"github.com/dlebee/credential-vault/src/core/recovery"
 	"github.com/dlebee/credential-vault/src/core/vault"
-	"github.com/dlebee/credential-vault/src/macos/enclave"
+	"github.com/dlebee/credential-vault/src/platform"
 	"golang.org/x/term"
 )
 
 const usage = `cv: credential vaults sealed behind Touch ID
 
 Usage:
-  cv create <vault> [--provider azure-cli] [--provider kube-context] [--window 10m] [--no-recovery]
+  cv init                           first run: make and confirm your 12-word recovery phrase
+  cv create <vault> [--provider azure-cli] [--provider kube-context] [--window 10m]
   cv unlock <vault> [--for 10m]     Touch ID, then open the vault for a while
   cv lock <vault>                   close the window now
   cv status                         list vaults and their windows
   cv destroy <vault> --yes          delete a vault (no Touch ID needed)
-  cv recover <vault>                after a fingerprint change: open with the recovery
-                                    code, get a new Touch ID key and a new code
+  cv recover                        after a fingerprint change: type your recovery phrase,
+                                    and every vault gets a new Touch ID key
   cv audit [verify]                 show or check the activity log
 
 Milestone 1: vaults hold a Touch ID-sealed disk key. The VM, the shell and
@@ -44,6 +47,7 @@ func main() {
 		fmt.Print(usage)
 		os.Exit(2)
 	}
+	vault.Use(platform.KeyStore())
 	if err := os.MkdirAll(vault.Home(), 0o700); err != nil {
 		die(err)
 	}
@@ -56,26 +60,24 @@ func main() {
 		var providers multi
 		fs.Var(&providers, "provider", "provider to put in the vault (repeatable)")
 		window := fs.Duration("window", 10*time.Minute, "default unlock window")
-		noRec := fs.Bool("no-recovery", false, "no recovery code: a fingerprint change destroys the vault")
 		name := parse(fs, args)
-		cfg, code, err := vault.Create(name, providers, *window, !*noRec)
-		record(log, "vault.create", name, err, map[string]string{"providers": providers.String(), "recovery": fmt.Sprint(!*noRec)})
+		cfg, err := vault.Create(name, providers, *window)
+		record(log, "vault.create", name, err, map[string]string{"providers": providers.String()})
 		check(err)
 		fmt.Printf("Created vault %s. Its key is in the Secure Enclave and only Touch ID can use it.\n", cfg.Name)
-		if code != "" {
-			showCode(code)
-		}
+		fmt.Println("Your recovery phrase covers it too.")
+
+	case "init":
+		check(runInit(log))
 
 	case "recover":
-		name := parse(flag.NewFlagSet("recover", flag.ExitOnError), args)
-		code, err := readCode(name)
+		phrase, err := readSecret("Recovery phrase (12 words): ")
 		check(err)
-		newCode, err := vault.Recover(name, code)
-		record(log, "vault.recover", name, err, nil)
+		names, err := vault.RecoverAll(phrase)
+		record(log, "vault.recover", strings.Join(names, ","), err, nil)
 		check(err)
-		fmt.Printf("Vault %s recovered. It has a new Touch ID key for your current fingerprints.\n", name)
-		fmt.Println("Your old recovery code no longer works.")
-		showCode(newCode)
+		fmt.Printf("Recovered %d vault(s): %s\n", len(names), strings.Join(names, ", "))
+		fmt.Println("Each has a new Touch ID key for your current fingerprints. Your recovery phrase stays the same.")
 
 	case "unlock":
 		fs := flag.NewFlagSet("unlock", flag.ExitOnError)
@@ -112,6 +114,10 @@ func main() {
 	case "status":
 		list, err := vault.List()
 		check(err)
+		if !vault.Initialized() {
+			fmt.Println("Not set up yet. Start with: cv init")
+			return
+		}
 		if len(list) == 0 {
 			fmt.Println("No vaults yet. Create one with: cv create <name> --provider azure-cli --provider kube-context")
 			return
@@ -148,30 +154,95 @@ func main() {
 	}
 }
 
-func showCode(code string) {
+// runInit is the first-run wizard: make the recovery phrase, show it once,
+// and make the user prove they wrote it down before anything is saved.
+func runInit(log audit.Log) error {
+	if vault.Initialized() {
+		return errors.New("already set up on this Mac (cv status lists your vaults)")
+	}
+	phrase, err := recovery.NewPhrase()
+	if err != nil {
+		return err
+	}
+	ws := recovery.Words(phrase)
+	fmt.Println("Welcome to credential-vault.")
 	fmt.Println()
-	fmt.Println("Recovery code (shown once, never stored):")
+	fmt.Println("First, your recovery phrase. If your fingerprints ever change, these 12")
+	fmt.Println("words bring back every vault on this Mac. They open vaults WITHOUT Touch ID,")
+	fmt.Println("so write them on paper or in a password manager on your phone, not on this Mac.")
+	fmt.Println("They're shown once and never stored.")
 	fmt.Println()
-	fmt.Println("    " + code)
+	if _, err := readLine("Press Enter to show the words (make sure no one is watching)..."); err != nil {
+		return err
+	}
 	fmt.Println()
-	fmt.Println("Keep it off this Mac: on paper, or in a password manager on your phone.")
-	fmt.Println("It opens the vault without Touch ID, so treat it like a key.")
+	for i := 0; i < 12; i += 3 {
+		fmt.Printf("    %2d. %-10s %2d. %-10s %2d. %-10s\n", i+1, ws[i], i+2, ws[i+1], i+3, ws[i+2])
+	}
+	fmt.Println()
+	if _, err := readLine("Write them down, then press Enter. The words will be cleared from the screen..."); err != nil {
+		return err
+	}
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		fmt.Print("\033[2J\033[3J\033[H") // clear screen and scrollback
+	}
+	fmt.Println("Check your backup: type two words from your copy, not from memory.")
+	a, b := pickTwo()
+	for _, i := range []int{a, b} {
+		got, err := readSecret(fmt.Sprintf("Word #%d: ", i+1))
+		if err != nil {
+			return err
+		}
+		if strings.ToLower(strings.TrimSpace(got)) != ws[i] {
+			record(log, "setup.init", "", errors.New("backup check failed"), nil)
+			return errors.New("that word doesn't match. Nothing was saved: run cv init again and you'll get a new phrase")
+		}
+	}
+	if err := vault.Init(phrase); err != nil {
+		return err
+	}
+	record(log, "setup.init", "", nil, nil)
+	fmt.Println()
+	fmt.Println("Both match. You're set up.")
+	fmt.Println("Next: cv create dev --provider azure-cli --provider kube-context")
+	return nil
 }
 
-// readCode reads the recovery code from a hidden prompt, or from one line of
-// standard input when that isn't a terminal. Never from the command line.
-func readCode(name string) (string, error) {
+func pickTwo() (int, int) {
+	var b [2]byte
+	rand.Read(b[:])
+	a := int(b[0]) % 12
+	c := int(b[1]) % 11
+	if c >= a {
+		c++
+	}
+	if a > c {
+		a, c = c, a
+	}
+	return a, c
+}
+
+var stdin = bufio.NewReader(os.Stdin)
+
+func readLine(prompt string) (string, error) {
+	fmt.Fprint(os.Stderr, prompt)
+	line, err := stdin.ReadString('\n')
+	if err != nil && line == "" {
+		return "", errors.New("input ended")
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// readSecret reads from a hidden prompt, or one line of standard input when
+// that isn't a terminal. Secrets are never taken from the command line.
+func readSecret(prompt string) (string, error) {
 	if term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintf(os.Stderr, "Recovery code for %s: ", name)
+		fmt.Fprint(os.Stderr, prompt)
 		b, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Fprintln(os.Stderr)
 		return string(b), err
 	}
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil && line == "" {
-		return "", errors.New("no recovery code given")
-	}
-	return line, nil
+	return readLine(prompt)
 }
 
 // parse takes "<vault> [flags]" in either order and returns the vault name.
@@ -199,11 +270,11 @@ func record(l audit.Log, event, name string, err error, detail map[string]string
 	res := "ok"
 	if err != nil {
 		res = "error"
-		if errors.Is(err, enclave.ErrDenied) {
+		if errors.Is(err, keystore.ErrDenied) {
 			res = "denied"
-		} else if errors.Is(err, recovery.ErrWrongCode) {
+		} else if errors.Is(err, vault.ErrWrongPhrase) {
 			res = "denied"
-		} else if errors.Is(err, enclave.ErrInvalidated) {
+		} else if errors.Is(err, keystore.ErrInvalidated) {
 			res = "invalidated"
 		}
 		if detail == nil {

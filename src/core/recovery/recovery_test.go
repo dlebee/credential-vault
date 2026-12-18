@@ -6,51 +6,48 @@ import (
 	"testing"
 )
 
-func TestCodeFormat(t *testing.T) {
-	seen := map[string]bool{}
-	for i := 0; i < 50; i++ {
-		c, err := NewCode()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(c) != 39 || strings.Count(c, "-") != 7 || !Valid(c) {
-			t.Fatalf("bad code %q", c)
-		}
-		if seen[c] {
-			t.Fatal("repeated code")
-		}
-		seen[c] = true
+func TestPhrase(t *testing.T) {
+	if len(words) != 2048 {
+		t.Fatalf("word list has %d words", len(words))
 	}
-}
-
-func TestSealOpen(t *testing.T) {
-	code, _ := NewCode()
-	secret := []byte("0123456789abcdef0123456789abcdef")
-	aad := []byte("credential-vault:vault:prod")
-	b, err := Seal(code, secret, aad)
+	p, err := NewPhrase()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := Check(p); err != nil {
+		t.Fatalf("fresh phrase fails check: %v", err)
+	}
+	ws := Words(p)
 
-	typed := strings.ToLower(strings.ReplaceAll(code, "-", " "))
-	got, err := Open(b, typed, aad)
-	if err != nil || !bytes.Equal(got, secret) {
-		t.Fatalf("typed code: %v", err)
+	changed := append([]string{}, ws...)
+	changed[4] = words[(index[changed[4]]+1)%2048]
+	if _, err := Check(strings.Join(changed, " ")); err == nil {
+		t.Error("one changed word passed")
 	}
+	if _, err := Check(strings.Join(ws[:11], " ")); err == nil {
+		t.Error("11 words passed")
+	}
+	bad := append([]string{}, ws...)
+	bad[0] = "notaword"
+	if _, err := Check(strings.Join(bad, " ")); err == nil || !strings.Contains(err.Error(), "word 1") {
+		t.Errorf("unknown word: %v", err)
+	}
+}
 
-	wrong := []byte(code)
-	if wrong[0] == '0' {
-		wrong[0] = '1'
-	} else {
-		wrong[0] = '0'
+func TestDerive(t *testing.T) {
+	// Known BIP-0039 test vector phrase: checksum valid.
+	p := "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+	a, err := Derive(p)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := Open(b, string(wrong), aad); err != ErrWrongCode {
-		t.Fatalf("one wrong character: %v", err)
+	b, _ := Derive(strings.ToUpper("  " + p + " "))
+	if !bytes.Equal(a.PublicKey().Bytes(), b.PublicKey().Bytes()) {
+		t.Fatal("same phrase gave different keys")
 	}
-	if _, err := Open(b, code, []byte("credential-vault:vault:dev")); err != ErrWrongCode {
-		t.Fatalf("other vault: %v", err)
-	}
-	if _, err := Open(b, "too-short", aad); err != ErrWrongCode {
-		t.Fatalf("malformed: %v", err)
+	q, _ := NewPhrase()
+	c, _ := Derive(q)
+	if bytes.Equal(a.PublicKey().Bytes(), c.PublicKey().Bytes()) {
+		t.Fatal("different phrases gave the same key")
 	}
 }
