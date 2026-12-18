@@ -141,6 +141,13 @@ func (f fakeVault) AdminStream(op string, body io.Reader, _ time.Duration) (stri
 
 func (f fakeVault) GitHTTP() (net.Conn, error) { return nil, errors.New("fake: no git proxy") }
 
+// Exec serves the vault's exec service with fakeExec (stream_test.go).
+func (f fakeVault) Exec() (net.Conn, error) {
+	a, b := net.Pipe()
+	go fakeExec(b)
+	return a, nil
+}
+
 func (f fakeVault) SSHAgent() (net.Conn, error) { return nil, errors.New("fake: no agent") }
 
 func (f fakeVault) Admin(op string) (string, error) {
