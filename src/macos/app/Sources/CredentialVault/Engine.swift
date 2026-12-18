@@ -11,6 +11,13 @@ struct VaultInfo: Codable, Identifiable, Equatable {
     let openUntil: Date?
     let windowMinutes: Int
     let running: Bool?
+    let rules: [NetRule]?
+}
+
+struct NetRule: Codable, Equatable, Hashable {
+    let host: String
+    let reason: String
+    let from: String
 }
 
 struct AuditEntry: Codable, Identifiable {
@@ -40,6 +47,8 @@ struct EngineResponse: Codable {
     let line: String?
     let exit: Int?
     let output: [String]?
+    let contexts: [String]?
+    let kubeconfig: String?
 }
 
 struct EngineError: LocalizedError {

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -36,12 +37,13 @@ type request struct {
 }
 
 type vaultInfo struct {
-	Name      string    `json:"name"`
-	Providers []string  `json:"providers"`
-	Open      bool      `json:"open"`
-	OpenUntil time.Time `json:"openUntil,omitempty"`
-	Window    int       `json:"windowMinutes"`
-	Running   bool      `json:"running"`
+	Name      string        `json:"name"`
+	Providers []string      `json:"providers"`
+	Open      bool          `json:"open"`
+	OpenUntil time.Time     `json:"openUntil,omitempty"`
+	Window    int           `json:"windowMinutes"`
+	Running   bool          `json:"running"`
+	Rules     []runner.Rule `json:"rules"`
 }
 
 type response struct {
@@ -60,9 +62,14 @@ type response struct {
 	Line        string        `json:"line,omitempty"`
 	Exit        *int          `json:"exit,omitempty"`
 	Output      []string      `json:"output,omitempty"`
+	Contexts    []string      `json:"contexts,omitempty"`
+	Kubeconfig  string        `json:"kubeconfig,omitempty"`
 }
 
 const appRequester = "the credential-vault app"
+
+// testExtraAllow lets tests reach a local fake cluster. Never set in the app.
+var testExtraAllow []string
 
 var (
 	errLocked  = errors.New("the vault is locked: unlock it first")
@@ -95,13 +102,16 @@ type engine struct {
 	outMu sync.Mutex
 	enc   *json.Encoder
 	vms   map[string]runner.Vault
+	kube  map[string]*kubeServer
+	kctx  map[string][]string // kube contexts found inside each vault
 
 	pendingPhrase string
 	pendingCheck  []int
 }
 
 func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter) {
-	e := &engine{log: log, start: start, enc: json.NewEncoder(out), vms: map[string]runner.Vault{}}
+	e := &engine{log: log, start: start, enc: json.NewEncoder(out), vms: map[string]runner.Vault{},
+		kube: map[string]*kubeServer{}, kctx: map[string][]string{}}
 	// No VM outlives the engine, so no window does either.
 	if list, err := vault.List(); err == nil {
 		for _, s := range list {
@@ -110,6 +120,9 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 			}
 		}
 	}
+	e.mu.Lock()
+	e.syncKube()
+	e.mu.Unlock()
 	stop := make(chan struct{})
 	go e.watchWindows(stop)
 	go e.serveShells(stop)
@@ -171,6 +184,62 @@ func (e *engine) watchWindows(stop chan struct{}) {
 	}
 }
 
+// syncKube keeps one local listener per kube-context vault and rewrites the
+// stand-in kubeconfig. Callers hold e.mu.
+func (e *engine) syncKube() {
+	list, _ := vault.List()
+	want := map[string]bool{}
+	for _, s := range list {
+		for _, p := range s.Providers {
+			if p == "kube-context" {
+				want[s.Name] = true
+			}
+		}
+	}
+	for name, ks := range e.kube {
+		if !want[name] {
+			ks.srv.Close()
+			delete(e.kube, name)
+			delete(e.kctx, name)
+		}
+	}
+	for name := range want {
+		e.startKube(name)
+	}
+	if len(e.kube) > 0 || fileExists(KubeconfigPath()) {
+		writeKubeconfig(e.kube, e.kctx)
+	}
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// refreshContexts asks the vault which contexts its kubeconfig has.
+func (e *engine) refreshContexts(name string) ([]string, error) {
+	e.mu.Lock()
+	v, ok := e.vms[name]
+	e.mu.Unlock()
+	if !ok {
+		return nil, errLocked
+	}
+	var out []string
+	code, err := v.Run([]string{"kubectl", "config", "get-contexts", "-o", "name"}, 30*time.Second, func(l string) {
+		if l = strings.TrimSpace(l); l != "" && !strings.Contains(l, " ") {
+			out = append(out, l)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		out = nil // no kubeconfig yet
+	}
+	e.mu.Lock()
+	e.kctx[name] = out
+	e.syncKube()
+	e.mu.Unlock()
+	return out, nil
+}
+
 func (e *engine) stopVM(name string) {
 	if v, ok := e.vms[name]; ok {
 		v.Stop()
@@ -182,6 +251,12 @@ func (e *engine) handle(req request) response {
 	switch req.Op {
 	case "run", "azure-login", "azure-account":
 		return e.runIn(req) // long-running: doesn't hold the state lock
+	case "kube-contexts":
+		ctxs, err := e.refreshContexts(req.Vault)
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: kindOf(err)}
+		}
+		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath()}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -200,7 +275,7 @@ func (e *engine) handle(req request) response {
 		}
 		for _, s := range list {
 			_, running := e.vms[s.Name]
-			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running}
+			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running, Rules: runner.RulesFor(s.Providers)}
 			if vi.Open {
 				vi.OpenUntil = s.OpenUntil
 			}
@@ -252,6 +327,7 @@ func (e *engine) handle(req request) response {
 		if err != nil {
 			return fail(err)
 		}
+		e.syncKube()
 		res.OK = true
 
 	case "unlock":
@@ -269,7 +345,7 @@ func (e *engine) handle(req request) response {
 			if _, running := e.vms[name]; running {
 				return nil // already running: Touch ID only extends the window
 			}
-			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: runner.AllowFor(providers),
+			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: append(runner.AllowFor(providers), testExtraAllow...),
 				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) },
 				OnCommand: func(cmd string) {
 					record(e.log, "vault.shell.command", name, nil, map[string]string{"command": cmd})
@@ -290,6 +366,18 @@ func (e *engine) handle(req request) response {
 			return fail(err)
 		}
 		res.OK, res.Until = true, until
+
+	case "set-providers":
+		err := vault.SetProviders(req.Vault, req.Providers)
+		record(e.log, "vault.settings", req.Vault, err, map[string]string{"providers": strings.Join(req.Providers, ",")})
+		if err != nil {
+			return fail(err)
+		}
+		if v, ok := e.vms[req.Vault]; ok {
+			v.SetAllow(append(runner.AllowFor(req.Providers), testExtraAllow...))
+		}
+		e.syncKube()
+		res.OK = true
 
 	case "set-window":
 		err := vault.SetWindow(req.Vault, time.Duration(req.Minutes)*time.Minute)
@@ -315,6 +403,7 @@ func (e *engine) handle(req request) response {
 		if err != nil {
 			return fail(err)
 		}
+		e.syncKube()
 		res.OK = true
 
 	case "recover":
@@ -339,6 +428,8 @@ func (e *engine) handle(req request) response {
 		if err != nil {
 			return fail(err)
 		}
+		e.syncKube()
+		os.Remove(KubeconfigPath())
 		res.OK = true
 
 	case "audit":

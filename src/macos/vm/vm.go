@@ -56,13 +56,14 @@ type Config struct {
 
 // VM is a running vault.
 type VM struct {
-	vm    *vz.VirtualMachine
-	sock  *vz.VirtioSocketDevice
-	ln    *vz.VirtioSocketListener
-	cmdLn *vz.VirtioSocketListener
-	allow map[string]bool
-	cfg   Config
-	once  sync.Once
+	vm      *vz.VirtualMachine
+	sock    *vz.VirtioSocketDevice
+	ln      *vz.VirtioSocketListener
+	cmdLn   *vz.VirtioSocketListener
+	allowMu sync.RWMutex
+	allow   map[string]bool
+	cfg     Config
+	once    sync.Once
 }
 
 const dataDiskSize = 4 << 30 // sparse; only used blocks take space
@@ -300,6 +301,45 @@ func (v *VM) Stop() {
 	})
 }
 
+// allowed matches exact host:port entries and "*.suffix:port" wildcards.
+// SetAllow replaces the allowlist; new connections use it at once.
+func (v *VM) SetAllow(hosts []string) {
+	m := map[string]bool{}
+	for _, h := range hosts {
+		m[h] = true
+	}
+	v.allowMu.Lock()
+	v.allow = m
+	v.allowMu.Unlock()
+}
+
+func (v *VM) allowed(target string) bool {
+	v.allowMu.RLock()
+	defer v.allowMu.RUnlock()
+	if v.allow[target] {
+		return true
+	}
+	host, port, ok := strings.Cut(target, ":")
+	if !ok {
+		return false
+	}
+	if v.allow[host+":*"] {
+		return true
+	}
+	for a := range v.allow {
+		if suffix, ok := strings.CutPrefix(a, "*."); ok {
+			sh, sp, _ := strings.Cut(suffix, ":")
+			if sp == port && strings.HasSuffix(host, "."+sh) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Kube opens the vault's Kubernetes proxy (vsock 8443).
+func (v *VM) Kube() (net.Conn, error) { return v.connect(8443, 10*time.Second) }
+
 // Shell opens the vault's interactive shell service (vsock 1025).
 func (v *VM) Shell() (io.ReadWriteCloser, error) {
 	return v.connect(1025, 10*time.Second)
@@ -364,7 +404,7 @@ func (v *VM) egress(c net.Conn) {
 		return
 	}
 	target := strings.ToLower(f[1])
-	if !v.allow[target] {
+	if !v.allowed(target) {
 		v.report(Egress{Target: target, Err: "not on this vault's allowlist"})
 		c.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
 		return

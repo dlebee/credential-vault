@@ -72,11 +72,20 @@ struct VaultsView: View {
                     AzurePanel(vault: v).id(v.name)
                 }
                 if (v.providers ?? []).contains("kube-context") {
-                    GroupBox("Kubernetes contexts") {
-                        Text("Stand-in contexts for kubectl, k9s and Lens arrive next. They'll use the Azure login above.")
+                    KubePanel(vault: v).id(v.name + "-kube")
+                }
+                DisclosureGroup("Network rules: what this vault can reach") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(v.rules ?? [], id: \.self) { r in
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(r.host).font(.system(.caption, design: .monospaced)).frame(width: 230, alignment: .leading)
+                                Text("\(r.reason) · \(r.from)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text("Everything else is refused, and every connection, allowed or refused, is in Activity. The vault has no network card: this list is its only way out.")
                             .font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                     }
+                    .padding(.top, 4)
                 }
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in Settings.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -133,6 +142,10 @@ struct NewVaultSheet: View {
             TextField("Name", text: $name)
             Toggle("Azure CLI", isOn: $azure)
             Toggle("Kubernetes contexts", isOn: $kube)
+            if kube && !azure {
+                Text("AKS clusters sign in through the Azure CLI (kubelogin). Keep Azure CLI on unless your clusters use another login.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if let m = store.message { Text(m).foregroundStyle(.orange) }
             HStack {
                 Spacer()
@@ -316,6 +329,82 @@ struct ResetSheet: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("All vaults and your recovery phrase's key will be deleted now.")
+        }
+    }
+}
+
+struct KubePanel: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var contexts: [String] = []
+    @State private var kubeconfig = ""
+    @State private var loading = false
+    @State private var copied = false
+
+    var body: some View {
+        GroupBox("Kubernetes") {
+            VStack(alignment: .leading, spacing: 10) {
+                if !(vault.providers ?? []).contains("azure-cli") {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("AKS clusters sign in through the Azure CLI (kubelogin), so this vault needs the Azure CLI too.")
+                            Button("Add Azure CLI to this vault") {
+                                Task { await store.run(["op": "set-providers", "vault": vault.name, "providers": (vault.providers ?? []) + ["azure-cli"]]) }
+                            }
+                        }
+                    }
+                }
+                if !vault.open {
+                    Text("Unlock the vault to use its clusters. kubectl, k9s and Lens on your Mac go through the vault; the cluster credentials never leave it.")
+                        .foregroundStyle(.secondary)
+                } else if loading {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the vault's kubeconfig…").foregroundStyle(.secondary) }
+                } else if contexts.isEmpty {
+                    Text("No clusters in this vault yet. Open a shell and run, for example:").foregroundStyle(.secondary)
+                    Text("az aks list -o table\naz aks get-credentials -g <resource-group> -n <cluster>")
+                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    Button("Check again") { Task { await load() } }
+                } else {
+                    ForEach(contexts, id: \.self) { c in
+                        HStack {
+                            Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
+                            Text("cv/\(vault.name)/\(c)").font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        }
+                    }
+                    Text("Use them from any terminal:").font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Text(exportLine).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        Spacer()
+                        Button(copied ? "Copied" : "Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(exportLine, forType: .string)
+                            copied = true
+                        }
+                    }
+                    HStack {
+                        Text("Then: kubectl --context cv/\(vault.name)/\(contexts[0]) get ns").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                        Spacer()
+                        Button("Refresh") { Task { await load() } }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+        }
+        .task(id: vault.open) { if vault.open { await load() } else { contexts = [] } }
+    }
+
+    private var exportLine: String {
+        let p = kubeconfig.isEmpty ? "~/.cv/kube/config" : kubeconfig.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        return "export KUBECONFIG=~/.kube/config:\(p)"
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        if let r = await store.run(["op": "kube-contexts", "vault": vault.name]) {
+            contexts = r.contexts ?? []
+            kubeconfig = r.kubeconfig ?? ""
         }
     }
 }

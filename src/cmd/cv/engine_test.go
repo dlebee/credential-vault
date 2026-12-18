@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"path/filepath"
@@ -68,6 +69,10 @@ func (f fakeVault) Shell() (io.ReadWriteCloser, error) {
 	go func() { io.Copy(b, b); b.Close() }()
 	return a, nil
 }
+
+func (f fakeVault) Kube() (net.Conn, error) { return nil, errors.New("fake: no kube") }
+
+func (f fakeVault) SetAllow([]string) {}
 
 func (f fakeVault) Stop() { f.r.mu.Lock(); f.r.stopped++; f.r.mu.Unlock() }
 

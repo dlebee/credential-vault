@@ -419,3 +419,22 @@ func SetWindow(name string, d time.Duration) error {
 	cfg.Window = d
 	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
 }
+
+// SetProviders changes what a vault holds, which also changes the network
+// rules it gets. It asks for Touch ID, since it can widen what the vault reaches.
+func SetProviders(name string, providers []string) error {
+	for _, p := range providers {
+		if !Providers[p] {
+			return fmt.Errorf("unknown provider %q", p)
+		}
+	}
+	if err := Verify(name, fmt.Sprintf("change what vault %s holds and can reach", name)); err != nil {
+		return err
+	}
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	cfg.Providers = providers
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}

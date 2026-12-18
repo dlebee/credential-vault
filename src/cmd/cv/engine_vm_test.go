@@ -4,12 +4,19 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +33,7 @@ func TestEngineWithRealVault(t *testing.T) {
 		t.Skip("no vault images")
 	}
 	t.Setenv("CV_IMAGES", imgs)
+	testExtraAllow = []string{"127.0.0.1:*"}
 	t.Setenv("CV_HOME", t.TempDir())
 	vault.Use(&fake.Store{})
 	inR, inW := io.Pipe()
@@ -97,8 +105,65 @@ func TestEngineWithRealVault(t *testing.T) {
 		t.Fatalf("command log: %q", cmds)
 	}
 
+	// Kubernetes: a fake HTTPS cluster on the Mac that only accepts the
+	// vault's token. The vault's kubeconfig holds that token; the Mac's
+	// stand-in kubeconfig holds only the local access token.
+	var seen []string
+	var seenMu sync.Mutex
+	fakeCluster := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenMu.Lock()
+		seen = append(seen, r.Header.Get("Authorization")+"|"+r.Header.Get("Impersonate-User"))
+		seenMu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer vault-only-token" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"kind":"NamespaceList","apiVersion":"v1","items":[{"metadata":{"name":"from-the-vault"}}]}`))
+	}))
+	defer fakeCluster.Close()
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fakeCluster.Certificate().Raw})
+	kc := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: fake\n  cluster:\n    server: %s\n    certificate-authority-data: %s\nusers:\n- name: u\n  user:\n    token: vault-only-token\ncontexts:\n- name: fake\n  context: {cluster: fake, user: u}\ncurrent-context: fake\n",
+		fakeCluster.URL, base64.StdEncoding.EncodeToString(caPEM))
+	s.do(request{Op: "run", Vault: "dev", Argv: []string{"sh", "-c", "mkdir -p /root/.kube && echo " + base64.StdEncoding.EncodeToString([]byte(kc)) + " | base64 -d > /root/.kube/config"}})
+	r = s.do(request{Op: "kube-contexts", Vault: "dev"})
+	if !r.OK || len(r.Contexts) != 1 || r.Contexts[0] != "fake" {
+		t.Fatalf("kube contexts: %+v", r)
+	}
+	standin, _ := os.ReadFile(r.Kubeconfig)
+	if strings.Contains(string(standin), "vault-only-token") || strings.Contains(string(standin), base64.StdEncoding.EncodeToString(caPEM)) {
+		t.Fatal("the stand-in kubeconfig holds a cluster credential")
+	}
+	kubectl := func(extra ...string) (string, error) {
+		args := append([]string{"--kubeconfig", r.Kubeconfig, "--context", "cv/dev/fake", "get", "--raw", "/api/v1/namespaces"}, extra...)
+		out, err := exec.Command("kubectl", args...).CombinedOutput()
+		return string(out), err
+	}
+	kout, kerr := kubectl()
+	t.Logf("kubectl through the vault: %s", strings.TrimSpace(kout))
+	if kerr != nil || !strings.Contains(kout, "from-the-vault") {
+		t.Fatalf("kubectl through the vault failed: %v %s", kerr, kout)
+	}
+	if out, _ := kubectl("--as", "evil-user"); !strings.Contains(out, "from-the-vault") {
+		t.Fatalf("impersonation request: %s", out)
+	}
+	if out, err := exec.Command("kubectl", "--kubeconfig", r.Kubeconfig, "--context", "cv/dev/fake", "--token", "guessed", "get", "--raw", "/api/v1/namespaces").CombinedOutput(); err == nil || !strings.Contains(string(out), "access token") {
+		t.Fatalf("wrong local token accepted: %s", out)
+	}
+	seenMu.Lock()
+	t.Logf("what the cluster saw (Authorization|Impersonate-User): %q", seen)
+	for _, h := range seen {
+		if strings.Contains(h, "cv_") || strings.Contains(h, "evil-user") {
+			t.Fatalf("a Mac-side header reached the cluster: %q", h)
+		}
+	}
+	seenMu.Unlock()
+
 	if r := s.do(request{Op: "lock", Vault: "dev"}); !r.OK {
 		t.Fatal("lock")
+	}
+	if out, _ := kubectl(); !strings.Contains(out, "is locked") {
+		t.Fatalf("locked vault answer: %s", out)
 	}
 	if r := s.do(request{Op: "azure-account", Vault: "dev"}); r.Kind != "locked" {
 		t.Fatal("ran after lock")

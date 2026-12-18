@@ -52,7 +52,11 @@ var env = []string{
 func say(f string, a ...any) { fmt.Printf("[vault] "+f+"\n", a...) }
 
 func main() {
-	os.Setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+	// The agent's own environment is what kubectl exec plugins (kubelogin) inherit.
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		os.Setenv(k, v)
+	}
 	t0 := time.Now()
 	mount("devtmpfs", "/dev", "devtmpfs", 0, "")
 	mount("proc", "/proc", "proc", 0, "")
@@ -107,6 +111,7 @@ func main() {
 	loopbackUp()
 	go relay()
 	startCommandLog()
+	startKubeProxy()
 	sfd := shellListen()
 	go shellService(sfd)
 	say("ready in %v", time.Since(t0).Round(time.Millisecond))

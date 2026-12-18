@@ -6,6 +6,7 @@ package runner
 import (
 	"errors"
 	"io"
+	"net"
 	"time"
 )
 
@@ -34,6 +35,10 @@ type Vault interface {
 	Run(argv []string, timeout time.Duration, onLine func(string)) (int, error)
 	// Shell opens the vault's shell service (framed protocol, see guest agent).
 	Shell() (io.ReadWriteCloser, error)
+	// Kube opens the vault's Kubernetes proxy.
+	Kube() (net.Conn, error)
+	// SetAllow replaces the network allowlist of a running vault.
+	SetAllow(hosts []string)
 	Stop()
 }
 
@@ -43,14 +48,45 @@ type Starter func(spec Spec, diskKey []byte) (Vault, error)
 // ErrUnsupported means this OS can't run vaults yet.
 var ErrUnsupported = errors.New("vaults can't run on this operating system yet")
 
+// Rule is one network rule a provider adds, with the reason shown to the user.
+type Rule struct {
+	Host   string `json:"host"`
+	Reason string `json:"reason"`
+	From   string `json:"from"`
+}
+
+// RulesFor lists the network rules a vault's providers add, without repeats.
+func RulesFor(providers []string) []Rule {
+	all := map[string][]Rule{
+		"azure-cli": {
+			{"login.microsoftonline.com:443", "Microsoft Entra sign-in (az login, token refresh)", "Azure CLI"},
+			{"management.azure.com:443", "Azure Resource Manager (az commands)", "Azure CLI"},
+			{"graph.microsoft.com:443", "Microsoft Graph (account details)", "Azure CLI"},
+		},
+		"kube-context": {
+			{"*.azmk8s.io:443", "AKS cluster API servers, including private clusters", "Kubernetes"},
+			{"login.microsoftonline.com:443", "Entra sign-in for kubelogin", "Kubernetes"},
+			{"management.azure.com:443", "az aks get-credentials", "Kubernetes"},
+		},
+	}
+	seen := map[string]bool{}
+	var out []Rule
+	for _, p := range providers {
+		for _, r := range all[p] {
+			if !seen[r.Host] {
+				seen[r.Host] = true
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
 // AllowFor returns the hosts a vault's providers need.
 func AllowFor(providers []string) []string {
 	var out []string
-	for _, p := range providers {
-		switch p {
-		case "azure-cli", "kube-context":
-			out = append(out, "login.microsoftonline.com:443", "management.azure.com:443", "graph.microsoft.com:443")
-		}
+	for _, r := range RulesFor(providers) {
+		out = append(out, r.Host)
 	}
 	return out
 }
