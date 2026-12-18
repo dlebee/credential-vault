@@ -62,7 +62,11 @@ func main() {
 		d := fs.Duration("for", 0, "how long to keep it open (default: the vault's window)")
 		name := parse(fs, args)
 		until, err := vault.Unlock(name, *d, "you, in Terminal")
-		record(log, "vault.unlock", name, err, map[string]string{"until": until.Format(time.RFC3339)})
+		var detail map[string]string
+		if err == nil {
+			detail = map[string]string{"until": until.Format(time.RFC3339)}
+		}
+		record(log, "vault.unlock", name, err, detail)
 		check(err)
 		fmt.Printf("Vault %s is open until %s.\n", name, until.Local().Format("15:04:05"))
 
@@ -147,10 +151,11 @@ func parse(fs *flag.FlagSet, args []string) string {
 
 func record(l audit.Log, event, name string, err error, detail map[string]string) {
 	res := "ok"
-	if errors.Is(err, enclave.ErrDenied) {
-		res = "denied"
-	} else if err != nil {
+	if err != nil {
 		res = "error"
+		if errors.Is(err, enclave.ErrDenied) {
+			res = "denied"
+		}
 		if detail == nil {
 			detail = map[string]string{}
 		}
