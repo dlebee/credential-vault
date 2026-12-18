@@ -64,6 +64,10 @@ func TestDesktopExtensionInstall(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	s, _, _ := mcpSetup(t)
+	// No release pinned: the app builds the extension itself (no network).
+	oldPin := desktopPinJSON
+	desktopPinJSON = []byte(`{}`)
+	defer func() { desktopPinJSON = oldPin }()
 	// The engine says where it is; point it at the built launcher instead of
 	// the test binary.
 	os.WriteFile(filepath.Join(vault.Home(), "run", "helper"), []byte(bin+"\n"), 0o600)
