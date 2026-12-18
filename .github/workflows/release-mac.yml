@@ -1,0 +1,114 @@
+# Release the macOS app: push a tag like mac/v0.3.0.
+#   1. images  (Linux arm64): kernel, vault agent, base system (needs Docker)
+#   2. app     (macOS arm64): build, sign with Developer ID (hardened runtime),
+#                             notarize, staple, publish a GitHub Release
+# Secrets (added by the owner, see docs/releasing.md):
+#   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY
+#   NOTARY_KEY_P8_BASE64, NOTARY_KEY_ID, NOTARY_ISSUER_ID
+name: release-mac
+
+on:
+  push:
+    tags: ["mac/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-mac-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build vault images
+        run: ./scripts/build-images.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vault-images
+          path: build/images/
+          retention-days: 3
+
+  app:
+    needs: images
+    runs-on: macos-15
+    permissions:
+      contents: write # create the release
+    env:
+      KEYCHAIN: ${{ runner.temp }}/release.keychain-db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: vault-images
+          path: build/images/
+
+      - name: Version from tag
+        id: v
+        run: |
+          v="${GITHUB_REF_NAME#mac/v}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Import the signing certificate into a temporary keychain
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          kc_pass="$(uuidgen)"
+          security create-keychain -p "$kc_pass" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$kc_pass" "$KEYCHAIN"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+
+      - name: Build and sign
+        env:
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          VERSION: ${{ steps.v.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./scripts/build-app.sh
+
+      - name: Notarize and staple
+        env:
+          KEY_P8: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          echo "$KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          ditto -c -k --keepParent build/credential-vault.app "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --key "$RUNNER_TEMP/notary.p8" --key-id "$KEY_ID" --issuer "$ISSUER_ID" --wait --timeout 60m
+          rm -f "$RUNNER_TEMP/notary.p8"
+          xcrun stapler staple build/credential-vault.app
+          spctl --assess --type execute --verbose build/credential-vault.app
+
+      - name: Package
+        id: pkg
+        run: |
+          name="credential-vault-${{ steps.v.outputs.version }}-macos-arm64.zip"
+          ditto -c -k --keepParent build/credential-vault.app "$name"
+          shasum -a 256 "$name" > "$name.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "${{ steps.pkg.outputs.name }}" "${{ steps.pkg.outputs.name }}.sha256" \
+            --title "credential-vault ${{ steps.v.outputs.version }} for macOS" \
+            --notes "Signed with Developer ID and notarized by Apple. Apple Silicon, macOS 14 or later. Not audited yet: see docs/known-risks.md."
+
+      - name: Remove the temporary keychain
+        if: always()
+        run: security delete-keychain "$KEYCHAIN" || true
