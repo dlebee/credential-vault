@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,24 +28,120 @@ const shellIdle = 15 * time.Minute
 
 func socketPath() string { return filepath.Join(vault.Home(), "run", "engine.sock") }
 
-// serveShells runs in the engine: one goroutine per `cv shell` client.
-func (e *engine) serveShells(stop chan struct{}) {
-	dir := filepath.Dir(socketPath())
-	os.MkdirAll(dir, 0o700)
-	os.Chmod(dir, 0o700)
-	os.Remove(socketPath())
-	ln, err := net.Listen("unix", socketPath())
-	if err != nil {
-		return
+// socketCheckEvery is how often the serving engine checks that its socket
+// is still there and still its own.
+var socketCheckEvery = 3 * time.Second
+
+// errSocketInUse: another engine answers on the socket; it is left alone.
+var errSocketInUse = errors.New("another credential-vault engine is serving the shell socket")
+
+// listenShellSocket takes the socket at path, unless a live engine answers
+// there: a second engine (a test, a stray run) must never steal the socket
+// of the one the app is using. A socket file nobody answers on is stale
+// and replaced. It returns the listener and the socket file's inode.
+func listenShellSocket(path string, create bool) (net.Listener, uint64, error) {
+	dir := filepath.Dir(path)
+	if create {
+		os.MkdirAll(dir, 0o700)
+		os.Chmod(dir, 0o700)
+	} else if _, err := os.Stat(dir); err != nil {
+		return nil, 0, err // the whole home went away: don't make it again
 	}
-	os.Chmod(socketPath(), 0o600)
-	go func() { <-stop; ln.Close(); os.Remove(socketPath()) }()
-	for {
-		c, err := ln.Accept()
+	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
+		c.Close()
+		return nil, 0, errSocketInUse
+	}
+	os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, 0, err
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false) // removed below, only if it's still ours
+	os.Chmod(path, 0o600)
+	return ln, inodeOf(path), nil
+}
+
+func inodeOf(path string) uint64 {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return 0
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return uint64(st.Ino)
+	}
+	return 0
+}
+
+// serveShells runs in the engine: one goroutine per `cv shell` client. The
+// socket path is fixed when the engine starts. Every few seconds it checks
+// that the path is still its socket (same inode) and listens again if it
+// was removed or replaced; on stop it removes the socket only if it is
+// still its own.
+func (e *engine) serveShells(stop chan struct{}) {
+	path := socketPath()
+	var mu sync.Mutex
+	var ln net.Listener
+	var ino uint64
+	lastErr := ""
+	first := true
+	start := func() bool {
+		l, i, err := listenShellSocket(path, first)
+		first = false
 		if err != nil {
-			return
+			if err.Error() != lastErr { // once per change, not every tick
+				record(e.log, "engine.shell-socket", "", err, map[string]string{"path": path})
+			}
+			lastErr = err.Error()
+			return false
 		}
-		go e.shellClient(c)
+		lastErr = ""
+		mu.Lock()
+		ln, ino = l, i
+		mu.Unlock()
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				go e.shellClient(c)
+			}
+		}()
+		return true
+	}
+	start()
+	t := time.NewTicker(socketCheckEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			mu.Lock()
+			if ln != nil {
+				ln.Close()
+				if inodeOf(path) == ino {
+					os.Remove(path)
+				}
+			}
+			mu.Unlock()
+			return
+		case <-t.C:
+			mu.Lock()
+			cur, mine := inodeOf(path), ino
+			old := ln
+			mu.Unlock()
+			if old != nil && cur == mine {
+				continue
+			}
+			if old != nil {
+				old.Close()
+				mu.Lock()
+				ln = nil
+				mu.Unlock()
+			}
+			if start() {
+				record(e.log, "engine.shell-socket", "", nil, map[string]string{"event": "socket was missing or replaced; listening again", "path": path})
+			}
+		}
 	}
 }
 

@@ -14,13 +14,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/dlebee/credential-vault/src/core/audit"
 	"github.com/dlebee/credential-vault/src/core/keystore/fake"
 	"github.com/dlebee/credential-vault/src/core/vault"
 	"github.com/dlebee/credential-vault/src/platform"
@@ -28,18 +26,14 @@ import (
 
 // The real engine with a real vault VM; only Touch ID is faked.
 func TestEngineWithRealVault(t *testing.T) {
-	imgs, _ := filepath.Abs("../../../build/images")
-	if _, err := os.Stat(imgs + "/base.ext4"); err != nil {
-		t.Skip("no vault images")
-	}
-	t.Setenv("CV_IMAGES", imgs)
+	vaultImages(t)
 	testAllowRun = true
 
 	t.Setenv("CV_HOME", t.TempDir())
 	vault.Use(&fake.Store{})
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, platform.StartVault)
+	goEngine(t, inR, inW, outR, outW, platform.StartVault)
 	s := &session{t: t, in: inW, out: bufio.NewScanner(outR)}
 
 	r := s.do(request{Op: "init-begin"})
@@ -50,10 +44,13 @@ func TestEngineWithRealVault(t *testing.T) {
 	if r := s.do(request{Op: "unlock", Vault: "dev"}); !r.OK {
 		t.Fatalf("unlock: %s", r.Error)
 	}
-	// The base image has no plugin tools: a vault whose plugins were added
-	// before (here: at create) shows "Reinstall needed" until they're installed.
+	// No base image: an empty vault has no shell and no tools, and the
+	// plugins added at create show "Reinstall needed" until installed.
+	if r := s.do(request{Op: "run", Vault: "dev", Argv: []string{"bash", "-c", "true"}}); r.OK || !strings.Contains(strings.Join(s.lines, " "), "not found in this vault") {
+		t.Fatalf("bash in an empty vault: %+v %q", r, s.lines)
+	}
 	r = s.do(request{Op: "plugins", Vault: "dev"})
-	if !r.OK || len(r.Plugins) != 2 || !r.Plugins[0].Reinstall || !r.Plugins[1].Reinstall {
+	if !r.OK || len(r.Plugins) != 2 || !r.Plugins[0].Reinstall || !r.Plugins[1].Reinstall || len(r.Runtimes) != 0 {
 		t.Fatalf("plugins before reinstall: %+v", r)
 	}
 	servePins(t, "azure-cli", "kube-context")
@@ -62,25 +59,38 @@ func TestEngineWithRealVault(t *testing.T) {
 			t.Fatalf("reinstall %s: %+v", id, r)
 		}
 	}
-	if r := s.do(request{Op: "plugins", Vault: "dev"}); r.Plugins[0].Reinstall || r.Plugins[0].Installed != "2.94.1" || r.Plugins[1].Installed != "1.38.0" {
+	r = s.do(request{Op: "plugins", Vault: "dev"})
+	if r.Plugins[0].Reinstall || r.Plugins[0].Installed != "2.94.1" || r.Plugins[1].Installed != "1.38.0" {
 		t.Fatalf("plugins after reinstall: %+v", r.Plugins)
+	}
+	if rts := runtimeNames(r.Runtimes); rts != "certs,libc,python" {
+		t.Fatalf("Azure CLI and Kubernetes brought %s", rts)
+	}
+	if r := s.do(request{Op: "run", Vault: "dev", Argv: []string{"az", "version", "-o", "json"}}); !r.OK || !strings.Contains(strings.Join(s.lines, " "), `"azure-cli": "2.94.1"`) {
+		t.Fatalf("az version: %+v %q", r, s.lines)
 	}
 	r = s.do(request{Op: "azure-account", Vault: "dev"})
 	t.Logf("az account show before login: ok=%v kind=%s err=%q lines=%q", r.OK, r.Kind, r.Error, strings.Join(s.lines, " | "))
-	if r.Kind == "locked" {
-		a := s.do(request{Op: "audit"})
-		for _, e := range a.Audit {
-			t.Logf("audit: %s %s %s %v", e.Event, e.Vault, e.Result, e.Detail)
-		}
-	}
 	if !strings.Contains(strings.Join(s.lines, " "), "az login") {
 		t.Fatal("expected az to ask for a login")
 	}
-	r = s.do(request{Op: "run", Vault: "dev", Argv: []string{"curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "https://management.azure.com/"}})
-	t.Logf("curl management.azure.com: %v", s.lines)
-	r = s.do(request{Op: "run", Vault: "dev", Argv: []string{"curl", "-sS", "https://example.com/"}})
-	if r.OK {
-		t.Fatal("example.com reachable")
+	// Shell: none until the Shell plugin is added.
+	sc0, err := net.Dial("unix", socketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc0.Write([]byte(`{"vault":"dev"}` + "\n"))
+	if st, _ := bufio.NewReader(sc0).ReadString('\n'); !strings.HasPrefix(st, "no shell:") {
+		t.Fatalf("shell without the Shell plugin: %q", st)
+	}
+	sc0.Close()
+	addPlugins(t, s, "dev", "shell")
+	// The network rules, from inside the vault (no curl: bash's /dev/tcp).
+	if st := connectStatus(s, "dev", "management.azure.com:443"); !strings.HasPrefix(st, "HTTP/1.1 200") {
+		t.Fatalf("allowed host: %q", st)
+	}
+	if st := connectStatus(s, "dev", "example.com:443"); !strings.HasPrefix(st, "HTTP/1.1 403") {
+		t.Fatalf("example.com: %q", st)
 	}
 	// Shell: through the engine socket, like `cv shell dev` in Terminal.
 	sc, err := net.Dial("unix", socketPath())
@@ -103,10 +113,13 @@ func TestEngineWithRealVault(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	frame('d', []byte("ls /sys/class/net\r"))
 	time.Sleep(800 * time.Millisecond)
+	frame('d', []byte("for c in ps which tar less vi jq; do command -v $c >/dev/null && printf 'has-%s ' $c; done; echo; ps -e | grep -c bash\r"))
+	time.Sleep(800 * time.Millisecond)
 	frame('d', []byte("exit\r"))
 	out, _ := io.ReadAll(sbr)
 	sc.Close()
-	if !strings.Contains(string(out), "shell-42") {
+	t.Logf("shell session output: %q", out)
+	if !strings.Contains(string(out), "shell-42") || !strings.Contains(string(out), "has-ps has-which has-tar has-less has-vi has-jq") {
 		t.Fatalf("shell output: %q", out)
 	}
 	// The command log arrives asynchronously: wait up to 5 s for both lines.
@@ -242,15 +255,28 @@ func TestEngineWithRealVault(t *testing.T) {
 	if r := s.do(request{Op: "azure-account", Vault: "dev"}); r.Kind != "locked" {
 		t.Fatal("ran after lock")
 	}
+	// Removing Azure CLI removes python (nothing else needs it); libc
+	// stays for the Shell, certs for Kubernetes.
+	s.do(request{Op: "unlock", Vault: "dev"})
+	if r := s.do(request{Op: "plugin-remove", Vault: "dev", Provider: "azure-cli"}); !r.OK {
+		t.Fatalf("remove azure-cli: %+v", r)
+	}
+	if rts := runtimeNames(s.do(request{Op: "plugins", Vault: "dev"}).Runtimes); rts != "certs,libc,shell" {
+		t.Fatalf("after removing Azure CLI: %s", rts)
+	}
+	if ok, out := sh(s, "dev", "command -v python3 || echo no-python; command -v az || echo no-az"); !ok || out != "no-python\nno-az" {
+		t.Fatalf("after removing Azure CLI: %q", out)
+	}
+	s.do(request{Op: "lock", Vault: "dev"})
 	r = s.do(request{Op: "audit"})
-	var net []string
+	var nets []string
 	for _, e := range r.Audit {
 		if e.Event == "vault.network" {
-			net = append(net, e.Result+" "+e.Detail["target"])
+			nets = append(nets, e.Result+" "+e.Detail["target"])
 		}
 	}
-	t.Logf("network log: %v", net)
-	if len(net) < 2 {
+	t.Logf("network log: %v", nets)
+	if len(nets) < 2 {
 		t.Fatal("network connections not in the audit log")
 	}
 }

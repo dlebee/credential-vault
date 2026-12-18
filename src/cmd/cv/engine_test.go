@@ -36,7 +36,7 @@ func start(t *testing.T) (*session, *fake.Store) {
 	outR, outW := io.Pipe()
 	testAllowRun = true
 	fr := &fakeRunner{}
-	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, fr.start)
+	goEngine(t, inR, inW, outR, outW, fr.start)
 	return &session{t: t, in: inW, out: bufio.NewScanner(outR), runner: fr}, fs
 }
 
@@ -322,4 +322,24 @@ func TestRunOpDisabledOutsideTests(t *testing.T) {
 	if r := s.do(request{Op: "run", Vault: "dev", Argv: []string{"cat", "/root/.config/gh/hosts.yml"}}); r.Kind != "refused" {
 		t.Fatalf("generic run allowed: %+v", r)
 	}
+}
+
+// goEngine runs an engine for a test and stops it before the test's temp
+// home goes: no engine goroutine may outlive its test or its CV_HOME (one
+// that did replaced the real app's ~/.cv/run/engine.sock on 2026-12-18).
+func goEngine(t *testing.T, inR *io.PipeReader, inW *io.PipeWriter, outR *io.PipeReader, outW *io.PipeWriter, start runner.Starter) {
+	done := make(chan struct{})
+	go func() {
+		runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, start)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		inW.Close()
+		go io.Copy(io.Discard, outR)
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Error("the engine did not stop")
+		}
+	})
 }

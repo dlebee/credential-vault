@@ -6,11 +6,9 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/dlebee/credential-vault/src/core/audit"
 	"github.com/dlebee/credential-vault/src/core/vault"
 )
 
@@ -147,7 +145,7 @@ func TestEngineStartEmptiesActiveGitConfig(t *testing.T) {
 	// A second engine on the same home, as after a crash: no vault runs.
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, (&fakeRunner{}).start)
+	goEngine(t, inR, inW, outR, outW, (&fakeRunner{}).start)
 	s2 := &session{t: t, in: inW, out: bufio.NewScanner(outR)}
 	s2.do(request{Op: "status"})
 	if b, _ := os.ReadFile(activeGitPath()); strings.Contains(string(b), "insteadOf") {

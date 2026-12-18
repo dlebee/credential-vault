@@ -188,8 +188,10 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 	e.syncKube()
 	e.mu.Unlock()
 	stop := make(chan struct{})
-	go e.watchWindows(stop)
-	go e.serveShells(stop)
+	var bg sync.WaitGroup // stopped before runEngine returns, so nothing outlives it
+	bg.Add(2)
+	go func() { defer bg.Done(); e.watchWindows(stop) }()
+	go func() { defer bg.Done(); e.serveShells(stop) }()
 	defer e.stopAgents()
 
 	sc := bufio.NewScanner(in)
@@ -205,6 +207,7 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 		go func() { defer wg.Done(); e.send(e.handle(req)) }()
 	}
 	close(stop)
+	bg.Wait()
 	e.mu.Lock()
 	for name := range e.vms {
 		e.stopVM(name)

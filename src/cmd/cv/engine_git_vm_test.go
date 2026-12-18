@@ -10,11 +10,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/dlebee/credential-vault/src/core/audit"
 	"github.com/dlebee/credential-vault/src/core/keystore/fake"
 	"github.com/dlebee/credential-vault/src/core/vault"
 	"github.com/dlebee/credential-vault/src/platform"
@@ -24,11 +22,7 @@ import (
 
 // Git and GitHub CLI in a real vault; only Touch ID is faked.
 func TestGitAndGitHubInRealVault(t *testing.T) {
-	imgs, _ := filepath.Abs("../../../build/images")
-	if _, err := os.Stat(imgs + "/base.ext4"); err != nil {
-		t.Skip("no vault images")
-	}
-	t.Setenv("CV_IMAGES", imgs)
+	vaultImages(t)
 	home, _ := os.MkdirTemp("/tmp", "cvg") // short path: unix socket names are limited to 104 bytes
 	defer os.RemoveAll(home)
 	t.Setenv("CV_HOME", home)
@@ -36,7 +30,7 @@ func TestGitAndGitHubInRealVault(t *testing.T) {
 	vault.Use(&fake.Store{})
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, platform.StartVault)
+	goEngine(t, inR, inW, outR, outW, platform.StartVault)
 	s := &session{t: t, in: inW, out: bufio.NewScanner(outR)}
 
 	r := s.do(request{Op: "init-begin"})

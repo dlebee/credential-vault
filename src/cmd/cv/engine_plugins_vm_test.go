@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dlebee/credential-vault/src/core/audit"
 	"github.com/dlebee/credential-vault/src/core/keystore/fake"
 	"github.com/dlebee/credential-vault/src/core/vault"
 	"github.com/dlebee/credential-vault/src/platform"
@@ -25,11 +24,7 @@ import (
 // realEngine starts the engine with real vault VMs; only Touch ID is faked.
 func realEngine(t *testing.T, prefix string) (*session, *fake.Store) {
 	t.Helper()
-	imgs, _ := filepath.Abs("../../../build/images")
-	if _, err := os.Stat(imgs + "/base.ext4"); err != nil {
-		t.Skip("no vault images")
-	}
-	t.Setenv("CV_IMAGES", imgs)
+	vaultImages(t)
 	home, _ := os.MkdirTemp("/tmp", prefix) // short path: unix socket names are limited to 104 bytes
 	t.Cleanup(func() { os.RemoveAll(home) })
 	t.Setenv("CV_HOME", home)
@@ -38,9 +33,8 @@ func realEngine(t *testing.T, prefix string) (*session, *fake.Store) {
 	vault.Use(fs)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, platform.StartVault)
+	goEngine(t, inR, inW, outR, outW, platform.StartVault)
 	s := &session{t: t, in: inW, out: bufio.NewScanner(outR)}
-	t.Cleanup(func() { inW.Close() })
 	r := s.do(request{Op: "init-begin"})
 	s.do(request{Op: "init-confirm", Answers: []string{r.Words[r.Check[0]-1], r.Words[r.Check[1]-1]}})
 	return s, fs
