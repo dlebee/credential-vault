@@ -38,7 +38,7 @@ struct VaultsView: View {
                     Text("Activity").tag(1)
                 }
                 .pickerStyle(.segmented).frame(width: 220).padding()
-                if tab == 0 { detail } else { activity }
+                if tab == 0 { ScrollView { detail } } else { activity }
             }
         }
         .task {
@@ -99,6 +99,7 @@ struct VaultsView: View {
                 }
             }
             .padding(24)
+            .frame(maxWidth: 760, alignment: .leading)
         } else {
             ContentUnavailableView("No vault selected", systemImage: "lock", description: Text("Create one with New vault."))
         }

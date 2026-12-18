@@ -8,7 +8,8 @@ struct CredentialVaultApp: App {
         Window("Vaults", id: "vaults") {
             VaultsView().environmentObject(store)
         }
-        .defaultSize(width: 860, height: 560)
+        .defaultSize(width: 860, height: 600)
+        .windowResizability(.contentMinSize)
 
         MenuBarExtra {
             MenuView().environmentObject(store)
