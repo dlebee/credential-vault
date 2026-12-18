@@ -1,6 +1,16 @@
 # Source
 
-Nothing is implemented yet.
+Milestone 1 is in:
+
+| Path | What it is |
+|---|---|
+| `cmd/cv/` | The `cv` command |
+| `core/vault/` | Vaults on disk: create, unlock window, lock, destroy |
+| `core/seal/` | ECIES sealing (P-256 ECDH, HKDF-SHA256, AES-256-GCM), bound to the vault name |
+| `core/audit/` | Append-only, hash-chained audit log |
+| `macos/enclave/` | `cv-enclave.swift`, the only native code (Secure Enclave key + Touch ID ECDH), and its Go wrapper |
+
+The plan below is the target layout.
 
 ## Platforms
 

@@ -27,3 +27,8 @@ What credential-vault does **not** fully defend against today. Each entry says w
 
 - **What:** a command run inside a vault prints a secret, for example a token, `--debug` output or `config view --raw`, and the output goes back to the host.
 - **Narrowed by:** per-provider deny lists, redaction of known token formats in output, and no interactive shell into a vault.
+
+## R5: The ECDH result crosses a pipe (milestone 1)
+
+- **What:** `cv-enclave` returns the ECDH shared secret to `cv` over a pipe. Another process running as the user can't read that pipe, but root could.
+- **Narrowed by:** the secret only exists after a Touch ID approval, and `cv` wipes it right after use. Planned: move the helper into the signed `cv daemon` so the secret never leaves one process.

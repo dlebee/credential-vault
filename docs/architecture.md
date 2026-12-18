@@ -54,3 +54,20 @@ An agent can't just connect to `cv-mcp` and start asking for unlocks. It has to 
 4. `cv agents list` / `cv agents revoke <name>` show and remove pairings.
 
 A paired agent can still only *ask*. Each unlock and each step-up request still needs your finger.
+
+## Protected shell
+
+`cv shell <vault>` always asks for a **fresh** Touch ID, even inside an open window, then opens a shell inside the vault. It's how you sign in the first time (`az login --use-device-code`) and fix things by hand. The shell times out on its own, and every command typed in it goes to the audit log. Agents can't open one.
+
+## Audit log
+
+Every unlock, lock, step-up, command, refusal, shell session and pairing is written to an append-only log **outside** the vault (`~/.cv/audit.log`), so it can be read while everything is locked. Each entry carries the SHA-256 of the one before, so an edited or deleted entry breaks the chain. `cv audit verify` checks it. Entries name who asked: you, a paired agent, or a terminal.
+
+## Network
+
+A vault has no direct network. All traffic leaves through one egress proxy run by `cv daemon`, which:
+
+- allows only the hosts on the vault's allowlist (for example Azure sign-in, Azure Resource Manager, and your cluster API servers), so even a compromised vault can't send secrets elsewhere;
+- logs each connection: destination, time, bytes, and the command that caused it.
+
+It logs connection details, not content. Logging content would mean intercepting TLS, and the log would then be full of tokens.
