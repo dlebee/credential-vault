@@ -99,7 +99,7 @@ type response struct {
 	Pairs       []pairView      `json:"pairs,omitempty"`   // mcp-pairs
 	Pairing     *pairingResult  `json:"pairing,omitempty"` // mcp-pair-begin: shown once
 	MCPOn       bool            `json:"mcpOn,omitempty"`
-	CLIOn       bool            `json:"cliOn,omitempty"` // cli-check: the gh shim is installed   // mcp-pairs: the MCP server is on
+	CLIOn       bool            `json:"cliOn,omitempty"`   // cli-check: the gh shim is installed   // mcp-pairs: the MCP server is on
 	Desktop     *desktopExt     `json:"desktop,omitempty"` // mcp-pairs: our Claude Desktop extension
 }
 

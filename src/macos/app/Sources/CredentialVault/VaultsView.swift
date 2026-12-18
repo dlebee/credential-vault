@@ -778,7 +778,7 @@ struct GitHubPanel: View {
                         Spacer()
                         Button("Refresh") { Task { await check() } }
                     }.statusBar(.ok)
-                    Text("Use gh in the vault's Shell tab.").font(.caption).foregroundStyle(.secondary)
+                    Text("Use gh in the vault's Shell tab, or in Terminal (below).").font(.caption).foregroundStyle(.secondary)
                 } else if checked {
                     if let code, let url {
                         HStack(spacing: 12) {
@@ -796,6 +796,8 @@ struct GitHubPanel: View {
                         }.statusBar(.warn)
                     }
                 }
+                Divider().padding(.vertical, 4)
+                GhInTerminal()
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
         }
@@ -896,5 +898,53 @@ struct ExpiryBanner: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(Color.orange.opacity(0.12))
+    }
+}
+
+/// "gh in Terminal": the shim (~/.cv/bin/gh) and its PATH line, with
+/// Check/Fix like the git config lines. gh typed in Terminal then runs in
+/// the open vault that has the GitHub CLI (lab e19).
+struct GhInTerminal: View {
+    @EnvironmentObject var store: Store
+    @State private var on = false
+    @State private var checks: [CheckItem] = []
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("gh in Terminal").font(.headline)
+            if !loaded {
+                ProgressView().controlSize(.small)
+            } else if !on {
+                PluginStatus(kind: .info, text: "Run gh in any Terminal window and it runs here, in the open vault, with this vault's sign-in.",
+                             action: "Turn on") { Task { await run("cli-fix") } }
+            } else if checks.allSatisfy(\.ok) {
+                HStack {
+                    PluginStatus(kind: .ok, text: "gh in a new Terminal window runs in the open vault with the GitHub CLI.")
+                    Menu {
+                        Button("Turn off", role: .destructive) { Task { await run("cli-remove") } }
+                    } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                }
+            } else {
+                ForEach(checks.filter { !$0.ok }, id: \.self) { c in
+                    PluginStatus(kind: .warn, text: c.name + (c.detail.map { ": " + $0 } ?? ""),
+                                 action: (c.fix ?? false) ? "Fix" : nil) { Task { await run("cli-fix") } }
+                }
+            }
+            if on {
+                Text("No Touch ID while the vault is open; changing the sign-in (gh auth login, refresh) asks for one. With two vaults open, say which: CV_VAULT=name gh …. Commands that would print the token are refused.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { await run("cli-check") }
+    }
+
+    private func run(_ op: String) async {
+        if let r = await store.run(["op": op]) {
+            on = r.cliOn ?? false
+            checks = r.checks ?? []
+        }
+        loaded = true
     }
 }

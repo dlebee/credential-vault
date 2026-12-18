@@ -58,6 +58,18 @@ The client's name in every prompt and audit entry comes from its pairing, never 
 
 `cv shell <vault>` always asks for a **fresh** Touch ID, even inside an open window, then opens a shell inside the vault. It's how you sign in the first time (`az login --use-device-code`) and fix things by hand. The shell times out on its own, and every command typed in it goes to the audit log. Agents can't open one.
 
+## gh in Terminal (streamed CLIs)
+
+Turned on in the GitHub CLI tab ("gh in Terminal"; lab e19). The app links the engine binary as `~/.cv/bin/gh` and adds one marked line to `~/.zshrc` (and `~/.bash_profile` if it exists) that puts `~/.cv/bin` first on PATH. Check/Fix/Turn off manage only that line and that link, like the `~/.gitconfig` include lines.
+
+- **The shim** (`ghshim.go`) sends `gh`'s arguments to the engine's `~/.cv/run/exec.sock` (0600). It sends only display variables: never `GH_TOKEN`, `PAGER`, `GH_HOST` or the like. With a terminal it puts it in raw mode and passes window sizes on; without one it passes Ctrl-C on as a signal. It exits with gh's exit code. If the app isn't running, or no vault has the GitHub CLI, it runs the Mac's own `gh`.
+- **The engine** (`stream.go`) picks the vault: `CV_VAULT=<name>`, else a vault whose git folders cover the current folder, else the one open vault with the GitHub CLI. Two open vaults with no rule are refused, naming both. A locked vault is refused. Then:
+  - It refuses commands that would print the token on the Mac (`gh auth token`, `auth status --show-token`, `auth git-credential`, `config get oauth_token`) and ones that wrap any code (`alias set|import`, `extension …`).
+  - It asks a **fresh Touch ID** for `gh auth login|logout|refresh|switch`. Inside the unlock window, other commands need none, like kubectl and git.
+  - It audits `vault.exec` with the command line, hiding `secret set --body` values and token-shaped words. It never logs stdin or output.
+  - It relays the vault's **exec service** (vsock 1030), replacing GitHub tokens in the output with `[token hidden by credential-vault]`.
+- **In the vault** (`exec.go`), only a declared plugin's tool runs, by its fixed name, with no shell and no `env`. It gets a PTY when the Mac has a terminal, pipes otherwise. The vault sets the environment. `GH_BROWSER` is the agent as `cv-open-url`, which hands `https://github.com/…` URLs to the Mac to open (other URLs are dropped and audited). If the Mac side goes away, gh is hung up.
+
 ## Audit log
 
 Every unlock, lock, step-up, command, refusal, shell session and pairing is written to an append-only log **outside** the vault (`~/.cv/audit.log`), so it can be read while everything is locked. Each entry carries the SHA-256 of the one before, so an edited or deleted entry breaks the chain. `cv audit verify` checks it. Entries name who asked: `you`, or `agent:<name>` for a paired app (see [mcp.md](mcp.md#audit)).
