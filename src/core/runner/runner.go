@@ -81,6 +81,7 @@ func RulesFor(providers []string) []Rule {
 		},
 		"digitalocean": {
 			{"api.digitalocean.com:443", "DigitalOcean API (doctl, and kube tokens for DOKS)", "DigitalOcean"},
+			{"cloud.digitalocean.com:443", "DigitalOcean token check (doctl auth init)", "DigitalOcean"},
 		},
 		"linode": {
 			{"api.linode.com:443", "Linode API (linode-cli, and LKE kubeconfigs)", "Linode"},
