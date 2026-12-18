@@ -12,7 +12,7 @@
 │  - 127.0.0.1 listeners       │            │  - holds the real credentials│
 └──────▲───────────────▲───────┘            └──────────────────────────────┘
        │               │
-   cv CLI         cv-mcp (MCP server for AI agents)
+   cv CLI         credential-vault mcp (stdio launcher for AI apps) ──► ~/.cv/run/mcp.sock
 ```
 
 Everything is Go except a small Swift/Objective-C piece for the Secure Enclave and Touch ID (see [../src/README.md](../src/README.md)). `cv` and the runner ship as one signed binary. The runner lives in `cv daemon`, which `launchd` starts.
@@ -20,7 +20,7 @@ Everything is Go except a small Swift/Objective-C piece for the Secure Enclave a
 - **cv-runner** (`src/runner`): boots vaults on Apple's Virtualization.framework. It's the only thing that talks to a vault. It has no console, no ssh, no shared folders and no host-side sockets for the VM. It's signed with a Developer ID, uses the hardened runtime and library validation, and is installed root-owned.
 - **cv-agent** (`src/guest`): runs inside the vault. An initramfs hook receives the disk key over vsock. After boot, the agent serves requests from the runner and loads the provider plugins.
 - **cv** (`src/cli`): the user's command line. It talks to the runner.
-- **cv-mcp** (`src/mcp`): an MCP server with tools such as `list_vaults`, `request_unlock(vault, reason, duration)` and `run(vault, command)`. It returns output only, never secrets.
+- **MCP server** (`src/cmd/cv/mcp*.go`, see [mcp.md](mcp.md)): served by the engine on `~/.cv/run/mcp.sock`. An AI app starts `credential-vault mcp --token-file …`, the engine's own binary, which relays MCP over stdio to the socket. Tools: `list_vaults`, `describe_vault`, `get_vault_activity`, `whoami`, `unlock_vault(vault, reason, minutes?)` and `lock_vault`. They never return secrets, tokens or command output, and there is no `run` tool.
 - **Providers** (`src/providers/*`): one plugin per kind of credential. Each provider has a guest part (holds and uses the credential) and an optional host part (the stand-in the user's tools see).
 
 ## Keys and unlock
@@ -44,16 +44,15 @@ Host root can't forge an approval without a finger, and a nonce can't be replaye
 
 Each vault has its own Secure Enclave keys, disk and window. A stopped vault costs only disk space. A running one costs a few hundred MB to 2 GB of RAM, depending on what it holds.
 
-## Pairing AI agents (MCP)
+## Pairing AI apps (MCP)
 
-An agent can't just connect to `cv-mcp` and start asking for unlocks. It has to **pair** first:
+MCP is off until you turn it on in **Settings → MCP**; only then does the engine listen, on `http://127.0.0.1:7412/mcp` and on `~/.cv/run/mcp.sock`. An app can't just connect: **you** pair it first (details in [mcp.md](mcp.md)):
 
-1. The agent's MCP client asks to pair, giving its name.
-2. `cv` shows a Touch ID prompt: "Pair agent *<name>* with vaults: dev, prod?". You pick the vaults and approve.
-3. The agent gets its own token, scoped to those vaults and stored by its MCP client. Every later unlock or run is tagged with the agent's name, and that name appears in the Touch ID prompt.
-4. `cv agents list` / `cv agents revoke <name>` show and remove pairings.
+1. **Add pairing…**: you type its name, such as "Claude Code". The name must be unique ASCII, 32 characters or fewer, and not reserved.
+2. The engine makes a random code, writes it to `~/.cv/mcp/claude-code.token` (0600) and keeps only its SHA-256 in `~/.cv/mcp/pairs.json`. The sheet shows the `claude mcp add --transport http … --header "Authorization: Bearer …"` command, and the URL and header for other apps; **Show code** brings them back. No Touch ID: a pairing can only ask.
+3. Every message on the socket is checked against the pairing again: unpaired or switched off, it stops at once.
 
-A paired agent can still only *ask*. Each unlock and each step-up request still needs your finger.
+The client's name in every prompt and audit entry comes from its pairing, never from the request: "unlock vault “dev” for 10 minutes because Claude Code asked: “…”". A paired app can still only *ask*. Each unlock still needs your finger, and runs the app's own unlock code (`unlockLocked`).
 
 ## Protected shell
 
@@ -61,7 +60,7 @@ A paired agent can still only *ask*. Each unlock and each step-up request still 
 
 ## Audit log
 
-Every unlock, lock, step-up, command, refusal, shell session and pairing is written to an append-only log **outside** the vault (`~/.cv/audit.log`), so it can be read while everything is locked. Each entry carries the SHA-256 of the one before, so an edited or deleted entry breaks the chain. `cv audit verify` checks it. Entries name who asked: you, a paired agent, or a terminal.
+Every unlock, lock, step-up, command, refusal, shell session and pairing is written to an append-only log **outside** the vault (`~/.cv/audit.log`), so it can be read while everything is locked. Each entry carries the SHA-256 of the one before, so an edited or deleted entry breaks the chain. `cv audit verify` checks it. Entries name who asked: `you`, or `agent:<name>` for a paired app (see [mcp.md](mcp.md#audit)).
 
 ## Network
 

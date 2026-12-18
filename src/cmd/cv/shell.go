@@ -33,7 +33,7 @@ func socketPath() string { return filepath.Join(vault.Home(), "run", "engine.soc
 var socketCheckEvery = 3 * time.Second
 
 // errSocketInUse: another engine answers on the socket; it is left alone.
-var errSocketInUse = errors.New("another credential-vault engine is serving the shell socket")
+var errSocketInUse = errors.New("another credential-vault engine is serving this socket")
 
 // listenShellSocket takes the socket at path, unless a live engine answers
 // there: a second engine (a test, a stray run) must never steal the socket
@@ -78,7 +78,12 @@ func inodeOf(path string) uint64 {
 // was removed or replaced; on stop it removes the socket only if it is
 // still its own.
 func (e *engine) serveShells(stop chan struct{}) {
-	path := socketPath()
+	e.serveSocket(stop, socketPath(), "engine.shell-socket", e.shellClient)
+}
+
+// serveSocket is serveShells for any of the engine's sockets: path, its
+// audit event name, and the handler for each connection.
+func (e *engine) serveSocket(stop chan struct{}, path, event string, handle func(net.Conn)) {
 	var mu sync.Mutex
 	var ln net.Listener
 	var ino uint64
@@ -89,7 +94,7 @@ func (e *engine) serveShells(stop chan struct{}) {
 		first = false
 		if err != nil {
 			if err.Error() != lastErr { // once per change, not every tick
-				record(e.log, "engine.shell-socket", "", err, map[string]string{"path": path})
+				record(e.log, event, "", err, map[string]string{"path": path})
 			}
 			lastErr = err.Error()
 			return false
@@ -104,7 +109,7 @@ func (e *engine) serveShells(stop chan struct{}) {
 				if err != nil {
 					return
 				}
-				go e.shellClient(c)
+				go handle(c)
 			}
 		}()
 		return true
@@ -139,7 +144,7 @@ func (e *engine) serveShells(stop chan struct{}) {
 				mu.Unlock()
 			}
 			if start() {
-				record(e.log, "engine.shell-socket", "", nil, map[string]string{"event": "socket was missing or replaced; listening again", "path": path})
+				record(e.log, event, "", nil, map[string]string{"event": "socket was missing or replaced; listening again", "path": path})
 			}
 		}
 	}

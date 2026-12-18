@@ -46,3 +46,13 @@ SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" VERSION=0.3.0 ./scr
 ```
 
 macOS may ask once to let `codesign` use the key in your keychain.
+
+## The Claude Desktop extension
+
+Released on its own, from the same signing secrets:
+
+1. Push a tag `claude-desktop-extension/v<version>` (for example `claude-desktop-extension/v1.0.0`). The `release-desktop-extension` workflow builds `credential-vault.mcpb`, signs it with the Developer ID certificate (`mcpb sign`, with the Developer ID intermediate), fails unless `mcpb verify` says `Signature is valid` (trusted, not self-signed), and publishes it with `SHA256SUMS`.
+2. Copy the JSON from the job summary into `src/cmd/cv/manifest/desktop-extension.json`.
+3. Release the app (`mac/v*`). That app downloads and checks the pinned extension when you click **Add to Claude Desktop**.
+
+See [mcp.md](mcp.md#claude-desktop-one-button).

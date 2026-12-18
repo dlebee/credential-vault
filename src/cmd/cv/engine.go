@@ -9,6 +9,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,9 @@ type request struct {
 	Context   string     `json:"context,omitempty"`  // cluster-remove
 	Confirm   bool       `json:"confirm,omitempty"`  // plugin-remove: the app confirmed deleting a kubeconfig
 	Git       *vault.Git `json:"git,omitempty"`      // git-set
+	Client    string     `json:"client,omitempty"`   // mcp-pair-begin: the name the user typed
+	Pair      string     `json:"pair,omitempty"`     // mcp-revoke, mcp-client: the pairing's id
+	On        bool       `json:"on,omitempty"`       // mcp-enable, mcp-client: on or off
 }
 
 type vaultInfo struct {
@@ -60,6 +64,8 @@ type vaultInfo struct {
 	Rules     []runner.Rule `json:"rules"`
 	MemoryMB  int           `json:"memoryMB"`
 	CPUs      int           `json:"cpus"`
+	// Identity is what the vault was last seen signed in as (names only).
+	Identity []idFactView `json:"identity,omitempty"`
 }
 
 type response struct {
@@ -89,6 +95,11 @@ type response struct {
 	Plugins     []pluginState   `json:"plugins,omitempty"`  // plugins: installed versions, reinstall needed
 	Runtimes    []runtimeState  `json:"runtimes,omitempty"` // plugins: the vault's runtimes and their users
 	Git         *gitState       `json:"git,omitempty"`
+	Vault       string          `json:"vault,omitempty"`   // events: the vault an MCP client asks about
+	Pairs       []pairView      `json:"pairs,omitempty"`   // mcp-pairs
+	Pairing     *pairingResult  `json:"pairing,omitempty"` // mcp-pair-begin: shown once
+	MCPOn       bool            `json:"mcpOn,omitempty"`   // mcp-pairs: the MCP server is on
+	Desktop     *desktopExt     `json:"desktop,omitempty"` // mcp-pairs: our Claude Desktop extension
 }
 
 // pluginInfo is one plugin in the app's catalog, with the hosts it adds.
@@ -172,12 +183,16 @@ type engine struct {
 
 	pendingPhrase string
 	pendingCheck  []int
+
+	mcp        mcpState      // the MCP server's memory (mcp.go)
+	events     chan response // pushed to the app with id 0 (see push)
+	mcpChanged chan struct{} // MCP turned on or off (serveMCP)
 }
 
 func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter) {
 	e := &engine{log: log, start: start, enc: json.NewEncoder(out), vms: map[string]runner.Vault{},
 		kube: map[string]*kubeServer{}, kctx: loadAllContexts(), agents: map[string]net.Listener{},
-		git: map[string]*gitServer{}, missing: map[string]string{}}
+		git: map[string]*gitServer{}, missing: map[string]string{}, events: make(chan response, 64), mcpChanged: make(chan struct{}, 1)}
 	cleanDownloads()
 	// No VM outlives the engine, so no window does either.
 	if list, err := vault.List(); err == nil {
@@ -190,11 +205,14 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 	e.mu.Lock()
 	e.syncKube()
 	e.mu.Unlock()
+	writeHelperPointer()
 	stop := make(chan struct{})
 	var bg sync.WaitGroup // stopped before runEngine returns, so nothing outlives it
-	bg.Add(2)
+	bg.Add(4)
 	go func() { defer bg.Done(); e.watchWindows(stop) }()
 	go func() { defer bg.Done(); e.serveShells(stop) }()
+	go func() { defer bg.Done(); e.serveMCP(stop) }()
+	go func() { defer bg.Done(); e.sendEvents(stop) }()
 	defer e.stopAgents()
 
 	sc := bufio.NewScanner(in)
@@ -395,6 +413,7 @@ func (e *engine) refreshContexts(name string) ([]string, error) {
 	saveContexts(name, out)
 	e.syncKube()
 	e.mu.Unlock()
+	e.noteKubeIdentity(name, out)
 	return out, nil
 }
 
@@ -421,6 +440,46 @@ func (e *engine) handle(req request) response {
 		return e.runIn(req) // long-running: doesn't hold the state lock
 	case "git-keys", "git-keygen":
 		return e.gitOp(req)
+	case "mcp-pair-begin":
+		r, err := e.pairClient(context.Background(), req.Client)
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: kindOf(err)}
+		}
+		return response{ID: req.ID, OK: true, Pairing: &r}
+	case "mcp-enable":
+		if err := e.setMCPEnabled(req.On); err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true, MCPOn: req.On}
+	case "mcp-client":
+		if err := e.setClientOff(req.Pair, !req.On); err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true}
+	case "mcp-desktop":
+		path, err := e.desktopExtension(context.Background())
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true, Line: path}
+	case "mcp-pair-show":
+		r, err := showPairing(req.Pair)
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true, Pairing: &r}
+	case "mcp-pairs":
+		d := installedDesktopExt()
+		res := response{ID: req.ID, OK: true, Pairs: []pairView{}, MCPOn: mcpEnabled(), Desktop: &d}
+		for _, p := range loadPairs() {
+			res.Pairs = append(res.Pairs, p.view())
+		}
+		return res
+	case "mcp-revoke":
+		if err := e.revokePair(req.Pair); err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true}
 	case "cluster-sources":
 		return e.clusterSources(req)
 	case "cluster-add":
@@ -513,7 +572,7 @@ func (e *engine) handle(req request) response {
 		for _, s := range list {
 			_, running := e.vms[s.Name]
 			vi := vaultInfo{Name: s.Name, Providers: s.Providers, Open: s.Open(), Window: int(s.Window.Minutes()), Running: running, Rules: rulesOf(s),
-				MemoryMB: orDefault(s.MemoryMB, 1024), CPUs: orDefault(s.CPUs, 2)}
+				MemoryMB: orDefault(s.MemoryMB, 1024), CPUs: orDefault(s.CPUs, 2), Identity: identityViews(s.Name)}
 			if vi.Open {
 				vi.OpenUntil = s.OpenUntil
 			}
@@ -569,57 +628,11 @@ func (e *engine) handle(req request) response {
 		res.OK = true
 
 	case "unlock":
-		name := req.Vault
-		var allow []string
-		var memMB, cpus int
-		st, known := statusOf(name)
-		if known {
-			allow = allowList(st)
-			memMB, cpus = st.MemoryMB, st.CPUs
-		}
-		t0 := time.Now()
-		until, err := vault.UnlockAndUse(name, time.Duration(req.Minutes)*time.Minute, appRequester, func(diskKey []byte) error {
-			if _, running := e.vms[name]; running {
-				return nil // already running: Touch ID only extends the window
-			}
-			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: allow,
-				MemoryMB: memMB, CPUs: cpus,
-				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) },
-				OnCommand: func(cmd string) {
-					if g, ok := strings.CutPrefix(cmd, "[git-audit] "); ok {
-						ev := "vault.git"
-						if strings.HasPrefix(g, "plugin ") {
-							ev = "vault.plugin"
-						}
-						record(e.log, ev, name, nil, map[string]string{"event": g})
-						return
-					}
-					record(e.log, "vault.shell.command", name, nil, map[string]string{"command": cmd})
-				}}, diskKey)
-			if err != nil {
-				return err
-			}
-			e.vms[name] = v
-			return nil
-		})
-		d := map[string]string{}
-		if err == nil {
-			d["until"] = until.Format(time.RFC3339)
-			d["boot"] = time.Since(t0).Round(time.Millisecond).String()
-		}
-		record(e.log, "vault.unlock", name, err, d)
+		until, err := e.unlockLocked(context.Background(), req.Vault, time.Duration(req.Minutes)*time.Minute, unlockAsk{actor: "you", reason: func(label, dur string) string {
+			return fmt.Sprintf("unlock %s for %s (asked by %s)", label, dur, appRequester)
+		}})
 		if err != nil {
 			return fail(err)
-		}
-		if v, ok := e.vms[name]; ok && len(gitHostsOf(st)) > 0 {
-			if gerr := pushGitHosts(v, st); gerr != nil {
-				record(e.log, "vault.git", name, gerr, map[string]string{"event": "git hosts sent to the vault"})
-			}
-		}
-		list, _ := vault.List()
-		e.writeActiveGit(list)
-		if has(providersOrNil(name), "kube-context") {
-			go e.refreshContexts(name) // the cluster list, fresh from the vault
 		}
 		res.OK, res.Until = true, until
 
@@ -674,10 +687,7 @@ func (e *engine) handle(req request) response {
 		res.OK, res.Until = true, until
 
 	case "lock":
-		e.stopVM(req.Vault)
-		err := vault.Lock(req.Vault)
-		record(e.log, "vault.lock", req.Vault, err, map[string]string{"reason": "locked by you; vault powered off"})
-		if err != nil {
+		if err := e.lockLocked(req.Vault, "you", "locked by you; vault powered off"); err != nil {
 			return fail(err)
 		}
 		res.OK = true
@@ -792,6 +802,13 @@ func (e *engine) recordEgress(name string, g runner.Egress) {
 
 // runIn runs a command inside a running vault, streaming its output.
 func (e *engine) runIn(req request) response {
+	return e.runInWith(req, func(l string) { e.send(response{ID: req.ID, Event: "line", Line: l}) })
+}
+
+// runInWith is runIn sending each output line to onLine (nil: nowhere).
+// The sign-in checks (azure-account, github-status, do-account,
+// linode-account) also update the vault's identity card.
+func (e *engine) runInWith(req request, onLine func(string)) response {
 	res := response{ID: req.ID}
 	argv := req.Argv
 	timeout := 2 * time.Minute
@@ -832,7 +849,9 @@ func (e *engine) runIn(req request) response {
 	var lines []string
 	exit, err := v.Run(argv, timeout, func(l string) {
 		lines = append(lines, l)
-		e.send(response{ID: req.ID, Event: "line", Line: l})
+		if onLine != nil {
+			onLine(l)
+		}
 	})
 	d := map[string]string{"command": strings.Join(argv, " ")}
 	if err == nil {
@@ -843,6 +862,7 @@ func (e *engine) runIn(req request) response {
 		res.Error, res.Kind = err.Error(), "error"
 		return res
 	}
+	e.noteSignIn(req.Vault, req.Op, exit, lines)
 	res.OK, res.Exit, res.Output = exit == 0, &exit, lines
 	if exit != 0 {
 		res.Error, res.Kind = fmt.Sprintf("the command exited with code %d", exit), "error"
@@ -890,6 +910,8 @@ func kindOf(err error) string {
 		return "denied"
 	case errors.Is(err, keystore.ErrInvalidated):
 		return "invalidated"
+	case errors.Is(err, keystore.ErrCancelled):
+		return "cancelled"
 	case errors.Is(err, vault.ErrWrongPhrase):
 		return "wrong-phrase"
 	case errors.Is(err, errLocked):
@@ -898,4 +920,87 @@ func kindOf(err error) string {
 		return "refused"
 	}
 	return "error"
+}
+
+// unlockAsk says who asked for an unlock: the audit actor, the Touch ID
+// reason (from the vault's label and the window, see vault.UnlockAsked)
+// and extra audit detail.
+type unlockAsk struct {
+	actor  string
+	reason func(label, dur string) string
+	detail map[string]string
+}
+
+// unlockLocked is the one unlock path, for the app and for MCP clients:
+// Touch ID, boot the vault VM with the disk key, then git hosts, the
+// active git config, the cluster list and the sign-in names. Callers hold
+// e.mu. d 0 is the vault's window. ctx withdraws a waiting prompt.
+func (e *engine) unlockLocked(ctx context.Context, name string, d time.Duration, ask unlockAsk) (time.Time, error) {
+	var allow []string
+	var memMB, cpus int
+	st, known := statusOf(name)
+	if known {
+		allow = allowList(st)
+		memMB, cpus = st.MemoryMB, st.CPUs
+	}
+	t0 := time.Now()
+	until, err := vault.UnlockAsked(ctx, name, d, ask.reason, func(diskKey []byte) error {
+		if _, running := e.vms[name]; running {
+			return nil // already running: Touch ID only extends the window
+		}
+		v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: allow,
+			MemoryMB: memMB, CPUs: cpus,
+			OnEgress: func(g runner.Egress) { e.recordEgress(name, g) },
+			OnCommand: func(cmd string) {
+				if g, ok := strings.CutPrefix(cmd, "[git-audit] "); ok {
+					ev := "vault.git"
+					if strings.HasPrefix(g, "plugin ") {
+						ev = "vault.plugin"
+					}
+					record(e.log, ev, name, nil, map[string]string{"event": g})
+					return
+				}
+				record(e.log, "vault.shell.command", name, nil, map[string]string{"command": cmd})
+			}}, diskKey)
+		if err != nil {
+			return err
+		}
+		e.vms[name] = v
+		return nil
+	})
+	d2 := map[string]string{}
+	for k, v := range ask.detail {
+		d2[k] = v
+	}
+	if err == nil {
+		d2["until"] = until.Format(time.RFC3339)
+		d2["boot"] = time.Since(t0).Round(time.Millisecond).String()
+	}
+	recordAs(e.log, ask.actor, "vault.unlock", name, err, d2)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if v, ok := e.vms[name]; ok && len(gitHostsOf(st)) > 0 {
+		if gerr := pushGitHosts(v, st); gerr != nil {
+			record(e.log, "vault.git", name, gerr, map[string]string{"event": "git hosts sent to the vault"})
+		}
+	}
+	list, _ := vault.List()
+	e.writeActiveGit(list)
+	if has(providersOrNil(name), "kube-context") {
+		go e.refreshContexts(name) // the cluster list, fresh from the vault
+	}
+	e.noteGitIdentity(name)
+	if refreshIdentityOnUnlock {
+		go e.refreshIdentity(name)
+	}
+	return until, nil
+}
+
+// lockLocked closes a vault's window and powers its VM off. Callers hold e.mu.
+func (e *engine) lockLocked(name, actor, reason string) error {
+	e.stopVM(name)
+	err := vault.Lock(name)
+	recordAs(e.log, actor, "vault.lock", name, err, map[string]string{"reason": reason})
+	return err
 }

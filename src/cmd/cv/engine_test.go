@@ -29,12 +29,13 @@ type session struct {
 }
 
 func start(t *testing.T) (*session, *fake.Store) {
-	t.Setenv("CV_HOME", t.TempDir())
+	t.Setenv("CV_HOME", shortDir(t)) // short: the engine listens on unix sockets in it
 	fs := &fake.Store{}
 	vault.Use(fs)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	testAllowRun = true
+	refreshIdentityOnUnlock = false // keep the commands tests count to their own
 	fr := &fakeRunner{}
 	goEngine(t, inR, inW, outR, outW, fr.start)
 	return &session{t: t, in: inW, out: bufio.NewScanner(outR), runner: fr}, fs
@@ -196,6 +197,9 @@ func (s *session) do(req request) response {
 		}
 		var res response
 		json.Unmarshal(s.out.Bytes(), &res)
+		if res.ID == 0 && res.Event != "" {
+			continue // pushed to the app (MCP banner, refresh), not an answer
+		}
 		if res.ID != s.id {
 			s.t.Fatalf("response id %d, want %d", res.ID, s.id)
 		}

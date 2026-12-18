@@ -42,3 +42,20 @@ What credential-vault does **not** fully defend against today. Each entry says w
   - read from a hidden prompt, never from the command line;
   - every recovery attempt is audited.
 - Keep the phrase off the Mac. Losing a vault only means signing in again.
+
+## R7: A paired app's token is usable by any same-user process
+
+- **What:** the MCP token sits in `~/.cv/mcp/<app>.token` (0600). Any process running as you can read it, connect to `~/.cv/run/mcp.sock` and ask to unlock *as that app*, so the prompt would say "because Claude asked". Pairings aren't yet bound to the client's code signature (Claude.app's team ID, or the Claude Code binary), so the engine can't tell the real client from a copy of its token.
+- **Narrowed by:** every unlock still needs your touch, and the prompt quotes the reason. The app shows its own "Claude is trying to unlock…" line. Only one prompt shows at a time, and three no's in a row pause the app. The audit records the client's own `clientInfo` and the peer pid. Revoke is instant.
+- **Future work:** at pairing, record the code signature of the launcher's parent process and refuse sessions from another parent (lab needed: Claude Code can run under node or wrappers).
+
+## R8: `pairs.json` has no integrity protection
+
+- **What:** `~/.cv/mcp/pairs.json` is protected by file mode only. A same-user process could add a pairing of its own (a hash of a token it chose) or rename one, without Touch ID.
+- **Narrowed by:** only SHA-256 hashes of tokens are stored, so reading the file gives no token. A pairing added this way can still only *ask*, and every unlock prompt needs your touch. The audit has no `mcp.pair` entry for it, and Settings lists it.
+- **Future work:** a MAC over the records with a key in the data-protection Keychain, limited to the signed helper's access group. Ad hoc dev builds complicate the access group.
+
+## R9: The identity card is readable while locked
+
+- **What:** `~/.cv/vaults/<v>/identity.json` holds account names and emails (GitHub login, Azure user plus subscription and tenant names, DigitalOcean and Linode emails, context names, git hosts). It must be readable while the vault is locked, so it isn't encrypted. Any process running as you can read it, as it can `vault.json`, and every paired app gets it through the tools.
+- **Narrowed by:** names only, never tokens or tenant and subscription IDs; 0600; cleared on sign-out detection and plugin removal; removed with the vault.

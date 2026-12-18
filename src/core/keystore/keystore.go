@@ -6,7 +6,10 @@
 // Everything else in cv is shared and only talks to this interface.
 package keystore
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // Key is a hardware key as stored on disk: an opaque handle only this
 // machine's hardware can use, plus its P-256 public key (X9.63, 65 bytes).
@@ -25,10 +28,22 @@ type Store interface {
 	// Agree prompts with reason, then returns the ECDH shared secret
 	// between k and peer. The caller wipes the result.
 	Agree(k *Key, peer []byte, reason string) ([]byte, error)
+	// AgreeContext is Agree with a prompt that is withdrawn when ctx ends
+	// (a timeout, or the asker went away). A withdrawn prompt returns
+	// ErrCancelled; nothing is agreed.
+	AgreeContext(ctx context.Context, k *Key, peer []byte, reason string) ([]byte, error)
+	// Verify shows a biometric-only prompt with reason, not tied to any
+	// key (no passcode fallback). Used to approve actions that belong to
+	// no vault, such as pairing an MCP client. Withdrawn when ctx ends.
+	Verify(ctx context.Context, reason string) error
 }
 
 // ErrDenied means the user cancelled or the biometric check failed.
 var ErrDenied = errors.New("Touch ID was not approved")
+
+// ErrCancelled means the prompt was withdrawn before the user answered:
+// it timed out, or whoever asked went away.
+var ErrCancelled = errors.New("the Touch ID request was withdrawn before it was answered")
 
 // ErrInvalidated means the key can never be used again because the enrolled
 // biometrics changed after it was made.

@@ -33,6 +33,16 @@ Nothing may **use** a vault's credentials without a fresh Touch ID. That covers 
 - The global scope relies on `active.gitconfig` being emptied on lock; a crash leaves it full, which fails fast ("couldn't connect") until the engine starts again and empties it.
 - Not yet tested: real github.com LFS uploads (per-action `Authorization` grants would reach git-lfs on the Mac), GUI git clients that ignore `extraHeader` or `insteadOf`.
 
+## AI apps over MCP
+
+See [mcp.md](mcp.md#threats) for the full table.
+
+- **A paired app can only ask.** Every unlock it asks for is a fresh Touch ID on the vault's own key, through the same code as the app's Unlock button. The prompt names the app (from its pairing record, never from the request) and quotes its cleaned reason. Reasons that read like prompt text, or name another paired app, are refused before any prompt.
+- **Pairing is yours.** It starts in the app and needs Touch ID. The token goes to a 0600 file the app's launcher reads, never through a tool result, so it never reaches a model's transcript. Only its SHA-256 is stored. Revoke takes effect on the next message and closes open sessions.
+- **Read tools share names, not access.** Vault settings, account names (the identity card), context names and filtered activity. Never credentials, tokens, kubeconfig contents, commands or output.
+- **The socket** (`~/.cv/run/mcp.sock`, 0600 in a 0700 folder) keeps out other users. Same-user processes can reach it, and can read a token file, so they can ask *as* that app. They still need your touch. Binding pairings to the client's code signature is future work ([known-risks R7](known-risks.md)).
+- Prompt fatigue: one MCP prompt at a time, and three no's in a row pause that app for 10 minutes.
+
 ## Out of scope
 
 - Physical attacks on the Secure Enclave.

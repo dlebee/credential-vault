@@ -7,11 +7,26 @@ final class Store: ObservableObject {
     @Published var vaults: [VaultInfo] = []
     @Published var now = Date()
     @Published var message: String?
+    /// While a paired app's unlock prompt is up: "Claude is trying to unlock
+    /// vault “dev”…" and the app's reason, as the engine sent them.
+    @Published var asking: (line: String, reason: String)?
+    /// Set to show the app's Settings in the main window (Cmd-, or the menu).
+    @Published var showSettings = false
     let engine: Engine?
     private var timer: Timer?
 
     init() {
         engine = try? Engine()
+        engine?.onEvent = { [weak self] r in
+            Task { @MainActor in
+                guard let self else { return }
+                switch r.event {
+                case "mcp-asking": self.asking = (r.line ?? "", r.output?.first ?? "")
+                case "mcp-done": self.asking = nil
+                default: await self.refresh()
+                }
+            }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }

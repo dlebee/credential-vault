@@ -27,14 +27,59 @@ struct VaultsView: View {
                         Spacer()
                         Button { showNew = true } label: { Image(systemName: "plus") }
                             .buttonStyle(.borderless).help("New vault").accessibilityLabel("New vault")
-                        SettingsLink { Image(systemName: "gearshape") }
-                            .buttonStyle(.borderless).help("Settings: recovery and reset").accessibilityLabel("Settings")
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // Pinned to the bottom, not scrolling with the vaults.
+                VStack(spacing: 0) {
+                    Divider()
+                    Button { selection = VaultsView.settingsTag } label: {
+                        Label("Settings", systemImage: "gearshape")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(selection == VaultsView.settingsTag ? Color.accentColor.opacity(0.18) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(8)
+                }
+                .background(.bar)
+            }
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
+            if selection == VaultsView.settingsTag {
+                VStack(spacing: 0) {
+                    AskingBanner()
+                    SettingsView()
+                }
+            } else {
+                vaultDetail
+            }
+        }
+        .task {
+            await store.refresh()
+            if !store.initialized { openWindow(id: "onboarding") }
+            if store.showSettings { selection = VaultsView.settingsTag; store.showSettings = false }
+            if selection == nil { selection = store.vaults.first?.name }
+        }
+        .onChange(of: store.showSettings) { _, show in
+            if show { selection = VaultsView.settingsTag; store.showSettings = false }
+        }
+        .onChange(of: store.vaults) { _, vs in if selection == nil { selection = vs.first?.name } }
+        .onChange(of: tab) { _, t in if t == 1 || t == 3 { Task { await loadAudit() } } }
+        .onChange(of: hasShell) { _, has in if !has && tab == 2 { tab = 0 } }
+        .onChange(of: selection) { _, _ in if !hasShell && tab == 2 { tab = 0 } }
+        .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
+    }
+
+    /// The sidebar's Settings row (vault names can't contain ":").
+    static let settingsTag = ":settings"
+
+    @ViewBuilder private var vaultDetail: some View {
             VStack(alignment: .leading, spacing: 0) {
+                AskingBanner()
                 ForEach(store.expiringSoon) { v in ExpiryBanner(vault: v) }
                 if let v = store.vaults.first(where: { $0.name == selection }) {
                     VaultBar(vault: v)
@@ -65,17 +110,6 @@ struct VaultsView: View {
                     }
                 }
             }
-        }
-        .task {
-            await store.refresh()
-            if !store.initialized { openWindow(id: "onboarding") }
-            if selection == nil { selection = store.vaults.first?.name }
-        }
-        .onChange(of: store.vaults) { _, vs in if selection == nil { selection = vs.first?.name } }
-        .onChange(of: tab) { _, t in if t == 1 || t == 3 { Task { await loadAudit() } } }
-        .onChange(of: hasShell) { _, has in if !has && tab == 2 { tab = 0 } }
-        .onChange(of: selection) { _, _ in if !hasShell && tab == 2 { tab = 0 } }
-        .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
     }
 
     private var hasShell: Bool {
@@ -94,6 +128,7 @@ struct VaultsView: View {
                     Spacer()
                 }
                 PluginTabs(vault: v).id(v.name + "-plugins")
+                SignsInAs(vault: v)
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in the Settings tab.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()

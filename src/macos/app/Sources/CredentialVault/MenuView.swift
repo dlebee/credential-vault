@@ -14,6 +14,7 @@ struct MenuView: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             Divider()
+            AskingBanner()
             if !store.initialized {
                 Button("Set up credential-vault…") { show("onboarding") }
                     .padding(14)
@@ -35,7 +36,7 @@ struct MenuView: View {
                 }
                 .disabled(!store.vaults.contains(where: { $0.open }))
                 Button("Manage vaults…") { show("vaults") }
-                SettingsLink { Text("Settings…") }
+                Button("Settings…") { store.showSettings = true; show("vaults") }
                 Divider()
                 Button("Quit credential-vault") { NSApp.terminate(nil) }
             }
