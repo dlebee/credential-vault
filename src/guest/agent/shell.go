@@ -178,7 +178,10 @@ HISTFILE=/root/.bash_history
 HISTCONTROL=
 __cv_log() { local c; c=$(HISTTIMEFORMAT= builtin history 1 | sed -E 's/^ *[0-9]+ *//'); [ -n "$c" ] && [ "$c" != "$__cv_last" ] && printf '%s\n' "$c" > /run/cv/cmdlog; __cv_last=$c; }
 PROMPT_COMMAND=__cv_log
-PS1='vault \W ▸ '
+PS1='\[\e[1;32m\]vault\[\e[0m\] \[\e[1;34m\]\W\[\e[0m\] ▸ '
+alias ls='ls --color=auto'
+alias ll='ls -la --color=auto'
+alias grep='grep --color=auto'
 `
 
 func startCommandLog() {
