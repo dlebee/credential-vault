@@ -155,7 +155,7 @@ func TestTouchReasonListsRuntimes(t *testing.T) {
 	if !strings.Contains(r, "with runtimes certs, libc, python") || !strings.Contains(r, "it may reach login.microsoftonline.com") {
 		t.Fatal(r)
 	}
-	if r := touchReason("add", "dev", "shell-git", &p, []string{"git"}, nil); !strings.Contains(r, "with runtime git in vault dev") {
+	if r := touchReason("add", "dev", "shell-git", &p, []string{"git"}, nil); !strings.Contains(r, "with runtime git in vault \u201cdev\u201d") {
 		t.Fatal(r)
 	}
 }

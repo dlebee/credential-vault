@@ -626,6 +626,21 @@ func (e *engine) handle(req request) response {
 		}
 		res.OK = true
 
+	case "extend":
+		if _, ok := e.vms[req.Vault]; !ok {
+			return fail(errLocked)
+		}
+		until, err := vault.Extend(req.Vault)
+		d := map[string]string{"event": "window extended"}
+		if err == nil {
+			d["until"] = until.Format(time.RFC3339)
+		}
+		record(e.log, "vault.unlock", req.Vault, err, d)
+		if err != nil {
+			return fail(err)
+		}
+		res.OK, res.Until = true, until
+
 	case "lock":
 		e.stopVM(req.Vault)
 		err := vault.Lock(req.Vault)

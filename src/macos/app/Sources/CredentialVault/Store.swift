@@ -72,4 +72,17 @@ final class Store: ObservableObject {
 
     func unlock(_ name: String) async { await run(["op": "unlock", "vault": name]) }
     func lock(_ name: String) async { await run(["op": "lock", "vault": name]) }
+    func extend(_ name: String) async { await run(["op": "extend", "vault": name]) }
+
+    /// Seconds left in an open vault's window, nil when locked.
+    func secondsLeft(_ v: VaultInfo) -> Int? {
+        guard v.open, let until = v.openUntil else { return nil }
+        return max(0, Int(until.timeIntervalSince(now)))
+    }
+
+    /// Open vaults that lock within two minutes, soonest first.
+    var expiringSoon: [VaultInfo] {
+        vaults.filter { (secondsLeft($0) ?? .max) <= 120 }
+              .sorted { (secondsLeft($0) ?? 0) < (secondsLeft($1) ?? 0) }
+    }
 }

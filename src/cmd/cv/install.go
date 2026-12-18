@@ -376,7 +376,7 @@ func touchReason(verb, vaultName, id string, p *pluginPin, rts []string, hosts [
 		}
 		what += " " + strings.Join(rts, ", ")
 	}
-	r := fmt.Sprintf("%s %s in vault %s", verb, what, vaultName)
+	r := fmt.Sprintf("%s %s in %s", verb, what, vault.Label(vaultName))
 	if len(hosts) > 0 {
 		h := strings.Join(hosts, ", ")
 		if len(h) > 110 {
@@ -602,7 +602,7 @@ func (e *engine) pluginRemove(req request) response {
 	if anyTools && !running {
 		return fail(fmt.Errorf("%w: removing %s deletes its tools and sign-in inside the vault", errLocked, pluginName(id)))
 	}
-	reason := fmt.Sprintf("remove %s from vault %s", pluginName(id), req.Vault)
+	reason := fmt.Sprintf("remove %s from %s", pluginName(id), vault.Label(req.Vault))
 	if len(ids) > 1 {
 		var names []string
 		for _, x := range ids[:len(ids)-1] {

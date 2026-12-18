@@ -35,6 +35,7 @@ struct VaultsView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
             VStack(alignment: .leading, spacing: 0) {
+                ForEach(store.expiringSoon) { v in ExpiryBanner(vault: v) }
                 if let v = store.vaults.first(where: { $0.name == selection }) {
                     VaultBar(vault: v)
                     Divider()
@@ -118,11 +119,15 @@ struct VaultsView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 260)
                 if networkView == 0 {
+                    ScrollView {
                     GroupBox("Rules") {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(v.rules ?? [], id: \.self) { r in
                                 HStack(alignment: .firstTextBaseline) {
-                                    Text(r.host).font(.system(.body, design: .monospaced)).frame(width: 300, alignment: .leading).textSelection(.enabled)
+                                    Text(r.host).font(.system(.body, design: .monospaced))
+                                        .lineLimit(1).truncationMode(.middle)
+                                        .frame(minWidth: 300, idealWidth: 480, maxWidth: 560, alignment: .leading)
+                                        .textSelection(.enabled).help(r.host)
                                     VStack(alignment: .leading) {
                                         Text(r.reason)
                                         Text(r.from).font(.caption).foregroundStyle(.secondary)
@@ -134,6 +139,7 @@ struct VaultsView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         .padding(6)
+                    }
                     }
                 } else {
                     HStack {
@@ -836,5 +842,27 @@ struct DOPanel: View {
             store.message = nil // not signed in is an answer, not an error
         }
         checked = true
+    }
+}
+
+/// Shown at the top of the window while a vault has two minutes or less left.
+struct ExpiryBanner: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var busy = false
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "timer").foregroundStyle(.orange)
+            Text("Vault \u{201C}\(vault.name)\u{201D} locks in \(store.remaining(vault) ?? "")")
+                .monospacedDigit()
+            Spacer()
+            Button(busy ? "Waiting for Touch ID…" : "Keep open \(vault.windowMinutes) more minutes") {
+                Task { busy = true; await store.extend(vault.name); busy = false }
+            }
+            .buttonStyle(.borderedProminent).disabled(busy)
+            Button("Lock now") { Task { await store.lock(vault.name) } }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(Color.orange.opacity(0.12))
     }
 }

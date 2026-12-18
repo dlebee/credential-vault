@@ -181,7 +181,7 @@ func (e *engine) shellClient(c net.Conn) {
 		reply(msg)
 		return
 	}
-	if err := vault.Verify(req.Vault, fmt.Sprintf("open a shell in vault %s", req.Vault)); err != nil {
+	if err := vault.Verify(req.Vault, fmt.Sprintf("open a shell in %s", vault.Label(req.Vault))); err != nil {
 		record(e.log, "vault.shell", req.Vault, err, nil)
 		reply("denied: " + err.Error())
 		return

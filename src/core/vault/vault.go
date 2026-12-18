@@ -281,7 +281,7 @@ func UnlockAndUse(name string, d time.Duration, requester string, use func(diskK
 	if d <= 0 {
 		d = cfg.Window
 	}
-	reason := fmt.Sprintf("unlock vault %s for %s (asked by %s)", name, human(d), requester)
+	reason := fmt.Sprintf("unlock %s for %s (asked by %s)", Label(name), human(d), requester)
 	shared, err := keys.Agree(key, cfg.DiskKey.Ephemeral, reason)
 	if err != nil {
 		return time.Time{}, err
@@ -458,13 +458,45 @@ func Verify(name, reason string) error {
 	return err
 }
 
+// Label is how Touch ID prompts name a vault, so every prompt says which one.
+func Label(name string) string { return "vault \u201c" + name + "\u201d" }
+
+// Extend keeps an open vault open for one more window from now. It asks for
+// a fresh Touch ID, like the unlock itself: staying open longer is the owner's call.
+func Extend(name string) (time.Time, error) {
+	cfg, _, err := load(name)
+	if err != nil {
+		return time.Time{}, err
+	}
+	open := false
+	if list, err := List(); err == nil {
+		for _, st := range list {
+			if st.Name == name && st.Open() {
+				open = true
+			}
+		}
+	}
+	if !open {
+		return time.Time{}, errors.New("the vault is locked: unlock it instead")
+	}
+	d := cfg.Window
+	if d <= 0 {
+		d = 10 * time.Minute
+	}
+	if err := Verify(name, fmt.Sprintf("keep %s open for another %s", Label(name), human(d))); err != nil {
+		return time.Time{}, err
+	}
+	until := time.Now().Add(d).UTC()
+	return until, writeJSON(windowFile(name), map[string]time.Time{"openUntil": until})
+}
+
 // SetWindow changes how long one unlock keeps the vault open. It asks for
 // Touch ID: a longer window weakens the vault, so only the owner may change it.
 func SetWindow(name string, d time.Duration) error {
 	if d < time.Minute || d > 24*time.Hour {
 		return errors.New("the window must be between 1 minute and 24 hours")
 	}
-	if err := Verify(name, fmt.Sprintf("let vault %s stay open for %s per unlock", name, human(d))); err != nil {
+	if err := Verify(name, fmt.Sprintf("let %s stay open for %s per unlock", Label(name), human(d))); err != nil {
 		return err
 	}
 	cfg, _, err := load(name)
@@ -483,7 +515,7 @@ func SetProviders(name string, providers []string) error {
 			return fmt.Errorf("unknown provider %q", p)
 		}
 	}
-	if err := Verify(name, fmt.Sprintf("change what vault %s holds and can reach", name)); err != nil {
+	if err := Verify(name, fmt.Sprintf("change which plugins %s has and what it can reach", Label(name))); err != nil {
 		return err
 	}
 	cfg, _, err := load(name)
@@ -587,9 +619,9 @@ func Approve(name string, hosts []string) error {
 	if len(hosts) == 0 {
 		return nil
 	}
-	reason := fmt.Sprintf("let vault %s reach %s", name, strings.Join(hosts, ", "))
+	reason := fmt.Sprintf("let %s reach %s", Label(name), strings.Join(hosts, ", "))
 	if len(reason) > 160 {
-		reason = fmt.Sprintf("let vault %s reach %d new cluster addresses", name, len(hosts))
+		reason = fmt.Sprintf("let %s reach %d new cluster addresses", Label(name), len(hosts))
 	}
 	if err := Verify(name, reason); err != nil {
 		return err

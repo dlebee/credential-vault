@@ -474,7 +474,7 @@ func (e *engine) gitSet(req request) response {
 	for _, h := range gitHostsOf(before) {
 		old[h.Host] = h
 	}
-	reason := fmt.Sprintf("let git on this Mac use vault %s", req.Vault)
+	reason := gitReason(req.Vault, g)
 	if g.HTTPS {
 		reason += " over HTTPS; the vault adds its token for " + strings.Join(hosts, ", ")
 	}
@@ -528,3 +528,20 @@ func (e *engine) gitSet(req request) response {
 
 // testGitUpstreams points git hosts at local test servers. Never set in the app.
 var testGitUpstreams map[string]string
+
+// gitReason says in the Touch ID prompt what the git change does, and for which vault.
+func gitReason(name string, g vault.Git) string {
+	var hosts []string
+	for _, h := range g.Hosts {
+		hosts = append(hosts, h.Host)
+	}
+	r := fmt.Sprintf("change git settings of %s", vault.Label(name))
+	if len(hosts) > 0 {
+		h := strings.Join(hosts, ", ")
+		if len(h) > 100 {
+			h = fmt.Sprintf("%d hosts", len(hosts))
+		}
+		r += ": git on this Mac may use it for " + h
+	}
+	return r
+}
