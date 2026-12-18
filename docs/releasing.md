@@ -11,21 +11,32 @@ The `release-mac` workflow then:
 
 1. builds the vault images on Linux (arm64): the kernel, the vault agent, and the base system, which needs Docker;
 2. builds the app on macOS and signs it with the Developer ID, using the hardened runtime and a secure timestamp. The engine helper also gets the virtualization entitlement;
-3. notarizes it with Apple and staples the ticket;
+3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
 4. publishes a GitHub Release with `credential-vault-<version>-macos-arm64.zip` and its SHA-256.
 
-## One-time setup: repository secrets (owner only)
+## One-time setup (owner only)
 
-Add these under *Settings → Secrets and variables → Actions*. Never paste them into chats, issues or logs.
+The signing setup matches `dlebee/k8s-buddy`, so it's the same certificate, Apple ID and app-specific password. GitHub never shows secret values again once saved, so they have to be added to this repository too, from wherever you keep them (for example 1Password). Never paste them into chats, issues or logs.
 
-| Secret | What it is | How to get it |
-|---|---|---|
-| `MACOS_SIGN_IDENTITY` | The certificate's full name | `security find-identity -v -p codesigning` shows it, for example `Developer ID Application: Your Name (TEAMID)` |
-| `MACOS_CERT_P12_BASE64` | The Developer ID certificate and its private key, base64 | Keychain Access → My Certificates → right-click the Developer ID Application certificate → Export as `.p12` with a strong password, then `base64 -i cert.p12 \| pbcopy`. Delete the `.p12` afterwards |
-| `MACOS_CERT_PASSWORD` | The `.p12` export password | The one you chose |
-| `NOTARY_KEY_P8_BASE64` | App Store Connect API key, base64 | App Store Connect → Users and Access → Integrations → App Store Connect API → generate a key with the Developer role, download the `.p8` (only possible once), then `base64 -i AuthKey_XXXX.p8 \| pbcopy` |
-| `NOTARY_KEY_ID` | The key's ID | Shown next to the key |
-| `NOTARY_ISSUER_ID` | The issuer ID | Shown at the top of the keys page |
+**1. An environment named `release`** (Settings → Environments → New environment), with these **secrets**:
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERT_P12_BASE64` | The Developer ID Application certificate and its key, exported as `.p12`, then base64-encoded |
+| `MACOS_CERT_PASSWORD` | The `.p12` password |
+| `AC_APPLE_ID` | The Apple ID used for notarization |
+| `AC_APP_PASSWORD` | An app-specific password for that Apple ID (appleid.apple.com → Sign-In and Security) |
+
+You can set them from a terminal, where each command prompts for the value without echoing it:
+
+```sh
+gh secret set MACOS_CERT_P12_BASE64 --env release --repo dlebee/credential-vault
+gh secret set MACOS_CERT_PASSWORD  --env release --repo dlebee/credential-vault
+gh secret set AC_APPLE_ID          --env release --repo dlebee/credential-vault
+gh secret set AC_APP_PASSWORD      --env release --repo dlebee/credential-vault
+```
+
+**2. Repository variables** (not secret): `MACOS_SIGNING_IDENTITY` and `AC_TEAM_ID`, with the same values as in k8s-buddy.
 
 ## Local signed build (optional)
 
