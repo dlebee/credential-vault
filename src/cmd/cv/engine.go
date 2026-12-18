@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -175,7 +176,7 @@ type engine struct {
 
 func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter) {
 	e := &engine{log: log, start: start, enc: json.NewEncoder(out), vms: map[string]runner.Vault{},
-		kube: map[string]*kubeServer{}, kctx: map[string][]string{}, agents: map[string]net.Listener{},
+		kube: map[string]*kubeServer{}, kctx: loadAllContexts(), agents: map[string]net.Listener{},
 		git: map[string]*gitServer{}, missing: map[string]string{}}
 	cleanDownloads()
 	// No VM outlives the engine, so no window does either.
@@ -382,10 +383,16 @@ func (e *engine) refreshContexts(name string) ([]string, error) {
 		return nil, err
 	}
 	if code != 0 {
-		out = nil // no kubeconfig yet
+		// kubectl failed (not installed yet, or no kubeconfig): keep the
+		// clusters we knew rather than wiping the Mac's kubeconfig files.
+		e.mu.Lock()
+		known := append([]string(nil), e.kctx[name]...)
+		e.mu.Unlock()
+		return known, nil
 	}
 	e.mu.Lock()
 	e.kctx[name] = out
+	saveContexts(name, out)
 	e.syncKube()
 	e.mu.Unlock()
 	return out, nil
@@ -611,6 +618,9 @@ func (e *engine) handle(req request) response {
 		}
 		list, _ := vault.List()
 		e.writeActiveGit(list)
+		if has(providersOrNil(name), "kube-context") {
+			go e.refreshContexts(name) // the cluster list, fresh from the vault
+		}
 		res.OK, res.Until = true, until
 
 	case "set-providers":
@@ -679,6 +689,8 @@ func (e *engine) handle(req request) response {
 		if err != nil {
 			return fail(err)
 		}
+		delete(e.kctx, req.Vault)
+		os.Remove(contextsPath(req.Vault))
 		e.syncKube()
 		res.OK = true
 
@@ -703,6 +715,12 @@ func (e *engine) handle(req request) response {
 		record(e.log, "setup.reset", "", err, map[string]string{"what": "all vaults and the recovery key deleted"})
 		if err != nil {
 			return fail(err)
+		}
+		e.kctx = map[string][]string{}
+		if fs, _ := filepath.Glob(filepath.Join(kubeDir(), "*.contexts.json")); fs != nil {
+			for _, f := range fs {
+				os.Remove(f)
+			}
 		}
 		e.syncKube()
 		os.Remove(KubeconfigPath())

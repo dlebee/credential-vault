@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dlebee/credential-vault/src/core/vault"
 )
@@ -88,6 +89,8 @@ func TestKubeCheckAndFix(t *testing.T) {
 	if r := s.do(request{Op: "kube-check", Vault: "dev"}); !allOK(r.Checks) {
 		t.Fatalf("check: %+v", r.Checks)
 	}
+	s.do(request{Op: "kube-contexts", Vault: "dev"}) // the refresh started at unlock is done
+	time.Sleep(200 * time.Millisecond)
 	os.Remove(KubeconfigPath())
 	if r := s.do(request{Op: "kube-check", Vault: "dev"}); allOK(r.Checks) {
 		t.Fatal("check missed a deleted kubeconfig")

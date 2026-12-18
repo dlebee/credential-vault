@@ -19,6 +19,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"hash/fnv"
@@ -286,4 +287,32 @@ func writeFileAtomic(p, s string) error {
 		return err
 	}
 	return os.Rename(tmp, p)
+}
+
+// Cluster (context) names per vault, kept so the Mac's kubeconfig files
+// still list a vault's clusters after a restart or while it's locked.
+// Names only: no credentials.
+func contextsPath(vault string) string { return filepath.Join(kubeDir(), vault+".contexts.json") }
+
+func saveContexts(vault string, ctxs []string) {
+	os.MkdirAll(kubeDir(), 0o700)
+	b, _ := json.Marshal(ctxs)
+	writeFileAtomic(contextsPath(vault), string(b))
+}
+
+func loadAllContexts() map[string][]string {
+	m := map[string][]string{}
+	fs, _ := filepath.Glob(filepath.Join(kubeDir(), "*.contexts.json"))
+	for _, f := range fs {
+		var c []string
+		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &c) == nil {
+			m[strings.TrimSuffix(filepath.Base(f), ".contexts.json")] = c
+		}
+	}
+	return m
+}
+
+func providersOrNil(name string) []string {
+	p, _ := providersOf(name)
+	return p
 }
