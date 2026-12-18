@@ -10,6 +10,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            PairedAppsSection()
             Section("Recovery") {
                 HStack {
                     VStack(alignment: .leading) {
@@ -34,7 +35,7 @@ struct SettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 300)
+        .frame(width: 560, height: 560)
         .confirmationDialog("Erase everything?", isPresented: $askReset, titleVisibility: .visible) {
             Button("Continue to erase…", role: .destructive) { showReset = true }
             Button("Cancel", role: .cancel) {}

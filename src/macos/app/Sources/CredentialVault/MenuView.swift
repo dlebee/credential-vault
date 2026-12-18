@@ -14,6 +14,7 @@ struct MenuView: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             Divider()
+            AskingBanner()
             if !store.initialized {
                 Button("Set up credential-vault…") { show("onboarding") }
                     .padding(14)

@@ -14,6 +14,38 @@ struct VaultInfo: Codable, Identifiable, Equatable {
     let rules: [NetRule]?
     let memoryMB: Int?
     let cpus: Int?
+    let identity: [IdentityFact]?
+}
+
+// One line of a vault's identity card: what it was last seen signed in as.
+// Names only, never access.
+struct IdentityFact: Codable, Equatable, Hashable {
+    let plugin: String
+    let account: String?
+    let detail: [String]?
+    let lastSeen: Date
+}
+
+// A paired MCP client (Settings → Paired apps).
+struct PairInfo: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let unlock: Bool
+    let lock: Bool
+    let pairedAt: Date
+    let lastUsed: Date?
+    let lastClientInfo: String?
+    let fingerprint: String
+    let tokenFile: String
+}
+
+// Shown once after pairing: where the token went and what to paste.
+struct PairingResult: Codable {
+    let pair: PairInfo
+    let helper: String
+    let tokenFile: String
+    let command: String
+    let desktop: String
 }
 
 struct NetRule: Codable, Equatable, Hashable, Identifiable {
@@ -196,6 +228,9 @@ struct EngineResponse: Codable {
     let runtimes: [RuntimeState]?
     let git: GitState?
     let checks: [CheckItem]?
+    let vault: String?
+    let pairs: [PairInfo]?
+    let pairing: PairingResult?
 }
 
 struct EngineError: LocalizedError {
@@ -213,6 +248,9 @@ final class Engine {
     private var waiting: [Int: CheckedContinuation<EngineResponse, Error>] = [:]
     private var lineHandlers: [Int: (String) -> Void] = [:]
     private let lock = NSLock()
+    /// Called on the main queue for messages the engine sends on its own
+    /// (id 0): an MCP client asking to unlock, or "changed".
+    var onEvent: ((EngineResponse) -> Void)?
     private let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .custom { dec in
@@ -251,6 +289,10 @@ final class Engine {
         lock.unlock()
         for line in lines {
             guard let res = try? decoder.decode(EngineResponse.self, from: line) else { continue }
+            if res.id == 0, res.event != nil {
+                DispatchQueue.main.async { [weak self] in self?.onEvent?(res) }
+                continue
+            }
             if res.event == "line" {
                 let h = lock.withLock { lineHandlers[res.id] }
                 if let h, let l = res.line { DispatchQueue.main.async { h(l) } }

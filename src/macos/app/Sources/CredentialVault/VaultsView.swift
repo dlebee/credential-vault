@@ -35,6 +35,7 @@ struct VaultsView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
             VStack(alignment: .leading, spacing: 0) {
+                AskingBanner()
                 ForEach(store.expiringSoon) { v in ExpiryBanner(vault: v) }
                 if let v = store.vaults.first(where: { $0.name == selection }) {
                     VaultBar(vault: v)
@@ -94,6 +95,7 @@ struct VaultsView: View {
                     Spacer()
                 }
                 PluginTabs(vault: v).id(v.name + "-plugins")
+                SignsInAs(vault: v)
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in the Settings tab.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
