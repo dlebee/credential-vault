@@ -48,6 +48,9 @@ func TestMCPBForClaudeDesktop(t *testing.T) {
 	if m["manifest_version"] != "0.3" || srv["type"] != "binary" || cfg["env"].(map[string]any)["CV_MCP_TOKEN"] != pr.Pairing.Code {
 		t.Errorf("manifest %v", m)
 	}
+	if files["icon.png"] == nil || m["icon"] != "icon.png" || m["long_description"] == nil || len(m["tools"].([]any)) != len(mcpTools) {
+		t.Errorf("icon, long_description or tools missing: %v", m)
+	}
 	if f := files["server/credential-vault-mcp"]; f == nil || f.Mode().Perm()&0o100 == 0 {
 		t.Fatal("server script missing or not executable")
 	}

@@ -11,14 +11,31 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
+
+//go:embed mcpb-icon.png
+var mcpbIcon []byte
+
+const mcpbLong = `credential-vault keeps your cloud, Kubernetes and git credentials in **locked vaults** on this Mac. Each vault is a small Linux VM whose disk only opens with Touch ID.
+
+With this extension, Claude can:
+
+- **list your vaults** and what each one reaches: accounts, Kubernetes contexts, git hosts;
+- **ask you to unlock one**, with a short reason. macOS shows a Touch ID prompt naming the vault and quoting the reason, and nothing opens unless you touch;
+- **lock a vault** when it's done.
+
+Claude never sees a credential, token or command output. Once a vault is open, Claude uses your normal tools (kubectl, git, az, gh) until the vault locks itself again.
+
+Needs the credential-vault app running, with MCP turned on in Settings → MCP.`
 
 // buildMCPB writes ~/.cv/mcp/<slug>.mcpb (0600) and returns its path.
 func buildMCPB(id string) (string, error) {
@@ -31,8 +48,17 @@ func buildMCPB(id string) (string, error) {
 		"name":             "credential-vault",
 		"display_name":     "credential-vault",
 		"version":          appVersion(),
-		"description":      "See your credential-vault vaults and what each signs in as, and ask to unlock one. Every unlock asks for Touch ID on this Mac.",
-		"author":           map[string]any{"name": "credential-vault"},
+		"description":      "See your locked credential vaults and ask to unlock one, always with Touch ID on this Mac.",
+		"long_description": mcpbLong,
+		"author":           map[string]any{"name": "David Lebee", "url": "https://github.com/dlebee"},
+		"icon":             "icon.png",
+		"homepage":         "https://github.com/dlebee/credential-vault",
+		"documentation":    "https://github.com/dlebee/credential-vault/blob/main/docs/mcp.md",
+		"support":          "https://github.com/dlebee/credential-vault/issues",
+		"repository":       map[string]any{"type": "git", "url": "https://github.com/dlebee/credential-vault"},
+		"license":          "Apache-2.0",
+		"keywords":         []string{"credentials", "vault", "touch id", "kubernetes", "kubectl", "git", "azure", "security"},
+		"tools":            mcpbTools(),
 		"server": map[string]any{
 			"type":        "binary",
 			"entry_point": "server/credential-vault-mcp",
@@ -63,6 +89,9 @@ func buildMCPB(id string) (string, error) {
 		return "", err
 	}
 	if err := add("server/credential-vault-mcp", 0o755, []byte(script)); err != nil {
+		return "", err
+	}
+	if err := add("icon.png", 0o644, mcpbIcon); err != nil {
 		return "", err
 	}
 	if err := zw.Close(); err != nil {
@@ -152,4 +181,18 @@ func installedDesktopExt() desktopExt {
 		}
 	}
 	return d
+}
+
+// mcpbTools lists the server's tools for Claude's extension page: each
+// tool's first sentence.
+func mcpbTools() []map[string]string {
+	var out []map[string]string
+	for _, t := range mcpTools {
+		d := t.Desc
+		if i := strings.Index(d, ". "); i > 0 {
+			d = d[:i+1]
+		}
+		out = append(out, map[string]string{"name": t.Name, "description": d})
+	}
+	return out
 }
