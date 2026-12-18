@@ -33,6 +33,10 @@ struct VaultsView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
             VStack(alignment: .leading, spacing: 0) {
+                if let v = store.vaults.first(where: { $0.name == selection }) {
+                    VaultBar(vault: v)
+                    Divider()
+                }
                 Picker("", selection: $tab) {
                     Text("Vault").tag(0)
                     Text("Shell").tag(2)
@@ -503,8 +507,13 @@ struct ShellTabs: View {
     var body: some View {
         VStack(spacing: 0) {
             if !vault.open {
-                ContentUnavailableView("Vault \(vault.name) is locked", systemImage: "lock",
-                                       description: Text("Unlock it to open a shell inside it."))
+                ContentUnavailableView {
+                    Label("Vault \(vault.name) is locked", systemImage: "lock")
+                } description: {
+                    Text("Unlock it to open a shell inside it.")
+                } actions: {
+                    Button("Unlock with Touch ID") { Task { await store.unlock(vault.name) } }.buttonStyle(.borderedProminent)
+                }
             } else {
                 HStack(spacing: 6) {
                     ForEach(Array(sessions.enumerated()), id: \.element) { i, id in
@@ -549,5 +558,32 @@ struct ShellTabs: View {
     private func close(_ id: UUID) {
         sessions.removeAll { $0 == id }
         if current == id { current = sessions.last }
+    }
+}
+
+// Shown above every tab: which vault, its state, and Unlock / Lock.
+struct VaultBar: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var busy = false
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: vault.open ? "lock.open.fill" : "lock.fill")
+                .foregroundStyle(vault.open ? Color.green : Color.secondary)
+            Text(vault.name).font(.headline)
+            Text(vault.open ? "open · \(store.remaining(vault) ?? "") left" : "locked")
+                .foregroundStyle(.secondary).monospacedDigit()
+            if let m = store.message { Text(m).font(.caption).foregroundStyle(.orange).lineLimit(1) }
+            Spacer()
+            if vault.open {
+                Button("Lock") { Task { await store.lock(vault.name) } }
+            } else {
+                Button(busy ? "Waiting for Touch ID…" : "Unlock with Touch ID") {
+                    Task { busy = true; await store.unlock(vault.name); busy = false }
+                }
+                .buttonStyle(.borderedProminent).disabled(busy)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
     }
 }
