@@ -9,6 +9,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ type request struct {
 	Phrase    string   `json:"phrase,omitempty"`
 	Argv      []string `json:"argv,omitempty"`
 	Hosts     []string `json:"hosts,omitempty"`
+	Content   string   `json:"content,omitempty"` // kubeconfig to import
 	MemoryMB  int      `json:"memoryMB,omitempty"`
 	CPUs      int      `json:"cpus,omitempty"`
 }
@@ -345,6 +347,26 @@ func (e *engine) handle(req request) response {
 		return e.runIn(req) // long-running: doesn't hold the state lock
 	case "git-keys", "git-keygen":
 		return e.gitOp(req)
+	case "kube-import":
+		e.mu.Lock()
+		v, ok := e.vms[req.Vault]
+		e.mu.Unlock()
+		if !ok {
+			return response{ID: req.ID, Error: errLocked.Error(), Kind: "locked"}
+		}
+		if len(req.Content) == 0 || len(req.Content) > 1<<20 {
+			return response{ID: req.ID, Error: "the kubeconfig is empty or larger than 1 MB", Kind: "error"}
+		}
+		out, err := v.Admin("kube-import\n" + base64.StdEncoding.EncodeToString([]byte(req.Content)))
+		if err == nil && !strings.HasPrefix(out, "ok") {
+			err = errors.New(strings.TrimSpace(strings.TrimPrefix(out, "error ")))
+		}
+		record(e.log, "vault.kube", req.Vault, err, map[string]string{"event": "kubeconfig imported"})
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		ctxs, _ := e.refreshContexts(req.Vault)
+		return response{ID: req.ID, OK: true, Contexts: ctxs, Kubeconfig: KubeconfigPath()}
 	case "kube-contexts":
 		ctxs, err := e.refreshContexts(req.Vault)
 		if err != nil {
@@ -666,7 +688,7 @@ func (e *engine) gitOp(req request) response {
 	if req.Op == "git-keygen" {
 		op = "keygen id_ed25519_" + req.Vault
 	}
-	out, err := v.GitAdmin(op)
+	out, err := v.Admin(op)
 	if err == nil && strings.HasPrefix(out, "error ") {
 		err = errors.New(strings.TrimSpace(strings.TrimPrefix(out, "error ")))
 	}

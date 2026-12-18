@@ -338,9 +338,9 @@ func MatchRule(rule, target string) bool { return runner.Match(rule, target) }
 // SSHAgent opens the vault's ssh-agent (vsock 1027): list and sign only.
 func (v *VM) SSHAgent() (net.Conn, error) { return v.connect(1027, 10*time.Second) }
 
-// GitAdmin sends one admin request to the vault's git service (vsock 1028),
-// such as "keygen <name>" or "pubkeys", and returns the answer.
-func (v *VM) GitAdmin(op string) (string, error) {
+// Admin sends one request to the vault's admin service (vsock 1028), such
+// as "keygen <name>", "pubkeys" or "kube-import\n<base64>", and returns the answer.
+func (v *VM) Admin(op string) (string, error) {
 	c, err := v.connect(1028, 10*time.Second)
 	if err != nil {
 		return "", err

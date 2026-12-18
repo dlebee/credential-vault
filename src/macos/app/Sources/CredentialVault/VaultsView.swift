@@ -210,8 +210,8 @@ struct NewVaultSheet: View {
             Toggle("GitHub CLI", isOn: $github)
             Toggle("Git (SSH keys)", isOn: $git)
             if kube && !azure {
-                Text("AKS clusters sign in through the Azure CLI (kubelogin). Keep Azure CLI on unless your clusters use another login.")
-                    .font(.caption).foregroundStyle(.orange)
+                Text("For AKS clusters, add Azure CLI too: AKS sign-in (kubelogin) goes through it.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let m = store.message { Text(m).foregroundStyle(.orange) }
             HStack {
@@ -413,27 +413,19 @@ struct KubePanel: View {
     var body: some View {
         GroupBox("Kubernetes") {
             VStack(alignment: .leading, spacing: 10) {
-                if !(vault.providers ?? []).contains("azure-cli") {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("AKS clusters sign in through the Azure CLI (kubelogin), so this vault needs the Azure CLI too.")
-                            Button("Add Azure CLI to this vault") {
-                                Task { await store.run(["op": "set-providers", "vault": vault.name, "providers": (vault.providers ?? []) + ["azure-cli"]]) }
-                            }
-                        }
-                    }
-                }
                 if !vault.open {
                     Text("Unlock the vault to use its clusters. kubectl, k9s and Lens on your Mac go through the vault; the cluster credentials never leave it.")
                         .foregroundStyle(.secondary)
                 } else if loading {
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the vault's kubeconfig…").foregroundStyle(.secondary) }
                 } else if contexts.isEmpty {
-                    Text("No clusters in this vault yet. Open a shell and run, for example:").foregroundStyle(.secondary)
-                    Text("az aks list -o table\naz aks get-credentials -g <resource-group> -n <cluster>")
-                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    Button("Check again") { Task { await load() } }
+                    Text("No clusters in this vault yet.").foregroundStyle(.secondary)
+                    HStack {
+                        Button("Import kubeconfig…") { importKubeconfig() }.buttonStyle(.borderedProminent)
+                        Button("Check again") { Task { await load() } }
+                    }
+                    Text("Or in the vault's shell: az aks get-credentials -g <group> -n <cluster> (AKS, with Azure CLI in this vault).")
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 } else {
                     if !pending.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -466,9 +458,11 @@ struct KubePanel: View {
                         .padding(.top, 4)
                     }
                     HStack {
+                        Button("Import kubeconfig…") { importKubeconfig() }
                         Spacer()
                         Button("Refresh") { Task { await load() } }
                     }
+                    if let imported { Text(imported).font(.caption).foregroundStyle(.secondary) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -480,6 +474,27 @@ struct KubePanel: View {
     private var exportLine: String {
         let p = kubeconfig.isEmpty ? "$HOME/.cv/kube/config" : kubeconfig.replacingOccurrences(of: NSHomeDirectory(), with: "$HOME")
         return "export KUBECONFIG=\"$HOME/.kube/config:\(p)\""
+    }
+
+    @State private var imported: String?
+
+    private func importKubeconfig() {
+        let panel = NSOpenPanel()
+        panel.title = "Import a kubeconfig into vault \(vault.name)"
+        panel.message = "Its clusters and credentials move into the vault. Delete the file from your Mac afterwards."
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        guard panel.runModal() == .OK, let url = panel.url,
+              let data = try? Data(contentsOf: url), data.count < 1_000_000,
+              let text = String(data: data, encoding: .utf8) else { return }
+        Task {
+            if let r = await store.run(["op": "kube-import", "vault": vault.name, "content": text]) {
+                contexts = r.contexts ?? []
+                imported = "Imported \(url.lastPathComponent). Now delete it from your Mac: the vault has the credentials."
+                await load()
+            }
+        }
     }
 
     private func load() async {

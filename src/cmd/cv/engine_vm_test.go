@@ -132,7 +132,14 @@ func TestEngineWithRealVault(t *testing.T) {
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fakeCluster.Certificate().Raw})
 	kc := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: fake\n  cluster:\n    server: %s\n    certificate-authority-data: %s\nusers:\n- name: u\n  user:\n    token: vault-only-token\ncontexts:\n- name: fake\n  context: {cluster: fake, user: u}\ncurrent-context: fake\n",
 		fakeCluster.URL, base64.StdEncoding.EncodeToString(caPEM))
-	s.do(request{Op: "run", Vault: "dev", Argv: []string{"sh", "-c", "mkdir -p /root/.kube && echo " + base64.StdEncoding.EncodeToString([]byte(kc)) + " | base64 -d > /root/.kube/config"}})
+	// Import it like the app's "Import kubeconfig…" button does.
+	r = s.do(request{Op: "kube-import", Vault: "dev", Content: kc})
+	if !r.OK {
+		t.Fatalf("kube-import: %+v", r)
+	}
+	if bad := s.do(request{Op: "kube-import", Vault: "dev", Content: "not: a kubeconfig"}); bad.OK {
+		t.Fatal("imported something that isn't a kubeconfig")
+	}
 	r = s.do(request{Op: "kube-contexts", Vault: "dev"})
 	if !r.OK || len(r.Contexts) != 1 || r.Contexts[0] != "fake" {
 		t.Fatalf("kube contexts: %+v", r)

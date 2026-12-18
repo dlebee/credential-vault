@@ -40,8 +40,9 @@ type Vault interface {
 	Shell() (io.ReadWriteCloser, error)
 	// SSHAgent opens the vault's ssh-agent (list and sign only).
 	SSHAgent() (net.Conn, error)
-	// GitAdmin sends one request to the vault's git service ("keygen <name>", "pubkeys").
-	GitAdmin(op string) (string, error)
+	// Admin sends one request to the vault's admin service: "keygen <name>",
+	// "pubkeys", or "kube-import\n<base64 kubeconfig>".
+	Admin(op string) (string, error)
 	// Kube opens the vault's Kubernetes proxy.
 	Kube() (net.Conn, error)
 	// Acquire reserves a connection slot (false: too many at once).
@@ -76,10 +77,9 @@ func RulesFor(providers []string) []Rule {
 			{"github.com:443", "GitHub sign-in (device code) and git over HTTPS", "GitHub CLI"},
 			{"api.github.com:443", "GitHub API for gh commands", "GitHub CLI"},
 		},
-		"kube-context": {
-			{"login.microsoftonline.com:443", "Entra sign-in for kubelogin", "Kubernetes"},
-			{"management.azure.com:443", "az aks get-credentials", "Kubernetes"},
-		},
+		// kube-context adds no fixed rules: each cluster's API server comes
+		// from the vault's kubeconfig and is approved with Touch ID. AKS
+		// sign-in (kubelogin) uses the Azure CLI plugin's rules.
 	}
 	seen := map[string]bool{}
 	var out []Rule

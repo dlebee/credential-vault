@@ -77,7 +77,7 @@ func (f fakeVault) SetAllow([]string) {}
 
 func (f fakeVault) SSHAgent() (net.Conn, error) { return nil, errors.New("fake: no agent") }
 
-func (f fakeVault) GitAdmin(op string) (string, error) {
+func (f fakeVault) Admin(op string) (string, error) {
 	return "ssh-ed25519 AAAAfake vault:test\n", nil
 }
 

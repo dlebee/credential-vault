@@ -19,6 +19,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
@@ -26,6 +27,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -266,6 +268,19 @@ func gitCred(c net.Conn) {
 	}
 	op = strings.TrimSpace(op)
 	switch {
+	case op == "kube-import":
+		// One base64 line: a kubeconfig to merge into /root/.kube/config.
+		line, err := br.ReadString('\n')
+		if err != nil && line == "" {
+			fmt.Fprint(c, "error no kubeconfig\n")
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(line))
+		if err != nil {
+			fmt.Fprint(c, "error bad encoding\n")
+			return
+		}
+		fmt.Fprint(c, kubeImport(data))
 	case op == "pubkeys":
 		ss, _ := loadSigners()
 		for _, sg := range ss {
@@ -303,4 +318,38 @@ func gitCred(c net.Conn) {
 	default:
 		fmt.Fprint(c, "error unknown op\n")
 	}
+}
+
+// kubeImport merges a kubeconfig into /root/.kube/config with kubectl (the
+// new file wins on name clashes it doesn't share), keeping credentials inline.
+func kubeImport(data []byte) string {
+	os.MkdirAll("/root/.kube", 0o700)
+	tmp := "/root/.kube/.import.yaml"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return "error " + err.Error() + "\n"
+	}
+	defer os.Remove(tmp)
+	check := exec.Command("kubectl", "config", "view", "--kubeconfig", tmp, "-o", "jsonpath={.contexts[*].name}")
+	if out, err := check.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) == "" {
+		return "error that file isn't a kubeconfig with contexts\n"
+	}
+	paths := tmp
+	if _, err := os.Stat("/root/.kube/config"); err == nil {
+		paths = "/root/.kube/config:" + tmp
+	}
+	merge := exec.Command("kubectl", "config", "view", "--flatten", "--raw")
+	merge.Env = append(os.Environ(), "KUBECONFIG="+paths)
+	out, err := merge.Output()
+	if err != nil {
+		return "error merging: " + err.Error() + "\n"
+	}
+	if err := os.WriteFile("/root/.kube/config.new", out, 0o600); err != nil {
+		return "error " + err.Error() + "\n"
+	}
+	if err := os.Rename("/root/.kube/config.new", "/root/.kube/config"); err != nil {
+		return "error " + err.Error() + "\n"
+	}
+	unix.Sync()
+	audit("kubeconfig imported")
+	return "ok\n"
 }
