@@ -11,7 +11,7 @@ struct VaultsView: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $selection) {
-                Section("Vaults") {
+                Section {
                     ForEach(store.vaults) { v in
                         HStack {
                             Text(v.name)
@@ -21,16 +21,15 @@ struct VaultsView: View {
                         }
                         .tag(v.name)
                     }
-                }
-            }
-            .toolbar {
-                ToolbarItem {
-                    Button { showNew = true } label: { Label("New vault", systemImage: "plus") }
-                        .help("New vault")
-                }
-                ToolbarItem {
-                    SettingsLink { Label("Settings", systemImage: "gearshape") }
-                        .help("Settings: recovery and reset")
+                } header: {
+                    HStack(spacing: 10) {
+                        Text("Vaults")
+                        Spacer()
+                        Button { showNew = true } label: { Image(systemName: "plus") }
+                            .buttonStyle(.borderless).help("New vault").accessibilityLabel("New vault")
+                        SettingsLink { Image(systemName: "gearshape") }
+                            .buttonStyle(.borderless).help("Settings: recovery and reset").accessibilityLabel("Settings")
+                    }
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
