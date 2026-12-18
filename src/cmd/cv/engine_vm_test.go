@@ -84,20 +84,26 @@ func TestEngineWithRealVault(t *testing.T) {
 	frame('i', []byte(`{"rows":24,"cols":80,"term":"xterm"}`))
 	time.Sleep(500 * time.Millisecond)
 	frame('d', []byte("echo shell-$((6*7))\r"))
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
 	frame('d', []byte("ls /sys/class/net\r"))
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(800 * time.Millisecond)
 	frame('d', []byte("exit\r"))
 	out, _ := io.ReadAll(sbr)
 	sc.Close()
 	if !strings.Contains(string(out), "shell-42") {
 		t.Fatalf("shell output: %q", out)
 	}
-	time.Sleep(500 * time.Millisecond)
+	// The command log arrives asynchronously: wait up to 5 s for both lines.
 	var cmds []string
-	for _, e := range s.do(request{Op: "audit"}).Audit {
-		if e.Event == "vault.shell.command" {
-			cmds = append(cmds, e.Detail["command"])
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		cmds = nil
+		for _, e := range s.do(request{Op: "audit"}).Audit {
+			if e.Event == "vault.shell.command" {
+				cmds = append(cmds, e.Detail["command"])
+			}
+		}
+		if len(cmds) >= 2 {
+			break
 		}
 	}
 	t.Logf("shell commands in the audit log: %q", cmds)

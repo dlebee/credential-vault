@@ -78,12 +78,6 @@ struct VaultsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if v.open {
-                        Button("Lock now") { Task { await store.lock(v.name) } }
-                    } else {
-                        Button("Unlock with Touch ID") { Task { await store.unlock(v.name) } }
-                            .buttonStyle(.borderedProminent)
-                    }
                 }
                 if (v.providers ?? []).contains("azure-cli") {
                     AzurePanel(vault: v).id(v.name)
@@ -93,7 +87,6 @@ struct VaultsView: View {
                 }
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in Settings.")
                     .font(.caption).foregroundStyle(.secondary)
-                if let m = store.message { Text(m).foregroundStyle(.orange) }
                 Spacer()
             }
             .padding(24)
