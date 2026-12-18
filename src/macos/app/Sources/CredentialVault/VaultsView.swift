@@ -97,6 +97,9 @@ struct VaultsView: View {
                 if (v.providers ?? []).contains("git") {
                     GitPanel(vault: v).id(v.name + "-git")
                 }
+                if (v.providers ?? []).contains("digitalocean") {
+                    DOPanel(vault: v).id(v.name + "-do")
+                }
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in the Settings tab.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -202,6 +205,7 @@ struct NewVaultSheet: View {
     @State private var kube = true
     @State private var github = false
     @State private var git = false
+    @State private var digitalocean = false
     var body: some View {
         Form {
             TextField("Name", text: $name)
@@ -209,6 +213,7 @@ struct NewVaultSheet: View {
             Toggle("Kubernetes contexts", isOn: $kube)
             Toggle("GitHub CLI", isOn: $github)
             Toggle("Git (SSH keys)", isOn: $git)
+            Toggle("DigitalOcean (doctl)", isOn: $digitalocean)
             if kube && !azure {
                 Text("For AKS clusters, add Azure CLI too: AKS sign-in (kubelogin) goes through it.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -224,6 +229,7 @@ struct NewVaultSheet: View {
                         if kube { p.append("kube-context") }
                         if github { p.append("github-cli") }
                         if git { p.append("git") }
+                        if digitalocean { p.append("digitalocean") }
                         if await store.run(["op": "create", "vault": name.lowercased(), "providers": p]) != nil { dismiss() }
                     }
                 }
@@ -622,7 +628,7 @@ struct VaultBar: View {
 // One vault's settings, as a tab in the vault window.
 let allProviders: [(String, String)] = [
     ("azure-cli", "Azure CLI"), ("kube-context", "Kubernetes contexts"),
-    ("github-cli", "GitHub CLI"), ("git", "Git (SSH keys)"),
+    ("github-cli", "GitHub CLI"), ("git", "Git (SSH keys)"), ("digitalocean", "DigitalOcean (doctl)"),
 ]
 
 struct VaultSettings: View {
@@ -803,5 +809,57 @@ struct GitPanel: View {
 
     private func create() async {
         if await store.run(["op": "git-keygen", "vault": vault.name]) != nil { await load() }
+    }
+}
+
+struct DOPanel: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var account: String?
+    @State private var checked = false
+
+    var body: some View {
+        GroupBox("DigitalOcean (doctl)") {
+            VStack(alignment: .leading, spacing: 10) {
+                if !vault.open {
+                    Text("Unlock the vault to see your DigitalOcean sign-in. doctl and its API token live only in the vault.").foregroundStyle(.secondary)
+                } else if let account {
+                    HStack {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Text("Signed in as \(account)")
+                        Spacer()
+                        Button("Refresh") { Task { await check() } }
+                    }
+                    Text("Add a DOKS cluster in the vault's Shell tab:").font(.caption).foregroundStyle(.secondary)
+                    CopyLine(text: "doctl kubernetes cluster kubeconfig save <cluster-name>")
+                    Text("It then appears under Kubernetes; allow its address once with Touch ID.").font(.caption).foregroundStyle(.secondary)
+                } else if checked {
+                    HStack(alignment: .top) {
+                        Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Not signed in to DigitalOcean in this vault.")
+                            Text("Create an API token in DigitalOcean (API → Tokens), then in the vault's Shell tab run this and paste the token at its hidden prompt:")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            CopyLine(text: "doctl auth init")
+                            Button("Check again") { Task { await check() } }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+        }
+        .task(id: vault.open) { if vault.open { await check() } else { account = nil; checked = false } }
+    }
+
+    private func check() async {
+        var out: [String] = []
+        if await store.run(["op": "do-account", "vault": vault.name], onLine: { out.append($0) }) != nil,
+           let first = out.first?.split(separator: "\t").first ?? out.first?.split(separator: " ").first {
+            account = String(first)
+        } else {
+            account = nil
+            store.message = nil // not signed in is an answer, not an error
+        }
+        checked = true
     }
 }

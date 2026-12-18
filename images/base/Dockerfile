@@ -12,3 +12,11 @@ RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_$
  && rm -rf /tmp/gh.tgz /tmp/gh_${GH_VERSION}_linux_arm64 \
  && gh --version
 RUN tdnf install -y git >/dev/null && tdnf clean all >/dev/null && git --version
+# DigitalOcean CLI (pinned release, SHA-256 from the release's checksum file).
+ARG DOCTL_VERSION=2.19.0
+ARG DOCTL_SHA256=5c3ed193c8ad4ac85f6e80de1b756511183ea6e0a7f8af66dbfc1465c911c162
+RUN curl -fsSL "https://github.com/digitalocean/doctl/releases/download/v${DOCTL_VERSION}/doctl-${DOCTL_VERSION}-linux-arm64.tar.gz" -o /tmp/doctl.tgz \
+ && echo "${DOCTL_SHA256}  /tmp/doctl.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/doctl.tgz -C /usr/local/bin doctl \
+ && rm -f /tmp/doctl.tgz \
+ && doctl version

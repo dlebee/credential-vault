@@ -73,6 +73,9 @@ func RulesFor(providers []string) []Rule {
 			{"management.azure.com:443", "Azure Resource Manager (az commands)", "Azure CLI"},
 			{"graph.microsoft.com:443", "Microsoft Graph (account details)", "Azure CLI"},
 		},
+		"digitalocean": {
+			{"api.digitalocean.com:443", "DigitalOcean API (doctl, and kube tokens for DOKS)", "DigitalOcean"},
+		},
 		"github-cli": {
 			{"github.com:443", "GitHub sign-in (device code) and git over HTTPS", "GitHub CLI"},
 			{"api.github.com:443", "GitHub API for gh commands", "GitHub CLI"},

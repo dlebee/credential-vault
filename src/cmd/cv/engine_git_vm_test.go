@@ -41,7 +41,7 @@ func TestGitAndGitHubInRealVault(t *testing.T) {
 
 	r := s.do(request{Op: "init-begin"})
 	s.do(request{Op: "init-confirm", Answers: []string{r.Words[r.Check[0]-1], r.Words[r.Check[1]-1]}})
-	if r := s.do(request{Op: "create", Vault: "code", Providers: []string{"git", "github-cli"}}); !r.OK {
+	if r := s.do(request{Op: "create", Vault: "code", Providers: []string{"git", "github-cli", "digitalocean"}}); !r.OK {
 		t.Fatal(r.Error)
 	}
 	if r := s.do(request{Op: "unlock", Vault: "code"}); !r.OK {
@@ -96,6 +96,16 @@ func TestGitAndGitHubInRealVault(t *testing.T) {
 	r = s.do(request{Op: "run", Vault: "code", Argv: []string{"gh", "auth", "token"}})
 	if r.Kind != "refused" {
 		t.Fatalf("gh auth token not refused: %+v", r)
+	}
+
+	// DigitalOcean CLI is inside the vault and not signed in yet.
+	r = s.do(request{Op: "run", Vault: "code", Argv: []string{"doctl", "version"}})
+	t.Logf("doctl version: %q", s.lines)
+	if !r.OK || !strings.Contains(strings.Join(s.lines, " "), "doctl version") {
+		t.Fatalf("doctl missing: %+v", r)
+	}
+	if r := s.do(request{Op: "do-account", Vault: "code"}); r.OK {
+		t.Fatal("doctl reports an account without a sign-in")
 	}
 
 	// Locked: the agent socket answers nothing.

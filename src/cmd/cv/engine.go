@@ -101,6 +101,7 @@ var deniedCommands = [][]string{
 	{"gh", "auth", "token"},
 	{"gh", "auth", "git-credential"},
 	{"gh", "config", "get", "oauth_token"},
+	{"doctl", "auth", "token"},
 }
 
 func refused(argv []string) bool {
@@ -343,7 +344,7 @@ func (e *engine) stopVM(name string) {
 
 func (e *engine) handle(req request) response {
 	switch req.Op {
-	case "run", "azure-login", "azure-account", "github-login", "github-status":
+	case "run", "azure-login", "azure-account", "github-login", "github-status", "do-account":
 		return e.runIn(req) // long-running: doesn't hold the state lock
 	case "git-keys", "git-keygen":
 		return e.gitOp(req)
@@ -632,6 +633,8 @@ func (e *engine) runIn(req request) response {
 		argv, timeout = []string{"gh", "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"}, 15*time.Minute
 	case "github-status":
 		argv = []string{"gh", "auth", "status", "--hostname", "github.com"}
+	case "do-account":
+		argv = []string{"doctl", "account", "get", "--format", "Email,Status", "--no-header"}
 	}
 	if req.Op == "run" && !testAllowRun {
 		res.Error, res.Kind = "arbitrary commands are not available; use the vault shell", "refused"
