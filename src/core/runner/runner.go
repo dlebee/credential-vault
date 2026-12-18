@@ -51,6 +51,9 @@ type Vault interface {
 	Kube() (net.Conn, error)
 	// GitHTTP opens the vault's git smart-HTTP proxy (one HTTP/1.1 connection).
 	GitHTTP() (net.Conn, error)
+	// Exec opens the vault's exec service: one plugin CLI (gh) run for the
+	// Mac, streamed (framed protocol, see the guest agent's exec.go).
+	Exec() (net.Conn, error)
 	// Acquire reserves a connection slot (false: too many at once).
 	Acquire() (release func(), ok bool)
 	// SetAllow replaces the network allowlist of a running vault.

@@ -7,7 +7,8 @@ build: bin/cv
 $(LIB): src/macos/enclave/enclave.swift
 	swiftc -O -parse-as-library -emit-library -static -module-name cvenclave -o $@ $<
 
-bin/cv: $(LIB) $(shell find src -name '*.go')
+# Embedded files (//go:embed) count too: a new pin must rebuild cv.
+bin/cv: $(LIB) $(shell find src -name '*.go' -o -path 'src/cmd/cv/manifest/*.json' -o -name 'mcpb-icon.png' -o -name 'english.txt')
 	@mkdir -p bin
 	go build -o $@ ./src/cmd/cv
 

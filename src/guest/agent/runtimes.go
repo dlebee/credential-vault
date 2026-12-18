@@ -79,6 +79,8 @@ func setupRoots() {
 	os.MkdirAll("/cvroot", 0o755)
 	os.MkdirAll("/run/cv", 0o755)
 	os.Link("/init", "/run/cv/cvexec") // the launcher shims use (#!/run/cv/cvexec)
+	os.MkdirAll("/run/cv/bin", 0o755)
+	os.Link("/init", "/run/cv/bin/cv-open-url") // GH_BROWSER for the exec service
 	writeSkel()
 	if err := buildRoot(); err != nil {
 		say("root: %v", err)

@@ -381,6 +381,9 @@ func (v *VM) AdminStream(op string, body io.Reader, timeout time.Duration) (stri
 // GitHTTP opens the vault's git smart-HTTP proxy (vsock 1029).
 func (v *VM) GitHTTP() (net.Conn, error) { return v.connect(1029, 10*time.Second) }
 
+// Exec opens the vault's exec service (vsock 1030).
+func (v *VM) Exec() (net.Conn, error) { return v.connect(1030, 10*time.Second) }
+
 // Kube opens the vault's Kubernetes proxy (vsock 8443).
 func (v *VM) Kube() (net.Conn, error) { return v.connect(8443, 10*time.Second) }
 

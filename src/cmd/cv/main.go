@@ -44,6 +44,10 @@ func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
 func main() {
+	if t := streamedTool(os.Args[0]); t != "" {
+		// ~/.cv/bin/gh: run gh in the vault that has it (ghshim.go).
+		os.Exit(runShim(t, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) < 2 {
 		fmt.Print(usage)
 		os.Exit(2)
