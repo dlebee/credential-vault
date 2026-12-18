@@ -16,6 +16,8 @@ struct GitPanel: View {
     @State private var removing: GitHostInfo?
     @State private var checks: [CheckItem] = []
     @State private var fixing = false
+    /// The GitHub account gh is signed in as inside the vault; "" when it isn't signed in, nil before we know.
+    @State private var ghUser: String?
     private var problem: CheckItem? { checks.first { !$0.ok } }
 
     private enum Scope: Hashable { case all, folders, alias }
@@ -71,6 +73,9 @@ struct GitPanel: View {
             PluginStatus(kind: .info, text: "Add a git host, or turn on SSH keys")
         } else if hosts.contains(where: { $0.token == "gh" }) && !hasGH {
             PluginStatus(kind: .warn, text: "GitHub hosts use GitHub CLI's sign-in: add GitHub CLI to this vault")
+        } else if hosts.contains(where: { $0.token == "gh" }) && ghUser == "" {
+            PluginStatus(kind: .warn, text: "GitHub CLI isn't signed in in this vault: sign in from the GitHub CLI tab",
+                         action: "Check again", perform: { Task { await loadGitHubUser() } })
         } else if let h = hosts.first(where: { $0.token == "vault" }), !hasShell {
             PluginStatus(kind: .warn, text: "\(name(h)) needs a token set in the vault's Shell: add the Shell first")
         } else {
@@ -80,6 +85,7 @@ struct GitPanel: View {
 
     private func readyText(_ s: GitState) -> String {
         var parts: [String] = []
+        if let u = ghUser, !u.isEmpty { parts.append("GitHub as \(u)") }
         if !hosts.isEmpty {
             let names = hosts.map(name).joined(separator: ", ")
             switch scope {
@@ -123,7 +129,7 @@ struct GitPanel: View {
                         .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                 }
-                Text("\(h.push ? "Push on" : "Push off") · token from \(h.token == "gh" ? "GitHub CLI" : "the vault's Shell")")
+                Text("\(h.push ? "Push on" : "Push off") · " + tokenText(h))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -243,6 +249,28 @@ struct GitPanel: View {
 
     // MARK: helpers
 
+    private func tokenText(_ h: GitHostInfo) -> String {
+        guard h.token == "gh" else { return "token from the vault's Shell" }
+        switch ghUser {
+        case .some(let u) where !u.isEmpty: return "as \(u), from GitHub CLI's sign-in"
+        case .some: return "GitHub CLI isn't signed in"
+        case .none: return vault.open ? "token from GitHub CLI" : "token from GitHub CLI (unlock to see the account)"
+        }
+    }
+
+    private func loadGitHubUser() async {
+        guard vault.open, hasGH, hosts.contains(where: { $0.token == "gh" }) else { ghUser = nil; return }
+        var out: [String] = []
+        let r = await store.run(["op": "github-status", "vault": vault.name], onLine: { out.append($0) })
+        let all = out.joined(separator: " ")
+        if r != nil, let m = all.range(of: #"account [A-Za-z0-9-]+"#, options: .regularExpression) {
+            ghUser = String(all[m].dropFirst(8))
+        } else {
+            ghUser = ""
+            store.message = nil // not signed in is an answer, not an error
+        }
+    }
+
     private func name(_ h: GitHostInfo) -> String { state?.entries?.first { $0.host == h.host }?.name ?? h.host }
 
     private func copy(_ s: String) {
@@ -280,6 +308,7 @@ struct GitPanel: View {
     private func load() async {
         if let r = await store.run(["op": "git-https", "vault": vault.name]), let g = r.git { state = g }
         await check()
+        await loadGitHubUser()
         if vault.open, let r = await store.run(["op": "git-keys", "vault": vault.name]) {
             keys = r.output ?? []
             sock = r.agent ?? ""
