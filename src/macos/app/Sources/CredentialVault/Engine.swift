@@ -22,6 +22,47 @@ struct NetRule: Codable, Equatable, Hashable {
     let from: String
 }
 
+// A cluster a cloud plugin in the vault can see; also one pick for cluster-add.
+struct ClusterInfo: Codable, Hashable {
+    let provider: String
+    let name: String
+    let id: String?
+    let subscription: String?
+    let resourceGroup: String?
+    let location: String?
+    let version: String?
+    var key: String { [provider, subscription ?? "", resourceGroup ?? "", name, id ?? ""].joined(separator: "|") }
+    var asRequest: [String: Any] {
+        var d: [String: Any] = ["provider": provider, "name": name]
+        if let id { d["id"] = id }
+        if let subscription { d["subscription"] = subscription }
+        if let resourceGroup { d["resourceGroup"] = resourceGroup }
+        return d
+    }
+}
+
+// An Azure subscription, or the DigitalOcean account.
+struct ClusterGroup: Codable, Hashable {
+    let name: String
+    let id: String?
+    let error: String?
+    let clusters: [ClusterInfo]?
+}
+
+// One cloud plugin's answer to cluster-sources.
+struct ClusterSource: Codable, Hashable {
+    let provider: String
+    let signedIn: Bool
+    let notSignedIn: Bool?
+    let error: String?
+    let groups: [ClusterGroup]?
+}
+
+struct PluginInfo: Codable, Hashable {
+    let id: String
+    let rules: [NetRule]
+}
+
 struct AuditEntry: Codable, Identifiable {
     var id: Int { seq }
     let seq: Int
@@ -53,6 +94,9 @@ struct EngineResponse: Codable {
     let kubeconfig: String?
     let pending: [String]?
     let agent: String?
+    let sources: [ClusterSource]?
+    let failed: [String]?
+    let catalog: [PluginInfo]?
 }
 
 struct EngineError: LocalizedError {

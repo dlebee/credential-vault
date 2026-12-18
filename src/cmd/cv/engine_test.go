@@ -46,6 +46,9 @@ type fakeRunner struct {
 	started int
 	stopped int
 	keys    [][]byte
+	// script, when set, answers commands; ok=false falls back to the echo.
+	script func(argv []string) (lines []string, code int, ok bool)
+	ran    [][]string
 }
 
 type fakeVault struct{ r *fakeRunner }
@@ -59,6 +62,18 @@ func (r *fakeRunner) start(spec runner.Spec, key []byte) (runner.Vault, error) {
 }
 
 func (f fakeVault) Run(argv []string, _ time.Duration, onLine func(string)) (int, error) {
+	f.r.mu.Lock()
+	f.r.ran = append(f.r.ran, argv)
+	script := f.r.script
+	f.r.mu.Unlock()
+	if script != nil {
+		if lines, code, ok := script(argv); ok {
+			for _, l := range lines {
+				onLine(l)
+			}
+			return code, nil
+		}
+	}
 	onLine("ran: " + strings.Join(argv, " "))
 	onLine("second line")
 	return 0, nil

@@ -29,18 +29,21 @@ import (
 )
 
 type request struct {
-	ID        int      `json:"id"`
-	Op        string   `json:"op"`
-	Vault     string   `json:"vault,omitempty"`
-	Providers []string `json:"providers,omitempty"`
-	Minutes   int      `json:"minutes,omitempty"`
-	Answers   []string `json:"answers,omitempty"`
-	Phrase    string   `json:"phrase,omitempty"`
-	Argv      []string `json:"argv,omitempty"`
-	Hosts     []string `json:"hosts,omitempty"`
-	Content   string   `json:"content,omitempty"` // kubeconfig to import
-	MemoryMB  int      `json:"memoryMB,omitempty"`
-	CPUs      int      `json:"cpus,omitempty"`
+	ID        int       `json:"id"`
+	Op        string    `json:"op"`
+	Vault     string    `json:"vault,omitempty"`
+	Providers []string  `json:"providers,omitempty"`
+	Minutes   int       `json:"minutes,omitempty"`
+	Answers   []string  `json:"answers,omitempty"`
+	Phrase    string    `json:"phrase,omitempty"`
+	Argv      []string  `json:"argv,omitempty"`
+	Hosts     []string  `json:"hosts,omitempty"`
+	Content   string    `json:"content,omitempty"` // kubeconfig to import
+	MemoryMB  int       `json:"memoryMB,omitempty"`
+	CPUs      int       `json:"cpus,omitempty"`
+	Provider  string    `json:"provider,omitempty"` // cluster-sources: only this cloud plugin
+	Clusters  []cluster `json:"clusters,omitempty"` // cluster-add: the picks
+	Context   string    `json:"context,omitempty"`  // cluster-remove
 }
 
 type vaultInfo struct {
@@ -56,26 +59,38 @@ type vaultInfo struct {
 }
 
 type response struct {
-	ID          int           `json:"id"`
-	OK          bool          `json:"ok"`
-	Error       string        `json:"error,omitempty"`
-	Kind        string        `json:"kind,omitempty"` // denied, invalidated, wrong-phrase, locked, refused, error
-	Initialized bool          `json:"initialized,omitempty"`
-	Vaults      []vaultInfo   `json:"vaults,omitempty"`
-	Words       []string      `json:"words,omitempty"`
-	Check       []int         `json:"check,omitempty"` // 1-based word numbers to confirm
-	Until       time.Time     `json:"until,omitempty"`
-	Recovered   []string      `json:"recovered,omitempty"`
-	Audit       []audit.Entry `json:"audit,omitempty"`
-	Event       string        `json:"event,omitempty"` // "line": streamed output, more to come
-	Line        string        `json:"line,omitempty"`
-	Exit        *int          `json:"exit,omitempty"`
-	Output      []string      `json:"output,omitempty"`
-	Contexts    []string      `json:"contexts,omitempty"`
-	Agent       string        `json:"agent,omitempty"`   // SSH_AUTH_SOCK for the vault's keys
-	Pending     []string      `json:"pending,omitempty"` // cluster addresses waiting for approval
-	Kubeconfig  string        `json:"kubeconfig,omitempty"`
+	ID          int             `json:"id"`
+	OK          bool            `json:"ok"`
+	Error       string          `json:"error,omitempty"`
+	Kind        string          `json:"kind,omitempty"` // denied, invalidated, wrong-phrase, locked, refused, error
+	Initialized bool            `json:"initialized,omitempty"`
+	Vaults      []vaultInfo     `json:"vaults,omitempty"`
+	Words       []string        `json:"words,omitempty"`
+	Check       []int           `json:"check,omitempty"` // 1-based word numbers to confirm
+	Until       time.Time       `json:"until,omitempty"`
+	Recovered   []string        `json:"recovered,omitempty"`
+	Audit       []audit.Entry   `json:"audit,omitempty"`
+	Event       string          `json:"event,omitempty"` // "line": streamed output, more to come
+	Line        string          `json:"line,omitempty"`
+	Exit        *int            `json:"exit,omitempty"`
+	Output      []string        `json:"output,omitempty"`
+	Contexts    []string        `json:"contexts,omitempty"`
+	Agent       string          `json:"agent,omitempty"`   // SSH_AUTH_SOCK for the vault's keys
+	Pending     []string        `json:"pending,omitempty"` // cluster addresses waiting for approval
+	Kubeconfig  string          `json:"kubeconfig,omitempty"`
+	Sources     []clusterSource `json:"sources,omitempty"` // cluster-sources
+	Failed      []string        `json:"failed,omitempty"`  // cluster-add: picks that couldn't be added
+	Catalog     []pluginInfo    `json:"catalog,omitempty"`
 }
+
+// pluginInfo is one plugin in the app's catalog, with the hosts it adds.
+type pluginInfo struct {
+	ID    string        `json:"id"`
+	Rules []runner.Rule `json:"rules"`
+}
+
+// catalogOrder is the order plugins appear in, as tabs and in the catalog.
+var catalogOrder = []string{"azure-cli", "kube-context", "github-cli", "git", "digitalocean"}
 
 const appRequester = "the credential-vault app"
 
@@ -348,6 +363,12 @@ func (e *engine) handle(req request) response {
 		return e.runIn(req) // long-running: doesn't hold the state lock
 	case "git-keys", "git-keygen":
 		return e.gitOp(req)
+	case "cluster-sources":
+		return e.clusterSources(req)
+	case "cluster-add":
+		return e.clusterAdd(req)
+	case "cluster-remove":
+		return e.clusterRemove(req)
 	case "kube-import":
 		e.mu.Lock()
 		v, ok := e.vms[req.Vault]
@@ -577,6 +598,14 @@ func (e *engine) handle(req request) response {
 		}
 		e.syncKube()
 		os.Remove(KubeconfigPath())
+		res.OK = true
+
+	case "catalog":
+		for _, id := range catalogOrder {
+			if vault.Providers[id] {
+				res.Catalog = append(res.Catalog, pluginInfo{ID: id, Rules: append([]runner.Rule{}, runner.RulesFor([]string{id})...)})
+			}
+		}
 		res.OK = true
 
 	case "audit":

@@ -85,21 +85,7 @@ struct VaultsView: View {
                     }
                     Spacer()
                 }
-                if (v.providers ?? []).contains("azure-cli") {
-                    AzurePanel(vault: v).id(v.name)
-                }
-                if (v.providers ?? []).contains("kube-context") {
-                    KubePanel(vault: v).id(v.name + "-kube")
-                }
-                if (v.providers ?? []).contains("github-cli") {
-                    GitHubPanel(vault: v).id(v.name + "-gh")
-                }
-                if (v.providers ?? []).contains("git") {
-                    GitPanel(vault: v).id(v.name + "-git")
-                }
-                if (v.providers ?? []).contains("digitalocean") {
-                    DOPanel(vault: v).id(v.name + "-do")
-                }
+                PluginTabs(vault: v).id(v.name + "-plugins")
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in the Settings tab.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -211,36 +197,18 @@ struct NewVaultSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var azure = true
-    @State private var kube = true
-    @State private var github = false
-    @State private var git = false
-    @State private var digitalocean = false
     var body: some View {
         Form {
             TextField("Name", text: $name)
-            Toggle("Azure CLI", isOn: $azure)
-            Toggle("Kubernetes contexts", isOn: $kube)
-            Toggle("GitHub CLI", isOn: $github)
-            Toggle("Git (SSH keys)", isOn: $git)
-            Toggle("DigitalOcean (doctl)", isOn: $digitalocean)
-            if kube && !azure {
-                Text("For AKS clusters, add Azure CLI too: AKS sign-in (kubelogin) goes through it.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            Text("A new vault starts empty and can't reach anything. Add plugins from its + tab.")
+                .font(.caption).foregroundStyle(.secondary)
             if let m = store.message { Text(m).foregroundStyle(.orange) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Create") {
                     Task {
-                        var p: [String] = []
-                        if azure { p.append("azure-cli") }
-                        if kube { p.append("kube-context") }
-                        if github { p.append("github-cli") }
-                        if git { p.append("git") }
-                        if digitalocean { p.append("digitalocean") }
-                        if await store.run(["op": "create", "vault": name.lowercased(), "providers": p]) != nil { dismiss() }
+                        if await store.run(["op": "create", "vault": name.lowercased(), "providers": [String]()]) != nil { dismiss() }
                     }
                 }
                 .buttonStyle(.borderedProminent).disabled(name.isEmpty)
@@ -310,6 +278,7 @@ struct AzurePanel: View {
                         Spacer()
                         Button("Refresh") { Task { await check() } }
                     }
+                    AddClustersRow(vault: vault, provider: "azure-cli")
                 } else if checked || signingIn {
                     if !signingIn {
                         HStack {
@@ -437,11 +406,12 @@ struct KubePanel: View {
                 } else if contexts.isEmpty {
                     Text("No clusters in this vault yet.").foregroundStyle(.secondary)
                     HStack {
-                        Button("Import kubeconfig…") { importKubeconfig() }.buttonStyle(.borderedProminent)
+                        Button("Add clusters…") { picking = true }.buttonStyle(.borderedProminent)
+                        Button("Import kubeconfig…") { importKubeconfig() }
                         Button("Check again") { Task { await load() } }
                     }
-                    Text("Or in the vault's shell: az aks get-credentials -g <group> -n <cluster> (AKS, with Azure CLI in this vault).")
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("Add clusters lists them from the Azure CLI and DigitalOcean plugins in this vault.")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
                     if !pending.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -458,7 +428,11 @@ struct KubePanel: View {
                     }
                     ForEach(contexts, id: \.self) { c in
                         VStack(alignment: .leading, spacing: 4) {
-                            Label("cv/\(vault.name)/\(c)", systemImage: "square.stack.3d.up").font(.system(.body, design: .monospaced))
+                            HStack {
+                                Label("cv/\(vault.name)/\(c)", systemImage: "square.stack.3d.up").font(.system(.body, design: .monospaced))
+                                Spacer()
+                                Button("Remove…") { removing = c }.buttonStyle(.borderless)
+                            }
                             CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/config\" --context cv/\(vault.name)/\(c) get ns")
                         }
                     }
@@ -474,6 +448,7 @@ struct KubePanel: View {
                         .padding(.top, 4)
                     }
                     HStack {
+                        Button("Add clusters…") { picking = true }
                         Button("Import kubeconfig…") { importKubeconfig() }
                         Spacer()
                         Button("Refresh") { Task { await load() } }
@@ -484,7 +459,28 @@ struct KubePanel: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
         }
         .task(id: vault.open) { if vault.open { await load() } else { contexts = [] } }
+        .sheet(isPresented: $picking) {
+            ClusterPicker(vault: vault) { Task { await load() } }.environmentObject(store)
+        }
+        .confirmationDialog("Remove cluster \(removing ?? "")?",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            if let c = removing {
+                Button("Remove \(c)", role: .destructive) {
+                    Task {
+                        if let r = await store.run(["op": "cluster-remove", "vault": vault.name, "context": c]) {
+                            contexts = r.contexts ?? []
+                        }
+                        await load()
+                    }
+                }
+            }
+        } message: {
+            Text("Its context, cluster and credentials are deleted from the vault's kubeconfig.")
+        }
     }
+
+    @State private var picking = false
+    @State private var removing: String?
 
     // $HOME, not ~: zsh doesn't expand ~ after the colon in KUBECONFIG.
     private var exportLine: String {
@@ -635,11 +631,8 @@ struct VaultBar: View {
     }
 }
 
-// One vault's settings, as a tab in the vault window.
-let allProviders: [(String, String)] = [
-    ("azure-cli", "Azure CLI"), ("kube-context", "Kubernetes contexts"),
-    ("github-cli", "GitHub CLI"), ("git", "Git (SSH keys)"), ("digitalocean", "DigitalOcean (doctl)"),
-]
+// One vault's settings, as a tab in the vault window. Plugins are added and
+// removed in the Vault tab, not here.
 
 struct VaultSettings: View {
     @EnvironmentObject var store: Store
@@ -650,18 +643,6 @@ struct VaultSettings: View {
 
     var body: some View {
         Form {
-            Section("What's inside") {
-                ForEach(allProviders, id: \.0) { id, label in
-                    Toggle(label, isOn: Binding(
-                        get: { (vault.providers ?? []).contains(id) },
-                        set: { on in
-                            var p = vault.providers ?? []
-                            if on { p.append(id) } else { p.removeAll { $0 == id } }
-                            Task { await store.run(["op": "set-providers", "vault": vault.name, "providers": p]) }
-                        }))
-                }
-                Text("Changing this asks for Touch ID, since it changes what the vault can reach.").font(.caption).foregroundStyle(.secondary)
-            }
             Section("Unlock") {
                 Picker("Stays open for", selection: Binding(
                     get: { vault.windowMinutes },
@@ -840,9 +821,7 @@ struct DOPanel: View {
                         Spacer()
                         Button("Refresh") { Task { await check() } }
                     }
-                    Text("Add a DOKS cluster in the vault's Shell tab:").font(.caption).foregroundStyle(.secondary)
-                    CopyLine(text: "doctl kubernetes cluster kubeconfig save <cluster-name>")
-                    Text("It then appears under Kubernetes; allow its address once with Touch ID.").font(.caption).foregroundStyle(.secondary)
+                    AddClustersRow(vault: vault, provider: "digitalocean")
                 } else if checked {
                     HStack(alignment: .top) {
                         Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.orange)
