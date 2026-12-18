@@ -18,6 +18,9 @@ package main
 //                 "tools\n"         -> installed plugin versions, JSON
 //                 "remove\n<json>\n" -> delete a plugin's tools and sign-in
 //                 "git-https\n<json>\n" -> set the git HTTPS hosts (githttp.go)
+//                 "runtime-install\n<json>\n<rpms>" -> install a runtime (runtimes.go)
+//                 "runtimes\n"      -> installed runtimes and who uses them, JSON
+//                 "runtime-remove\n<name>\n" -> remove a runtime nothing uses
 
 import (
 	"bufio"
@@ -289,6 +292,13 @@ func gitCred(c net.Conn) {
 	case op == "install":
 		// A JSON header line, then the files (lab e14; the engine downloaded them).
 		fmt.Fprint(c, installTool(br))
+	case op == "runtime-install":
+		fmt.Fprint(c, runtimeInstall(br))
+	case op == "runtimes":
+		fmt.Fprint(c, runtimesList())
+	case op == "runtime-remove":
+		line, _ := br.ReadString('\n')
+		fmt.Fprint(c, runtimeRemove(strings.TrimSpace(line)))
 	case op == "tools":
 		fmt.Fprint(c, installedTools())
 	case op == "remove":
@@ -340,7 +350,10 @@ func gitCred(c net.Conn) {
 // kubeImport merges a kubeconfig into /root/.kube/config with kubectl (the
 // new file wins on name clashes it doesn't share), keeping credentials inline.
 func kubeImport(data []byte) string {
-	if _, err := exec.LookPath("kubectl"); err != nil {
+	rootMu.Lock()
+	root := rootPath
+	rootMu.Unlock()
+	if _, err := lookInRoot(root, "kubectl", env); err != nil {
 		return "error kubectl isn't in this vault: add or reinstall the Kubernetes plugin first\n"
 	}
 	os.MkdirAll("/root/.kube", 0o700)
@@ -350,6 +363,10 @@ func kubeImport(data []byte) string {
 	}
 	defer os.Remove(tmp)
 	check := exec.Command("kubectl", "config", "view", "--kubeconfig", tmp, "-o", "jsonpath={.contexts[*].name}")
+	check.Env = env
+	if rel, err := inRoot(check); err == nil {
+		defer rel()
+	}
 	if out, err := check.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) == "" {
 		return "error that file isn't a kubeconfig with contexts\n"
 	}
@@ -359,6 +376,9 @@ func kubeImport(data []byte) string {
 	}
 	merge := exec.Command("kubectl", "config", "view", "--flatten", "--raw")
 	merge.Env = append(os.Environ(), "KUBECONFIG="+paths)
+	if rel, err := inRoot(merge); err == nil {
+		defer rel()
+	}
 	out, err := merge.Output()
 	if err != nil {
 		return "error merging: " + err.Error() + "\n"

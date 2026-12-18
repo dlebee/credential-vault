@@ -1,0 +1,558 @@
+[
+ {
+  "name": "certs",
+  "version": "3.0.0-20",
+  "deps": [],
+  "packages": [
+   {
+    "name": "ca-certificates",
+    "evr": "3.0.0-20.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/c/ca-certificates-3.0.0-20.azl3.noarch.rpm",
+    "sha256": "241efc21f1ad5969fcfed329abfdf8a67e097ed401a02e735ef60b332b706d6d",
+    "size": 575503,
+    "installed": 1465750,
+    "why": "root"
+   },
+   {
+    "name": "ca-certificates-shared",
+    "evr": "3.0.0-20.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/c/ca-certificates-shared-3.0.0-20.azl3.noarch.rpm",
+    "sha256": "6b8d729f27ede6afc00e8f0b3a5fd1b00720a64884607b0320505f32e7a651f3",
+    "size": 98394,
+    "installed": 232036,
+    "why": "root"
+   }
+  ],
+  "download": 673897,
+  "installed": 1697786,
+  "note": "data only: Microsoft's trusted roots (p11-kit source) and the /etc/pki, /etc/ssl symlinks. The agent writes the PEM bundle the symlinks point at (update-ca-trust's job). Static Go tools need nothing else.",
+  "post": [
+   "ca-extract"
+  ]
+ },
+ {
+  "name": "libc",
+  "version": "2.38-21",
+  "deps": [],
+  "packages": [
+   {
+    "name": "bzip2-libs",
+    "evr": "1.0.8-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/b/bzip2-libs-1.0.8-2.azl3.aarch64.rpm",
+    "sha256": "abc92ec6bdeb007ea5e9297cf872b81335eb991eecd3d29e500a12c7b13ada33",
+    "size": 47761,
+    "installed": 72382,
+    "why": "root"
+   },
+   {
+    "name": "expat",
+    "evr": "2.10.0-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/e/expat-2.10.0-3.azl3.aarch64.rpm",
+    "sha256": "1e1231db2dfe590e05fdc4b8830288dad309d3898bbb68c6898d5faf8616836d",
+    "size": 65178,
+    "installed": 193645,
+    "why": "root"
+   },
+   {
+    "name": "expat-libs",
+    "evr": "2.10.0-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/e/expat-libs-2.10.0-3.azl3.aarch64.rpm",
+    "sha256": "21680d3ef290dce10c341a8f70be072c539c0b3ac1a2c56fc6de26c4772d287d",
+    "size": 89934,
+    "installed": 203658,
+    "why": "root"
+   },
+   {
+    "name": "filesystem",
+    "evr": "1.1-21.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/f/filesystem-1.1-21.azl3.aarch64.rpm",
+    "sha256": "aaf99b7727f2231ee7c01afb791b8ec9b88ce0e74b49c9a3fffbda5ee2ca752e",
+    "size": 24994,
+    "installed": 7700,
+    "why": "root"
+   },
+   {
+    "name": "glibc",
+    "evr": "2.38-21.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/glibc-2.38-21.azl3.aarch64.rpm",
+    "sha256": "9b1fcd1f22d28dbc6682f58fe2123ac9527f3be8b7a6c94e9382d581cb714d59",
+    "size": 3284821,
+    "installed": 10042061,
+    "why": "root"
+   },
+   {
+    "name": "libffi",
+    "evr": "3.4.4-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libffi-3.4.4-1.azl3.aarch64.rpm",
+    "sha256": "855e1e445d363330f573b2d8539c2836195952077c12d31684edfc371ee00e92",
+    "size": 33484,
+    "installed": 136090,
+    "why": "root"
+   },
+   {
+    "name": "libgcc",
+    "evr": "13.2.0-8.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libgcc-13.2.0-8.azl3.aarch64.rpm",
+    "sha256": "9f68ff113b18b33667d299b9072839f09b2a568d055f59750a902f66180b3005",
+    "size": 71753,
+    "installed": 136544,
+    "why": "root"
+   },
+   {
+    "name": "libpcre2-8-0",
+    "evr": "10.49-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libpcre2-8-0-10.49-1.azl3.aarch64.rpm",
+    "sha256": "02b4e21e12e6976fa7583402a3c602c92db1f9eed3473554c02c3c47ef385e20",
+    "size": 259612,
+    "installed": 646929,
+    "why": "pcre2 (libpcre2-8-0)"
+   },
+   {
+    "name": "libselinux",
+    "evr": "3.6-4.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libselinux-3.6-4.azl3.aarch64.rpm",
+    "sha256": "2f43d4e11f5add59796207c4913a983761fd5268899ba0537b27fddf598900e3",
+    "size": 214080,
+    "installed": 534856,
+    "why": "root"
+   },
+   {
+    "name": "libsepol",
+    "evr": "3.6-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libsepol-3.6-2.azl3.aarch64.rpm",
+    "sha256": "58b709b1c7dc2eec47de7b6a81ce573b8994f27ce42d17f29f1c07285107334e",
+    "size": 385165,
+    "installed": 1242112,
+    "why": "libselinux (libsepol)"
+   },
+   {
+    "name": "libstdc++",
+    "evr": "13.2.0-8.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libstdc++-13.2.0-8.azl3.aarch64.rpm",
+    "sha256": "2a2ca4c92279af338e0fcee461bc8c7eb4a627e6d8bb244864b48dd55a970734",
+    "size": 938317,
+    "installed": 2769572,
+    "why": "root"
+   },
+   {
+    "name": "libxcrypt",
+    "evr": "4.4.36-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libxcrypt-4.4.36-2.azl3.aarch64.rpm",
+    "sha256": "7dcb23664b633aa9cd1a358c1f0f8a7778340832448daf622353aeb5bbe9dbd6",
+    "size": 146958,
+    "installed": 276664,
+    "why": "root"
+   },
+   {
+    "name": "ncurses-libs",
+    "evr": "6.4-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/n/ncurses-libs-6.4-3.azl3.aarch64.rpm",
+    "sha256": "db42a495dc3c7d6e3d2c43f535dd7293b2c09f22ad3d6429a906e24fbe9e3847",
+    "size": 384311,
+    "installed": 1330184,
+    "why": "root"
+   },
+   {
+    "name": "openssl-libs",
+    "evr": "3.3.7-9.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/o/openssl-libs-3.3.7-9.azl3.aarch64.rpm",
+    "sha256": "e4f8aa9bc1fd8211e02979fbcf400c45bc55f18f4e44ac7f865b7ccef0f1cb8c",
+    "size": 2368200,
+    "installed": 5700232,
+    "why": "root"
+   },
+   {
+    "name": "pcre2",
+    "evr": "10.49-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/p/pcre2-10.49-1.azl3.aarch64.rpm",
+    "sha256": "29069801adaef2ade95e0e4c5750dbf30fda30a7d8cb77d44a288d8813e3b23e",
+    "size": 8589,
+    "installed": 0,
+    "why": "libselinux (pcre2)"
+   },
+   {
+    "name": "readline",
+    "evr": "8.2-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/r/readline-8.2-2.azl3.aarch64.rpm",
+    "sha256": "12b5d2c0926cbbc08fe1f16f41a8d2ad5ee68bf3a22bf08771a6bb1c3d94582e",
+    "size": 193094,
+    "installed": 526646,
+    "why": "root"
+   },
+   {
+    "name": "xz-libs",
+    "evr": "5.4.4-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/x/xz-libs-5.4.4-3.azl3.aarch64.rpm",
+    "sha256": "ab131be71a26c2703ddb068679e71d7cb5c3d42c68ad8e240be281f29bf1b4e4",
+    "size": 114776,
+    "installed": 203088,
+    "why": "root"
+   },
+   {
+    "name": "zlib",
+    "evr": "1.3.2-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/z/zlib-1.3.2-2.azl3.aarch64.rpm",
+    "sha256": "553101222021cc7fcb8991f254967954fbf56f77b13196ef7bfaee41031c0186",
+    "size": 69424,
+    "installed": 136940,
+    "why": "root"
+   },
+   {
+    "name": "zstd-libs",
+    "evr": "1.5.5-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/z/zstd-libs-1.5.5-3.azl3.aarch64.rpm",
+    "sha256": "9944f2bd5f4f959252b4d36fda73699686140f14477baeade12f6b240cd9d4b6",
+    "size": 336601,
+    "installed": 751144,
+    "why": "root"
+   }
+  ],
+  "download": 9037052,
+  "installed": 24910447,
+  "note": "glibc plus the shared libraries more than one runtime links, so no package is in two runtimes"
+ },
+ {
+  "name": "shell",
+  "version": "5.2.15-3",
+  "deps": [
+   "libc"
+  ],
+  "packages": [
+   {
+    "name": "attr",
+    "evr": "2.6.0-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/a/attr-2.6.0-1.azl3.aarch64.rpm",
+    "sha256": "ea58fcb61a1a71b5ac7c9401b83037b7555376312db47244f51a4f2e151b6664",
+    "size": 80465,
+    "installed": 325625,
+    "why": "libacl (attr)"
+   },
+   {
+    "name": "bash",
+    "evr": "5.2.15-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/b/bash-5.2.15-3.azl3.aarch64.rpm",
+    "sha256": "23644a60d5d5055241e6ba4cf2837fc9934562770070445f6be417dcc2b85c80",
+    "size": 1120474,
+    "installed": 5648620,
+    "why": "root"
+   },
+   {
+    "name": "coreutils",
+    "evr": "9.4-7.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/c/coreutils-9.4-7.azl3.aarch64.rpm",
+    "sha256": "2c07d8f65d8c57e34b0837f46518fac58e1aaa80570d508b3a5a2798bdd6d38f",
+    "size": 1709017,
+    "installed": 9393517,
+    "why": "root"
+   },
+   {
+    "name": "findutils",
+    "evr": "4.9.0-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/f/findutils-4.9.0-1.azl3.aarch64.rpm",
+    "sha256": "b7568d38537b45cb303ea271ca51a346b931f36778cc7f606dab750c9af3e727",
+    "size": 232704,
+    "installed": 696518,
+    "why": "root"
+   },
+   {
+    "name": "gawk",
+    "evr": "5.2.2-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/gawk-5.2.2-2.azl3.aarch64.rpm",
+    "sha256": "6a60bd3cb38df7d3f2967613f5b8a3bb3614609fd0b6255754a33ee21dcc524d",
+    "size": 876731,
+    "installed": 3630451,
+    "why": "root"
+   },
+   {
+    "name": "gmp",
+    "evr": "6.3.0-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/gmp-6.3.0-1.azl3.aarch64.rpm",
+    "sha256": "5ee72882183b792bed524ed15178a90f6503e06e0d8bd47586fd3b78e6c9a055",
+    "size": 317175,
+    "installed": 629044,
+    "why": "coreutils (libgmp.so.10()(64bit))"
+   },
+   {
+    "name": "grep",
+    "evr": "3.11-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/grep-3.11-2.azl3.aarch64.rpm",
+    "sha256": "1ee018b047c4e7ac29738760f18fbc4f694f032f580d793a5226daf2b9fb76f3",
+    "size": 268442,
+    "installed": 579718,
+    "why": "root"
+   },
+   {
+    "name": "jq",
+    "evr": "1.7.1-8.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/j/jq-1.7.1-8.azl3.aarch64.rpm",
+    "sha256": "483cd2124175610370c08a4ac38dc9c2d57c9c6619856142a5fb75b4c8f1e7a2",
+    "size": 248261,
+    "installed": 537902,
+    "why": "root"
+   },
+   {
+    "name": "less",
+    "evr": "643-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/less-643-2.azl3.aarch64.rpm",
+    "sha256": "f230d14a1dea134fb24cb41775c639c2728dace8633b26f2ab4ae190db737eff",
+    "size": 179676,
+    "installed": 495032,
+    "why": "root"
+   },
+   {
+    "name": "libacl",
+    "evr": "2.4.0-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libacl-2.4.0-1.azl3.aarch64.rpm",
+    "sha256": "d781974c70c6d752a387de4ee53d1a73e50399593bc722fdad880e9fe11270ec",
+    "size": 32054,
+    "installed": 69554,
+    "why": "coreutils (libacl.so.1(ACL_1.0)(64bit))"
+   },
+   {
+    "name": "libattr",
+    "evr": "2.6.0-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libattr-2.6.0-1.azl3.aarch64.rpm",
+    "sha256": "403523e183f507603cb1a1b6b0dfc7811970b0a8c09b6c57664fe32e5711d80e",
+    "size": 28499,
+    "installed": 69583,
+    "why": "coreutils (libattr.so.1(ATTR_1.3)(64bit))"
+   },
+   {
+    "name": "libcap",
+    "evr": "2.69-16.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libcap-2.69-16.azl3.aarch64.rpm",
+    "sha256": "c437279622d60c500aa3888249966ae193765d5b803b84b5a93784183485736b",
+    "size": 86495,
+    "installed": 443605,
+    "why": "coreutils (libcap.so.2()(64bit))"
+   },
+   {
+    "name": "mpfr",
+    "evr": "4.2.1-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/m/mpfr-4.2.1-1.azl3.aarch64.rpm",
+    "sha256": "8b224809cdd3bd4c2c5449c2c973fbb98b7da905167c02ea779bd1bd825e4601",
+    "size": 361895,
+    "installed": 734613,
+    "why": "gawk (mpfr)"
+   },
+   {
+    "name": "ncurses",
+    "evr": "6.4-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/n/ncurses-6.4-3.azl3.aarch64.rpm",
+    "sha256": "6483ce0460f4dfcebe3cd3b6b2f37cb2ead54b697d285aeddc07d85799cea1cf",
+    "size": 430552,
+    "installed": 902479,
+    "why": "root"
+   },
+   {
+    "name": "oniguruma",
+    "evr": "6.9.8-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/o/oniguruma-6.9.8-1.azl3.aarch64.rpm",
+    "sha256": "60012bd1545f30ed3f03c612da42c0dffd89321cfc0f24e6a98a6057ba6336ee",
+    "size": 206863,
+    "installed": 622368,
+    "why": "jq (libonig.so.5()(64bit))"
+   },
+   {
+    "name": "procps-ng",
+    "evr": "4.0.4-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/p/procps-ng-4.0.4-1.azl3.aarch64.rpm",
+    "sha256": "d05710f6f922443f8b8b7fc3010dded9aa506de0c4000bfe0e681d7de2d44b69",
+    "size": 590398,
+    "installed": 2642254,
+    "why": "root"
+   },
+   {
+    "name": "sed",
+    "evr": "4.9-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/s/sed-4.9-2.azl3.aarch64.rpm",
+    "sha256": "c12de42860bca365a045ae8310324236b0cc684becbb4ad2dd4aaeb8b20e2d39",
+    "size": 90364,
+    "installed": 176102,
+    "why": "root"
+   },
+   {
+    "name": "tar",
+    "evr": "1.35-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/t/tar-1.35-3.azl3.aarch64.rpm",
+    "sha256": "3901b161f29605517e48999fe8bb357e4e74997944ed67b73c0d5ee27a60904e",
+    "size": 1011008,
+    "installed": 4850084,
+    "why": "root"
+   },
+   {
+    "name": "vim",
+    "evr": "9.2.1393-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/v/vim-9.2.1393-1.azl3.aarch64.rpm",
+    "sha256": "2560de5cbb89a1d31ddb35364e09d2dd4da8efb73451e0ea148eb88ee58b9337",
+    "size": 2159286,
+    "installed": 4430616,
+    "why": "root"
+   },
+   {
+    "name": "which",
+    "evr": "2.21-8.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/w/which-2.21-8.azl3.aarch64.rpm",
+    "sha256": "285dc2c77dab38342615b7dcec00bf36dfb728a1c515a6bc186650eb586918b2",
+    "size": 37044,
+    "installed": 106118,
+    "why": "root"
+   }
+  ],
+  "download": 10067403,
+  "installed": 36983803,
+  "note": "the Shell plugin: bash with coreutils, ps (procps-ng), which, tar, less, vi (Azure Linux's small vim package), jq, and sed/grep/find/awk; no curl. jq lists /usr/bin/pkg-config (its .pc file), cut"
+ },
+ {
+  "name": "python",
+  "version": "3.12.16-2",
+  "deps": [
+   "libc"
+  ],
+  "packages": [
+   {
+    "name": "gdbm",
+    "evr": "1.23-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/gdbm-1.23-1.azl3.aarch64.rpm",
+    "sha256": "9e98578e0d8cfaf5ba0a1425218f62913db8d4b0f448ffc5185ce12bce1168d8",
+    "size": 151966,
+    "installed": 601820,
+    "why": "python3-libs (libgdbm_compat.so.4()(64bit))"
+   },
+   {
+    "name": "python3",
+    "evr": "3.12.16-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/p/python3-3.12.16-2.azl3.aarch64.rpm",
+    "sha256": "fa22b3550adfa1cbbae877b825ff6005d5360fd4ef7803d2f9ee5e9264645abd",
+    "size": 41781,
+    "installed": 98862,
+    "why": "root"
+   },
+   {
+    "name": "python3-libs",
+    "evr": "3.12.16-2.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/p/python3-libs-3.12.16-2.azl3.aarch64.rpm",
+    "sha256": "6b11f676d3f2385a63fbc0df95a4502ed08c3553a106ba884c43d85e81b11f77",
+    "size": 10523802,
+    "installed": 38862449,
+    "why": "root"
+   },
+   {
+    "name": "sqlite-libs",
+    "evr": "3.44.0-5.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/s/sqlite-libs-3.44.0-5.azl3.aarch64.rpm",
+    "sha256": "6321fc24705029cc4a1d1d4eece0d606ab45b9f2972a5ee2317c297c2d4935c9",
+    "size": 779880,
+    "installed": 1415136,
+    "why": "python3-libs (sqlite-libs)"
+   },
+   {
+    "name": "util-linux-libs",
+    "evr": "2.40.2-7.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/u/util-linux-libs-2.40.2-7.azl3.aarch64.rpm",
+    "sha256": "7925ca7ca8e19ccc960b8814800cd540e5fa91ae57647483d70719c317f757ad",
+    "size": 635098,
+    "installed": 1957354,
+    "why": "python3-libs (libuuid.so.1(UUID_2.20)(64bit))"
+   }
+  ],
+  "download": 12132527,
+  "installed": 42935621,
+  "note": "python3 lists /bin/sh, /usr/bin/env, xz, ncurses and the openssl CLI; none is needed to run Python (cut, checked in the vault, lab e16)"
+ },
+ {
+  "name": "git",
+  "version": "2.45.4-4",
+  "deps": [
+   "libc",
+   "shell"
+  ],
+  "packages": [
+   {
+    "name": "curl-libs",
+    "evr": "8.11.1-14.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/c/curl-libs-8.11.1-14.azl3.aarch64.rpm",
+    "sha256": "c304689b99f67a480a70080b1a69626874c2b96198f9da475686212cc9b36c02",
+    "size": 422048,
+    "installed": 880496,
+    "why": "git (libcurl.so.4()(64bit))"
+   },
+   {
+    "name": "e2fsprogs-libs",
+    "evr": "1.47.0-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/e/e2fsprogs-libs-1.47.0-3.azl3.aarch64.rpm",
+    "sha256": "f36c063da6d53ef78b8e3ad3f3a40e7dbed4e88b460458b6066b3b7fb49149de",
+    "size": 29354,
+    "installed": 137790,
+    "why": "krb5 (libss.so.2()(64bit))"
+   },
+   {
+    "name": "git",
+    "evr": "2.45.4-4.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/git-2.45.4-4.azl3.aarch64.rpm",
+    "sha256": "01605972dc9698789fb628ee10b08c39447e334d5a6b438d2f9ec929b3a63b0a",
+    "size": 13385451,
+    "installed": 29373268,
+    "why": "root"
+   },
+   {
+    "name": "krb5",
+    "evr": "1.21.3-8.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/k/krb5-1.21.3-8.azl3.aarch64.rpm",
+    "sha256": "36a1f4f4468b8ccb9865ff737f7d25a1f220d4d0a338446111ec878f37f594cc",
+    "size": 1398555,
+    "installed": 4858764,
+    "why": "openssh-clients (libgssapi_krb5.so.2(gssapi_krb5_2_MIT)(64bit))"
+   },
+   {
+    "name": "libssh2",
+    "evr": "1.11.1-6.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libssh2-1.11.1-6.azl3.aarch64.rpm",
+    "sha256": "02a7a9279d27e95922418696559d596b5f219e422eb54a5d358d8b5b00bdbe0f",
+    "size": 130482,
+    "installed": 403135,
+    "why": "curl-libs (libssh2.so.1()(64bit))"
+   },
+   {
+    "name": "nghttp2",
+    "evr": "1.61.0-3.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/n/nghttp2-1.61.0-3.azl3.aarch64.rpm",
+    "sha256": "ef19620884f4c536b2352a7e3269317f9e1e5ad7b7780e3005f80b2b028afbc4",
+    "size": 160981,
+    "installed": 300559,
+    "why": "curl-libs (libnghttp2.so.14()(64bit))"
+   },
+   {
+    "name": "openssh-clients",
+    "evr": "9.8p1-11.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/o/openssh-clients-9.8p1-11.azl3.aarch64.rpm",
+    "sha256": "991dc4eea79e18498468ae65cbe6599b07fb0b4eeaa7f39f1fd0c3c2eed435d2",
+    "size": 1095475,
+    "installed": 5470665,
+    "why": "git (openssh-clients)"
+   }
+  ],
+  "download": 16622346,
+  "installed": 41424677,
+  "note": "git in the vault's Shell (an extra of the Shell plugin). perl (send-email, svn, cvs, instaweb) and python3 (git-p4) cut; curl and openssl CLIs cut (git uses libcurl)"
+ },
+ {
+  "name": "tzdata",
+  "version": "2026f-1",
+  "deps": [],
+  "packages": [
+   {
+    "name": "tzdata",
+    "evr": "2026f-1.azl3",
+    "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/t/tzdata-2026f-1.azl3.noarch.rpm",
+    "sha256": "b620b250dc1ccf1d2ae303114006d734b731d68ccb58ee3cf4c322c691c98d06",
+    "size": 429068,
+    "installed": 1520780,
+    "why": "root"
+   }
+  ],
+  "download": 429068,
+  "installed": 1520780,
+  "note": "data only: /usr/share/zoneinfo; no plugin needs it today"
+ }
+]

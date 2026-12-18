@@ -2,13 +2,16 @@
 
 // The vault's /init. It runs inside the vault VM, which has no network card.
 //
-//  1. Load drivers, mount the shared base image (read-only) under a tmpfs
-//     overlay, bring up loopback only.
+//  1. Load drivers, mount /dev, /proc, /sys, /tmp, /dev/pts and /dev/shm,
+//     set the hostname, bring up loopback only. There is no base image (lab
+//     e16): the agent stays in the initramfs and never chroots.
 //  2. Wait for the host to send the disk key over vsock (port 1023), with
 //     the current time (the guest has no trustworthy clock; TLS needs one).
 //  3. Map the encrypted data disk with dm-crypt (plain aes-xts, no header),
-//     format it on first use, and mount it at /root, so logins such as
-//     ~/.azure live only on the encrypted disk.
+//     format it on first use (the initramfs's own mke2fs), and mount it at
+//     /root, so logins such as ~/.azure live only on the encrypted disk.
+//     Then assemble the root every program runs in from the runtimes
+//     installed on that disk (runtimes.go).
 //  4. Relay 127.0.0.1:3128 to the host's egress proxy (vsock 3128).
 //  5. Run commands the host sends (vsock 1024), streaming their output.
 //
@@ -26,6 +29,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -62,6 +66,10 @@ func main() {
 		k, v, _ := strings.Cut(kv, "=")
 		os.Setenv(k, v)
 	}
+	if filepath.Base(os.Args[0]) == "cvexec" {
+		cvexec() // a plugin launcher (runtimes.go), not /init
+		return
+	}
 	t0 := time.Now()
 	mount("devtmpfs", "/dev", "devtmpfs", 0, "")
 	mount("proc", "/proc", "proc", 0, "")
@@ -71,39 +79,32 @@ func main() {
 		"encrypted-keys", "dm-mod", "dm-crypt"} {
 		load("/mods/" + m + ".ko")
 	}
-	waitFor("/dev/vda")
-	waitFor("/dev/vdb")
-	mount("/dev/vda", "/base", "ext4", unix.MS_RDONLY, "")
-	mount("tmpfs", "/rw", "tmpfs", 0, "size=512m")
-	os.MkdirAll("/rw/upper", 0o755)
-	os.MkdirAll("/rw/work", 0o755)
-	mount("overlay", "/newroot", "overlay", 0, "lowerdir=/base,upperdir=/rw/upper,workdir=/rw/work")
+	waitFor("/dev/vda") // the encrypted data disk: the only disk (no base image)
+	mount("tmpfs", "/tmp", "tmpfs", 0, "mode=1777")
+	mount("tmpfs", "/cvrw", "tmpfs", 0, "size=512m") // the roots' writable layers
+	os.MkdirAll("/dev/pts", 0o755)
+	unix.Mount("devpts", "/dev/pts", "devpts", 0, "")
+	os.MkdirAll("/dev/shm", 0o1777)
+	unix.Mount("tmpfs", "/dev/shm", "tmpfs", 0, "mode=1777,size=64m") // Python multiprocessing (lab e16, Q6)
+	unix.Sethostname([]byte("vault"))
 
 	key, now, fresh := receiveKey()
 	tv := unix.NsecToTimeval(now * 1e9)
 	unix.Settimeofday(&tv)
-	for _, m := range []string{"/dev", "/proc", "/sys"} {
-		os.MkdirAll("/newroot"+m, 0o755)
-		must(unix.Mount(m, "/newroot"+m, "", unix.MS_MOVE, ""))
-	}
-	must(unix.Chroot("/newroot"))
-	os.Chdir("/")
-	os.MkdirAll("/tmp", 0o1777)
-	unix.Mount("tmpfs", "/tmp", "tmpfs", 0, "")
-	os.MkdirAll("/dev/pts", 0o755)
-	unix.Mount("devpts", "/dev/pts", "devpts", 0, "")
+	tk := time.Now()
 
-	must(dmCrypt("vault", "/dev/vdb", key))
+	must(dmCrypt("vault", "/dev/vda", key))
 	for i := range key {
 		key[i] = 0
 	}
 	waitFor("/dev/dm-0")
 	os.MkdirAll("/root", 0o700)
 	if fresh {
-		// The host just created this disk: format it once. A mount failure
-		// on an existing disk never formats it, so data can't be wiped.
+		// The host just created this disk: format it once, with the
+		// initramfs's own mke2fs. A mount failure on an existing disk never
+		// formats it, so data can't be wiped.
 		say("formatting the new encrypted data disk")
-		if out, ferr := exec.Command("/usr/sbin/mkfs.ext4", "-q", "-L", "cvdata", "/dev/dm-0").CombinedOutput(); ferr != nil {
+		if out, ferr := exec.Command("/sbin/mke2fs", "-q", "-t", "ext4", "-L", "cvdata", "/dev/dm-0").CombinedOutput(); ferr != nil {
 			say("mkfs failed: %v %s", ferr, out)
 			poweroff()
 		}
@@ -114,9 +115,13 @@ func main() {
 	}
 	os.Chmod("/root", 0o700)
 	cleanStaging() // an install cut off by a lock leaves its staging folder
+	cleanRuntimes()
+	migrateOldTools()
+	startCommandLog()
+	setupRoots()
+	say("root assembled in %v (%s)", time.Since(tk).Round(time.Millisecond), rootSummary())
 	loopbackUp()
 	go relay()
-	startCommandLog()
 	startKubeProxy()
 	startGitServices()
 	startGitHTTP()
@@ -182,9 +187,23 @@ func runOne(c *os.File) {
 		return
 	}
 	enc := json.NewEncoder(c)
+	if len(req.Argv) == 1 && req.Argv[0] == "sync" {
+		// The host's Stop asks for this before powering off; the vault may
+		// have no runtimes at all, so the agent does it itself.
+		unix.Sync()
+		enc.Encode(map[string]any{"exit": 0})
+		return
+	}
 	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
 	cmd.Env, cmd.Dir = env, "/root"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	release, err := inRoot(cmd)
+	if err != nil {
+		enc.Encode(map[string]any{"line": err.Error()})
+		enc.Encode(map[string]any{"exit": 127})
+		return
+	}
+	defer release()
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
 	if err := cmd.Start(); err != nil {

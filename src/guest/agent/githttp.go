@@ -126,6 +126,11 @@ func gitToken(host string, h gitproxy.Host) (string, error) {
 		defer cancel()
 		c := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", name)
 		c.Env, c.Dir = env, "/root"
+		rel, err := inRoot(c)
+		if err != nil {
+			return "", fmt.Errorf("GitHub CLI isn't in this vault: add the GitHub CLI plugin, or pick \"token set in the Shell\" for %s", name)
+		}
+		defer rel()
 		out, err := c.Output() // stdout only: the token
 		if err != nil {
 			return "", fmt.Errorf("GitHub CLI isn't signed in to %s in this vault: sign in from its tab", name)

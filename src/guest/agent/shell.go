@@ -125,6 +125,18 @@ func shellSession(c *os.File) {
 		"AZURE_CORE_COLLECT_TELEMETRY=no", "GH_TELEMETRY=false", "DO_NOT_TRACK=1", "GH_NO_UPDATE_NOTIFIER=1", "PS1=vault \\W ▸ "}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s, s, s
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if !shellInstalled() {
+		s.Close()
+		fmt.Fprint(c, noShellMsg+"\r\n")
+		return
+	}
+	release, rerr := inRoot(cmd)
+	if rerr != nil {
+		s.Close()
+		fmt.Fprintf(c, "%s (%v)\r\n", noShellMsg, rerr)
+		return
+	}
+	defer release()
 	if err := cmd.Start(); err != nil {
 		s.Close()
 		fmt.Fprintf(c, "[guest] bash: %v\r\n", err)
@@ -165,6 +177,16 @@ func shellSession(c *os.File) {
 	say("shell session ended: %v", err)
 	time.Sleep(100 * time.Millisecond) // let the last output drain
 	unix.Shutdown(int(c.Fd()), unix.SHUT_RDWR)
+}
+
+// noShellMsg is what the shell port answers in a vault without the Shell
+// plugin: nothing is preinstalled (lab e16), users choose.
+const noShellMsg = "[vault] This vault has no shell. Add the Shell plugin (the + tab in the app) to get bash and its tools."
+
+// shellInstalled: the Shell plugin is on the disk (plugins.go).
+func shellInstalled() bool {
+	_, err := os.Stat(toolsDir + "/shell/current/runtimes.json")
+	return err == nil
 }
 
 // Command log: bash reports each command it runs (PROMPT_COMMAND writes the

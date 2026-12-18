@@ -1,5 +1,6 @@
 # Release the macOS app: push a tag like mac/v0.3.0.
-#   1. images  (Linux arm64): kernel, vault agent, base system (needs Docker)
+#   1. images  (Linux arm64): kernel and initramfs (vault agent, mke2fs, its
+#                             TLS roots); no base image and no Docker (lab e16)
 #   2. app     (macOS arm64): build, sign with Developer ID (hardened runtime),
 #                             notarize, staple, publish a GitHub Release
 # Same signing setup as dlebee/k8s-buddy (see docs/releasing.md):

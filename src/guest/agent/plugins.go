@@ -14,6 +14,13 @@ package main
 //	/root/.cv/bin/<tool>                      shim: ../tools/<plugin>/current/bin/<tool>
 //
 // A failed install or update leaves the previous version in place.
+//
+// Each version folder holds runtimes.json, the runtimes its tools need
+// (lab e16): the install is refused until they are on the disk, and a
+// runtime can't be removed while a plugin lists it. A plugin may have no
+// files at all (Shell): it only records its runtimes. Folders without
+// runtimes.json come from a build with a base image; they are set aside at
+// boot (migrateOldTools), so the app shows "Reinstall needed".
 
 import (
 	"archive/tar"
@@ -32,10 +39,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/dlebee/credential-vault/src/guest/rpmx"
 )
 
 const (
@@ -59,6 +69,15 @@ type installReq struct {
 	Artifacts []installArtifact `json:"artifacts"`
 	Entry     string            `json:"entry,omitempty"` // wheels: "linode-cli=linodecli"
 	Check     [][]string        `json:"check,omitempty"` // commands that must succeed, by tool name
+	Runtimes  []string          `json:"runtimes"`        // runtimes the tools need (refused until installed)
+	Launcher  *launcher         `json:"launcher,omitempty"`
+}
+
+// launcher starts an RPM's tool without its shell script: a cvexec script
+// with "env K=V" lines and one exec line ($ROOT: the unpacked package).
+type launcher struct {
+	Env  []string `json:"env"`
+	Exec []string `json:"exec"`
 }
 
 var (
@@ -99,6 +118,11 @@ func installTool(r *bufio.Reader) string {
 		drain()
 		return "error " + err.Error() + "\n"
 	}
+	if err := requireRuntimes(req.Runtimes); err != nil {
+		drain()
+		audit("plugin install %s %s REFUSED: %v", req.Plugin, req.Version, err)
+		return "error " + err.Error() + "\n"
+	}
 	t0 := time.Now()
 	out, err := install(req, r)
 	if err != nil {
@@ -110,8 +134,23 @@ func installTool(r *bufio.Reader) string {
 }
 
 func (q installReq) valid() error {
-	if !idRE.MatchString(q.Plugin) || !verRE.MatchString(q.Version) || len(q.Artifacts) == 0 {
+	if !idRE.MatchString(q.Plugin) || !verRE.MatchString(q.Version) || (len(q.Artifacts) == 0 && len(q.Runtimes) == 0) {
 		return errors.New("bad plugin or version")
+	}
+	for _, r := range q.Runtimes {
+		if !idRE.MatchString(r) {
+			return errors.New("bad runtime name")
+		}
+	}
+	if l := q.Launcher; l != nil {
+		if len(l.Exec) == 0 || !binRE.MatchString(l.Exec[0]) {
+			return errors.New("bad launcher")
+		}
+		for _, x := range append(append([]string{}, l.Env...), l.Exec...) {
+			if strings.ContainsAny(x, "\n\r") || strings.Contains(x, "..") {
+				return errors.New("bad launcher")
+			}
+		}
 	}
 	for _, a := range q.Artifacts {
 		if !fileRE.MatchString(a.Name) || len(a.SHA256) != 64 {
@@ -185,6 +224,13 @@ func install(req installReq, r *bufio.Reader) (string, error) {
 		return "", err
 	}
 	os.RemoveAll(filepath.Join(S, "dl"))
+	if req.Runtimes == nil {
+		req.Runtimes = []string{}
+	}
+	rb, _ := json.Marshal(req.Runtimes)
+	if err := os.WriteFile(filepath.Join(S, "runtimes.json"), rb, 0o644); err != nil {
+		return "", err
+	}
 	// Before the switch, a Python tool runs straight from the staged venv
 	// (its shim points at "current", which isn't this version yet).
 	pre := map[string][]string{}
@@ -229,7 +275,7 @@ func install(req installReq, r *bufio.Reader) (string, error) {
 	}
 	prune(T, req.Version, prev)
 	unix.Sync()
-	return fmt.Sprintf("installed %s %s (%s on the data disk)", req.Plugin, req.Version, human(dirSize(dst))), nil
+	return fmt.Sprintf("installed %s %s (%s on the data disk)", req.Plugin, req.Version, human(diskUsage(dst))), nil
 }
 
 func mustGlob(p string) []string { m, _ := filepath.Glob(p); return m }
@@ -253,7 +299,7 @@ func unpack(req installReq, S string) ([]string, error) {
 		case "zip":
 			err = fromZip(src, a.Member, dst)
 		case "rpm":
-			err = fromRPM(src, filepath.Join(S, "root"), a.Member, dst)
+			err = fromRPM(src, filepath.Join(S, "root"), a.Member, dst, req.Launcher)
 		case "wheel":
 			wheels = append(wheels, a)
 			continue
@@ -332,24 +378,37 @@ func writeFrom(dst string, r io.Reader) error {
 	return f.Close()
 }
 
-// fromRPM unpacks a relocatable RPM (Microsoft's az for Azure Linux 3) with
-// bsdtar, and writes a shim that runs member from there (lab e14, Q4).
-func fromRPM(src, root, member, dst string) error {
+// fromRPM unpacks an RPM with the agent's own Go unpacker (rpmx: no bsdtar,
+// no base image). Paths under /lib64 and /usr/lib64 land in /usr/lib (lab
+// e16, gotcha 2). With a launcher, the shim is a cvexec script, so the tool
+// needs no shell runtime (az's /usr/bin/az is a bash script).
+func fromRPM(src, root, member, dst string, l *launcher) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	if out, err := exec.Command("bsdtar", "-xf", src, "-C", root).CombinedOutput(); err != nil {
-		return fmt.Errorf("bsdtar: %v %s", err, strings.TrimSpace(string(out)))
+	f, err := os.Open(src)
+	if err != nil {
+		return err
 	}
-	lib64 := filepath.Join(root, "usr", "lib64")
-	if _, err := os.Lstat(lib64); errors.Is(err, os.ErrNotExist) {
-		os.Symlink("lib", lib64)
+	_, err = rpmx.Unpack(f, root)
+	f.Close()
+	if err != nil {
+		return err
 	}
-	if _, err := os.Stat(filepath.Join(root, member)); err != nil {
-		return fmt.Errorf("%s not in the package", member)
+	if l == nil {
+		m := rpmx.Normalize(member)
+		if _, err := os.Stat(filepath.Join(root, m)); err != nil {
+			return fmt.Errorf("%s not in the package", member)
+		}
+		return os.WriteFile(dst, []byte("#!/run/cv/cvexec\nexec $HERE/../root/"+m+"\n"), 0o755)
 	}
-	shim := fmt.Sprintf("#!/bin/sh\nexec \"$(dirname \"$(readlink -f \"$0\")\")/../root/%s\" \"$@\"\n", member)
-	return os.WriteFile(dst, []byte(shim), 0o755)
+	var b strings.Builder
+	b.WriteString("#!/run/cv/cvexec\n")
+	for _, e := range l.Env {
+		b.WriteString("env " + strings.ReplaceAll(e, "$ROOT", "$HERE/../root") + "\n")
+	}
+	b.WriteString("exec " + strings.Join(l.Exec, " ") + "\n")
+	return os.WriteFile(dst, []byte(b.String()), 0o755)
 }
 
 // venv makes a Python virtual environment from hashed wheels, offline.
@@ -374,9 +433,7 @@ func venv(req installReq, S string, wheels []installArtifact) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	run := func(argv ...string) error {
-		c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		c.Env = append(env, "TMPDIR="+tmp, "PIP_NO_INPUT=1")
-		out, err := c.CombinedOutput()
+		out, err := runInRoot(ctx, append(append([]string{}, env...), "TMPDIR="+tmp, "PIP_NO_INPUT=1"), argv...)
 		if err != nil {
 			s := strings.TrimSpace(string(out))
 			if len(s) > 600 {
@@ -397,7 +454,7 @@ func venv(req installReq, S string, wheels []installArtifact) (string, error) {
 	os.RemoveAll(tmp)
 	// Run as venv/bin/python -m, so the venv survives being moved (no
 	// console-script shebangs are used; lab e14).
-	shim := fmt.Sprintf("#!/bin/sh\nexec %s/%s/current/venv/bin/python -Im %s \"$@\"\n", toolsDir, req.Plugin, mod)
+	shim := fmt.Sprintf("#!/run/cv/cvexec\nexec %s/%s/current/venv/bin/python -Im %s\n", toolsDir, req.Plugin, mod)
 	return name, os.WriteFile(filepath.Join(S, "bin", name), []byte(shim), 0o755)
 }
 
@@ -410,12 +467,22 @@ func runCheckWith(dir string, argv []string, override map[string][]string) error
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	full := append([]string{filepath.Join(dir, argv[0])}, argv[1:]...)
+	// The tool from dir if the plugin ships it, else from the vault's PATH
+	// (a plugin with no files, such as Shell, checks its runtimes' tools).
+	full := append([]string{argv[0]}, argv[1:]...)
+	if _, err := os.Lstat(filepath.Join(dir, argv[0])); err == nil {
+		full[0] = filepath.Join(dir, argv[0])
+	}
 	if o, ok := override[argv[0]]; ok {
 		full = append(append([]string{}, o...), argv[1:]...)
 	}
 	c := exec.CommandContext(ctx, full[0], full[1:]...)
 	c.Env, c.Dir = env, "/root"
+	rel, err := inRoot(c)
+	if err != nil {
+		return err
+	}
+	defer rel()
 	out, err := c.CombinedOutput()
 	if err != nil {
 		s := strings.TrimSpace(string(out))
@@ -527,7 +594,7 @@ func installedTools() string {
 		if err != nil {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(T, v, "bin")); err == nil {
+		if _, err := os.Stat(filepath.Join(T, v, "runtimes.json")); err == nil {
 			out[e.Name()] = v
 		}
 	}
@@ -573,15 +640,36 @@ func removeTool(line string) string {
 	return "ok " + string(b) + "\n"
 }
 
-func dirSize(p string) int64 {
-	var n int64
-	filepath.Walk(p, func(_ string, info os.FileInfo, err error) error {
-		if err == nil && info.Mode().IsRegular() {
-			n += info.Size()
+// migrateOldTools (at boot) sets aside tools installed by a build with a
+// base image: their shims are #!/bin/sh scripts or depend on the base's
+// python, and they have no runtimes.json. The app then shows "Reinstall
+// needed"; the plugins' sign-ins (~/.azure, ~/.config/gh, ...) stay.
+func migrateOldTools() {
+	es, _ := os.ReadDir(toolsDir)
+	for _, e := range es {
+		n := e.Name()
+		if strings.HasPrefix(n, ".") {
+			if strings.HasPrefix(n, ".pre-runtimes-") {
+				os.RemoveAll(filepath.Join(toolsDir, n)) // set aside at an earlier boot
+			}
+			continue
 		}
-		return nil
-	})
-	return n
+		T := filepath.Join(toolsDir, n)
+		v, err := os.Readlink(filepath.Join(T, "current"))
+		if err == nil {
+			if _, err := os.Stat(filepath.Join(T, v, "runtimes.json")); err == nil {
+				continue
+			}
+		}
+		shims := removeShims(n)
+		if err := os.Rename(T, filepath.Join(toolsDir, ".pre-runtimes-"+n+"-"+strconv.FormatInt(time.Now().UnixNano(), 36))); err != nil {
+			say("migrate %s: %v", n, err)
+			continue
+		}
+		say("plugin %s %s was installed for the old base image: set aside, reinstall needed", n, v)
+		audit("plugin %s %s: tools from a build with a base image set aside (shims %v); reinstall needed, sign-in kept", n, v, shims)
+	}
+	unix.Sync()
 }
 
 func human(n int64) string {

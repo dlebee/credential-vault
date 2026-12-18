@@ -47,9 +47,10 @@ plist "$APP/Contents/Info.plist" CredentialVault io.github.dlebee.credential-vau
 plist "$HELPER/Contents/Info.plist" credential-vault io.github.dlebee.credential-vault.engine "
   <key>LSUIElement</key><true/>"
 
-if [ -f build/images/base.ext4 ]; then
+if [ -f build/images/initramfs.gz ]; then
   mkdir -p "$HELPER/Contents/Resources/vm"
-  for f in Image initramfs.gz base.ext4 SHA256SUMS; do
+  rm -f "$HELPER/Contents/Resources/vm/base.ext4" # no base image since lab e16
+  for f in Image initramfs.gz SHA256SUMS; do
     cp -c build/images/$f "$HELPER/Contents/Resources/vm/$f" 2>/dev/null || cp build/images/$f "$HELPER/Contents/Resources/vm/$f"
   done
 else

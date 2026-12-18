@@ -1,4 +1,4 @@
-.PHONY: build test clean vmtest e2etest
+.PHONY: build test clean vmtest e2etest images
 
 LIB := src/macos/enclave/libcvenclave.a
 
@@ -18,7 +18,11 @@ test: $(LIB)
 clean:
 	rm -rf bin $(LIB)
 
-# Boots real vault VMs; needs build/images (scripts/build-images.sh).
+# The kernel and initramfs every vault boots from (no base image, no Docker).
+images:
+	./scripts/build-images.sh
+
+# Boots real vault VMs; needs build/images (make images).
 vmtest:
 	go test -c -tags integration -o build/vm.test ./src/macos/vm
 	codesign -s - -f --entitlements src/macos/vm/vm.entitlements build/vm.test

@@ -1,0 +1,13 @@
+[
+ {"name":"certs","version":"3.0.0-20","roots":["ca-certificates-shared","ca-certificates"],"deps":[],"ignore":["*"],"post":["ca-extract"],
+  "note":"data only: Microsoft's trusted roots (p11-kit source) and the /etc/pki, /etc/ssl symlinks. The agent writes the PEM bundle the symlinks point at (update-ca-trust's job). Static Go tools need nothing else."},
+ {"name":"libc","version":"2.38-21","roots":["glibc","filesystem","libgcc","libstdc++","zlib","openssl-libs","ncurses-libs","readline","libxcrypt","bzip2-libs","xz-libs","zstd-libs","expat-libs","expat","libselinux","libffi"],"deps":[],"ignore":["pcre2-tools","libpcre2-16-0","libpcre2-32-0","libpcre2-posix2"],
+  "note":"glibc plus the shared libraries more than one runtime links, so no package is in two runtimes"},
+ {"name":"shell","version":"5.2.15-3","roots":["bash","coreutils","ncurses","less","sed","grep","findutils","gawk","procps-ng","which","tar","vim","jq"],"deps":["libc"],"ignore":["vim-extra","vim-rpm-macros","pkgconf*","libpkgconf"],
+  "note":"the Shell plugin: bash with coreutils, ps (procps-ng), which, tar, less, vi (Azure Linux's small vim package), jq, and sed/grep/find/awk; no curl. jq lists /usr/bin/pkg-config (its .pc file), cut"},
+ {"name":"python","version":"3.12.16-2","roots":["python3","python3-libs"],"deps":["libc"],"ignore":["bash","coreutils","grep","xz","ncurses","openssl"],
+  "note":"python3 lists /bin/sh, /usr/bin/env, xz, ncurses and the openssl CLI; none is needed to run Python (cut, checked in the vault, lab e16)"},
+ {"name":"git","version":"2.45.4-4","roots":["git"],"deps":["libc","shell"],"ignore":["perl-*","python3","curl","openssl"],
+  "note":"git in the vault's Shell (an extra of the Shell plugin). perl (send-email, svn, cvs, instaweb) and python3 (git-p4) cut; curl and openssl CLIs cut (git uses libcurl)"},
+ {"name":"tzdata","version":"2026f-1","roots":["tzdata"],"deps":[],"ignore":["*"],"note":"data only: /usr/share/zoneinfo; no plugin needs it today"}
+]

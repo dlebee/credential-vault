@@ -30,9 +30,11 @@ import (
 	"github.com/dlebee/credential-vault/src/core/runner"
 )
 
-// Images are the shared, read-only files every vault boots from.
+// Images are the shared, read-only files every vault boots from. There is
+// no base disk image (lab e16): the initramfs holds the agent, and plugins
+// bring what they need onto the vault's encrypted disk.
 type Images struct {
-	Kernel, Initrd, Base string
+	Kernel, Initrd string
 }
 
 // Egress describes one connection attempt the guest made.
@@ -80,7 +82,7 @@ func Start(cfg Config, diskKey []byte) (*VM, error) {
 	if len(diskKey) != 32 {
 		return nil, errors.New("vm: disk key must be 32 bytes")
 	}
-	for _, p := range []string{cfg.Images.Kernel, cfg.Images.Initrd, cfg.Images.Base} {
+	for _, p := range []string{cfg.Images.Kernel, cfg.Images.Initrd} {
 		if _, err := os.Stat(p); err != nil {
 			return nil, fmt.Errorf("vault image missing: %s", p)
 		}
@@ -125,17 +127,12 @@ func Start(cfg Config, diskKey []byte) (*VM, error) {
 	}
 	con, _ := vz.NewVirtioConsoleDeviceSerialPortConfiguration(att)
 	c.SetSerialPortsVirtualMachineConfiguration([]*vz.VirtioConsoleDeviceSerialPortConfiguration{con})
-	baseAtt, err := vz.NewDiskImageStorageDeviceAttachment(cfg.Images.Base, true)
-	if err != nil {
-		return nil, err
-	}
 	dataAtt, err := vz.NewDiskImageStorageDeviceAttachment(cfg.DataDisk, false)
 	if err != nil {
 		return nil, err
 	}
-	b1, _ := vz.NewVirtioBlockDeviceConfiguration(baseAtt)
-	b2, _ := vz.NewVirtioBlockDeviceConfiguration(dataAtt)
-	c.SetStorageDevicesVirtualMachineConfiguration([]vz.StorageDeviceConfiguration{b1, b2})
+	b1, _ := vz.NewVirtioBlockDeviceConfiguration(dataAtt) // the guest's /dev/vda
+	c.SetStorageDevicesVirtualMachineConfiguration([]vz.StorageDeviceConfiguration{b1})
 	vs, _ := vz.NewVirtioSocketDeviceConfiguration()
 	c.SetSocketDevicesVirtualMachineConfiguration([]vz.SocketDeviceConfiguration{vs})
 	ent, _ := vz.NewVirtioEntropyDeviceConfiguration()
