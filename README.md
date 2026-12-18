@@ -2,7 +2,7 @@
 
 **Status: milestone 1 of the macOS build. Not audited, not for real credentials yet.**
 
-What works today: `cv create` makes a vault whose disk key is sealed to a Touch ID-only Secure Enclave key; `cv unlock` recovers it only after Touch ID and opens a time window; `cv lock`, `cv status`, `cv destroy`; and a hash-chained audit log (`cv audit verify`). The VM, the protected shell (`cv shell`) and the providers come next.
+What works today: `cv create` makes a vault whose disk key is sealed to a Touch ID-only Secure Enclave key; `cv unlock` recovers it only after Touch ID and opens a time window; `cv lock`, `cv status`, `cv destroy`; recovery codes (`cv recover`, for after a fingerprint change); and a hash-chained audit log (`cv audit verify`). The VM, the protected shell (`cv shell`) and the providers come next.
 
 ```sh
 make build && make test
