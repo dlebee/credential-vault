@@ -75,6 +75,12 @@ func (f fakeVault) Kube() (net.Conn, error) { return nil, errors.New("fake: no k
 
 func (f fakeVault) SetAllow([]string) {}
 
+func (f fakeVault) SSHAgent() (net.Conn, error) { return nil, errors.New("fake: no agent") }
+
+func (f fakeVault) Admin(op string) (string, error) {
+	return "ssh-ed25519 AAAAfake vault:test\n", nil
+}
+
 func (f fakeVault) Acquire() (func(), bool) { return func() {}, true }
 
 func (f fakeVault) Stop() { f.r.mu.Lock(); f.r.stopped++; f.r.mu.Unlock() }

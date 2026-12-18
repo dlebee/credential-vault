@@ -65,7 +65,7 @@ func Use(s keystore.Store) { keys = s }
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // Known providers for milestone 1.
-var Providers = map[string]bool{"azure-cli": true, "kube-context": true}
+var Providers = map[string]bool{"azure-cli": true, "kube-context": true, "git": true, "github-cli": true, "digitalocean": true}
 
 // Home is ~/.cv, or $CV_HOME.
 func Home() string {
@@ -144,7 +144,7 @@ func Create(name string, providers []string, window time.Duration) (*Config, err
 	}
 	for _, p := range providers {
 		if !Providers[p] {
-			return nil, fmt.Errorf("unknown provider %q (supported: azure-cli, kube-context)", p)
+			return nil, fmt.Errorf("unknown provider %q (supported: azure-cli, kube-context, git, github-cli, digitalocean)", p)
 		}
 	}
 	recPub, err := recoveryPublicKey()
