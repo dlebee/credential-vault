@@ -29,14 +29,15 @@ Stand-in contexts stay in sync with the vault. When a context is added inside th
 
 ## Plugins today
 
-| Plugin | Tools installed in the vault | Network rules | Sign-in | Clusters |
+| Plugin | Tools installed in the vault (runtimes) | Network rules | Sign-in | Clusters |
 |---|---|---|---|---|
-| Azure CLI | az 2.94.1 (RPM), kubelogin 0.2.22 | login.microsoftonline.com, management.azure.com, graph.microsoft.com | `az login --use-device-code` from its tab | AKS in every subscription |
-| Kubernetes | kubectl 1.38.0 | each cluster's exact address, approved with Touch ID | from the cloud plugins, or an imported kubeconfig | Add clusters picker, Import, Remove |
-| GitHub CLI | gh 2.108.0 | github.com, api.github.com | device code from its tab | |
-| Git | none (git is in the base) | each HTTPS git host you add | SSH keys made in the vault; HTTPS token from GitHub CLI's sign-in or `cv-git-token` | |
-| DigitalOcean | doctl 2.19.0 | api.digitalocean.com | `doctl auth init` in the vault shell | DOKS |
-| Linode | linode-cli 5.71.0 (20 hashed wheels) | api.linode.com | `linode-cli configure --token` in the vault shell (no device code) | LKE |
+| Shell | bash, coreutils, ps, which, tar, less, vi, jq (libc, shell); extra: git (git) | none | | |
+| Azure CLI | az 2.94.1 (RPM), kubelogin 0.2.22 (libc, python, certs) | login.microsoftonline.com, management.azure.com, graph.microsoft.com | `az login --use-device-code` from its tab | AKS in every subscription |
+| Kubernetes | kubectl 1.38.0 (certs) | each cluster's exact address, approved with Touch ID | from the cloud plugins, or an imported kubeconfig | Add clusters picker, Import, Remove |
+| GitHub CLI | gh 2.108.0 (certs) | github.com, api.github.com | device code from its tab | |
+| Git | nothing | the hosts of each git host entry (GitHub, GitLab, Bitbucket, Azure DevOps or a custom pattern) | SSH keys made in the vault; HTTPS token from GitHub CLI's sign-in (GitHub) or `cv-git-token <key>` in the Shell | |
+| DigitalOcean | doctl 2.19.0 (certs) | api.digitalocean.com | `doctl auth init` in the vault's Shell (add the Shell plugin) | DOKS |
+| Linode | linode-cli 5.71.0, 20 hashed wheels (libc, python, certs) | api.linode.com | `linode-cli configure --token` in the vault's Shell (no device code; add the Shell plugin) | LKE |
 
 **Linode.** Its tab shows the account (`linode-cli account view`) or the instructions above. The cluster picker lists LKE clusters with `linode-cli lke clusters-list`; adding one runs `linode-cli lke kubeconfig-view <id>`, `base64 -d` and a `kubectl` merge into `/root/.kube/config`, all inside the vault in one script, so the kubeconfig (it holds the cluster's token) never reaches the output. LKE API servers are `<id>.<region>.linodelke.net`, two labels under the domain, so a wildcard would cover every customer's cluster: each cluster's exact host is approved with Touch ID instead. Commands that print a credential are refused for the app: `lke kubeconfig-view`, `get-kubeconfig`, `profile token-create`, `account client-create` and `client-reset-secret`, `object-storage keys-create`, `profile tfa-enable`, database `*-creds*`/`*credentials*` commands, and `configure` (interactive: use the shell).
 
