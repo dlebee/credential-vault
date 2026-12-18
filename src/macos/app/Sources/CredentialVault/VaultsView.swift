@@ -23,12 +23,11 @@ struct VaultsView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 6) {
+            .toolbar {
+                ToolbarItem {
                     Button { showNew = true } label: { Label("New vault", systemImage: "plus") }
-                    SettingsLink { Label("Settings…", systemImage: "gear") }
+                        .help("New vault")
                 }
-                .buttonStyle(.plain).padding(12)
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
@@ -42,8 +41,9 @@ struct VaultsView: View {
                     Text("Shell").tag(2)
                     Text("Network").tag(3)
                     Text("Activity").tag(1)
+                    Text("Settings").tag(4)
                 }
-                .pickerStyle(.segmented).frame(width: 380).padding()
+                .pickerStyle(.segmented).frame(width: 460).padding()
                 ZStack(alignment: .topLeading) {
                     Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                     // Shells stay alive while other tabs are shown.
@@ -55,6 +55,9 @@ struct VaultsView: View {
                     if tab == 0 { ScrollView { detail } }
                     if tab == 3 { network }
                     if tab == 1 { activity }
+                    if tab == 4, let v = store.vaults.first(where: { $0.name == selection }) {
+                        ScrollView { VaultSettings(vault: v) { selection = nil; tab = 0 } }
+                    }
                 }
             }
         }
@@ -85,14 +88,14 @@ struct VaultsView: View {
                 if (v.providers ?? []).contains("kube-context") {
                     KubePanel(vault: v).id(v.name + "-kube")
                 }
-                Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in Settings.")
+                Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in the Settings tab.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)
         } else {
-            ContentUnavailableView("No vault selected", systemImage: "lock", description: Text("Create one with New vault."))
+            ContentUnavailableView("No vault selected", systemImage: "lock", description: Text("Create one with the + button above the vault list."))
         }
     }
 
@@ -583,5 +586,60 @@ struct VaultBar: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+}
+
+// One vault's settings, as a tab in the vault window.
+struct VaultSettings: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    var onDestroyed: () -> Void
+    @State private var confirmDestroy = false
+    private let windows = [5, 10, 15, 30, 60]
+
+    var body: some View {
+        Form {
+            Section("Unlock") {
+                Picker("Stays open for", selection: Binding(
+                    get: { vault.windowMinutes },
+                    set: { m in Task { await store.run(["op": "set-window", "vault": vault.name, "minutes": m]) } })) {
+                    ForEach(windows.contains(vault.windowMinutes) ? windows : (windows + [vault.windowMinutes]).sorted(), id: \.self) { m in
+                        Text("\(m) minutes").tag(m)
+                    }
+                }
+                Text("Changing this asks for Touch ID.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Size") {
+                Picker("Memory", selection: Binding(
+                    get: { vault.memoryMB ?? 1024 },
+                    set: { m in Task { await store.run(["op": "set-resources", "vault": vault.name, "memoryMB": m, "cpus": vault.cpus ?? 2]) } })) {
+                    ForEach([512, 1024, 2048, 4096, 8192], id: \.self) { m in Text(m < 1024 ? "\(m) MB" : "\(m / 1024) GB").tag(m) }
+                }
+                Picker("CPUs", selection: Binding(
+                    get: { vault.cpus ?? 2 },
+                    set: { c in Task { await store.run(["op": "set-resources", "vault": vault.name, "memoryMB": vault.memoryMB ?? 1024, "cpus": c]) } })) {
+                    ForEach([1, 2, 4, 8], id: \.self) { c in Text("\(c)").tag(c) }
+                }
+                Text("Applies the next time the vault unlocks.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Danger zone") {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("Destroy vault \(vault.name)")
+                        Text("No Touch ID needed. Everything inside is gone for good; you'd sign in to those tools again in a new vault.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Destroy…", role: .destructive) { confirmDestroy = true }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(maxWidth: 640)
+        .confirmationDialog("Destroy vault \(vault.name)?", isPresented: $confirmDestroy) {
+            Button("Destroy \(vault.name)", role: .destructive) {
+                Task { await store.run(["op": "destroy", "vault": vault.name]); onDestroyed() }
+            }
+        } message: { Text("Everything inside it is gone for good.") }
     }
 }
