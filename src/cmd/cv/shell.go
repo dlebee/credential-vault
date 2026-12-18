@@ -48,6 +48,15 @@ func (e *engine) serveShells(stop chan struct{}) {
 	}
 }
 
+// shellGate refuses a shell in a vault without the Shell plugin: nothing is
+// preinstalled (lab e16), so there is no bash until it's added.
+func shellGate(name string) string {
+	if p, _ := providersOf(name); has(p, "shell") {
+		return ""
+	}
+	return "no shell: vault " + name + " has no Shell plugin. Add it in credential-vault (the + tab) to get bash and its tools."
+}
+
 type shellRequest struct {
 	Vault string `json:"vault"`
 }
@@ -69,6 +78,10 @@ func (e *engine) shellClient(c net.Conn) {
 	e.mu.Unlock()
 	if !ok {
 		reply("locked: unlock vault " + req.Vault + " in credential-vault first")
+		return
+	}
+	if msg := shellGate(req.Vault); msg != "" {
+		reply(msg)
 		return
 	}
 	if err := vault.Verify(req.Vault, fmt.Sprintf("open a shell in vault %s", req.Vault)); err != nil {

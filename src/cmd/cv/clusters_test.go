@@ -258,14 +258,20 @@ func TestClusterRemove(t *testing.T) {
 func TestCatalog(t *testing.T) {
 	s, _ := start(t)
 	r := s.do(request{Op: "catalog"})
-	if !r.OK || len(r.Catalog) != 6 || r.Catalog[0].ID != "azure-cli" || r.Catalog[4].ID != "digitalocean" || r.Catalog[5].ID != "linode" {
+	// Shell first; its git extra is not in the catalog (it's in Shell's tab).
+	if !r.OK || len(r.Catalog) != 7 || r.Catalog[0].ID != "shell" || r.Catalog[1].ID != "azure-cli" || r.Catalog[5].ID != "digitalocean" || r.Catalog[6].ID != "linode" {
 		t.Fatalf("catalog: %+v", r.Catalog)
 	}
-	if len(r.Catalog[0].Rules) != 3 || r.Catalog[1].Rules == nil || len(r.Catalog[1].Rules) != 0 {
+	if len(r.Catalog[1].Rules) != 3 || r.Catalog[2].Rules == nil || len(r.Catalog[2].Rules) != 0 || len(r.Catalog[0].Rules) != 0 {
 		t.Fatalf("catalog rules: %+v", r.Catalog)
 	}
-	// Each tool plugin says what it installs; Git installs nothing (git is in the base).
-	if r.Catalog[1].Version != "1.38.0" || r.Catalog[1].Tools[0] != "kubectl" || r.Catalog[3].Version != "" || r.Catalog[5].Tools[0] != "linode-cli" {
+	// Each tool plugin says what it installs and the runtimes it brings;
+	// Git installs nothing into the vault.
+	if r.Catalog[2].Version != "1.38.0" || r.Catalog[2].Tools[0] != "kubectl" || r.Catalog[4].Version != "" || r.Catalog[6].Tools[0] != "linode-cli" {
 		t.Fatalf("catalog tools: %+v", r.Catalog)
+	}
+	rt := func(i int) string { return strings.Join(r.Catalog[i].Runtimes, ",") }
+	if rt(0) != "libc,shell" || rt(1) != "certs,libc,python" || rt(2) != "certs" || rt(4) != "" || rt(5) != "certs" || rt(6) != "certs,libc,python" {
+		t.Fatalf("catalog runtimes: %+v", r.Catalog)
 	}
 }

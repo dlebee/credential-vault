@@ -2,9 +2,9 @@ package rpmx
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"crypto/x509"
 	"os"
 	"path/filepath"
 	"strconv"

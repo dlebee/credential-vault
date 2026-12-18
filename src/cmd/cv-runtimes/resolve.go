@@ -18,7 +18,6 @@ import (
 	"unicode"
 )
 
-
 type entry struct {
 	Name  string `xml:"name,attr"`
 	Flags string `xml:"flags,attr"`

@@ -1,5 +1,5 @@
 {
- "_comment": "Pinned plugin tools (lab e14). The engine downloads each file on the Mac, checks size and SHA-256, and streams it into the vault. SHA-256 values come from the publishers' checksum files (kubectl, kubelogin, gh, doctl), Microsoft's RPM download (az) and PyPI's metadata (linode-cli wheels, locked with --require-hashes).",
+ "_comment": "Pinned plugin tools (labs e14, e16). The engine downloads each file on the Mac, checks size and SHA-256, and streams it into the vault. SHA-256 values come from the publishers' checksum files (kubectl, kubelogin, gh, doctl), Microsoft's RPM download (az) and PyPI's metadata (linode-cli wheels, locked with --require-hashes). \"runtimes\" are the shared layers each plugin needs (runtimes.json); Shell and its git extra are runtimes only. The az RPM starts through a launcher (no bash script).",
  "plugins": {
   "kube-context": {
    "name": "Kubernetes",
@@ -22,6 +22,9 @@
      "kind": "binary",
      "bin": "kubectl"
     }
+   ],
+   "runtimes": [
+    "certs"
    ]
   },
   "azure-cli": {
@@ -30,7 +33,6 @@
    "state": [
     ".azure"
    ],
-   "requiresBase": "python3.12",
    "check": [
     [
      "az",
@@ -60,7 +62,23 @@
      "member": "bin/linux_arm64/kubelogin",
      "bin": "kubelogin"
     }
-   ]
+   ],
+   "runtimes": [
+    "libc",
+    "python",
+    "certs"
+   ],
+   "launcher": {
+    "env": [
+     "PYTHONPATH=$ROOT/usr/lib/az/lib/python3.12/site-packages",
+     "AZ_INSTALLER=RPM"
+    ],
+    "exec": [
+     "python3.12",
+     "-sm",
+     "azure.cli"
+    ]
+   }
   },
   "github-cli": {
    "name": "GitHub CLI",
@@ -83,6 +101,9 @@
      "member": "gh_2.108.0_linux_arm64/bin/gh",
      "bin": "gh"
     }
+   ],
+   "runtimes": [
+    "certs"
    ]
   },
   "digitalocean": {
@@ -106,6 +127,9 @@
      "member": "doctl",
      "bin": "doctl"
     }
+   ],
+   "runtimes": [
+    "certs"
    ]
   },
   "linode": {
@@ -114,7 +138,6 @@
    "state": [
     ".config/linode-cli"
    ],
-   "requiresBase": "python3.12",
    "entry": "linode-cli=linodecli",
    "check": [
     [
@@ -243,7 +266,45 @@
      "size": 137362,
      "kind": "wheel"
     }
+   ],
+   "runtimes": [
+    "libc",
+    "python",
+    "certs"
    ]
+  },
+  "shell": {
+   "name": "Shell",
+   "version": "5.2.15-3",
+   "state": [],
+   "runtimes": [
+    "libc",
+    "shell"
+   ],
+   "check": [
+    [
+     "bash",
+     "-c",
+     "ps --version && which which && tar --version && less --version && vi --version && jq --version"
+    ]
+   ],
+   "artifacts": []
+  },
+  "shell-git": {
+   "name": "git in the Shell",
+   "version": "2.45.4-4",
+   "state": [],
+   "runtimes": [
+    "git"
+   ],
+   "parent": "shell",
+   "check": [
+    [
+     "git",
+     "--version"
+    ]
+   ],
+   "artifacts": []
   }
  }
 }

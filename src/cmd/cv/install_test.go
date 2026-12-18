@@ -257,7 +257,7 @@ func TestReinstallNeededWhenToolsAreMissing(t *testing.T) {
 		t.Fatalf("plugins: %+v", r)
 	}
 	for _, p := range r.Plugins {
-		want := p.ID != "git" // git is in the base image
+		want := p.ID != "git" // the Git plugin installs nothing into the vault
 		if p.Reinstall != want {
 			t.Fatalf("%s reinstall=%v", p.ID, p.Reinstall)
 		}
@@ -348,7 +348,17 @@ func TestManifestPins(t *testing.T) {
 		t.Fatal("linode-cli lock")
 	}
 	if _, ok := manifest["git"]; ok {
-		t.Fatal("git stays in the base image")
+		t.Fatal("the Git plugin installs nothing into the vault")
+	}
+	need := map[string]string{"azure-cli": "libc,python,certs", "linode": "libc,python,certs", "kube-context": "certs", "github-cli": "certs",
+		"digitalocean": "certs", "shell": "libc,shell", "shell-git": "git"}
+	for id, w := range need {
+		if got := strings.Join(manifest[id].Runtimes, ","); got != w {
+			t.Fatalf("%s needs %s, want %s", id, got, w)
+		}
+	}
+	if manifest["shell-git"].Parent != "shell" || len(manifest["shell"].Artifacts) != 0 || manifest["azure-cli"].Launcher == nil {
+		t.Fatal("shell, its git extra, az launcher")
 	}
 	for id, p := range manifest {
 		for _, a := range p.Artifacts {

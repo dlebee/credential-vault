@@ -83,21 +83,23 @@ type response struct {
 	Sources     []clusterSource `json:"sources,omitempty"` // cluster-sources
 	Failed      []string        `json:"failed,omitempty"`  // cluster-add: picks that couldn't be added
 	Catalog     []pluginInfo    `json:"catalog,omitempty"`
-	Plugins     []pluginState   `json:"plugins,omitempty"` // plugins: installed versions, reinstall needed
+	Plugins     []pluginState   `json:"plugins,omitempty"`  // plugins: installed versions, reinstall needed
+	Runtimes    []runtimeState  `json:"runtimes,omitempty"` // plugins: the vault's runtimes and their users
 	Git         *gitState       `json:"git,omitempty"`
 }
 
 // pluginInfo is one plugin in the app's catalog, with the hosts it adds.
 type pluginInfo struct {
-	ID      string        `json:"id"`
-	Rules   []runner.Rule `json:"rules"`
-	Version string        `json:"version,omitempty"` // the pinned tools it installs
-	Size    int64         `json:"size,omitempty"`    // their download size
-	Tools   []string      `json:"tools,omitempty"`
+	ID       string        `json:"id"`
+	Rules    []runner.Rule `json:"rules"`
+	Version  string        `json:"version,omitempty"` // the pinned tools it installs
+	Size     int64         `json:"size,omitempty"`    // their download size, runtimes included
+	Tools    []string      `json:"tools,omitempty"`
+	Runtimes []string      `json:"runtimes,omitempty"` // runtimes it brings (with their dependencies)
 }
 
 // catalogOrder is the order plugins appear in, as tabs and in the catalog.
-var catalogOrder = []string{"azure-cli", "kube-context", "github-cli", "git", "digitalocean", "linode"}
+var catalogOrder = []string{"shell", "azure-cli", "kube-context", "github-cli", "git", "digitalocean", "linode", "shell-git"}
 
 const appRequester = "the credential-vault app"
 
@@ -422,6 +424,8 @@ func (e *engine) handle(req request) response {
 		return e.gitGet(req)
 	case "git-set":
 		return e.gitSet(req)
+	case "git-host-check":
+		return e.gitHostCheck(req)
 	case "kube-import":
 		e.mu.Lock()
 		v, ok := e.vms[req.Vault]
@@ -666,10 +670,14 @@ func (e *engine) handle(req request) response {
 
 	case "catalog":
 		for _, id := range catalogOrder {
+			if p, ok := pinFor(id); ok && p.Parent != "" {
+				continue // an extra: offered in its parent's tab
+			}
 			if vault.Providers[id] {
 				pi := pluginInfo{ID: id, Rules: append([]runner.Rule{}, runner.RulesFor([]string{id})...)}
 				if p, ok := pinFor(id); ok {
-					pi.Version, pi.Size = p.Version, p.size()
+					pi.Runtimes, _ = runtimeOrder(p.Runtimes)
+					pi.Version, pi.Size = p.Version, p.size()+runtimesSize(pi.Runtimes)
 					for _, a := range p.Artifacts {
 						if a.Bin != "" {
 							pi.Tools = append(pi.Tools, a.Bin)

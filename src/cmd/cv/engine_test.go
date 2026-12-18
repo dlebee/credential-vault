@@ -54,6 +54,9 @@ type fakeRunner struct {
 	// stream answers AdminStream; it gets the whole body.
 	stream  func(op string, body []byte) (string, error)
 	allowed [][]string // every SetAllow, in order
+	// rts stands in for the vault's runtimes: runtime-install adds, runtime-remove takes away.
+	rts      map[string]installedRuntime
+	rtEvents []string // "install <name>" / "remove <name>", in order
 }
 
 type fakeVault struct{ r *fakeRunner }
@@ -104,6 +107,28 @@ func (f fakeVault) AdminStream(op string, body io.Reader, _ time.Duration) (stri
 	if err != nil {
 		return "", err
 	}
+	if op == "runtime-install" {
+		line, _, _ := strings.Cut(string(b), "\n")
+		var h struct {
+			Name    string   `json:"name"`
+			Version string   `json:"version"`
+			Deps    []string `json:"deps"`
+		}
+		json.Unmarshal([]byte(line), &h)
+		f.r.mu.Lock()
+		defer f.r.mu.Unlock()
+		if f.r.rts == nil {
+			f.r.rts = map[string]installedRuntime{}
+		}
+		for _, d := range h.Deps {
+			if _, ok := f.r.rts[d]; !ok {
+				return "error runtime " + h.Name + " needs runtime " + d + " first\n", nil
+			}
+		}
+		f.r.rts[h.Name] = installedRuntime{Version: h.Version, Deps: h.Deps}
+		f.r.rtEvents = append(f.r.rtEvents, "install "+h.Name)
+		return "ok runtime " + h.Name + "\n", nil
+	}
 	f.r.mu.Lock()
 	st := f.r.stream
 	f.r.mu.Unlock()
@@ -120,6 +145,27 @@ func (f fakeVault) SSHAgent() (net.Conn, error) { return nil, errors.New("fake: 
 func (f fakeVault) Admin(op string) (string, error) {
 	f.r.mu.Lock()
 	ad := f.r.admin
+	if op == "runtimes" {
+		b, _ := json.Marshal(f.r.rts)
+		f.r.mu.Unlock()
+		if f.r.rts == nil {
+			return "{}\n", nil
+		}
+		return string(b) + "\n", nil
+	}
+	if n, ok := strings.CutPrefix(op, "runtime-remove\n"); ok {
+		defer f.r.mu.Unlock()
+		for m, r := range f.r.rts {
+			for _, d := range r.Deps {
+				if d == n {
+					return "error runtime " + n + " is in use by runtime " + m + "\n", nil
+				}
+			}
+		}
+		delete(f.r.rts, n)
+		f.r.rtEvents = append(f.r.rtEvents, "remove "+n)
+		return "ok removed " + n + "\n", nil
+	}
 	f.r.mu.Unlock()
 	if ad != nil {
 		return ad(op)

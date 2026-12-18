@@ -33,7 +33,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -63,16 +62,6 @@ func gitLocalToken(name string) (string, error) {
 	rand.Read(b)
 	t := "cv_" + hex.EncodeToString(b)
 	return t, os.WriteFile(p, []byte(t), 0o600)
-}
-
-var gitHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,252})(:[0-9]{1,5})?$`)
-
-// aliasFor is the remote prefix that always goes through the vault.
-func aliasFor(host string) string {
-	if host == "github.com" {
-		return "vault-github:"
-	}
-	return "vault-" + strings.NewReplacer(".", "-", ":", "-").Replace(host) + ":"
 }
 
 // gitServer is one vault's local git listener.
@@ -154,7 +143,8 @@ func (gs *gitServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, r)
 }
 
-// gitHostsOf is the vault's HTTPS hosts, if git over HTTPS is on.
+// gitHostsOf is the vault's HTTPS host entries, if git over HTTPS is on,
+// filled from their presets (entries from before presets included).
 func gitHostsOf(s vault.Status) []vault.GitHost {
 	if !has(s.Providers, "git") {
 		return nil
@@ -163,23 +153,46 @@ func gitHostsOf(s vault.Status) []vault.GitHost {
 	if !g.HTTPS {
 		return nil
 	}
-	return g.Hosts
+	var out []vault.GitHost
+	for _, h := range g.Hosts {
+		if n, err := normalizeGitHost(h); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
-// gitRules are the hosts git over HTTPS needs the vault to reach.
+// gitRules are the hosts git over HTTPS needs the vault to reach: each
+// entry's patterns ("*.x" rules match as runner.Match reads them).
 func gitRules(s vault.Status) []runner.Rule {
 	var out []runner.Rule
 	for _, h := range gitHostsOf(s) {
-		target := h.Host
-		if h.URL != "" {
-			if u, err := url.Parse(h.URL); err == nil {
-				target = u.Host
+		var targets []string
+		for _, p := range h.HostPatterns() {
+			if u, ok := h.Upstreams[p]; ok {
+				p = u
+			} else if h.URL != "" && p == h.Host {
+				p = h.URL
 			}
+			targets = append(targets, p)
 		}
-		if !strings.Contains(target, ":") {
-			target += ":443"
+		for _, u := range h.Upstreams {
+			targets = append(targets, u)
 		}
-		out = append(out, runner.Rule{Host: target, Reason: "git over HTTPS to " + h.Host + " (the vault adds the token)", From: "Git"})
+		seen := map[string]bool{}
+		for _, t := range targets {
+			if pu, err := url.Parse(t); err == nil && pu.Host != "" {
+				t = pu.Host
+			}
+			if !strings.Contains(t, ":") {
+				t += ":443"
+			}
+			if seen[t] {
+				continue
+			}
+			seen[t] = true
+			out = append(out, runner.Rule{Host: t, Reason: "git over HTTPS (" + presetName(h) + "; the vault adds its token)", From: "Git"})
+		}
 	}
 	return out
 }
@@ -224,11 +237,19 @@ func gitSnippet(gs *gitServer, hosts []vault.GitHost, alias bool, title string) 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Written by credential-vault. %s\n", title)
 	for _, h := range hosts {
-		from := "https://" + h.Host + "/"
 		if alias {
-			from = aliasFor(h.Host)
+			for _, a := range aliasesOf(h) {
+				fmt.Fprintf(&b, "[url \"http://127.0.0.1:%d/%s\"]\n\tinsteadOf = %s\n", gs.port, a.Path, a.Alias)
+			}
+			continue
 		}
-		fmt.Fprintf(&b, "[url \"http://127.0.0.1:%d/%s/\"]\n\tinsteadOf = %s\n", gs.port, h.Host, from)
+		for _, p := range h.HostPatterns() {
+			if isWildcard(p) {
+				fmt.Fprintf(&b, "# %s: hosts matching it go through the vault only by alias (git can't rewrite a wildcard)\n", p)
+				continue
+			}
+			fmt.Fprintf(&b, "[url \"http://127.0.0.1:%d/%s/\"]\n\tinsteadOf = https://%s/\n", gs.port, p, p)
+		}
 	}
 	fmt.Fprintf(&b, "[http \"http://127.0.0.1:%d/\"]\n\textraHeader = X-CV-Token: %s\n", gs.port, gs.token)
 	return b.String()
@@ -250,12 +271,17 @@ func (e *engine) writeActiveGit(list []vault.Status) {
 		}
 		fmt.Fprintf(&b, "# Vault %q is unlocked: its git hosts go through it. Emptied when it locks.\n", s.Name)
 		for _, h := range gitHostsOf(s) {
-			if other, dup := claimed[h.Host]; dup {
-				fmt.Fprintf(&b, "# %s is also claimed by vault %q; left out here.\n", h.Host, other)
-				continue
+			for _, p := range h.HostPatterns() {
+				if isWildcard(p) {
+					continue // reachable by alias only
+				}
+				if other, dup := claimed[p]; dup {
+					fmt.Fprintf(&b, "# %s is also claimed by vault %q; left out here.\n", p, other)
+					continue
+				}
+				claimed[p] = s.Name
+				fmt.Fprintf(&b, "[url \"http://127.0.0.1:%d/%s/\"]\n\tinsteadOf = https://%s/\n", gs.port, p, p)
 			}
-			claimed[h.Host] = s.Name
-			fmt.Fprintf(&b, "[url \"http://127.0.0.1:%d/%s/\"]\n\tinsteadOf = https://%s/\n", gs.port, h.Host, h.Host)
 		}
 		fmt.Fprintf(&b, "[http \"http://127.0.0.1:%d/\"]\n\textraHeader = X-CV-Token: %s\n", gs.port, gs.token)
 	}
@@ -298,7 +324,8 @@ func writeAtomic(p, s string) error {
 func pushGitHosts(v runner.Vault, s vault.Status) error {
 	m := map[string]gitproxy.Host{}
 	for _, h := range gitHostsOf(s) {
-		m[h.Host] = gitproxy.Host{URL: h.URL, Push: h.Push, Token: h.Token}
+		m[h.Host] = gitproxy.Host{URL: h.URL, Push: h.Push, Token: h.Token, Patterns: h.HostPatterns(),
+			User: gitUser(h), TokenKey: tokenKey(h), Upstreams: h.Upstreams}
 	}
 	b, _ := json.Marshal(m)
 	out, err := v.Admin("git-https\n" + string(b))
@@ -315,10 +342,18 @@ type gitState struct {
 	Include map[string]string `json:"include,omitempty"` // global, alias, and folder:<path> -> one line to run
 	Alias   string            `json:"alias,omitempty"`   // e.g. vault-github:
 	Active  bool              `json:"active,omitempty"`  // routes through active.gitconfig now
+	Entries []gitEntryView    `json:"entries,omitempty"` // the host entries, with aliases and token setup
+	Presets []gitPreset       `json:"presets"`           // what "Add git host" offers
 }
 
 func (e *engine) gitStateOf(s vault.Status) gitState {
-	st := gitState{Git: s.GitOf()}
+	st := gitState{Git: s.GitOf(), Presets: gitPresets}
+	st.Hosts = nil
+	for _, h := range gitHostsOf(s) {
+		st.Entries = append(st.Entries, entryView(h))
+		h.URL, h.Upstreams = "", nil
+		st.Hosts = append(st.Hosts, h)
+	}
 	e.mu.Lock()
 	gs, ok := e.git[s.Name]
 	_, open := e.vms[s.Name]
@@ -335,13 +370,8 @@ func (e *engine) gitStateOf(s vault.Status) gitState {
 	for _, f := range st.Folders {
 		st.Include["folder:"+f] = "git config --global --add " + shq("includeIf.gitdir:"+strings.TrimSuffix(f, "/")+"/.path") + " " + shq(vaultGitPath(s.Name))
 	}
-	for _, h := range st.Hosts {
-		if h.Host == "github.com" {
-			st.Alias = aliasFor(h.Host)
-		}
-	}
-	if st.Alias == "" && len(st.Hosts) > 0 {
-		st.Alias = aliasFor(st.Hosts[0].Host)
+	if len(st.Entries) > 0 {
+		st.Alias = st.Entries[0].Aliases[0].Alias
 	}
 	return st
 }
@@ -369,7 +399,25 @@ func (e *engine) gitGet(req request) response {
 	return res
 }
 
-// gitSet changes the Git plugin's setup (SSH, HTTPS hosts, scope).
+// gitHostCheck answers the "Add git host" sheet before Touch ID: the entry
+// as it would be added, with exactly the hosts that would get its token.
+func (e *engine) gitHostCheck(req request) response {
+	res := response{ID: req.ID}
+	if req.Git == nil || len(req.Git.Hosts) != 1 {
+		res.Error, res.Kind = "no git host", "error"
+		return res
+	}
+	h, err := normalizeGitHost(req.Git.Hosts[0])
+	if err != nil {
+		res.Error, res.Kind = err.Error(), "error"
+		return res
+	}
+	v := entryView(h)
+	res.OK, res.Git = true, &gitState{Entries: []gitEntryView{v}, Presets: gitPresets}
+	return res
+}
+
+// gitSet changes the Git plugin's setup (SSH, HTTPS host entries, scope).
 func (e *engine) gitSet(req request) response {
 	res := response{ID: req.ID}
 	fail := func(err error) response {
@@ -388,26 +436,32 @@ func (e *engine) gitSet(req request) response {
 	seen := map[string]bool{}
 	var hosts []string
 	for i, h := range g.Hosts {
-		h.Host = strings.ToLower(strings.TrimSpace(h.Host))
-		if !gitHostRE.MatchString(h.Host) || seen[h.Host] {
-			return fail(fmt.Errorf("%q isn't a host name", h.Host))
-		}
-		if h.Token != "gh" && h.Token != "vault" {
-			return fail(fmt.Errorf("%s: pick where its token comes from", h.Host))
-		}
-		if h.URL != "" && testGitUpstreams == nil {
+		if (h.URL != "" || len(h.Upstreams) > 0) && testGitUpstreams == nil {
 			return fail(errors.New("custom git URLs are for tests only"))
 		}
-		if u, ok := testGitUpstreams[h.Host]; ok {
-			h.URL = u
+		n, err := normalizeGitHost(h)
+		if err != nil {
+			return fail(err)
 		}
-		seen[h.Host] = true
-		g.Hosts[i] = h
-		hosts = append(hosts, h.Host)
+		if seen[n.Host] {
+			return fail(fmt.Errorf("%s is already a git host in this vault", n.Host))
+		}
+		seen[n.Host] = true
+		n.URL, n.Upstreams = h.URL, h.Upstreams
+		for host, u := range testGitUpstreams {
+			if host == n.Host {
+				n.URL = u
+			} else if (gitproxy.Host{Patterns: n.Patterns}).Covers(n.Host, host) {
+				if n.Upstreams == nil {
+					n.Upstreams = map[string]string{}
+				}
+				n.Upstreams[host] = u
+			}
+		}
+		g.Hosts[i] = n
+		hosts = append(hosts, n.HostPatterns()...)
 	}
-	if g.HTTPS && len(g.Hosts) == 0 {
-		return fail(errors.New("add a git host for HTTPS, such as github.com"))
-	}
+	g.HTTPS = len(g.Hosts) > 0
 	for i, f := range g.Folders {
 		f = filepath.Clean(strings.TrimSpace(f))
 		if !filepath.IsAbs(f) || strings.ContainsAny(f, "\"\n") {
@@ -415,12 +469,36 @@ func (e *engine) gitSet(req request) response {
 		}
 		g.Folders[i] = f
 	}
+	before, _ := statusOf(req.Vault)
+	old := map[string]vault.GitHost{}
+	for _, h := range gitHostsOf(before) {
+		old[h.Host] = h
+	}
 	reason := fmt.Sprintf("let git on this Mac use vault %s", req.Vault)
 	if g.HTTPS {
-		reason += " over HTTPS for " + strings.Join(hosts, ", ")
+		reason += " over HTTPS; the vault adds its token for " + strings.Join(hosts, ", ")
 	}
 	if err := vault.SetGit(req.Vault, g, reason); err != nil {
 		return fail(err)
+	}
+	// Audit each host entry added, changed or removed, then the setup.
+	for _, h := range g.Hosts {
+		o, had := old[h.Host]
+		ev := ""
+		switch {
+		case !had:
+			ev = "git host added"
+		case o.Push != h.Push || o.Token != h.Token || strings.Join(o.HostPatterns(), ",") != strings.Join(h.HostPatterns(), ","):
+			ev = "git host changed"
+		}
+		delete(old, h.Host)
+		if ev != "" {
+			record(e.log, "vault.git", req.Vault, nil, map[string]string{"event": ev, "entry": presetName(h), "hosts": strings.Join(h.HostPatterns(), ","),
+				"token": map[string]string{"gh": "GitHub CLI's sign-in in this vault", "vault": "token set in the Shell"}[h.Token], "push": fmt.Sprint(h.Push)})
+		}
+	}
+	for _, o := range old {
+		record(e.log, "vault.git", req.Vault, nil, map[string]string{"event": "git host removed", "entry": presetName(o), "hosts": strings.Join(o.HostPatterns(), ",")})
 	}
 	d := map[string]string{"event": "setup changed", "ssh": fmt.Sprint(g.SSH), "https": fmt.Sprint(g.HTTPS), "hosts": strings.Join(hosts, ","),
 		"global": fmt.Sprint(g.Global), "folders": strings.Join(g.Folders, ",")}

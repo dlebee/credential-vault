@@ -173,3 +173,81 @@ func TestProxyWithoutToken(t *testing.T) {
 		t.Fatalf("%d %s", res.StatusCode, b)
 	}
 }
+
+// The vault adds a token only to hosts its entries cover, and only that
+// entry's token.
+func TestTokenGoesOnlyToMatchingHosts(t *testing.T) {
+	hosts := map[string]Host{
+		"github.com":    {Token: "gh", Patterns: []string{"github.com"}, TokenKey: "github"},
+		"dev.azure.com": {Token: "vault", Patterns: []string{"dev.azure.com", "*.visualstudio.com"}, TokenKey: "azure-devops", User: "pat"},
+		"*.corp.test":   {Token: "vault", Patterns: []string{"*.corp.test"}, TokenKey: "_.corp.test"},
+		"**.deep.test":  {Token: "vault", Patterns: []string{"**.deep.test"}, TokenKey: "__.deep.test"},
+		"old.example":   {Token: "vault"}, // from before patterns: its own name only
+	}
+	cases := map[string]string{
+		"github.com": "github.com", "dev.azure.com": "dev.azure.com", "myorg.visualstudio.com": "dev.azure.com",
+		"git.corp.test": "*.corp.test", "x.y.deep.test": "**.deep.test", "a.deep.test": "**.deep.test", "old.example": "old.example",
+		// not covered:
+		"api.github.com": "", "gist.github.com": "", "visualstudio.com": "", "a.b.visualstudio.com": "", "corp.test": "",
+		"a.b.corp.test": "", "deep.test": "", "evil.com": "", "github.com.evil.com": "", "evilgithub.com": "", "GITHUB.COM": "",
+		"github.com:8443": "", "*.corp.test": "", "": "",
+	}
+	for host, want := range cases {
+		key, _, ok := Lookup(hosts, host)
+		if ok != (want != "") || key != want {
+			t.Errorf("%q -> %q %v, want %q", host, key, ok, want)
+		}
+		d := Decide("GET", "/"+host+"/o/r.git/info/refs", "git-upload-pack", hosts)
+		if (d.Code == 0) != (want != "") || d.Entry != want {
+			t.Errorf("Decide %q: code %d entry %q, want %q", host, d.Code, d.Entry, want)
+		}
+	}
+}
+
+func TestProxyPicksEntryTokenUserAndUpstream(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, _ := r.BasicAuth()
+		mu.Lock()
+		got = append(got, r.Host+" "+u+":"+p+" "+r.URL.Path)
+		mu.Unlock()
+		io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	var asked []string
+	p := &Proxy{
+		Hosts: func() (map[string]Host, error) {
+			return map[string]Host{
+				"*.corp.test":   {Token: "vault", Patterns: []string{"*.corp.test"}, TokenKey: "_.corp.test", Upstreams: map[string]string{"git.corp.test": srv.URL}},
+				"dev.azure.com": {Token: "vault", Patterns: []string{"dev.azure.com", "*.visualstudio.com"}, User: "pat", TokenKey: "azure-devops", Upstreams: map[string]string{"org.visualstudio.com": srv.URL}},
+			}, nil
+		},
+		Token: func(host string, h Host) (string, error) {
+			asked = append(asked, host+"="+h.TokenKey)
+			return "tok-" + h.TokenKey, nil
+		},
+		Transport: srv.Client().Transport,
+	}
+	front := httptest.NewServer(p)
+	defer front.Close()
+	for _, path := range []string{"/git.corp.test/o/r.git/info/refs?service=git-upload-pack", "/org.visualstudio.com/p/_git/r/info/refs?service=git-upload-pack",
+		"/a.b.corp.test/o/r.git/info/refs?service=git-upload-pack"} {
+		res, err := http.Get(front.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if strings.HasPrefix(path, "/a.b.") != (res.StatusCode == 403) {
+			t.Fatalf("%s: %d", path, res.StatusCode)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || !strings.Contains(got[0], " x-access-token:tok-_.corp.test /o/r.git/info/refs") || !strings.Contains(got[1], " pat:tok-azure-devops /p/_git/r/info/refs") {
+		t.Fatalf("upstream saw: %q", got)
+	}
+	if strings.Join(asked, " ") != "git.corp.test=_.corp.test org.visualstudio.com=azure-devops" {
+		t.Fatalf("tokens asked: %v", asked)
+	}
+}

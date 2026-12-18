@@ -5,7 +5,9 @@
 //	/<host>/<repo path>/info/refs?service=git-upload-pack   (and so on)
 //
 // The proxy forwards them over TLS to https://<host> (full verification),
-// adding the vault's token as Basic auth. Only git smart-HTTP and Git LFS
+// adding the vault's token as Basic auth, but only when <host> matches the
+// patterns of one of the vault's git host entries (a preset such as GitHub,
+// or a custom pattern), and only that entry's token. Only git smart-HTTP and Git LFS
 // paths go through, so the token can't reach the REST API. Each host has a
 // push switch. An upstream 401 becomes a 403 with a text message, so git
 // never asks a credential helper (or the Keychain) for the local URL.
@@ -21,17 +23,77 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/dlebee/credential-vault/src/core/runner"
 )
 
-// Host is one git host the vault serves.
+// Host is one git host entry the vault serves (one per preset, or one per
+// custom pattern), keyed by its name in the hosts map.
 type Host struct {
 	URL   string `json:"url,omitempty"` // default https://<host>; tests point it elsewhere
 	Push  bool   `json:"push"`          // allow git-receive-pack and LFS uploads
 	Token string `json:"token"`         // where the token comes from: "gh" or "vault"
+	// Patterns are the hosts this entry's token may go to: exact names,
+	// "*.example.com" (one label) or "**.example.com" (any depth), as in
+	// runner.Match. Empty: only the entry's own name.
+	Patterns []string `json:"patterns,omitempty"`
+	// User is the Basic user sent with the token (default x-access-token;
+	// Bitbucket access tokens need x-token-auth).
+	User string `json:"user,omitempty"`
+	// TokenKey names the "vault" token file (/root/.cv/git/tokens/<key>).
+	TokenKey string `json:"tokenKey,omitempty"`
+	// Upstreams: tests only, where a concrete host really is.
+	Upstreams map[string]string `json:"upstreams,omitempty"`
+}
+
+var pathHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$`)
+
+// Covers reports whether host (from the request path) is one of this
+// entry's hosts.
+func (h Host) Covers(key, host string) bool {
+	pats := h.Patterns
+	if len(pats) == 0 {
+		pats = []string{key}
+	}
+	withPort := func(s string) string {
+		if strings.Contains(s, ":") {
+			return s
+		}
+		return s + ":443"
+	}
+	for _, p := range pats {
+		if runner.Match(withPort(p), withPort(host)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Lookup finds the entry whose patterns cover host: an entry named host
+// first, then the others in name order.
+func Lookup(hosts map[string]Host, host string) (string, Host, bool) {
+	if !pathHostRE.MatchString(host) {
+		return "", Host{}, false
+	}
+	if h, ok := hosts[host]; ok && h.Covers(host, host) {
+		return host, h, true
+	}
+	keys := make([]string, 0, len(hosts))
+	for k := range hosts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if hosts[k].Covers(k, host) {
+			return k, hosts[k], true
+		}
+	}
+	return "", Host{}, false
 }
 
 // Proxy serves git requests for the hosts Hosts returns.
@@ -47,7 +109,8 @@ var gitPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/(in
 
 // Decision is what the proxy does with one request, before it forwards.
 type Decision struct {
-	Host   string
+	Host   string // the requested host
+	Entry  string // the entry that covers it
 	Sub    string // path after the host
 	Kind   string // info/refs, git-upload-pack, git-receive-pack, info/lfs/...
 	Push   bool
@@ -60,7 +123,8 @@ func Decide(method, path, service string, hosts map[string]Host) Decision {
 	rest, _ := strings.CutPrefix(path, "/")
 	key, sub, _ := strings.Cut(rest, "/")
 	d := Decision{Host: key, Sub: "/" + sub}
-	h, ok := hosts[key]
+	entry, h, ok := Lookup(hosts, key)
+	d.Entry = entry
 	if !ok {
 		d.Code, d.Reason = http.StatusForbidden, "vault: "+key+" is not a git host in this vault"
 		return d
@@ -117,7 +181,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Text(w, d.Code, d.Reason)
 		return
 	}
-	h := hosts[d.Host]
+	h := hosts[d.Entry]
 	token, err := p.Token(d.Host, h)
 	if err != nil || token == "" {
 		msg := "no token for " + d.Host + ": sign in inside the vault"
@@ -128,9 +192,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Text(w, http.StatusServiceUnavailable, "vault: "+msg)
 		return
 	}
-	base := h.URL
-	if base == "" {
-		base = "https://" + d.Host
+	base := "https://" + d.Host
+	if u, ok := h.Upstreams[d.Host]; ok {
+		base = u
+	} else if h.URL != "" && d.Host == d.Entry {
+		base = h.URL
+	}
+	user := h.User
+	if user == "" {
+		user = "x-access-token"
 	}
 	target, err := url.Parse(base)
 	if err != nil || target.Scheme != "https" {
@@ -154,7 +224,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for _, k := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Cv-Token", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
 				pr.Out.Header.Del(k)
 			}
-			pr.Out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
+			pr.Out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(user+":"+token)))
 			if kind == "info/lfs/objects/batch" {
 				pr.Out.Header.Del("Accept-Encoding")
 			}

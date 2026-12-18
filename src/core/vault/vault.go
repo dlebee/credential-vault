@@ -63,12 +63,27 @@ type Git struct {
 	Folders []string `json:"folders,omitempty"`
 }
 
-// GitHost is one git host the vault serves over HTTPS.
+// GitHost is one git host entry the vault serves over HTTPS: a preset
+// (GitHub, GitLab, Bitbucket, Azure DevOps) or a custom host pattern.
 type GitHost struct {
-	Host  string `json:"host"`          // github.com
-	Push  bool   `json:"push"`          // allow pushes
-	Token string `json:"token"`         // "gh" (GitHub CLI's sign-in in the vault) or "vault" (cv-git-token)
-	URL   string `json:"url,omitempty"` // tests only: where the host really is
+	Host   string `json:"host"`             // the entry's name: the preset's main host (github.com) or the custom pattern
+	Preset string `json:"preset,omitempty"` // github, gitlab, bitbucket, azure-devops, custom; "" in vaults from before presets
+	// Patterns are the hosts the vault adds this entry's token for
+	// ("*.x": one label, "**.x": any depth). Empty: Host only.
+	Patterns []string `json:"patterns,omitempty"`
+	Push     bool     `json:"push"`          // allow pushes
+	Token    string   `json:"token"`         // "gh" (GitHub CLI's sign-in in the vault) or "vault" (cv-git-token in the Shell)
+	URL      string   `json:"url,omitempty"` // tests only: where the host really is
+	// Upstreams: tests only, where each concrete host of a pattern really is.
+	Upstreams map[string]string `json:"upstreams,omitempty"`
+}
+
+// HostPatterns is every host the entry covers.
+func (h GitHost) HostPatterns() []string {
+	if len(h.Patterns) > 0 {
+		return h.Patterns
+	}
+	return []string{h.Host}
 }
 
 // GitOf is the vault's git setup, with the default for older vaults.
@@ -97,7 +112,8 @@ func Use(s keystore.Store) { keys = s }
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // Known providers for milestone 1.
-var Providers = map[string]bool{"azure-cli": true, "kube-context": true, "git": true, "github-cli": true, "digitalocean": true, "linode": true}
+var Providers = map[string]bool{"azure-cli": true, "kube-context": true, "git": true, "github-cli": true, "digitalocean": true, "linode": true,
+	"shell": true, "shell-git": true}
 
 // Home is ~/.cv, or $CV_HOME.
 func Home() string {
@@ -176,7 +192,7 @@ func Create(name string, providers []string, window time.Duration) (*Config, err
 	}
 	for _, p := range providers {
 		if !Providers[p] {
-			return nil, fmt.Errorf("unknown provider %q (supported: azure-cli, kube-context, git, github-cli, digitalocean, linode)", p)
+			return nil, fmt.Errorf("unknown provider %q (supported: shell, azure-cli, kube-context, git, github-cli, digitalocean, linode)", p)
 		}
 	}
 	recPub, err := recoveryPublicKey()
@@ -545,7 +561,8 @@ func SetGit(name string, g Git, reason string) error {
 	if g.HTTPS {
 		for _, h := range g.Hosts {
 			o, ok := had[h.Host]
-			if !ok || (h.Push && !o.Push) || h.URL != o.URL {
+			if !ok || (h.Push && !o.Push) || h.URL != o.URL || h.Token != o.Token ||
+				strings.Join(h.HostPatterns(), ",") != strings.Join(o.HostPatterns(), ",") || len(h.Upstreams) != len(o.Upstreams) {
 				widens = true
 			}
 		}

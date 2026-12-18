@@ -46,13 +46,26 @@ type artifact struct {
 }
 
 type pluginPin struct {
-	Name         string     `json:"name"`
-	Version      string     `json:"version"`
-	State        []string   `json:"state"`                  // under /root: its sign-in, deleted on Remove
-	RequiresBase string     `json:"requiresBase,omitempty"` // e.g. python3.12 from the base image
-	Entry        string     `json:"entry,omitempty"`        // wheels: "<tool>=<module>"
-	Check        [][]string `json:"check"`
-	Artifacts    []artifact `json:"artifacts"`
+	Name      string     `json:"name"`
+	Version   string     `json:"version"`
+	State     []string   `json:"state"`           // under /root: its sign-in, deleted on Remove
+	Entry     string     `json:"entry,omitempty"` // wheels: "<tool>=<module>"
+	Check     [][]string `json:"check"`
+	Artifacts []artifact `json:"artifacts"`
+	// Runtimes the tools need (runtimes.go); installed first, removed when
+	// no plugin needs them any more. A plugin may be runtimes only (Shell).
+	Runtimes []string  `json:"runtimes,omitempty"`
+	Launcher *launcher `json:"launcher,omitempty"` // rpm: start the tool without its shell script
+	// Parent: an extra offered inside another plugin's tab (Shell's git);
+	// not in the catalog, and removed with its parent.
+	Parent string `json:"parent,omitempty"`
+}
+
+// launcher runs an RPM's tool through the vault's cvexec (lab e16): env
+// lines ($ROOT is the unpacked package) and the command, found on PATH.
+type launcher struct {
+	Env  []string `json:"env"`
+	Exec []string `json:"exec"`
 }
 
 func (p pluginPin) size() int64 {
@@ -84,20 +97,30 @@ func mustManifest(b []byte) map[string]pluginPin {
 }
 
 func (p pluginPin) valid() error {
-	if p.Version == "" || len(p.Artifacts) == 0 {
-		return errors.New("no version or files")
+	if p.Version == "" || (len(p.Artifacts) == 0 && len(p.Runtimes) == 0) {
+		return errors.New("no version, files or runtimes")
 	}
 	for _, a := range p.Artifacts {
-		u, err := url.Parse(a.URL)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			return fmt.Errorf("%s: not an https URL", a.URL)
+		if err := a.valid(); err != nil {
+			return err
 		}
-		if len(a.SHA256) != 64 {
-			return fmt.Errorf("%s: no SHA-256", a.URL)
-		}
-		if a.Size <= 0 || a.Size > maxArtifact {
-			return fmt.Errorf("%s: size %d", a.URL, a.Size)
-		}
+	}
+	if _, err := runtimeOrder(p.Runtimes); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (a artifact) valid() error {
+	u, err := url.Parse(a.URL)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("%s: not an https URL", a.URL)
+	}
+	if len(a.SHA256) != 64 {
+		return fmt.Errorf("%s: no SHA-256", a.URL)
+	}
+	if a.Size <= 0 || a.Size > maxArtifact {
+		return fmt.Errorf("%s: size %d", a.URL, a.Size)
 	}
 	return nil
 }
@@ -223,7 +246,9 @@ func (e *engine) installTools(name string, v runner.Vault, id string, p pluginPi
 		Artifacts []guestArtifact `json:"artifacts"`
 		Entry     string          `json:"entry,omitempty"`
 		Check     [][]string      `json:"check,omitempty"`
-	}{Plugin: id, Version: p.Version, Entry: p.Entry, Check: p.Check}
+		Runtimes  []string        `json:"runtimes"`
+		Launcher  *launcher       `json:"launcher,omitempty"`
+	}{Plugin: id, Version: p.Version, Entry: p.Entry, Check: p.Check, Runtimes: append([]string{}, p.Runtimes...), Launcher: p.Launcher}
 	readers := []io.Reader{}
 	seen := map[string]bool{}
 	for i, a := range p.Artifacts {
@@ -268,16 +293,30 @@ func toolsIn(v runner.Vault) (map[string]string, error) {
 
 // pluginState is one installed plugin as the app's tab sees it.
 type pluginState struct {
-	ID        string `json:"id"`
-	Installed string `json:"installed,omitempty"` // version on the vault's disk
-	Pinned    string `json:"pinned,omitempty"`    // version this app installs
-	Reinstall bool   `json:"reinstall,omitempty"` // in the vault, but its tools are missing
-	Update    bool   `json:"update,omitempty"`    // a different version is pinned
-	Size      int64  `json:"size,omitempty"`      // download size of the pin
+	ID        string   `json:"id"`
+	Installed string   `json:"installed,omitempty"` // version on the vault's disk
+	Pinned    string   `json:"pinned,omitempty"`    // version this app installs
+	Reinstall bool     `json:"reinstall,omitempty"` // in the vault, but its tools are missing
+	Update    bool     `json:"update,omitempty"`    // a different version is pinned (tools or runtimes)
+	Size      int64    `json:"size,omitempty"`      // download size of the pin
+	Runtimes  []string `json:"runtimes,omitempty"`  // what it needs, with their dependencies
+	Parent    string   `json:"parent,omitempty"`    // an extra shown in its parent's tab
+}
+
+// runtimeState is one runtime in a vault, for the app.
+type runtimeState struct {
+	Name      string   `json:"name"`
+	Installed string   `json:"installed"`
+	Pinned    string   `json:"pinned,omitempty"`
+	UsedBy    []string `json:"usedBy,omitempty"`
 }
 
 func (e *engine) pluginStates(name string, v runner.Vault, providers []string) ([]pluginState, error) {
 	have, err := toolsIn(v)
+	if err != nil {
+		return nil, err
+	}
+	rts, err := runtimesIn(v)
 	if err != nil {
 		return nil, err
 	}
@@ -288,9 +327,10 @@ func (e *engine) pluginStates(name string, v runner.Vault, providers []string) (
 		}
 		st := pluginState{ID: id}
 		if p, ok := pinFor(id); ok {
-			st.Pinned, st.Size, st.Installed = p.Version, p.size(), have[id]
+			st.Runtimes, _ = runtimeOrder(p.Runtimes)
+			st.Pinned, st.Size, st.Installed, st.Parent = p.Version, p.size()+runtimesSize(runtimesToInstall(st.Runtimes, rts)), have[id], p.Parent
 			st.Reinstall = st.Installed == ""
-			st.Update = st.Installed != "" && st.Installed != p.Version
+			st.Update = st.Installed != "" && (st.Installed != p.Version || len(runtimesToInstall(st.Runtimes, rts)) > 0)
 		}
 		out = append(out, st)
 	}
@@ -321,11 +361,20 @@ func mb(n int64) string {
 }
 
 // touchReason is the Touch ID prompt for adding or updating a plugin: what
-// gets installed and which hosts the vault may reach.
-func touchReason(verb, vaultName, id string, p *pluginPin, hosts []string) string {
+// gets installed (with the runtimes it brings) and which hosts the vault
+// may reach.
+func touchReason(verb, vaultName, id string, p *pluginPin, rts []string, hosts []string) string {
 	what := pluginName(id)
 	if p != nil {
-		what += fmt.Sprintf(" %s (%s download)", p.Version, mb(p.size()))
+		size := p.size() + runtimesSize(rts)
+		what += fmt.Sprintf(" %s (%s download)", p.Version, mb(size))
+	}
+	if len(rts) > 0 {
+		what += " with runtime"
+		if len(rts) > 1 {
+			what += "s"
+		}
+		what += " " + strings.Join(rts, ", ")
 	}
 	r := fmt.Sprintf("%s %s in vault %s", verb, what, vaultName)
 	if len(hosts) > 0 {
@@ -339,7 +388,7 @@ func touchReason(verb, vaultName, id string, p *pluginPin, hosts []string) strin
 }
 
 var pluginNames = map[string]string{"azure-cli": "Azure CLI", "kube-context": "Kubernetes", "github-cli": "GitHub CLI",
-	"git": "Git", "digitalocean": "DigitalOcean", "linode": "Linode"}
+	"git": "Git", "digitalocean": "DigitalOcean", "linode": "Linode", "shell": "Shell", "shell-git": "git in the Shell"}
 
 func pluginName(id string) string {
 	if n, ok := pluginNames[id]; ok {
@@ -356,8 +405,9 @@ func hostsOf(rules []runner.Rule) []string {
 	return out
 }
 
-// pluginAdd installs a plugin's tools (if it has any), then adds it to the
-// vault, which turns its network rules on. One Touch ID covers both.
+// pluginAdd installs a plugin's missing runtimes, then its tools (if it
+// has any), then adds it to the vault, which turns its network rules on.
+// One Touch ID covers all of it.
 func (e *engine) pluginAdd(req request) response {
 	res := response{ID: req.ID}
 	id := req.Provider
@@ -375,11 +425,15 @@ func (e *engine) pluginAdd(req request) response {
 	if has(providers, id) {
 		return fail(fmt.Errorf("%s is already in this vault", pluginName(id)))
 	}
+	p, tools := pinFor(id)
+	if tools && p.Parent != "" && !has(providers, p.Parent) {
+		return fail(fmt.Errorf("add %s first: %s is one of its extras", pluginName(p.Parent), pluginName(id)))
+	}
 	unlock := e.lockInstall(req.Vault)
 	defer unlock()
-	p, tools := pinFor(id)
 	var pp *pluginPin
 	var v runner.Vault
+	var rts []string
 	if tools {
 		pp = &p
 		e.mu.Lock()
@@ -388,20 +442,34 @@ func (e *engine) pluginAdd(req request) response {
 		if !ok {
 			return fail(errLocked)
 		}
+		have, err := runtimesIn(v)
+		if err != nil {
+			return fail(err)
+		}
+		need, _ := runtimeOrder(p.Runtimes)
+		rts = runtimesToInstall(need, have)
 	}
 	rules := runner.RulesFor([]string{id})
-	if err := vault.Verify(req.Vault, touchReason("add", req.Vault, id, pp, hostsOf(rules))); err != nil {
+	if err := vault.Verify(req.Vault, touchReason("add", req.Vault, id, pp, rts, hostsOf(rules))); err != nil {
 		record(e.log, "vault.plugin", req.Vault, err, map[string]string{"event": "add", "plugin": id})
 		return fail(err)
 	}
 	if tools {
+		if err := e.installRuntimes(req.Vault, v, rts, id); err != nil {
+			e.removeUnusedRuntimes(req.Vault, v, providers) // nothing half-installed stays
+			return fail(err)
+		}
 		t0 := time.Now()
 		msg, err := e.installTools(req.Vault, v, id, p)
 		e.recordInstall(req.Vault, "install", id, p, t0, msg, err)
 		if err != nil {
+			e.removeUnusedRuntimes(req.Vault, v, providers)
 			return fail(err)
 		}
 		res.Output = []string{msg}
+		if len(rts) > 0 {
+			res.Output = append(res.Output, "runtimes installed: "+strings.Join(rts, ", "))
+		}
 	}
 	providers, _ = providersOf(req.Vault)
 	if !has(providers, id) {
@@ -467,8 +535,17 @@ func (e *engine) pluginUpdate(req request) response {
 	if have[id] != "" {
 		verb = "update"
 	}
-	if err := vault.Verify(req.Vault, touchReason(verb, req.Vault, id, &p, nil)); err != nil {
+	haveRT, err := runtimesIn(v)
+	if err != nil {
+		return fail(err)
+	}
+	need, _ := runtimeOrder(p.Runtimes)
+	rts := runtimesToInstall(need, haveRT)
+	if err := vault.Verify(req.Vault, touchReason(verb, req.Vault, id, &p, rts, nil)); err != nil {
 		record(e.log, "vault.plugin", req.Vault, err, map[string]string{"event": verb, "plugin": id})
+		return fail(err)
+	}
+	if err := e.installRuntimes(req.Vault, v, rts, id); err != nil {
 		return fail(err)
 	}
 	t0 := time.Now()
@@ -484,9 +561,21 @@ func (e *engine) pluginUpdate(req request) response {
 	return res
 }
 
-// pluginRemove deletes a plugin's tools and its sign-in from the vault,
-// then takes the plugin (and its network rules) away. For Kubernetes the
-// vault's kubeconfig is deleted only when the app confirmed it (Confirm).
+// extrasOf: the installed plugins offered inside id's tab (Shell's git).
+func extrasOf(id string, providers []string) []string {
+	var out []string
+	for _, x := range providers {
+		if p, ok := pinFor(x); ok && p.Parent == id {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// pluginRemove deletes a plugin's tools and its sign-in from the vault, and
+// its extras with it, then takes the plugin (and its network rules) away
+// and removes the runtimes no plugin left needs. For Kubernetes the vault's
+// kubeconfig is deleted only when the app confirmed it (Confirm).
 func (e *engine) pluginRemove(req request) response {
 	res := response{ID: req.ID}
 	id := req.Provider
@@ -500,63 +589,91 @@ func (e *engine) pluginRemove(req request) response {
 	}
 	unlock := e.lockInstall(req.Vault)
 	defer unlock()
-	p, tools := pinFor(id)
-	state := append([]string{}, p.State...)
-	if id == "kube-context" && !req.Confirm {
-		state = []string{}
+	ids := append(extrasOf(id, providers), id)
+	anyTools := false
+	for _, x := range ids {
+		if _, ok := pinFor(x); ok {
+			anyTools = true
+		}
 	}
 	e.mu.Lock()
 	v, running := e.vms[req.Vault]
 	e.mu.Unlock()
-	if tools && !running {
+	if anyTools && !running {
 		return fail(fmt.Errorf("%w: removing %s deletes its tools and sign-in inside the vault", errLocked, pluginName(id)))
 	}
 	reason := fmt.Sprintf("remove %s from vault %s", pluginName(id), req.Vault)
-	if len(state) > 0 {
+	if len(ids) > 1 {
+		var names []string
+		for _, x := range ids[:len(ids)-1] {
+			names = append(names, pluginName(x))
+		}
+		reason += " (with " + strings.Join(names, ", ") + ")"
+	}
+	if p, _ := pinFor(id); len(p.State) > 0 && (id != "kube-context" || req.Confirm) {
 		reason += " and delete its sign-in there"
 	}
 	if err := vault.Verify(req.Vault, reason); err != nil {
 		record(e.log, "vault.plugin", req.Vault, err, map[string]string{"event": "remove", "plugin": id})
 		return fail(err)
 	}
-	d := map[string]string{"event": "remove", "plugin": id}
-	if tools {
-		b, _ := json.Marshal(map[string]any{"plugin": id, "state": state})
-		out, err := v.Admin("remove\n" + string(b))
-		out = strings.TrimSpace(out)
-		if err == nil && !strings.HasPrefix(out, "ok") {
-			err = errors.New(strings.TrimPrefix(out, "error "))
+	rest := providers
+	for _, x := range ids {
+		p, tools := pinFor(x)
+		d := map[string]string{"event": "remove", "plugin": x}
+		if tools {
+			state := append([]string{}, p.State...)
+			if x == "kube-context" && !req.Confirm {
+				state = []string{}
+			}
+			b, _ := json.Marshal(map[string]any{"plugin": x, "state": state})
+			out, err := v.Admin("remove\n" + string(b))
+			out = strings.TrimSpace(out)
+			if err == nil && !strings.HasPrefix(out, "ok") {
+				err = errors.New(strings.TrimPrefix(out, "error "))
+			}
+			if err != nil {
+				record(e.log, "vault.plugin", req.Vault, err, d)
+				return fail(err)
+			}
+			var done struct {
+				Tools []string `json:"tools"`
+				State []string `json:"state"`
+			}
+			json.Unmarshal([]byte(strings.TrimPrefix(out, "ok ")), &done)
+			d["tools removed"] = strings.Join(done.Tools, ",")
+			d["sign-in deleted"] = strings.Join(done.State, ",")
+			if d["sign-in deleted"] == "" {
+				d["sign-in deleted"] = "none found"
+			}
+			res.Output = append(res.Output, done.Tools...)
+			res.Output = append(res.Output, done.State...)
 		}
+		record(e.log, "vault.plugin", req.Vault, nil, d)
+		var left []string
+		for _, y := range rest {
+			if y != x {
+				left = append(left, y)
+			}
+		}
+		rest = left
+		err := vault.WriteProviders(req.Vault, rest)
+		if err == nil && x == "kube-context" && req.Confirm {
+			err = vault.ClearApproved(req.Vault) // its clusters' addresses go with its kubeconfig
+		}
+		record(e.log, "vault.settings", req.Vault, err, map[string]string{"providers": strings.Join(rest, ","), "rules removed": strings.Join(hostsOf(runner.RulesFor([]string{x})), ",")})
 		if err != nil {
-			record(e.log, "vault.plugin", req.Vault, err, d)
 			return fail(err)
 		}
-		var done struct {
-			Tools []string `json:"tools"`
-			State []string `json:"state"`
-		}
-		json.Unmarshal([]byte(strings.TrimPrefix(out, "ok ")), &done)
-		d["tools removed"] = strings.Join(done.Tools, ",")
-		d["sign-in deleted"] = strings.Join(done.State, ",")
-		if d["sign-in deleted"] == "" {
-			d["sign-in deleted"] = "none found"
-		}
-		res.Output = append(done.Tools, done.State...)
 	}
-	record(e.log, "vault.plugin", req.Vault, nil, d)
-	var rest []string
-	for _, x := range providers {
-		if x != id {
-			rest = append(rest, x)
+	if running {
+		removed, err := e.removeUnusedRuntimes(req.Vault, v, rest)
+		if len(removed) > 0 {
+			res.Output = append(res.Output, "runtimes removed: "+strings.Join(removed, ", "))
 		}
-	}
-	err := vault.WriteProviders(req.Vault, rest)
-	if err == nil && id == "kube-context" && req.Confirm {
-		err = vault.ClearApproved(req.Vault) // its clusters' addresses go with its kubeconfig
-	}
-	record(e.log, "vault.settings", req.Vault, err, map[string]string{"providers": strings.Join(rest, ","), "rules removed": strings.Join(hostsOf(runner.RulesFor([]string{id})), ",")})
-	if err != nil {
-		return fail(err)
+		if err != nil {
+			return fail(err)
+		}
 	}
 	e.mu.Lock()
 	if id == "kube-context" {
@@ -603,6 +720,16 @@ func (e *engine) pluginsOp(req request) response {
 		record(e.log, "vault.plugin", req.Vault, nil, map[string]string{"event": "tools missing; reinstall needed", "plugins": strings.Join(missing, ",")})
 	}
 	res.OK, res.Plugins = true, st
+	if rts, err := runtimesIn(v); err == nil {
+		names := make([]string, 0, len(rts))
+		for n := range rts {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			res.Runtimes = append(res.Runtimes, runtimeState{Name: n, Installed: rts[n].Version, Pinned: runtimePins[n].Version, UsedBy: rts[n].UsedBy})
+		}
+	}
 	return res
 }
 

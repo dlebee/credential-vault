@@ -8,7 +8,12 @@ package main
 // time, so a refreshed sign-in is picked up at once, and it never leaves:
 //
 //	"gh"     `gh auth token --hostname <host>` (GitHub CLI's sign-in in this vault)
-//	"vault"  /root/.cv/git/tokens/<host>, saved in the vault shell with cv-git-token
+//	"vault"  /root/.cv/git/tokens/<entry key> (github, gitlab, bitbucket,
+//	         azure-devops, or the custom pattern with * as _), saved in the
+//	         vault's Shell with cv-git-token <key>
+//
+// The proxy is agent code: it runs with no runtime installed, trusting the
+// initramfs's own CA roots (/etc/ssl/certs/ca-certificates.crt).
 //
 // Extra CA roots for a host (tests, private servers) can go in
 // /root/.cv/git/ca.pem.
@@ -40,14 +45,19 @@ const (
 	gitHostsFile = gitConfDir + "/https.json"
 )
 
-var gitHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,252})(:[0-9]{1,5})?$`)
+var (
+	gitHostRE     = regexp.MustCompile(`^(\*\*?\.)?[a-z0-9]([a-z0-9.-]{0,252})(:[0-9]{1,5})?$`)
+	gitTokenKeyRE = regexp.MustCompile(`^[a-z0-9_][a-z0-9._-]{0,252}$`)
+)
 
 const gitTokenHelper = `#!/bin/sh
 # Saves a git HTTPS token for a host on the vault's encrypted disk.
 # It's typed at a hidden prompt and never shown or sent to the Mac.
 set -eu
-h=${1:-github.com}
-case $h in ''|*[!a-z0-9.:-]*) echo "usage: cv-git-token <host>" >&2; exit 2 ;; esac
+# <key>: the git host entry, as the app's Git tab shows it (github, gitlab,
+# bitbucket, azure-devops, or a custom host with * written as _).
+h=${1:-github}
+case $h in ''|*[!a-z0-9._-]*) echo "usage: cv-git-token <key>  (shown in the app's Git tab)" >&2; exit 2 ;; esac
 mkdir -p /root/.cv/git/tokens
 chmod 700 /root/.cv/git /root/.cv/git/tokens
 printf 'Token for %s (hidden): ' "$h"
@@ -91,11 +101,23 @@ func setGitHosts(line string) string {
 		return "error bad hosts\n"
 	}
 	for h, v := range m {
-		if !gitHostRE.MatchString(h) || (v.Token != "gh" && v.Token != "vault") {
+		if !gitHostRE.MatchString(h) || (v.Token != "gh" && v.Token != "vault") || (v.TokenKey != "" && !gitTokenKeyRE.MatchString(v.TokenKey)) {
 			return "error bad host " + h + "\n"
 		}
-		if v.URL != "" {
-			if u, err := url.Parse(v.URL); err != nil || u.Scheme != "https" {
+		for _, p := range v.Patterns {
+			if !gitHostRE.MatchString(p) || p == "*" || p == "**" {
+				return "error bad host pattern " + p + "\n"
+			}
+		}
+		urls := []string{v.URL}
+		for _, u := range v.Upstreams {
+			urls = append(urls, u)
+		}
+		for _, x := range urls {
+			if x == "" {
+				continue
+			}
+			if u, err := url.Parse(x); err != nil || u.Scheme != "https" {
 				return "error bad URL for " + h + "\n"
 			}
 		}
@@ -115,9 +137,17 @@ func setGitHosts(line string) string {
 func gitToken(host string, h gitproxy.Host) (string, error) {
 	switch h.Token {
 	case "vault":
-		b, err := os.ReadFile(filepath.Join(gitConfDir, "tokens", host))
+		key := h.TokenKey
+		if key == "" {
+			key = host
+		}
+		b, err := os.ReadFile(filepath.Join(gitConfDir, "tokens", key))
 		if err != nil {
-			return "", fmt.Errorf("no token for %s: run cv-git-token %s in the vault's Shell tab", host, host)
+			// Vaults from before presets saved it under the host name.
+			b, err = os.ReadFile(filepath.Join(gitConfDir, "tokens", host))
+		}
+		if err != nil {
+			return "", fmt.Errorf("no token for %s: run cv-git-token %s in the vault's Shell", host, key)
 		}
 		return strings.TrimSpace(string(b)), nil
 	case "gh":
