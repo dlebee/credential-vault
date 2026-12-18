@@ -10,17 +10,27 @@ MCP is **off** until you turn it on. While it's off, there's no `~/.cv/run/mcp.s
 
 1. Open credential-vault → **Settings** (the sidebar's last row, ⌘, or the menu bar's Settings…) → **MCP**, and turn on **Let AI apps use credential-vault**.
 2. Click **Add pairing…**, name the app (`Claude Code`, `Claude`, `Cursor` or your own), and click **Add**. No Touch ID: a pairing can only *ask*, and every unlock is a Touch ID that names it.
-3. The sheet shows the **code** (`cvp_…`, hidden until Reveal, with Copy) and the command, code included:
-   ```
-   claude mcp add credential-vault -e CV_MCP_TOKEN=cvp_… -- "/path/to/…/credential-vault" mcp
-   ```
-   plus Claude Desktop's `claude_desktop_config.json` entry. **Show code** on a pairing brings them back later (the code is kept in `~/.cv/mcp/<name>.token`, 0600; `pairs.json` keeps only its hash). credential-vault never edits an app's config itself.
+3. The sheet shows, with **Reveal code** and **Copy**:
+   - **Claude Code**, one line:
+     ```
+     claude mcp add --transport http credential-vault http://127.0.0.1:7412/mcp --header "Authorization: Bearer cvp_…"
+     ```
+   - **Other apps**: the URL `http://127.0.0.1:7412/mcp` and the header `Authorization: Bearer cvp_…` (`X-API-Key: cvp_…` works too).
+
+   **Show code** on a pairing brings them back later (the code is kept in `~/.cv/mcp/<name>.token`, 0600; `pairs.json` keeps only its hash). credential-vault never edits an app's config itself.
+
+### Two ways in, same rules
+
+- **HTTP** (what the app shows): `http://127.0.0.1:7412/mcp`, Streamable HTTP without sessions, one JSON-RPC message per POST, answered as JSON. Plain HTTP because it never leaves the Mac: it listens on 127.0.0.1 only, and only while MCP is on. The Host must be `127.0.0.1:7412` or `localhost:7412` (no DNS rebinding), a request with an `Origin` header (a web page) is refused, only POST with `application/json` is taken, and no code or a wrong one gets `401`. A client that hangs up during `unlock_vault` withdraws its Touch ID prompt.
+- **stdio**: `credential-vault mcp` with the code in `CV_MCP_TOKEN` or a `--token-file`, for apps that only start a command (Claude Desktop's config file).
+
+Both run each request through the same handler, which checks the code and looks the pairing up again every time.
 
 Each pairing has its own name and code. The name is what every unlock prompt quotes, and it's yours, not the app's. Pair each app separately.
 
 Each pairing in Settings → MCP has a switch: **off** closes its connections at once and refuses it until you switch it back on. **Unpair** deletes it and its token file. Neither needs Touch ID, because they only take access away. Turning MCP off closes every connection and removes the socket. An app with no pairing, or a wrong code, is refused with "not paired: add a pairing for this app in credential-vault → Settings → MCP".
 
-Every MCP connection is authenticated. The launcher (`credential-vault mcp`) is the engine's own signed binary and holds nothing: it reads the code from its token file, sends it to `~/.cv/run/mcp.sock` (0600, in the 0700 `run` folder) and only then relays JSON-RPC lines. Until the engine accepts the code, nothing is served, not even `initialize` or the tool list: when the app isn't running, MCP is off, or the code is unknown or switched off, every request gets an error saying what to do ("credential-vault isn't running…", "MCP is turned off…", "not paired: add a pairing…"). It retries on the next request. The code can also come from `CV_MCP_TOKEN_FILE`, or as a last resort from `CV_MCP_TOKEN`, which ends up in the client's config.
+Every MCP request is authenticated, over either transport. Until the engine accepts the code, nothing is served, not even `initialize` or the tool list. Over stdio, the launcher answers each request with an error saying what to do ("credential-vault isn't running…", "MCP is turned off…", "not paired: add a pairing…"), and retries on the next one.
 
 ## Tools
 

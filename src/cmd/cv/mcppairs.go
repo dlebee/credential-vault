@@ -83,9 +83,10 @@ type pairingResult struct {
 	Pair      pairView `json:"pair"`
 	Helper    string   `json:"helper"`    // the launcher's path
 	TokenFile string   `json:"tokenFile"` // written by the engine, 0600
-	Code      string   `json:"code"`      // the token itself, for apps that take a key; shown once
+	Code      string   `json:"code"`      // the secret: Authorization: Bearer <code>
+	URL       string   `json:"url"`       // the MCP URL (127.0.0.1 only)
+	Header    string   `json:"header"`    // "Authorization: Bearer <code>"
 	Command   string   `json:"command"`   // for Claude Code
-	Desktop   string   `json:"desktop"`   // claude_desktop_config.json snippet
 }
 
 func mcpDir() string      { return filepath.Join(vault.Home(), "mcp") }
@@ -230,7 +231,7 @@ func (e *engine) pairClient(ctx context.Context, name string) (pairingResult, er
 func pairingFor(p mcpPair, tok string) pairingResult {
 	helper := helperPath()
 	return pairingResult{Pair: p.view(), Helper: helper, TokenFile: p.TokenFile, Code: tok,
-		Command: claudeCodeCommand(helper, tok), Desktop: desktopSnippet(helper, tok)}
+		URL: mcpURL(), Header: "Authorization: Bearer " + tok, Command: claudeCodeCommand(tok)}
 }
 
 // showPairing reads a pairing's code back from its file, for Show code.
@@ -293,17 +294,10 @@ func shellArg(s string) string {
 	return strconv.Quote(s)
 }
 
-// claudeCodeCommand is the line the app shows for Claude Code, code included.
-func claudeCodeCommand(helper, tok string) string {
-	return fmt.Sprintf("claude mcp add credential-vault -e CV_MCP_TOKEN=%s -- %s mcp", tok, strconv.Quote(helper))
-}
-
-// desktopSnippet is the claude_desktop_config.json entry the app shows.
-func desktopSnippet(helper, tok string) string {
-	v := map[string]any{"mcpServers": map[string]any{"credential-vault": map[string]any{
-		"command": helper, "args": []string{"mcp"}, "env": map[string]string{"CV_MCP_TOKEN": tok}}}}
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return string(b)
+// claudeCodeCommand is the line the app shows for Claude Code: the URL and
+// the header, code included.
+func claudeCodeCommand(tok string) string {
+	return fmt.Sprintf("claude mcp add --transport http credential-vault %s --header \"Authorization: Bearer %s\"", mcpURL(), tok)
 }
 
 // pairByID is the record as it is now.

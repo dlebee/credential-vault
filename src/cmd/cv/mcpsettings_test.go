@@ -21,6 +21,7 @@ func TestMCPOffByDefault(t *testing.T) {
 	if _, err := os.Stat(mcpSockPath()); err == nil {
 		t.Fatal("mcp.sock exists while MCP is off")
 	}
+	useFreeMCPPort(t)
 	s.do(request{Op: "mcp-enable", On: true})
 	m, hello := dialMCP(t, pr.Pairing.Code)
 	if !strings.Contains(hello, "paired as Claude") {

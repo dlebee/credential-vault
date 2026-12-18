@@ -22,7 +22,7 @@ The plan below is the target layout.
 
 ## Platforms
 
-macOS comes first. Only macOS is being built now. Windows may come later, in its own folder, as a separate implementation (Windows Hello, the TPM, Hyper-V). Both share one Go core: the CLI, MCP server, providers and proxy. No local web UI: an HTTP server on localhost is extra attack surface for a security tool. A native menu bar app (SwiftUI) may come later.
+macOS comes first. Only macOS is being built now. Windows may come later, in its own folder, as a separate implementation (Windows Hello, the TPM, Hyper-V). Both share one Go core: the CLI, MCP server, providers and proxy. No local web UI. The one HTTP listener is the MCP endpoint (`127.0.0.1:7412/mcp`), on only while MCP is on, and every request needs a pairing's code as `Authorization: Bearer`. A native menu bar app (SwiftUI) may come later.
 
 ```
 src/

@@ -704,7 +704,11 @@ func (e *engine) serveMCP(stop chan struct{}) {
 			inner, done = make(chan struct{}), make(chan struct{})
 			go func(in, d chan struct{}) {
 				defer close(d)
+				var both sync.WaitGroup
+				both.Add(1)
+				go func() { defer both.Done(); e.serveMCPHTTP(in) }()
 				e.serveSocket(in, mcpSockPath(), "engine.mcp-socket", e.mcpClient)
+				both.Wait()
 			}(inner, done)
 		} else if !on {
 			off()

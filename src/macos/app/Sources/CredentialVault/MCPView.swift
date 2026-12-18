@@ -1,8 +1,8 @@
 import SwiftUI
 
 // Settings → MCP: off until the user turns it on. Each AI app gets its own
-// pairing, by name: Add pairing makes a code and the command (code included)
-// that sets the app up. The name is what every unlock prompt quotes; every
+// pairing, by name: Add pairing makes a code, shown as the Claude Code
+// command and as a URL plus an Authorization: Bearer header. The name is what every unlock prompt quotes; every
 // unlock asks for Touch ID. See docs/mcp.md.
 struct MCPSection: View {
     @EnvironmentObject var store: Store
@@ -141,8 +141,9 @@ struct AddPairingSheet: View {
     }
 }
 
-/// The code and the commands for one pairing. The code is hidden until
-/// Reveal; Copy works either way.
+/// One pairing's setup: the Claude Code command, or the URL and header for
+/// any app that takes them. The code is hidden until Reveal; Copy works
+/// either way.
 struct PairingDetails: View {
     let result: PairingResult
     @State private var reveal = false
@@ -150,40 +151,34 @@ struct PairingDetails: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Code").font(.headline)
+                Text("Claude Code: run once in Terminal").font(.headline)
                 Spacer()
-                Button(reveal ? "Hide" : "Reveal") { reveal.toggle() }
+                Button(reveal ? "Hide code" : "Reveal code") { reveal.toggle() }
             }
-            HStack {
-                Text(reveal ? result.code : String(repeating: "•", count: 28))
-                    .font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                copy(result.code)
+            row(result.command, mono: .caption)
+            Text("Other apps").font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text("URL").foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+                row(result.url, mono: .callout, hide: false)
             }
-            Text("Claude Code: run once in Terminal").font(.headline)
-            HStack(alignment: .top) {
-                Text(reveal ? result.command : result.command.replacingOccurrences(of: result.code, with: "cvp_••••"))
-                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                copy(result.command)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Header").foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+                row(result.header, mono: .callout)
             }
-            DisclosureGroup("Claude Desktop") {
-                HStack(alignment: .top) {
-                    Text(reveal ? result.desktop : result.desktop.replacingOccurrences(of: result.code, with: "cvp_••••"))
-                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    copy(result.desktop)
-                }
-                Text("Settings → Developer → Edit Config, merge it into claude_desktop_config.json, then restart Claude.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            Text("Works only on this Mac, while MCP is on. Every unlock still asks for Touch ID.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    private func copy(_ text: String) -> some View {
-        Button("Copy") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+    private func row(_ text: String, mono: Font.TextStyle, hide: Bool = true) -> some View {
+        HStack(alignment: .top) {
+            Text(hide && !reveal ? text.replacingOccurrences(of: result.code, with: "cvp_••••••••") : text)
+                .font(.system(mono, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
         }
     }
 }

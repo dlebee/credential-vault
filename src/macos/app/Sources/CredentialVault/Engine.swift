@@ -47,8 +47,9 @@ struct PairingResult: Codable, Identifiable {
     let helper: String
     let tokenFile: String
     let code: String
+    let url: String
+    let header: String
     let command: String
-    let desktop: String
 }
 
 struct NetRule: Codable, Equatable, Hashable, Identifiable {

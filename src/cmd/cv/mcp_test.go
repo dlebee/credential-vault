@@ -22,6 +22,7 @@ import (
 func mcpSetup(t *testing.T) (*session, *fake.Store, map[string]string) {
 	t.Helper()
 	s, fs := start(t)
+	useFreeMCPPort(t)
 	if r := s.do(request{Op: "mcp-enable", On: true}); !r.OK {
 		t.Fatal(r.Error)
 	}
@@ -175,14 +176,9 @@ func TestMCPCommandsShown(t *testing.T) {
 	if b, _ := os.ReadFile(p.TokenFile); p.Code == "" || p.Code != strings.TrimSpace(string(b)) {
 		t.Errorf("code %q isn't the token in the file", p.Code)
 	}
-	want := fmt.Sprintf("claude mcp add credential-vault -e CV_MCP_TOKEN=%s -- %q mcp", p.Code, helperPath())
-	if p.Command != want || p.TokenFile != filepath.Join(mcpDir(), "claude-code.token") {
-		t.Errorf("command %q\nwant %q", p.Command, want)
-	}
-	var d map[string]map[string]map[string]any
-	if err := json.Unmarshal([]byte(p.Desktop), &d); err != nil || d["mcpServers"]["credential-vault"]["command"] != helperPath() ||
-		!strings.Contains(p.Desktop, p.Code) {
-		t.Errorf("desktop snippet %s: %v", p.Desktop, err)
+	want := fmt.Sprintf(`claude mcp add --transport http credential-vault %s --header "Authorization: Bearer %s"`, mcpURL(), p.Code)
+	if p.Command != want || p.URL != mcpURL() || p.Header != "Authorization: Bearer "+p.Code || p.TokenFile != filepath.Join(mcpDir(), "claude-code.token") {
+		t.Errorf("command %q\nwant %q (url %q, header %q)", p.Command, want, p.URL, p.Header)
 	}
 	// Show code gives the same back later.
 	again := s.do(request{Op: "mcp-pair-show", Pair: p.Pair.ID})
