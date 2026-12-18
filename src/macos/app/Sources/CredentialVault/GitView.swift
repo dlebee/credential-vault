@@ -109,7 +109,8 @@ struct GitPanel: View {
         } else if let h = hosts.first(where: { $0.token == "vault" }), !hasShell {
             PluginStatus(kind: .warn, text: "\(name(h)) needs a token set in the vault's Shell: add the Shell first")
         } else {
-            PluginStatus(kind: .ok, text: readyText(s), action: "Check setup", perform: { Task { await check() } })
+            // All good: the host rows say so; a setup problem shows here with Fix.
+            EmptyView()
         }
     }
 
