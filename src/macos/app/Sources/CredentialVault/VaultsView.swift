@@ -193,23 +193,41 @@ struct AzurePanel: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
     @State private var lines: [String] = []
-    @State private var busy = false
+    @State private var signingIn = false
+    @State private var checking = false
     @State private var deviceURL: URL?
     @State private var deviceCode: String?
-    @State private var account: String?
+    @State private var account: (user: String, subscription: String)?
+    @State private var checked = false
 
     var body: some View {
         GroupBox("Azure CLI") {
             VStack(alignment: .leading, spacing: 10) {
                 if !vault.open {
-                    Text("Unlock the vault to sign in or use the Azure CLI. It runs inside the vault, and its login never leaves it.")
+                    Text("Unlock the vault to see your Azure sign-in. The Azure CLI runs inside the vault, and its login never leaves it.")
                         .foregroundStyle(.secondary)
-                } else {
-                    HStack {
-                        Button(busy ? "Waiting for sign-in…" : "Sign in to Azure") { Task { await signIn() } }
-                            .buttonStyle(.borderedProminent).disabled(busy)
-                        Button("Check account") { Task { await check() } }.disabled(busy)
-                        if let account { Text(account).font(.callout).foregroundStyle(.green) }
+                } else if checking && !signingIn {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Checking your Azure sign-in…").foregroundStyle(.secondary) }
+                } else if let account {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Signed in as \(account.user)").fontWeight(.medium)
+                            Text(account.subscription).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Refresh") { Task { await check() } }
+                    }
+                } else if checked || signingIn {
+                    if !signingIn {
+                        HStack {
+                            Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.orange)
+                            Text("Not signed in to Azure in this vault.")
+                            Spacer()
+                            Button("Sign in to Azure") { Task { await signIn() } }.buttonStyle(.borderedProminent)
+                        }
+                    } else {
+                        Text("Waiting for you to sign in…").foregroundStyle(.secondary)
                     }
                     if let deviceCode, let deviceURL {
                         HStack(spacing: 12) {
@@ -228,17 +246,20 @@ struct AzurePanel: View {
                             Text(lines.joined(separator: "\n")).font(.system(.caption, design: .monospaced))
                                 .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         }
-                        .frame(maxHeight: 110).padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                        .frame(maxHeight: 90).padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
         }
+        .task(id: vault.open) {
+            if vault.open { await check() } else { account = nil; checked = false; lines = [] }
+        }
     }
 
     private func signIn() async {
-        busy = true; lines = []; deviceCode = nil; account = nil
-        let r = await store.run(["op": "azure-login", "vault": vault.name]) { line in
+        signingIn = true; lines = []; deviceCode = nil
+        _ = await store.run(["op": "azure-login", "vault": vault.name]) { line in
             lines.append(line)
             if let m = line.range(of: #"https://\S+"#, options: .regularExpression) {
                 deviceURL = URL(string: String(line[m]))
@@ -247,19 +268,24 @@ struct AzurePanel: View {
                 deviceCode = String(line[m].dropFirst(5))
             }
         }
-        busy = false; deviceCode = nil
-        if r != nil { await check() }
+        signingIn = false; deviceCode = nil
+        await check()
+        if account != nil { lines = [] }
     }
 
     private func check() async {
+        checking = true
+        defer { checking = false; checked = true }
         var out: [String] = []
-        if await store.run(["op": "azure-account", "vault": vault.name], onLine: { out.append($0) }) != nil,
-           let data = out.joined(separator: "\n").data(using: .utf8),
+        let r = await store.run(["op": "azure-account", "vault": vault.name], onLine: { out.append($0) })
+        if r != nil, let data = out.joined(separator: "\n").data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            let user = (obj["user"] as? [String: Any])?["name"] as? String ?? ""
-            account = "Signed in: \(user) · \(obj["name"] as? String ?? "")"
+            let user = (obj["user"] as? [String: Any])?["name"] as? String ?? "unknown"
+            account = (user, obj["name"] as? String ?? "")
         } else {
             account = nil
+            // "Not signed in" is an answer, not an error.
+            if out.joined().contains("az login") { store.message = nil }
         }
     }
 }
