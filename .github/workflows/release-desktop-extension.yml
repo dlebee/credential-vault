@@ -77,6 +77,22 @@ jobs:
             openssl x509 -inform DER -in "$d/ca.cer" -out "$d/chain.pem"
           fi
           npx -y "$MCPB_CLI" sign dist/credential-vault.mcpb --cert "$d/cert.pem" --key "$d/key.pem" --intermediate "$d/chain.pem"
+          # Claude Desktop's zip reader refuses bytes after the zip unless the
+          # zip's comment length covers them. mcpb 2.1.2 appends the signature
+          # without that (newer mcpb sets it): set it, unless already done.
+          python3 - <<'PY'
+          import struct
+          p = "dist/credential-vault.mcpb"
+          b = bytearray(open(p, "rb").read())
+          i = b.rindex(b"MCPB_SIG_V1")
+          e = b.rfind(b"PK\x05\x06", 0, i)
+          block = len(b) - i
+          cl = struct.unpack("<H", b[e + 20:e + 22])[0]
+          if e + 22 + cl != len(b):
+              assert e + 22 + cl == i, "unexpected bytes between the zip and the signature"
+              b[e + 20:e + 22] = struct.pack("<H", cl + block)
+              open(p, "wb").write(b)
+          PY
 
       - name: Verify the signature
         # Not `mcpb verify`: it relies on node-forge's PKCS#7 verify(), which
