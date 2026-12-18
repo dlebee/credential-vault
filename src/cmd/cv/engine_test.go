@@ -74,6 +74,8 @@ func (f fakeVault) Kube() (net.Conn, error) { return nil, errors.New("fake: no k
 
 func (f fakeVault) SetAllow([]string) {}
 
+func (f fakeVault) Acquire() (func(), bool) { return func() {}, true }
+
 func (f fakeVault) Stop() { f.r.mu.Lock(); f.r.stopped++; f.r.mu.Unlock() }
 
 func (s *session) do(req request) response {

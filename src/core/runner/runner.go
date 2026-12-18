@@ -40,6 +40,8 @@ type Vault interface {
 	Shell() (io.ReadWriteCloser, error)
 	// Kube opens the vault's Kubernetes proxy.
 	Kube() (net.Conn, error)
+	// Acquire reserves a connection slot (false: too many at once).
+	Acquire() (release func(), ok bool)
 	// SetAllow replaces the network allowlist of a running vault.
 	SetAllow(hosts []string)
 	Stop()

@@ -76,6 +76,12 @@ func (e *engine) shellClient(c net.Conn) {
 		reply("denied: " + err.Error())
 		return
 	}
+	release, ok := v.Acquire()
+	if !ok {
+		reply("error: too many connections to this vault at once")
+		return
+	}
+	defer release()
 	sh, err := v.Shell()
 	if err != nil {
 		reply("error: " + err.Error())

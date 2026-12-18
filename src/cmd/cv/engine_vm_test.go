@@ -178,6 +178,38 @@ func TestEngineWithRealVault(t *testing.T) {
 	}
 	seenMu.Unlock()
 
+	// Writes just before locking survive (Stop syncs first; lab e12).
+	s.do(request{Op: "run", Vault: "dev", Argv: []string{"sh", "-c", "echo saved-before-lock > /root/late"}})
+	if r := s.do(request{Op: "lock", Vault: "dev"}); !r.OK {
+		t.Fatal("lock")
+	}
+	if r := s.do(request{Op: "unlock", Vault: "dev"}); !r.OK {
+		t.Fatal("re-unlock")
+	}
+	s.do(request{Op: "run", Vault: "dev", Argv: []string{"cat", "/root/late"}})
+	if len(s.lines) == 0 || s.lines[0] != "saved-before-lock" {
+		t.Fatalf("a write just before lock was lost: %q", s.lines)
+	}
+	// Many connections at once are refused cleanly instead of killing the vault.
+	var wg sync.WaitGroup
+	var refusedN int64
+	var mu2 sync.Mutex
+	for i := 0; i < 150; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if out, _ := kubectl(); strings.Contains(out, "too many connections") {
+				mu2.Lock()
+				refusedN++
+				mu2.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if r := s.do(request{Op: "status"}); !r.Vaults[0].Running {
+		t.Fatal("the vault died under 150 concurrent kubectl calls")
+	}
+	t.Logf("150 concurrent kubectl calls: vault still running, %d refused as over the limit", refusedN)
 	if r := s.do(request{Op: "lock", Vault: "dev"}); !r.OK {
 		t.Fatal("lock")
 	}

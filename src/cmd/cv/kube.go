@@ -156,6 +156,12 @@ func (ks *kubeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		kubeStatus(w, http.StatusServiceUnavailable, "credential-vault: vault "+ks.name+" is locked. Unlock it in the credential-vault app, then try again.")
 		return
 	}
+	release, ok := v.Acquire()
+	if !ok {
+		kubeStatus(w, http.StatusTooManyRequests, "credential-vault: too many connections to vault "+ks.name+" at once")
+		return
+	}
+	defer release()
 	conn, err := v.Kube()
 	if err != nil {
 		kubeStatus(w, http.StatusBadGateway, "credential-vault: "+err.Error())

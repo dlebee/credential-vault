@@ -57,14 +57,16 @@ type Config struct {
 
 // VM is a running vault.
 type VM struct {
-	vm      *vz.VirtualMachine
-	sock    *vz.VirtioSocketDevice
-	ln      *vz.VirtioSocketListener
-	cmdLn   *vz.VirtioSocketListener
-	allowMu sync.RWMutex
-	allow   map[string]bool
-	cfg     Config
-	once    sync.Once
+	vm        *vz.VirtualMachine
+	sock      *vz.VirtioSocketDevice
+	ln        *vz.VirtioSocketListener
+	cmdLn     *vz.VirtioSocketListener
+	slotsOnce sync.Once
+	slots     chan struct{}
+	allowMu   sync.RWMutex
+	allow     map[string]bool
+	cfg       Config
+	once      sync.Once
 }
 
 const dataDiskSize = 4 << 30 // sparse; only used blocks take space
@@ -286,10 +288,15 @@ func (v *VM) Run(argv []string, timeout time.Duration, onLine func(string)) (int
 	}
 }
 
-// Stop powers the vault off at once. The key lives only in guest memory, so
-// stopping the VM is what locks it.
+// Stop locks the vault: it asks the guest to flush its disk (a VM stop is a
+// hard power-off, and a token written just before would be lost; lab e12),
+// then powers the VM off. The key lives only in guest memory, so stopping
+// the VM is what locks it.
 func (v *VM) Stop() {
 	v.once.Do(func() {
+		if !v.stopped() {
+			v.Run([]string{"sync"}, 3*time.Second, nil)
+		}
 		if v.ln != nil {
 			v.ln.Close()
 		}
@@ -331,6 +338,18 @@ func MatchRule(rule, target string) bool { return runner.Match(rule, target) }
 // Kube opens the vault's Kubernetes proxy (vsock 8443).
 func (v *VM) Kube() (net.Conn, error) { return v.connect(8443, 10*time.Second) }
 
+// Acquire reserves one of the vault's host-initiated connection slots
+// (Kubernetes and shell); call the returned func when done.
+func (v *VM) Acquire() (func(), bool) {
+	v.slotsOnce.Do(func() { v.slots = make(chan struct{}, maxConns) })
+	select {
+	case v.slots <- struct{}{}:
+		return func() { <-v.slots }, true
+	default:
+		return nil, false
+	}
+}
+
 // Shell opens the vault's interactive shell service (vsock 1025).
 func (v *VM) Shell() (io.ReadWriteCloser, error) {
 	return v.connect(1025, 10*time.Second)
@@ -357,13 +376,25 @@ func (v *VM) serveCommandLog() {
 
 // --- egress proxy -------------------------------------------------------------
 
+// maxConns caps concurrent connections per vault. Apple's VM process uses a
+// file handle per vsock connection and the VM dies near 256 (lab e12), so
+// without a cap any local process could knock a vault over.
+const maxConns = 64
+
 func (v *VM) serveEgress() {
+	sem := make(chan struct{}, maxConns)
 	for {
 		c, err := v.ln.Accept()
 		if err != nil {
 			return
 		}
-		go v.egress(c)
+		select {
+		case sem <- struct{}{}:
+			go func() { defer func() { <-sem }(); v.egress(c) }()
+		default:
+			v.report(Egress{Target: "(over limit)", Err: "too many connections at once"})
+			c.Close()
+		}
 	}
 }
 
