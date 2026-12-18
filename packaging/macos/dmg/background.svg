@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 400" width="660" height="400">
+  <!-- DMG window background, 660x400 pt (same layout as k8s-buddy's). Finder draws the app icon at
+       (180,190) and the Applications folder at (480,190), 128 pt each. Labels land around y=262-282
+       on a plain mid tone, so they read in both light and dark mode. -->
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="400">
+      <stop offset="0" stop-color="#828c9b"/>
+      <stop offset="1" stop-color="#4f5866"/>
+    </linearGradient>
+  </defs>
+  <rect width="660" height="400" fill="url(#bg)"/>
+  <text x="330" y="58" text-anchor="middle" font-family="-apple-system, Helvetica Neue, Helvetica, Arial, sans-serif"
+        font-size="22" font-weight="600" fill="#ffffff">Install credential-vault</text>
+  <text x="330" y="84" text-anchor="middle" font-family="-apple-system, Helvetica Neue, Helvetica, Arial, sans-serif"
+        font-size="13" fill="#f1f3f6">Drag the padlock onto Applications</text>
+  <!-- arrow from the app to Applications -->
+  <g fill="none" stroke="#3ddc8e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M262 190 H392" stroke-dasharray="2 13"/>
+    <path d="M380 176 L398 190 L380 204"/>
+  </g>
+  <text x="330" y="372" text-anchor="middle" font-family="-apple-system, Helvetica Neue, Helvetica, Arial, sans-serif"
+        font-size="11" fill="#e3e6eb">Keys sealed behind Touch ID</text>
+</svg>
