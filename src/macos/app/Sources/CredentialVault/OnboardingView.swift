@@ -12,15 +12,12 @@ struct OnboardingView: View {
     @State private var saved = false
     @State private var answers = ["", ""]
     @State private var error: String?
-    @State private var vaultName = "dev"
-    @State private var azure = true
-    @State private var kube = true
     @State private var busy = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                ForEach(0..<5) { i in
+                ForEach(0..<4) { i in
                     Capsule().fill(i < step ? Color.green : (i == step ? Color.primary : Color.secondary.opacity(0.3)))
                         .frame(height: 4)
                 }
@@ -32,7 +29,6 @@ struct OnboardingView: View {
                 case 0: welcome
                 case 1: showWords
                 case 2: confirmWords
-                case 3: firstVault
                 default: done
                 }
             }
@@ -112,41 +108,23 @@ struct OnboardingView: View {
         }
     }
 
-    private var firstVault: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Create your first vault").font(.title2).bold()
-            TextField("Name", text: $vaultName).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-            Text("What goes inside").font(.headline)
-            Toggle(isOn: $azure) {
-                VStack(alignment: .leading) { Text("Azure CLI"); Text("You'll sign in inside the vault once.").font(.caption).foregroundStyle(.secondary) }
-            }
-            Toggle(isOn: $kube) {
-                VStack(alignment: .leading) { Text("Kubernetes contexts"); Text("AKS logins use the Azure CLI in the same vault, so keep both together.").font(.caption).foregroundStyle(.secondary) }
-            }
-            Text("Creating it makes a key in your Mac's Secure Enclave that only Touch ID can use.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
     private var done: some View {
         VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "checkmark.seal.fill").font(.system(size: 44)).foregroundStyle(.green)
-            Text("Vault \(vaultName) is ready").font(.title).bold()
-            Text("It's in the menu bar (the lock icon at the top right). Click Unlock… there to open it with Touch ID for 10 minutes.")
+            Text("You're set up").font(.title).bold()
+            Text("Your recovery words are saved on paper, and only their public key is on this Mac. Create vaults whenever you need them from the Vaults window, and unlock them from the lock icon in the menu bar.")
                 .foregroundStyle(.secondary)
-            Text("Signing in to Azure inside the vault comes with the next version.").font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var nextLabel: String {
-        ["Get started", "Check my backup", "Confirm", "Create vault", "Done"][min(step, 4)]
+        ["Get started", "Check my backup", "Confirm", "Open Vaults"][min(step, 3)]
     }
 
     private var canContinue: Bool {
         switch step {
         case 1: return revealed && saved
         case 2: return answers.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        case 3: return !vaultName.isEmpty && (azure || kube)
         default: return true
         }
     }
@@ -181,15 +159,6 @@ struct OnboardingView: View {
             }
             words = []
             step = 3
-        case 3:
-            var providers: [String] = []
-            if azure { providers.append("azure-cli") }
-            if kube { providers.append("kube-context") }
-            if await store.run(["op": "create", "vault": vaultName, "providers": providers]) == nil {
-                error = store.message
-                return
-            }
-            step = 4
         default:
             dismissWindow(id: "onboarding")
             openWindow(id: "vaults")
