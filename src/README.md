@@ -1,0 +1,54 @@
+# Source
+
+Nothing is implemented yet.
+
+## Platforms
+
+macOS comes first. Windows comes later, in its own folder, as a separate implementation (Windows Hello, the TPM, Hyper-V). Both share one Go core: the CLI, MCP server, providers and proxy. No local web UI: an HTTP server on localhost is extra attack surface for a security tool. A native menu bar app (SwiftUI) may come later.
+
+```
+src/
+  core/        shared Go: vault model, providers, proxy, MCP, CLI
+  macos/       runner on Virtualization.framework + Secure Enclave / Touch ID helper
+  windows/     later: Hyper-V + TPM / Windows Hello
+  guest/       cv-agent inside the Linux VM (shared by both platforms)
+```
+
+The table below names the planned parts. The folders in the repo today are placeholders and will move under this layout once code lands.
+
+## Language: Go, with one small native piece
+
+Almost everything is Go. One `cv` binary on the host, and one `cv-agent` binary inside each vault (`linux/arm64`, static).
+
+| Folder | Language | What it is |
+|---|---|---|
+| `cli/` | Go | `cv`, the user's command line, and `cv daemon`, which keeps unlock windows open and serves the local listeners. One binary, signed with a Developer ID, hardened runtime, `com.apple.security.virtualization` entitlement |
+| `runner/` | Go + ~200 lines of Swift/Objective-C via cgo | Boots and stops VMs through Virtualization.framework (the Go bindings `github.com/Code-Hex/vz`), and talks over vsock. The native piece does **only** the Secure Enclave and Touch ID calls (CryptoKit / LocalAuthentication), kept tiny so it's easy to audit |
+| `guest/` | Go | `cv-agent` inside the VM: the initramfs unlock hook, the vsock server, approval-signature checks, and hosting the providers |
+| `mcp/` | Go | MCP server for AI agents (official Go MCP SDK): `list_vaults`, `request_unlock`, `run`. Output only, never secrets |
+| `providers/` | Go | The built-in providers, compiled into `cv` and `cv-agent` |
+
+Why Go: the Kubernetes proxy can use `client-go` and the standard library's upgrade-aware reverse proxy. Cross-compiling the guest agent is trivial. And one language keeps the audit surface small. Go can't reach the Secure Enclave without native code, which is why that one piece is Swift/Objective-C.
+
+## Providers: built in now, plugins later
+
+The supported providers (`azure-cli`, `azure-key-vault`, `kube-context`) live in this monorepo and are compiled in, so there's nothing to download. Each one implements a Go interface (`providers/provider.go`, planned):
+
+```go
+type Provider interface {
+    Name() string
+    // Guest side: set up tools and credentials inside the vault, then serve requests.
+    Setup(ctx context.Context, v Vault) error
+    Handle(ctx context.Context, req Request) (Response, error)
+    // Host side: the stand-ins the user's own tools see (kubeconfig entries, shell shims).
+    HostIntegration(v Vault) []Integration
+    // Policy: classify each request as read / write / secret-read, and list denied commands.
+    Classify(req Request) Class
+}
+```
+
+Keeping that interface means outside plugins can be added later, for example as separately signed binaries, without changing the core.
+
+## Releases
+
+One version for everything. Each GitHub release ships the signed and notarized `cv` for macOS arm64, plus the base vault image with `cv-agent` inside. A Homebrew tap comes later.
