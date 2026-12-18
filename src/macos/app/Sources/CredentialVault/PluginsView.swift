@@ -290,6 +290,12 @@ struct ClusterPicker: View {
             Text("Picked clusters are added to the vault's kubeconfig, inside the vault. Their addresses are then allowed with one Touch ID.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("Search clusters, subscriptions, regions", text: $search).textFieldStyle(.roundedBorder)
+            if !loading && !shownAll.isEmpty {
+                Toggle(isOn: allBinding(shownAll)) {
+                    Text(search.isEmpty ? "Select all (\(shownAll.count))" : "Select all matching (\(shownAll.count))")
+                }
+                .toggleStyle(.checkbox)
+            }
             Group {
                 if loading {
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Asking your cloud accounts in the vault…").foregroundStyle(.secondary) }
@@ -333,7 +339,15 @@ struct ClusterPicker: View {
             ForEach(src.groups ?? [], id: \.self) { g in
                 let shown = (g.clusters ?? []).filter(matches)
                 if src.provider == "azure-cli" {
-                    Text(g.name).font(.subheadline).bold().padding(.top, 4)
+                    HStack {
+                        Text(g.name).font(.subheadline).bold()
+                        Spacer()
+                        if !shown.isEmpty {
+                            Toggle(isOn: allBinding(shown)) { Text("Select all (\(shown.count))").font(.caption) }
+                                .toggleStyle(.checkbox)
+                        }
+                    }
+                    .padding(.top, 4)
                 }
                 if let e = g.error {
                     Label("Couldn't list this subscription: \(e)", systemImage: "exclamationmark.triangle")
@@ -355,6 +369,19 @@ struct ClusterPicker: View {
                 }
             }
         }
+    }
+
+    /// Every cluster the search currently shows, across all sources and subscriptions.
+    private var shownAll: [ClusterInfo] {
+        sources.filter { $0.notSignedIn != true && $0.error == nil }
+            .flatMap { ($0.groups ?? []).filter { $0.error == nil }.flatMap { $0.clusters ?? [] } }
+            .filter(matches)
+    }
+
+    /// A checkbox that is on when all of these clusters are picked; turning it on picks them all, off unpicks them.
+    private func allBinding(_ cs: [ClusterInfo]) -> Binding<Bool> {
+        Binding(get: { !cs.isEmpty && cs.allSatisfy { picked.contains($0.key) } },
+                set: { on in for c in cs { if on { picked.insert(c.key) } else { picked.remove(c.key) } } })
     }
 
     private func matches(_ c: ClusterInfo) -> Bool {
