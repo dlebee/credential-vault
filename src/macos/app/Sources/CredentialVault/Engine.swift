@@ -37,7 +37,6 @@ struct PairInfo: Codable, Identifiable, Hashable {
     let lastClientInfo: String?
     let fingerprint: String
     let tokenFile: String
-    let auto: Bool?
     let off: Bool?
 }
 
@@ -46,6 +45,7 @@ struct PairingResult: Codable {
     let pair: PairInfo
     let helper: String
     let tokenFile: String
+    let code: String
     let command: String
     let desktop: String
 }
@@ -234,7 +234,6 @@ struct EngineResponse: Codable {
     let pairs: [PairInfo]?
     let pairing: PairingResult?
     let mcpOn: Bool?
-    let command: String?
 }
 
 struct EngineError: LocalizedError {

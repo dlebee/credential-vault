@@ -1,77 +1,76 @@
 import SwiftUI
 
-// Settings → MCP: off until the user turns it on. While on, an AI app
-// (Claude Code, Claude Desktop) added with the one line shown connects with
-// no pairing step, named by what it calls itself, and is listed here with
-// an on/off switch. It can list vaults and what they sign in as, and lock
-// them; unlocking always asks for Touch ID, naming the app and its reason.
-// See docs/mcp.md.
+// Settings → MCP: off until the user turns it on. Each AI app gets its
+// own pairing, by name: Add pairing makes a code (the app's key) and the
+// command that sets the app up, with Touch ID. The name is what every
+// unlock prompt quotes. Unlocking always asks for Touch ID. See docs/mcp.md.
 struct MCPSection: View {
     @EnvironmentObject var store: Store
     @State private var on = false
     @State private var loaded = false
-    @State private var command = ""
-    @State private var clients: [PairInfo] = []
-    @State private var forgetting: PairInfo?
+    @State private var pairs: [PairInfo] = []
+    @State private var adding = false
+    @State private var unpairing: PairInfo?
 
     var body: some View {
         Section {
             Toggle(isOn: Binding(get: { on }, set: { v in Task { await setOn(v) } })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Let AI apps use credential-vault")
-                    Text("They can see your vaults and what each signs in as, and ask you to unlock one. Every unlock asks for Touch ID, naming the app and its reason.")
+                    Text("A paired app can see your vaults and what each signs in as, and ask you to unlock one. Every unlock asks for Touch ID, naming the app and its reason.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .disabled(!loaded)
             if on {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Add it to Claude Code (run once in Terminal):").font(.callout)
-                    CopyLine(text: command)
+                if pairs.isEmpty {
+                    Text("No pairings yet. Add one for each app, such as Claude Code.").font(.caption).foregroundStyle(.secondary)
                 }
-                if clients.isEmpty {
-                    Text("No app has connected yet.").font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(clients) { c in
+                ForEach(pairs) { p in
                     HStack(alignment: .center) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(c.name).fontWeight(.semibold)
-                            Text(lastUsed(c)).font(.caption).foregroundStyle(.secondary)
+                            Text(p.name).fontWeight(.semibold)
+                            Text(detail(p)).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Toggle("", isOn: Binding(get: { !(c.off ?? false) }, set: { v in Task { await setClient(c, v) } }))
-                            .labelsHidden().toggleStyle(.switch).help((c.off ?? false) ? "Turned off: refused" : "Allowed")
+                        Toggle("", isOn: Binding(get: { !(p.off ?? false) }, set: { v in Task { await setPair(p, v) } }))
+                            .labelsHidden().toggleStyle(.switch).help((p.off ?? false) ? "Off: refused" : "On")
                         Menu {
-                            Button("Forget", role: .destructive) { forgetting = c }
+                            Button("Unpair", role: .destructive) { unpairing = p }
                         } label: { Image(systemName: "ellipsis") }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     }
+                }
+                HStack {
+                    Spacer()
+                    Button("Add pairing…") { adding = true }
                 }
             }
         } header: {
             Text("MCP")
         }
         .task { await load() }
-        .confirmationDialog("Forget \(forgetting?.name ?? "")?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } })) {
-            Button("Forget", role: .destructive) {
-                if let c = forgetting { Task { await store.run(["op": "mcp-revoke", "pair": c.id]); await load() } }
+        .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) { AddPairingSheet().environmentObject(store) }
+        .confirmationDialog("Unpair \(unpairing?.name ?? "")?", isPresented: Binding(get: { unpairing != nil }, set: { if !$0 { unpairing = nil } })) {
+            Button("Unpair", role: .destructive) {
+                if let p = unpairing { Task { await store.run(["op": "mcp-revoke", "pair": p.id]); await load() } }
             }
-        } message: { Text("Its connection closes now. If it connects again it shows up here again; turn it off instead to keep it out.") }
+        } message: { Text("Its code stops working at once. To use it again, add a new pairing.") }
     }
 
-    private func lastUsed(_ c: PairInfo) -> String {
+    private func detail(_ p: PairInfo) -> String {
         let f = RelativeDateTimeFormatter()
-        let first = "First seen " + f.localizedString(for: c.pairedAt, relativeTo: Date())
-        let off = (c.off ?? false) ? " · turned off" : ""
-        guard let u = c.lastUsed, u > .distantPast else { return first + off }
-        return first + " · last used " + f.localizedString(for: u, relativeTo: Date()) + off
+        var parts = ["Paired " + f.localizedString(for: p.pairedAt, relativeTo: Date())]
+        if let u = p.lastUsed, u > .distantPast { parts.append("last used " + f.localizedString(for: u, relativeTo: Date())) } else { parts.append("not used yet") }
+        parts.append("code \(p.fingerprint)")
+        if p.off ?? false { parts.append("off") }
+        return parts.joined(separator: " · ")
     }
 
     private func load() async {
         guard let r = await store.run(["op": "mcp-pairs"]) else { return }
         on = r.mcpOn ?? false
-        command = r.command ?? ""
-        clients = r.pairs ?? []
+        pairs = r.pairs ?? []
         loaded = true
     }
 
@@ -80,9 +79,76 @@ struct MCPSection: View {
         await load()
     }
 
-    private func setClient(_ c: PairInfo, _ v: Bool) async {
-        await store.run(["op": "mcp-client", "pair": c.id, "on": v])
+    private func setPair(_ p: PairInfo, _ v: Bool) async {
+        await store.run(["op": "mcp-client", "pair": p.id, "on": v])
         await load()
+    }
+}
+
+/// Add pairing: a name, Touch ID, then the code and the command, shown once.
+struct AddPairingSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = "Claude Code"
+    @State private var busy = false
+    @State private var result: PairingResult?
+    @State private var showCode = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let r = result {
+                Text("\(r.pair.name) is paired").font(.title2).bold()
+                Text("Claude Code: run this once in Terminal").font(.headline)
+                CopyLine(text: r.command)
+                Text("It points at \(r.tokenFile), which holds the code and only you can read, so the code isn't in the command.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Other apps: the code").font(.headline)
+                HStack {
+                    Text(showCode ? r.code : String(repeating: "•", count: 24)).font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button(showCode ? "Hide" : "Show") { showCode.toggle() }
+                    Button("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(r.code, forType: .string)
+                    }
+                }
+                Text("Give it to the app as CV_MCP_TOKEN, or as its key. It's shown only now; Unpair takes it back.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Claude Desktop") {
+                    Text("Settings → Developer → Edit Config, merge this into claude_desktop_config.json, then restart Claude.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    CopyLine(text: r.desktop)
+                }
+                HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+            } else {
+                Text("Add pairing").font(.title2).bold()
+                Text("Name the app. Its unlock prompts will read “… because \(name.isEmpty ? "Claude Code" : name) asked: …”.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TextField("Name", text: $name).textFieldStyle(.roundedBorder)
+                HStack(spacing: 8) {
+                    ForEach(["Claude Code", "Claude", "Cursor"], id: \.self) { n in
+                        Button(n) { name = n }.buttonStyle(.link)
+                    }
+                }
+                if let m = store.message { Text(m).font(.caption).foregroundStyle(.orange) }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(busy ? "Waiting for Touch ID…" : "Make code with Touch ID") {
+                        Task {
+                            busy = true
+                            result = await store.run(["op": "mcp-pair-begin", "client": name])?.pairing
+                            busy = false
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 580)
     }
 }
 

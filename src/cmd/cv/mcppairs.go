@@ -43,10 +43,8 @@ type mcpPair struct {
 	// LastClientInfo is what the MCP client called itself (initialize's
 	// clientInfo). Shown next to Name; never used in a prompt.
 	LastClientInfo string `json:"lastClientInfo,omitempty"`
-	// Auto: connected with no token (named by its clientInfo). Off: the
-	// user turned it off; it is refused until turned back on.
-	Auto bool `json:"auto,omitempty"`
-	Off  bool `json:"off,omitempty"`
+	// Off: the user switched it off; refused until switched back on.
+	Off bool `json:"off,omitempty"`
 }
 
 func (p mcpPair) allows(name string) bool {
@@ -72,13 +70,12 @@ type pairView struct {
 	LastClientInfo string    `json:"lastClientInfo,omitempty"`
 	Fingerprint    string    `json:"fingerprint"`
 	TokenFile      string    `json:"tokenFile"`
-	Auto           bool      `json:"auto,omitempty"`
 	Off            bool      `json:"off,omitempty"`
 }
 
 func (p mcpPair) view() pairView {
 	return pairView{ID: p.ID, Name: p.Name, Vaults: p.Vaults, Unlock: p.Unlock, Lock: p.Lock, PairedAt: p.PairedAt,
-		LastUsed: p.LastUsed, LastClientInfo: p.LastClientInfo, Fingerprint: p.fingerprint(), TokenFile: p.TokenFile, Auto: p.Auto, Off: p.Off}
+		LastUsed: p.LastUsed, LastClientInfo: p.LastClientInfo, Fingerprint: p.fingerprint(), TokenFile: p.TokenFile, Off: p.Off}
 }
 
 // pairingResult is what the app shows once, after pairing.
@@ -86,6 +83,7 @@ type pairingResult struct {
 	Pair      pairView `json:"pair"`
 	Helper    string   `json:"helper"`    // the launcher's path
 	TokenFile string   `json:"tokenFile"` // written by the engine, 0600
+	Code      string   `json:"code"`      // the token itself, for apps that take a key; shown once
 	Command   string   `json:"command"`   // for Claude Code
 	Desktop   string   `json:"desktop"`   // claude_desktop_config.json snippet
 }
@@ -230,7 +228,7 @@ func (e *engine) pairClient(ctx context.Context, name string) (pairingResult, er
 		return pairingResult{}, err
 	}
 	helper := helperPath()
-	return pairingResult{Pair: p.view(), Helper: helper, TokenFile: p.TokenFile,
+	return pairingResult{Pair: p.view(), Helper: helper, TokenFile: p.TokenFile, Code: tok,
 		Command: claudeCodeCommand(helper, p.TokenFile), Desktop: desktopSnippet(helper, p.TokenFile)}, nil
 }
 

@@ -182,6 +182,9 @@ func TestMCPCommandsShown(t *testing.T) {
 		t.Fatal(r.Error)
 	}
 	p := r.Pairing
+	if b, _ := os.ReadFile(p.TokenFile); p.Code == "" || p.Code != strings.TrimSpace(string(b)) {
+		t.Errorf("code %q isn't the token in the file", p.Code)
+	}
 	want := fmt.Sprintf("claude mcp add credential-vault -- %q mcp --token-file %s", helperPath(), filepath.Join(mcpDir(), "claude-code.token"))
 	if p.Command != want || p.TokenFile != filepath.Join(mcpDir(), "claude-code.token") {
 		t.Errorf("command %q\nwant %q", p.Command, want)
@@ -628,7 +631,7 @@ func TestMCPLauncherEndToEnd(t *testing.T) {
 	_, fs, _ := mcpSetup(t)
 	tokenFile := filepath.Join(mcpDir(), "claude.token")
 
-	cmd := exec.Command(bin, "mcp") // no token: named by its clientInfo
+	cmd := exec.Command(bin, "mcp", "--token-file", tokenFile)
 	cmd.Env = append(os.Environ(), "CV_HOME="+vault.Home())
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
@@ -680,7 +683,7 @@ func TestMCPLauncherEndToEnd(t *testing.T) {
 	if res["result"] != "unlocked" {
 		t.Fatalf("unlock_vault: %v", uv)
 	}
-	if got := fs.Last(); got != "unlock vault “dev” for 10 minutes because Claude Code asked: “run kubectl get pods”" {
+	if got := fs.Last(); got != "unlock vault “dev” for 10 minutes because Claude asked: “run kubectl get pods”" {
 		t.Fatalf("prompt %q", got)
 	}
 	stdin.Close()
@@ -707,7 +710,7 @@ func TestMCPLauncherEndToEnd(t *testing.T) {
 	}
 	// No token file: a clear error on stderr, exit 2.
 	cmd = exec.Command(bin, "mcp", "--token-file", filepath.Join(t.TempDir(), "missing.token"))
-	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "Paired apps") {
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "Settings → MCP") {
 		t.Fatalf("missing token file: %v %s", err, out)
 	}
 }

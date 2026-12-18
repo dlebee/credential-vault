@@ -8,8 +8,8 @@ package main
 // and tools/list, and every tool call says what to do, so the client shows
 // a reason instead of a dead server. It reconnects on the next message.
 //
-//	credential-vault mcp                         (MCP on; named by clientInfo)
-//	credential-vault mcp --token-file <path>     (a paired client)
+//	credential-vault mcp --token-file ~/.cv/mcp/claude-code.token
+//	CV_MCP_TOKEN=cvp_… credential-vault mcp        (apps that take a key)
 
 import (
 	"bufio"
@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const launcherUsage = "usage: credential-vault mcp [--token-file <path>]  (or CV_MCP_TOKEN_FILE / CV_MCP_TOKEN)"
+const launcherUsage = "usage: credential-vault mcp --token-file <path>  (or CV_MCP_TOKEN_FILE / CV_MCP_TOKEN)"
 
 func readToken(args []string) (string, error) {
 	file := os.Getenv("CV_MCP_TOKEN_FILE")
@@ -49,12 +49,14 @@ func readToken(args []string) (string, error) {
 		}
 		b, err := os.ReadFile(file)
 		if err != nil {
-			return "", fmt.Errorf("can't read the token file: %v (pair this app again in credential-vault → Settings → Paired apps)", err)
+			return "", fmt.Errorf("can't read the token file: %v (add the pairing again in credential-vault → Settings → MCP)", err)
 		}
 		return strings.TrimSpace(string(b)), nil
 	}
-	// No token: connect as the client says it is (MCP must be on).
-	return strings.TrimSpace(os.Getenv("CV_MCP_TOKEN")), nil
+	if t := strings.TrimSpace(os.Getenv("CV_MCP_TOKEN")); t != "" {
+		return t, nil
+	}
+	return "", errors.New(launcherUsage + "\nadd a pairing in credential-vault → Settings → MCP; it shows the command to use")
 }
 
 type mcpLauncher struct {

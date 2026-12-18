@@ -702,7 +702,10 @@ func (e *engine) serveMCP(stop chan struct{}) {
 		on := mcpEnabled()
 		if on && inner == nil {
 			inner, done = make(chan struct{}), make(chan struct{})
-			go func(in, d chan struct{}) { defer close(d); e.serveSocket(in, mcpSockPath(), "engine.mcp-socket", e.mcpClient) }(inner, done)
+			go func(in, d chan struct{}) {
+				defer close(d)
+				e.serveSocket(in, mcpSockPath(), "engine.mcp-socket", e.mcpClient)
+			}(inner, done)
 		} else if !on {
 			off()
 		}
@@ -737,9 +740,8 @@ func (e *engine) mcpClient(c net.Conn) {
 		s.write(map[string]string{"error": "MCP is turned off: turn it on in credential-vault → Settings → MCP"})
 		return
 	}
-	auto := hello.Token == ""
 	p := mcpPair{}
-	if !auto {
+	{
 		e.mcp.mu.Lock()
 		e.mcp.init()
 		slow := e.mcp.badTokens >= badTokenFree && time.Since(e.mcp.lastBad) < badTokenGap
@@ -758,7 +760,7 @@ func (e *engine) mcpClient(c net.Conn) {
 				why = "too many wrong tokens; slowed down"
 			}
 			recordAs(e.log, "unknown", "mcp.refused", "", errors.New(why), map[string]string{"peer pid": strconv.Itoa(s.peerPID)})
-			s.write(map[string]string{"error": "not paired: that token isn't known to credential-vault; run `credential-vault mcp` with no token instead"})
+			s.write(map[string]string{"error": "not paired: add a pairing for this app in credential-vault → Settings → MCP, then use the command it shows"})
 			return
 		}
 		if p.Off {
@@ -783,13 +785,9 @@ func (e *engine) mcpClient(c net.Conn) {
 			e.mcp.mu.Unlock()
 		}
 	}()
-	if auto {
-		s.write(map[string]string{"ok": "connected"})
-	} else {
-		join(p)
-		s.write(map[string]string{"ok": "paired as " + p.Name})
-		touchPair(p.ID, "")
-	}
+	join(p)
+	s.write(map[string]string{"ok": "paired as " + p.Name})
+	touchPair(p.ID, "")
 
 	var mu sync.Mutex
 	inflight := map[string]context.CancelFunc{}
@@ -819,29 +817,14 @@ func (e *engine) mcpClient(c net.Conn) {
 			}
 			break
 		}
-		if auto && p.ID == "" && m.Method != "initialize" {
+		cur, ok := pairFor(hello.Token)
+		if !ok || cur.ID != p.ID || cur.Off {
 			if len(m.ID) > 0 {
-				reply(m.ID, nil, -32002, "send initialize first")
+				reply(m.ID, nil, -32001, p.Name+" was unpaired or turned off in credential-vault → Settings → MCP")
 			}
-			continue
+			break
 		}
-		if p.ID != "" {
-			var cur mcpPair
-			var ok bool
-			if auto {
-				cur, ok = pairByID(p.ID)
-			} else {
-				cur, ok = pairFor(hello.Token)
-				ok = ok && cur.ID == p.ID
-			}
-			if !ok || cur.Off {
-				if len(m.ID) > 0 {
-					reply(m.ID, nil, -32001, p.Name+" was turned off in credential-vault → Settings → MCP")
-				}
-				break
-			}
-			p = cur
-		}
+		p = cur
 		switch m.Method {
 		case "initialize":
 			var ip struct {
@@ -852,15 +835,6 @@ func (e *engine) mcpClient(c net.Conn) {
 				} `json:"clientInfo"`
 			}
 			json.Unmarshal(m.Params, &ip)
-			if auto && p.ID == "" {
-				np, err := autoPair(ip.ClientInfo.Name)
-				if err != nil {
-					reply(m.ID, nil, -32001, err.Error())
-					return
-				}
-				p = np
-				join(p)
-			}
 			ci := cleanReason(strings.TrimSpace(ip.ClientInfo.Name + " " + ip.ClientInfo.Version))
 			touchPair(p.ID, ci)
 			recordAs(e.log, "agent:"+p.Name, "mcp.connect", "", nil, map[string]string{"pair": p.ID, "clientInfo": ci, "peer pid": strconv.Itoa(s.peerPID)})

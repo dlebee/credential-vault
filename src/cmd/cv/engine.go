@@ -99,7 +99,6 @@ type response struct {
 	Pairs       []pairView      `json:"pairs,omitempty"`   // mcp-pairs
 	Pairing     *pairingResult  `json:"pairing,omitempty"` // mcp-pair-begin: shown once
 	MCPOn       bool            `json:"mcpOn,omitempty"`   // mcp-pairs: the MCP server is on
-	Command     string          `json:"command,omitempty"` // mcp-pairs: the claude mcp add line
 }
 
 // pluginInfo is one plugin in the app's catalog, with the hosts it adds.
@@ -184,8 +183,8 @@ type engine struct {
 	pendingPhrase string
 	pendingCheck  []int
 
-	mcp    mcpState      // the MCP server's memory (mcp.go)
-	events chan response // pushed to the app with id 0 (see push)
+	mcp        mcpState      // the MCP server's memory (mcp.go)
+	events     chan response // pushed to the app with id 0 (see push)
 	mcpChanged chan struct{} // MCP turned on or off (serveMCP)
 }
 
@@ -456,7 +455,7 @@ func (e *engine) handle(req request) response {
 		}
 		return response{ID: req.ID, OK: true}
 	case "mcp-pairs":
-		res := response{ID: req.ID, OK: true, Pairs: []pairView{}, MCPOn: mcpEnabled(), Command: mcpAddCommand()}
+		res := response{ID: req.ID, OK: true, Pairs: []pairView{}, MCPOn: mcpEnabled()}
 		for _, p := range loadPairs() {
 			res.Pairs = append(res.Pairs, p.view())
 		}
