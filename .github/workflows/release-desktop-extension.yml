@@ -113,7 +113,9 @@ jobs:
             || { echo "::error::the signer isn't a code-signing certificate"; exit 1; }
           curl -fsSL https://www.apple.com/appleca/AppleIncRootCertificate.cer -o "$d/root.cer"
           openssl x509 -inform DER -in "$d/root.cer" -out "$d/root.pem"
-          openssl verify -CAfile "$d/root.pem" -untrusted "$d/inter.pem" "$d/leaf.pem"
+          # Developer ID certificates carry an Apple extension marked critical
+          # that OpenSSL doesn't know (macOS does): don't fail on it.
+          openssl verify -ignore_critical -CAfile "$d/root.pem" -untrusted "$d/inter.pem" "$d/leaf.pem"
 
       - name: Publish the release
         env:
