@@ -308,7 +308,7 @@ func TestPluginRemoveDeletesToolsAndSignIn(t *testing.T) {
 	if ops[0] != "remove\n"+`{"plugin":"kube-context","state":[]}` {
 		t.Fatalf("kube remove without confirm: %q", ops)
 	}
-	if v := s.do(request{Op: "status"}).Vaults[0]; len(v.Rules) != 2 {
+	if v := s.do(request{Op: "status"}).Vaults[0]; len(v.Rules) != 3 {
 		t.Fatalf("rules: %+v", v.Rules)
 	}
 	// With the confirm it deletes ~/.kube and drops the clusters' addresses.
@@ -322,7 +322,7 @@ func TestPluginRemoveDeletesToolsAndSignIn(t *testing.T) {
 		t.Fatalf("kube remove with confirm: %q", ops)
 	}
 	v = s.do(request{Op: "status"}).Vaults[0]
-	if len(v.Rules) != 1 || v.Rules[0].Host != "api.digitalocean.com:443" {
+	if len(v.Rules) != 2 || v.Rules[0].Host != "api.digitalocean.com:443" || v.Rules[1].Host != "cloud.digitalocean.com:443" {
 		t.Fatalf("rules after removing Kubernetes: %+v", v.Rules)
 	}
 	found := false

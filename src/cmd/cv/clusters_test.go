@@ -39,7 +39,7 @@ func TestSetProvidersAddAndRemove(t *testing.T) {
 	if r := s.do(request{Op: "set-providers", Vault: "dev", Providers: []string{"azure-cli", "kube-context", "digitalocean"}}); !r.OK {
 		t.Fatalf("add: %+v", r)
 	}
-	if v := s.do(request{Op: "status"}).Vaults[0]; len(v.Providers) != 3 || len(v.Rules) != 4 {
+	if v := s.do(request{Op: "status"}).Vaults[0]; len(v.Providers) != 3 || len(v.Rules) != 5 {
 		t.Fatalf("after add: %+v", v)
 	}
 	if r := s.do(request{Op: "set-providers", Vault: "dev", Providers: []string{"kube-context"}}); !r.OK {
