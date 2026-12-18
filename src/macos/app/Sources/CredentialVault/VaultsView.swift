@@ -91,6 +91,12 @@ struct VaultsView: View {
                 if (v.providers ?? []).contains("kube-context") {
                     KubePanel(vault: v).id(v.name + "-kube")
                 }
+                if (v.providers ?? []).contains("github-cli") {
+                    GitHubPanel(vault: v).id(v.name + "-gh")
+                }
+                if (v.providers ?? []).contains("git") {
+                    GitPanel(vault: v).id(v.name + "-git")
+                }
                 Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in the Settings tab.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -194,11 +200,15 @@ struct NewVaultSheet: View {
     @State private var name = ""
     @State private var azure = true
     @State private var kube = true
+    @State private var github = false
+    @State private var git = false
     var body: some View {
         Form {
             TextField("Name", text: $name)
             Toggle("Azure CLI", isOn: $azure)
             Toggle("Kubernetes contexts", isOn: $kube)
+            Toggle("GitHub CLI", isOn: $github)
+            Toggle("Git (SSH keys)", isOn: $git)
             if kube && !azure {
                 Text("AKS clusters sign in through the Azure CLI (kubelogin). Keep Azure CLI on unless your clusters use another login.")
                     .font(.caption).foregroundStyle(.orange)
@@ -212,6 +222,8 @@ struct NewVaultSheet: View {
                         var p: [String] = []
                         if azure { p.append("azure-cli") }
                         if kube { p.append("kube-context") }
+                        if github { p.append("github-cli") }
+                        if git { p.append("git") }
                         if await store.run(["op": "create", "vault": name.lowercased(), "providers": p]) != nil { dismiss() }
                     }
                 }
@@ -593,6 +605,11 @@ struct VaultBar: View {
 }
 
 // One vault's settings, as a tab in the vault window.
+let allProviders: [(String, String)] = [
+    ("azure-cli", "Azure CLI"), ("kube-context", "Kubernetes contexts"),
+    ("github-cli", "GitHub CLI"), ("git", "Git (SSH keys)"),
+]
+
 struct VaultSettings: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
@@ -602,6 +619,18 @@ struct VaultSettings: View {
 
     var body: some View {
         Form {
+            Section("What's inside") {
+                ForEach(allProviders, id: \.0) { id, label in
+                    Toggle(label, isOn: Binding(
+                        get: { (vault.providers ?? []).contains(id) },
+                        set: { on in
+                            var p = vault.providers ?? []
+                            if on { p.append(id) } else { p.removeAll { $0 == id } }
+                            Task { await store.run(["op": "set-providers", "vault": vault.name, "providers": p]) }
+                        }))
+                }
+                Text("Changing this asks for Touch ID, since it changes what the vault can reach.").font(.caption).foregroundStyle(.secondary)
+            }
             Section("Unlock") {
                 Picker("Stays open for", selection: Binding(
                     get: { vault.windowMinutes },
@@ -644,5 +673,120 @@ struct VaultSettings: View {
                 Task { await store.run(["op": "destroy", "vault": vault.name]); onDestroyed() }
             }
         } message: { Text("Everything inside it is gone for good.") }
+    }
+}
+
+struct GitHubPanel: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var status: String?
+    @State private var signedIn = false
+    @State private var checked = false
+    @State private var busy = false
+    @State private var code: String?
+    @State private var url: URL?
+
+    var body: some View {
+        GroupBox("GitHub CLI") {
+            VStack(alignment: .leading, spacing: 10) {
+                if !vault.open {
+                    Text("Unlock the vault to see your GitHub sign-in. gh runs inside the vault; its token never leaves it.").foregroundStyle(.secondary)
+                } else if busy && code == nil {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Starting GitHub sign-in…").foregroundStyle(.secondary) }
+                } else if signedIn, let status {
+                    HStack {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Text(status)
+                        Spacer()
+                        Button("Refresh") { Task { await check() } }
+                    }
+                    Text("Use gh in the vault's Shell tab.").font(.caption).foregroundStyle(.secondary)
+                } else if checked {
+                    if let code, let url {
+                        HStack(spacing: 12) {
+                            Text(code).font(.system(.title2, design: .monospaced)).bold().textSelection(.enabled)
+                            Button("Copy code") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(code, forType: .string) }
+                            Button("Open sign-in page") { NSWorkspace.shared.open(url) }
+                        }
+                        Text("Enter the code on GitHub and approve. The token stays in the vault.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.orange)
+                            Text("Not signed in to GitHub in this vault.")
+                            Spacer()
+                            Button("Sign in to GitHub") { Task { await signIn() } }.buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+        }
+        .task(id: vault.open) { if vault.open { await check() } else { checked = false; signedIn = false } }
+    }
+
+    private func signIn() async {
+        busy = true; code = nil
+        _ = await store.run(["op": "github-login", "vault": vault.name]) { line in
+            if let m = line.range(of: #"https://github\.com/login/device"#, options: .regularExpression) { url = URL(string: String(line[m])) }
+            if let m = line.range(of: #"[A-Z0-9]{4}-[A-Z0-9]{4}"#, options: .regularExpression) { code = String(line[m]) }
+        }
+        busy = false; code = nil
+        await check()
+    }
+
+    private func check() async {
+        var out: [String] = []
+        let r = await store.run(["op": "github-status", "vault": vault.name], onLine: { out.append($0) })
+        let all = out.joined(separator: " ")
+        if r != nil, let m = all.range(of: #"account [A-Za-z0-9-]+"#, options: .regularExpression) {
+            signedIn = true
+            status = "Signed in to GitHub as " + String(all[m].dropFirst(8))
+        } else {
+            signedIn = false; status = nil
+            if all.contains("not logged") { store.message = nil }
+        }
+        checked = true
+    }
+}
+
+struct GitPanel: View {
+    @EnvironmentObject var store: Store
+    let vault: VaultInfo
+    @State private var keys: [String] = []
+    @State private var sock = ""
+
+    var body: some View {
+        GroupBox("Git (SSH keys)") {
+            VStack(alignment: .leading, spacing: 10) {
+                if !vault.open {
+                    Text("Unlock the vault to use its SSH keys. Private keys never leave the vault; your Mac only asks it to sign.").foregroundStyle(.secondary)
+                } else if keys.isEmpty {
+                    HStack {
+                        Text("No SSH key in this vault yet.")
+                        Spacer()
+                        Button("Create SSH key") { Task { await create() } }.buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    Text("Public key: add it to GitHub (Settings → SSH and GPG keys)").font(.caption).foregroundStyle(.secondary)
+                    ForEach(keys, id: \.self) { k in CopyLine(text: k) }
+                    Text("Use it from any terminal:").font(.caption).foregroundStyle(.secondary)
+                    CopyLine(text: "export SSH_AUTH_SOCK=\"\(sock)\"")
+                    CopyLine(text: "SSH_AUTH_SOCK=\"\(sock)\" ssh -T git@github.com")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+        }
+        .task(id: vault.open) { if vault.open { await load() } else { keys = [] } }
+    }
+
+    private func load() async {
+        if let r = await store.run(["op": "git-keys", "vault": vault.name]) {
+            keys = r.output ?? []
+            sock = r.agent ?? ""
+        }
+    }
+
+    private func create() async {
+        if await store.run(["op": "git-keygen", "vault": vault.name]) != nil { await load() }
     }
 }

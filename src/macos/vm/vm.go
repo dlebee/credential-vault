@@ -335,6 +335,25 @@ func (v *VM) allowed(target string) bool {
 // MatchRule is runner.Match (kept here for the vm tests).
 func MatchRule(rule, target string) bool { return runner.Match(rule, target) }
 
+// SSHAgent opens the vault's ssh-agent (vsock 1027): list and sign only.
+func (v *VM) SSHAgent() (net.Conn, error) { return v.connect(1027, 10*time.Second) }
+
+// GitAdmin sends one admin request to the vault's git service (vsock 1028),
+// such as "keygen <name>" or "pubkeys", and returns the answer.
+func (v *VM) GitAdmin(op string) (string, error) {
+	c, err := v.connect(1028, 10*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(30 * time.Second))
+	if _, err := c.Write([]byte(op + "\n")); err != nil {
+		return "", err
+	}
+	b, err := io.ReadAll(io.LimitReader(c, 256*1024))
+	return string(b), err
+}
+
 // Kube opens the vault's Kubernetes proxy (vsock 8443).
 func (v *VM) Kube() (net.Conn, error) { return v.connect(8443, 10*time.Second) }
 

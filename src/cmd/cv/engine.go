@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -69,6 +70,7 @@ type response struct {
 	Exit        *int          `json:"exit,omitempty"`
 	Output      []string      `json:"output,omitempty"`
 	Contexts    []string      `json:"contexts,omitempty"`
+	Agent       string        `json:"agent,omitempty"`   // SSH_AUTH_SOCK for the vault's keys
 	Pending     []string      `json:"pending,omitempty"` // cluster addresses waiting for approval
 	Kubeconfig  string        `json:"kubeconfig,omitempty"`
 }
@@ -94,6 +96,9 @@ var deniedCommands = [][]string{
 	{"az", "account", "get-access-token"},
 	{"kubectl", "config", "view", "--raw"},
 	{"kubelogin", "get-token"},
+	{"gh", "auth", "token"},
+	{"gh", "auth", "git-credential"},
+	{"gh", "config", "get", "oauth_token"},
 }
 
 func refused(argv []string) bool {
@@ -109,14 +114,15 @@ func refused(argv []string) bool {
 // engine holds the running vaults. A vault VM runs only while its window is
 // open: locking, destroying or the window ending powers it off.
 type engine struct {
-	log   audit.Log
-	start runner.Starter
-	mu    sync.Mutex // vault state and pending setup
-	outMu sync.Mutex
-	enc   *json.Encoder
-	vms   map[string]runner.Vault
-	kube  map[string]*kubeServer
-	kctx  map[string][]string // kube contexts found inside each vault
+	log    audit.Log
+	start  runner.Starter
+	mu     sync.Mutex // vault state and pending setup
+	outMu  sync.Mutex
+	enc    *json.Encoder
+	vms    map[string]runner.Vault
+	kube   map[string]*kubeServer
+	agents map[string]net.Listener
+	kctx   map[string][]string // kube contexts found inside each vault
 
 	pendingPhrase string
 	pendingCheck  []int
@@ -124,7 +130,7 @@ type engine struct {
 
 func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter) {
 	e := &engine{log: log, start: start, enc: json.NewEncoder(out), vms: map[string]runner.Vault{},
-		kube: map[string]*kubeServer{}, kctx: map[string][]string{}}
+		kube: map[string]*kubeServer{}, kctx: map[string][]string{}, agents: map[string]net.Listener{}}
 	// No VM outlives the engine, so no window does either.
 	if list, err := vault.List(); err == nil {
 		for _, s := range list {
@@ -139,6 +145,7 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 	stop := make(chan struct{})
 	go e.watchWindows(stop)
 	go e.serveShells(stop)
+	defer e.stopAgents()
 
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64*1024), 64*1024)
@@ -219,6 +226,7 @@ func (e *engine) syncKube() {
 	for name := range want {
 		e.startKube(name)
 	}
+	e.syncAgents(list)
 	if len(e.kube) > 0 || fileExists(KubeconfigPath()) {
 		writeKubeconfig(e.kube, e.kctx)
 	}
@@ -333,8 +341,10 @@ func (e *engine) stopVM(name string) {
 
 func (e *engine) handle(req request) response {
 	switch req.Op {
-	case "run", "azure-login", "azure-account":
+	case "run", "azure-login", "azure-account", "github-login", "github-status":
 		return e.runIn(req) // long-running: doesn't hold the state lock
+	case "git-keys", "git-keygen":
+		return e.gitOp(req)
 	case "kube-contexts":
 		ctxs, err := e.refreshContexts(req.Vault)
 		if err != nil {
@@ -443,6 +453,10 @@ func (e *engine) handle(req request) response {
 				MemoryMB: memMB, CPUs: cpus,
 				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) },
 				OnCommand: func(cmd string) {
+					if g, ok := strings.CutPrefix(cmd, "[git-audit] "); ok {
+						record(e.log, "vault.git", name, nil, map[string]string{"event": g})
+						return
+					}
 					record(e.log, "vault.shell.command", name, nil, map[string]string{"command": cmd})
 				}}, diskKey)
 			if err != nil {
@@ -592,6 +606,10 @@ func (e *engine) runIn(req request) response {
 		argv, timeout = []string{"az", "login", "--use-device-code", "-o", "none"}, 15*time.Minute
 	case "azure-account":
 		argv = []string{"az", "account", "show", "-o", "json"}
+	case "github-login":
+		argv, timeout = []string{"gh", "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"}, 15*time.Minute
+	case "github-status":
+		argv = []string{"gh", "auth", "status", "--hostname", "github.com"}
 	}
 	if req.Op == "run" && !testAllowRun {
 		res.Error, res.Kind = "arbitrary commands are not available; use the vault shell", "refused"
@@ -631,6 +649,40 @@ func (e *engine) runIn(req request) response {
 	if exit != 0 {
 		res.Error, res.Kind = fmt.Sprintf("the command exited with code %d", exit), "error"
 	}
+	return res
+}
+
+// gitOp lists or creates SSH keys inside the vault. Only public keys come out.
+func (e *engine) gitOp(req request) response {
+	res := response{ID: req.ID}
+	e.mu.Lock()
+	v, ok := e.vms[req.Vault]
+	e.mu.Unlock()
+	if !ok {
+		res.Error, res.Kind = errLocked.Error(), "locked"
+		return res
+	}
+	op := "pubkeys"
+	if req.Op == "git-keygen" {
+		op = "keygen id_ed25519_" + req.Vault
+	}
+	out, err := v.GitAdmin(op)
+	if err == nil && strings.HasPrefix(out, "error ") {
+		err = errors.New(strings.TrimSpace(strings.TrimPrefix(out, "error ")))
+	}
+	if req.Op == "git-keygen" && err == nil {
+		record(e.log, "vault.git", req.Vault, nil, map[string]string{"event": "key created"})
+	}
+	if err != nil {
+		res.Error, res.Kind = err.Error(), "error"
+		return res
+	}
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			res.Output = append(res.Output, l)
+		}
+	}
+	res.OK, res.Agent = true, agentSocket(req.Vault)
 	return res
 }
 

@@ -38,6 +38,10 @@ type Vault interface {
 	Run(argv []string, timeout time.Duration, onLine func(string)) (int, error)
 	// Shell opens the vault's shell service (framed protocol, see guest agent).
 	Shell() (io.ReadWriteCloser, error)
+	// SSHAgent opens the vault's ssh-agent (list and sign only).
+	SSHAgent() (net.Conn, error)
+	// GitAdmin sends one request to the vault's git service ("keygen <name>", "pubkeys").
+	GitAdmin(op string) (string, error)
 	// Kube opens the vault's Kubernetes proxy.
 	Kube() (net.Conn, error)
 	// Acquire reserves a connection slot (false: too many at once).
@@ -67,6 +71,10 @@ func RulesFor(providers []string) []Rule {
 			{"login.microsoftonline.com:443", "Microsoft Entra sign-in (az login, token refresh)", "Azure CLI"},
 			{"management.azure.com:443", "Azure Resource Manager (az commands)", "Azure CLI"},
 			{"graph.microsoft.com:443", "Microsoft Graph (account details)", "Azure CLI"},
+		},
+		"github-cli": {
+			{"github.com:443", "GitHub sign-in (device code) and git over HTTPS", "GitHub CLI"},
+			{"api.github.com:443", "GitHub API for gh commands", "GitHub CLI"},
 		},
 		"kube-context": {
 			{"login.microsoftonline.com:443", "Entra sign-in for kubelogin", "Kubernetes"},

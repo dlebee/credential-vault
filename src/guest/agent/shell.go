@@ -122,7 +122,7 @@ func shellSession(c *os.File) {
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root", "USER=root", "LOGNAME=root",
 		"SHELL=/bin/bash", "TERM=" + in.Term,
 		"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128", "NO_PROXY=",
-		"AZURE_CORE_COLLECT_TELEMETRY=no", "PS1=vault \\W ▸ "}
+		"AZURE_CORE_COLLECT_TELEMETRY=no", "GH_TELEMETRY=false", "DO_NOT_TRACK=1", "GH_NO_UPDATE_NOTIFIER=1", "PS1=vault \\W ▸ "}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s, s, s
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {

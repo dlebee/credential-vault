@@ -47,6 +47,7 @@ var env = []string{
 	"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root",
 	"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128",
 	"AZURE_CORE_COLLECT_TELEMETRY=no", "LANG=C.UTF-8",
+	"GH_TELEMETRY=false", "DO_NOT_TRACK=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1",
 }
 
 func say(f string, a ...any) { fmt.Printf("[vault] "+f+"\n", a...) }
@@ -112,6 +113,7 @@ func main() {
 	go relay()
 	startCommandLog()
 	startKubeProxy()
+	startGitServices()
 	sfd := shellListen()
 	go shellService(sfd)
 	say("ready in %v", time.Since(t0).Round(time.Millisecond))
