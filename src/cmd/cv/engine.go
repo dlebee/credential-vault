@@ -99,6 +99,7 @@ type response struct {
 	Pairs       []pairView      `json:"pairs,omitempty"`   // mcp-pairs
 	Pairing     *pairingResult  `json:"pairing,omitempty"` // mcp-pair-begin: shown once
 	MCPOn       bool            `json:"mcpOn,omitempty"`   // mcp-pairs: the MCP server is on
+	Desktop     *desktopExt     `json:"desktop,omitempty"` // mcp-pairs: our Claude Desktop extension
 }
 
 // pluginInfo is one plugin in the app's catalog, with the hosts it adds.
@@ -454,6 +455,12 @@ func (e *engine) handle(req request) response {
 			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
 		}
 		return response{ID: req.ID, OK: true}
+	case "mcp-desktop":
+		path, err := buildMCPB(req.Pair)
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true, Line: path}
 	case "mcp-pair-show":
 		r, err := showPairing(req.Pair)
 		if err != nil {
@@ -461,7 +468,8 @@ func (e *engine) handle(req request) response {
 		}
 		return response{ID: req.ID, OK: true, Pairing: &r}
 	case "mcp-pairs":
-		res := response{ID: req.ID, OK: true, Pairs: []pairView{}, MCPOn: mcpEnabled()}
+		d := installedDesktopExt()
+		res := response{ID: req.ID, OK: true, Pairs: []pairView{}, MCPOn: mcpEnabled(), Desktop: &d}
 		for _, p := range loadPairs() {
 			res.Pairs = append(res.Pairs, p.view())
 		}

@@ -19,6 +19,14 @@ MCP is **off** until you turn it on. While it's off, there's no `~/.cv/run/mcp.s
 
    **Show code** on a pairing brings them back later (the code is kept in `~/.cv/mcp/<name>.token`, 0600; `pairs.json` keeps only its hash). credential-vault never edits an app's config itself.
 
+### Claude Desktop: one button
+
+Claude Desktop's own "Add custom connector" only takes remote URLs, so it can't reach `127.0.0.1`. Instead, **Add to Claude Desktop** (in a pairing's sheet) builds a Desktop Extension, `~/.cv/mcp/<name>.mcpb` (0600), and opens it in Claude, which shows its install dialog.
+
+- It's built on the spot from what's compiled into the engine, so the app ships no extra file, and it's stamped with the app's version.
+- Its server is a two-line script that runs this app's own launcher (`credential-vault mcp`, stdio), with the pairing's code in `CV_MCP_TOKEN`. Nothing to type or paste.
+- Settings → MCP reads Claude's copy (`~/Library/Application Support/Claude/Claude Extensions/*/manifest.json`, read only) and shows its version and pairing. When it differs from the app's version, an **Update** or **Downgrade** button installs the app's copy again.
+
 ### Two ways in, same rules
 
 - **HTTP** (what the app shows): `http://127.0.0.1:7412/mcp`, Streamable HTTP without sessions, one JSON-RPC message per POST, answered as JSON. Plain HTTP because it never leaves the Mac: it listens on 127.0.0.1 only, and only while MCP is on. The Host must be `127.0.0.1:7412` or `localhost:7412` (no DNS rebinding), a request with an `Origin` header (a web page) is refused, only POST with `application/json` is taken, and no code or a wrong one gets `401`. A client that hangs up during `unlock_vault` withdraws its Touch ID prompt.

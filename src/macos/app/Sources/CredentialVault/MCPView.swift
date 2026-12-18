@@ -12,6 +12,8 @@ struct MCPSection: View {
     @State private var adding = false
     @State private var unpairing: PairInfo?
     @State private var showing: PairingResult?
+    @State private var desktop: DesktopExt?
+    @State private var desktopNote: String?
 
     var body: some View {
         Section {
@@ -41,6 +43,20 @@ struct MCPSection: View {
                             Button("Unpair", role: .destructive) { unpairing = p }
                         } label: { Image(systemName: "ellipsis") }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    }
+                }
+                if let d = desktop, d.installed {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Claude Desktop extension")
+                            Text(desktopLine(d)).font(.caption).foregroundStyle(d.version == d.current ? Color.secondary : Color.orange)
+                        }
+                        Spacer()
+                        if d.version != d.current, let id = d.pair ?? pairs.first?.id {
+                            Button(isOlder(d.version ?? "", than: d.current) ? "Update" : "Downgrade") {
+                                Task { desktopNote = await installInClaudeDesktop(store: store, pair: id) }
+                            }
+                        }
                     }
                 }
                 HStack {
@@ -81,7 +97,15 @@ struct MCPSection: View {
         guard let r = await store.run(["op": "mcp-pairs"]) else { return }
         on = r.mcpOn ?? false
         pairs = r.pairs ?? []
+        desktop = r.desktop
         loaded = true
+    }
+
+    private func desktopLine(_ d: DesktopExt) -> String {
+        let who = pairs.first(where: { $0.id == d.pair }).map { " · pairing \($0.name)" } ?? (d.pair == nil ? " · its pairing is gone: reinstall" : "")
+        if let note = desktopNote { return note }
+        if d.version == d.current { return "v\(d.current), up to date" + who }
+        return "v\(d.version ?? "?") installed, the app is v\(d.current)" + who
     }
 
     private func setOn(_ v: Bool) async {
@@ -145,11 +169,24 @@ struct AddPairingSheet: View {
 /// any app that takes them. The code is hidden until Reveal; Copy works
 /// either way.
 struct PairingDetails: View {
+    @EnvironmentObject var store: Store
     let result: PairingResult
     @State private var reveal = false
+    @State private var desktopNote: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Claude Desktop").font(.headline)
+                    Text(desktopNote ?? "Installs credential-vault as a Claude Desktop extension. Claude asks you to confirm.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button("Add to Claude Desktop") { Task { desktopNote = await installInClaudeDesktop(store: store, pair: result.pair.id) } }
+                    .buttonStyle(.borderedProminent)
+            }
+            Divider()
             HStack {
                 Text("Claude Code: run once in Terminal").font(.headline)
                 Spacer()
@@ -245,4 +282,36 @@ struct SignsInAs: View {
     private func summary(_ f: IdentityFact) -> String {
         ([f.account].compactMap { $0 } + (f.detail ?? [])).joined(separator: " · ")
     }
+}
+
+/// Builds the pairing's Claude Desktop extension (stamped with the app's
+/// version) and opens it in Claude, which asks to install or replace it.
+/// Returns a line for the UI.
+@MainActor
+func installInClaudeDesktop(store: Store, pair: String) async -> String {
+    guard let path = await store.run(["op": "mcp-desktop", "pair": pair])?.line else { return store.message ?? "Couldn't build the extension." }
+    let file = URL(fileURLWithPath: path)
+    let ws = NSWorkspace.shared
+    guard let claude = ws.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") else {
+        ws.activateFileViewerSelecting([file])
+        return "Claude Desktop isn't installed. The extension is at \(path)."
+    }
+    let cfg = NSWorkspace.OpenConfiguration()
+    cfg.activates = true
+    do {
+        try await ws.open([file], withApplicationAt: claude, configuration: cfg)
+        return "Opened in Claude: confirm the install there."
+    } catch {
+        return "Couldn't open it in Claude: \(error.localizedDescription)"
+    }
+}
+
+/// Plain dotted-number comparison ("0.3.0" < "0.10.0").
+func isOlder(_ a: String, than b: String) -> Bool {
+    let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+    for i in 0..<max(x.count, y.count) {
+        let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+        if p != q { return p < q }
+    }
+    return false
 }

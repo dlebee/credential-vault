@@ -236,6 +236,15 @@ struct EngineResponse: Codable {
     let pairs: [PairInfo]?
     let pairing: PairingResult?
     let mcpOn: Bool?
+    let desktop: DesktopExt?
+}
+
+/// What Claude Desktop has installed of our extension (Settings → MCP).
+struct DesktopExt: Codable, Equatable {
+    let installed: Bool
+    let version: String?
+    let current: String
+    let pair: String?
 }
 
 struct EngineError: LocalizedError {
