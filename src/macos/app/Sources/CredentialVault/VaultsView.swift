@@ -391,6 +391,12 @@ struct KubePanel: View {
     @EnvironmentObject var store: Store
     let vault: VaultInfo
     @State private var contexts: [String] = []
+    @State private var exampleContext: String?
+    /// The cluster the example command uses: the one clicked, else the first.
+    private var shownContext: String {
+        if let c = exampleContext, contexts.contains(c) { return c }
+        return contexts.first ?? ""
+    }
     @State private var pending: [String] = []
     @State private var kubeconfig = ""
     @State private var loading = false
@@ -426,15 +432,24 @@ struct KubePanel: View {
                         }
                         .padding(8).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    ForEach(contexts, id: \.self) { c in
-                        VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(contexts, id: \.self) { c in
                             HStack {
-                                Label("cv/\(vault.name)/\(c)", systemImage: "square.stack.3d.up").font(.system(.body, design: .monospaced))
+                                Label("cv/\(vault.name)/\(c)", systemImage: "square.stack.3d.up")
+                                    .font(.system(.body, design: .monospaced))
+                                    .foregroundStyle(c == shownContext ? Color.primary : Color.secondary)
                                 Spacer()
                                 Button("Remove…") { removing = c }.buttonStyle(.borderless)
                             }
-                            CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/config\" --context cv/\(vault.name)/\(c) get ns")
+                            .padding(.vertical, 4).padding(.horizontal, 6)
+                            .background(c == shownContext ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                            .onTapGesture { exampleContext = c }
                         }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Try it (click a cluster above to use it here):").font(.caption).foregroundStyle(.secondary)
+                        CopyLine(text: "kubectl --kubeconfig \"$HOME/.cv/kube/config\" --context cv/\(vault.name)/\(shownContext) get ns")
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Kubeconfig file, for other apps and SDKs (full path):").font(.caption).foregroundStyle(.secondary)
