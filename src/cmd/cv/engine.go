@@ -112,6 +112,7 @@ func runEngine(in io.Reader, out io.Writer, log audit.Log, start runner.Starter)
 	}
 	stop := make(chan struct{})
 	go e.watchWindows(stop)
+	go e.serveShells(stop)
 
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64*1024), 64*1024)
@@ -269,7 +270,10 @@ func (e *engine) handle(req request) response {
 				return nil // already running: Touch ID only extends the window
 			}
 			v, err := e.start(runner.Spec{Name: name, DataDisk: vault.DataDisk(name), Allow: runner.AllowFor(providers),
-				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) }}, diskKey)
+				OnEgress: func(g runner.Egress) { e.recordEgress(name, g) },
+				OnCommand: func(cmd string) {
+					record(e.log, "vault.shell.command", name, nil, map[string]string{"command": cmd})
+				}}, diskKey)
 			if err != nil {
 				return err
 			}
@@ -286,6 +290,14 @@ func (e *engine) handle(req request) response {
 			return fail(err)
 		}
 		res.OK, res.Until = true, until
+
+	case "set-window":
+		err := vault.SetWindow(req.Vault, time.Duration(req.Minutes)*time.Minute)
+		record(e.log, "vault.settings", req.Vault, err, map[string]string{"window": fmt.Sprintf("%d minutes", req.Minutes)})
+		if err != nil {
+			return fail(err)
+		}
+		res.OK = true
 
 	case "lock":
 		e.stopVM(req.Vault)

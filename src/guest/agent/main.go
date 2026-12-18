@@ -106,6 +106,9 @@ func main() {
 	os.Chmod("/root", 0o700)
 	loopbackUp()
 	go relay()
+	startCommandLog()
+	sfd := shellListen()
+	go shellService(sfd)
 	say("ready in %v", time.Since(t0).Round(time.Millisecond))
 	serveCommands()
 }

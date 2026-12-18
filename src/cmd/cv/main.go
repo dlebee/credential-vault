@@ -145,6 +145,9 @@ func main() {
 			fmt.Printf("%4d  %s  %-14s %-8s %-6s %s\n", e.Seq, e.Time.Local().Format("2006-01-02 15:04:05"), e.Event, e.Vault, e.Result, e.Actor)
 		}
 
+	case "shell":
+		check(runShell(parse(flag.NewFlagSet("shell", flag.ExitOnError), args)))
+
 	case "engine":
 		runEngine(os.Stdin, os.Stdout, log, platform.StartVault)
 

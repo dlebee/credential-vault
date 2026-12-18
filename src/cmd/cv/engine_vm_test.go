@@ -4,11 +4,14 @@ package main
 
 import (
 	"bufio"
+	"encoding/binary"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dlebee/credential-vault/src/core/audit"
 	"github.com/dlebee/credential-vault/src/core/keystore/fake"
@@ -55,6 +58,45 @@ func TestEngineWithRealVault(t *testing.T) {
 	if r.OK {
 		t.Fatal("example.com reachable")
 	}
+	// Shell: through the engine socket, like `cv shell dev` in Terminal.
+	sc, err := net.Dial("unix", socketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.Write([]byte(`{"vault":"dev"}` + "\n"))
+	sbr := bufio.NewReader(sc)
+	if st, _ := sbr.ReadString('\n'); st != "ok\n" {
+		t.Fatalf("shell refused: %q", st)
+	}
+	frame := func(ty byte, p []byte) {
+		h := []byte{ty, 0, 0, 0, 0}
+		binary.BigEndian.PutUint32(h[1:], uint32(len(p)))
+		sc.Write(append(h, p...))
+	}
+	frame('i', []byte(`{"rows":24,"cols":80,"term":"xterm"}`))
+	time.Sleep(500 * time.Millisecond)
+	frame('d', []byte("echo shell-$((6*7))\r"))
+	time.Sleep(300 * time.Millisecond)
+	frame('d', []byte("ls /sys/class/net\r"))
+	time.Sleep(300 * time.Millisecond)
+	frame('d', []byte("exit\r"))
+	out, _ := io.ReadAll(sbr)
+	sc.Close()
+	if !strings.Contains(string(out), "shell-42") {
+		t.Fatalf("shell output: %q", out)
+	}
+	time.Sleep(500 * time.Millisecond)
+	var cmds []string
+	for _, e := range s.do(request{Op: "audit"}).Audit {
+		if e.Event == "vault.shell.command" {
+			cmds = append(cmds, e.Detail["command"])
+		}
+	}
+	t.Logf("shell commands in the audit log: %q", cmds)
+	if len(cmds) < 2 || cmds[0] != "echo shell-$((6*7))" || cmds[1] != "ls /sys/class/net" {
+		t.Fatalf("command log: %q", cmds)
+	}
+
 	if r := s.do(request{Op: "lock", Vault: "dev"}); !r.OK {
 		t.Fatal("lock")
 	}

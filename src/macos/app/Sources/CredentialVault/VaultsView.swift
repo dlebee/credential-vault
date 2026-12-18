@@ -6,10 +6,6 @@ struct VaultsView: View {
     @State private var selection: String?
     @State private var tab = 0
     @State private var showNew = false
-    @State private var showRecover = false
-    @State private var showReset = false
-    @State private var askReset = false
-    @State private var confirmDestroy = false
     @State private var audit: [AuditEntry] = []
 
     var body: some View {
@@ -30,8 +26,7 @@ struct VaultsView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 6) {
                     Button { showNew = true } label: { Label("New vault", systemImage: "plus") }
-                    Button { showRecover = true } label: { Label("Recover after a fingerprint change", systemImage: "key") }
-                    Button(role: .destructive) { askReset = true } label: { Label("Reset credential-vault…", systemImage: "trash").foregroundStyle(.red) }
+                    SettingsLink { Label("Settings…", systemImage: "gear") }
                 }
                 .buttonStyle(.plain).padding(12)
             }
@@ -54,14 +49,6 @@ struct VaultsView: View {
         .onChange(of: store.vaults) { _, vs in if selection == nil { selection = vs.first?.name } }
         .onChange(of: tab) { _, t in if t == 1 { Task { await loadAudit() } } }
         .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
-        .sheet(isPresented: $showRecover) { RecoverSheet().environmentObject(store) }
-        .confirmationDialog("Erase everything?", isPresented: $askReset, titleVisibility: .visible) {
-            Button("Continue to erase…", role: .destructive) { showReset = true }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Every vault, everything inside them, and your recovery phrase's key will be deleted from this Mac.")
-        }
-        .sheet(isPresented: $showReset) { ResetSheet { selection = nil; openWindow(id: "onboarding") }.environmentObject(store) }
     }
 
     @ViewBuilder private var detail: some View {
@@ -91,22 +78,18 @@ struct VaultsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                     }
                 }
-                GroupBox("Unlock rules") {
-                    Text("One touch opens it for \(v.windowMinutes) minutes, then it locks again.")
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(6)
-                }
+                Text("One touch opens it for \(v.windowMinutes) minutes, then it locks and powers off. Change it in Settings.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let m = store.message { Text(m).foregroundStyle(.orange) }
                 Spacer()
                 HStack {
-                    Text("Destroying needs no Touch ID. The vault's contents can't be recovered.").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Destroy vault", role: .destructive) { confirmDestroy = true }
+                    Button { openShell(v.name) } label: { Label("Open shell", systemImage: "terminal") }
+                        .disabled(!v.open)
+                    Text(v.open ? "Opens Terminal inside the vault. Asks for Touch ID again; every command is logged." : "Unlock the vault to open a shell in it.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .padding(24)
-            .confirmationDialog("Destroy vault \(v.name)?", isPresented: $confirmDestroy) {
-                Button("Destroy \(v.name)", role: .destructive) { Task { await store.run(["op": "destroy", "vault": v.name]); selection = nil } }
-            } message: { Text("Everything inside it is gone for good. You'd sign in to those tools again in a new vault.") }
         } else {
             ContentUnavailableView("No vault selected", systemImage: "lock", description: Text("Create one with New vault."))
         }
@@ -121,6 +104,17 @@ struct VaultsView: View {
             TableColumn("Detail") { e in Text(e.detail?["error"] ?? e.detail?["until"] ?? "").foregroundStyle(.secondary) }
         }
         .padding([.horizontal, .bottom])
+    }
+
+    private func openShell(_ name: String) {
+        let cv = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/cv").path
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cv/run")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let script = dir.appendingPathComponent("shell-\(name).command")
+        let body = "#!/bin/sh\nclear\nexec '\(cv)' shell '\(name)'\n"
+        try? body.write(to: script, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        NSWorkspace.shared.open(script)
     }
 
     private func loadAudit() async {

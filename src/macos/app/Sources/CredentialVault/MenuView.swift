@@ -35,6 +35,7 @@ struct MenuView: View {
                 }
                 .disabled(!store.vaults.contains(where: { $0.open }))
                 Button("Manage vaults…") { show("vaults") }
+                SettingsLink { Text("Settings…") }
                 Divider()
                 Button("Quit credential-vault") { NSApp.terminate(nil) }
             }

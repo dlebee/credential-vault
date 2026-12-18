@@ -164,3 +164,23 @@ func TestReset(t *testing.T) {
 		t.Fatal("created a vault with no recovery phrase after reset")
 	}
 }
+
+func TestSetWindow(t *testing.T) {
+	fs, _ := setup(t)
+	Create("dev", nil, 10*time.Minute)
+	fs.Deny = true
+	if err := SetWindow("dev", time.Hour); !errors.Is(err, keystore.ErrDenied) {
+		t.Fatalf("changed without Touch ID: %v", err)
+	}
+	fs.Deny = false
+	if err := SetWindow("dev", 30*time.Second); err == nil {
+		t.Fatal("accepted a 30 s window")
+	}
+	if err := SetWindow("dev", 30*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := List()
+	if l[0].Window != 30*time.Minute {
+		t.Fatalf("window %v", l[0].Window)
+	}
+}

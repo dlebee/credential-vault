@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"net"
 	"path/filepath"
 	"testing"
 
@@ -59,6 +60,13 @@ func (f fakeVault) Run(argv []string, _ time.Duration, onLine func(string)) (int
 	onLine("ran: " + strings.Join(argv, " "))
 	onLine("second line")
 	return 0, nil
+}
+
+// Shell echoes what it gets, standing in for bash.
+func (f fakeVault) Shell() (io.ReadWriteCloser, error) {
+	a, b := net.Pipe()
+	go func() { io.Copy(b, b); b.Close() }()
+	return a, nil
 }
 
 func (f fakeVault) Stop() { f.r.mu.Lock(); f.r.stopped++; f.r.mu.Unlock() }

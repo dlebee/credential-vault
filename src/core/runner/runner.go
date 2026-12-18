@@ -5,6 +5,7 @@ package runner
 
 import (
 	"errors"
+	"io"
 	"time"
 )
 
@@ -24,11 +25,15 @@ type Spec struct {
 	DataDisk string
 	Allow    []string // host:port the vault may reach
 	OnEgress func(Egress)
+	// OnCommand is called with each command run in a vault shell.
+	OnCommand func(string)
 }
 
 // Vault is a running vault.
 type Vault interface {
 	Run(argv []string, timeout time.Duration, onLine func(string)) (int, error)
+	// Shell opens the vault's shell service (framed protocol, see guest agent).
+	Shell() (io.ReadWriteCloser, error)
 	Stop()
 }
 

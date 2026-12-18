@@ -20,6 +20,10 @@ struct CredentialVaultApp: App {
         }
         .menuBarExtraStyle(.window)
 
+        Settings {
+            SettingsView().environmentObject(store)
+        }
+
         Window("Welcome to credential-vault", id: "onboarding") {
             OnboardingView().environmentObject(store)
         }

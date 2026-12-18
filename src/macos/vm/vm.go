@@ -44,13 +44,14 @@ type Egress struct {
 
 // Config describes one vault VM.
 type Config struct {
-	Images   Images
-	DataDisk string   // the vault's encrypted data disk (created if missing)
-	Allow    []string // host:port the guest may reach
-	CPUs     uint
-	MemoryMB uint64
-	OnEgress func(Egress)
-	Console  io.Writer // guest console, for debugging; may be nil
+	Images    Images
+	DataDisk  string   // the vault's encrypted data disk (created if missing)
+	Allow     []string // host:port the guest may reach
+	CPUs      uint
+	MemoryMB  uint64
+	OnEgress  func(Egress)
+	OnCommand func(string) // each command run in a vault shell
+	Console   io.Writer    // guest console, for debugging; may be nil
 }
 
 // VM is a running vault.
@@ -58,6 +59,7 @@ type VM struct {
 	vm    *vz.VirtualMachine
 	sock  *vz.VirtioSocketDevice
 	ln    *vz.VirtioSocketListener
+	cmdLn *vz.VirtioSocketListener
 	allow map[string]bool
 	cfg   Config
 	once  sync.Once
@@ -152,6 +154,10 @@ func Start(cfg Config, diskKey []byte) (*VM, error) {
 	}
 	v.ln = ln
 	go v.serveEgress()
+	if cl, err := v.sock.Listen(1026); err == nil {
+		v.cmdLn = cl
+		go v.serveCommandLog()
+	}
 	if err := v.sendKey(diskKey, fresh); err != nil {
 		v.Stop()
 		return nil, err
@@ -285,10 +291,37 @@ func (v *VM) Stop() {
 		if v.ln != nil {
 			v.ln.Close()
 		}
+		if v.cmdLn != nil {
+			v.cmdLn.Close()
+		}
 		if v.vm.CanStop() {
 			v.vm.Stop()
 		}
 	})
+}
+
+// Shell opens the vault's interactive shell service (vsock 1025).
+func (v *VM) Shell() (io.ReadWriteCloser, error) {
+	return v.connect(1025, 10*time.Second)
+}
+
+func (v *VM) serveCommandLog() {
+	for {
+		c, err := v.cmdLn.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer c.Close()
+			c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			b, _ := io.ReadAll(io.LimitReader(c, 64*1024))
+			for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+				if l != "" && v.cfg.OnCommand != nil {
+					v.cfg.OnCommand(l)
+				}
+			}
+		}()
+	}
 }
 
 // --- egress proxy -------------------------------------------------------------

@@ -390,3 +390,32 @@ func Reset() error {
 	}
 	return nil
 }
+
+// Verify asks for a fresh Touch ID on the vault's own key, for actions that
+// always need a new touch even while the vault is open (opening a shell).
+func Verify(name, reason string) error {
+	cfg, key, err := load(name)
+	if err != nil {
+		return err
+	}
+	shared, err := keys.Agree(key, cfg.DiskKey.Ephemeral, reason)
+	seal.Wipe(shared)
+	return err
+}
+
+// SetWindow changes how long one unlock keeps the vault open. It asks for
+// Touch ID: a longer window weakens the vault, so only the owner may change it.
+func SetWindow(name string, d time.Duration) error {
+	if d < time.Minute || d > 24*time.Hour {
+		return errors.New("the window must be between 1 minute and 24 hours")
+	}
+	if err := Verify(name, fmt.Sprintf("let vault %s stay open for %s per unlock", name, human(d))); err != nil {
+		return err
+	}
+	cfg, _, err := load(name)
+	if err != nil {
+		return err
+	}
+	cfg.Window = d
+	return writeJSON(filepath.Join(vaultDir(name), "vault.json"), cfg)
+}
