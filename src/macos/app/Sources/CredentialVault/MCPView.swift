@@ -1,9 +1,9 @@
 import SwiftUI
 
-// Settings → MCP: off until the user turns it on. Each AI app gets its
-// own pairing, by name: Add pairing makes a code (the app's key) and the
-// command that sets the app up, with Touch ID. The name is what every
-// unlock prompt quotes. Unlocking always asks for Touch ID. See docs/mcp.md.
+// Settings → MCP: off until the user turns it on. Each AI app gets its own
+// pairing, by name: Add pairing makes a code and the command (code included)
+// that sets the app up. The name is what every unlock prompt quotes; every
+// unlock asks for Touch ID. See docs/mcp.md.
 struct MCPSection: View {
     @EnvironmentObject var store: Store
     @State private var on = false
@@ -11,6 +11,7 @@ struct MCPSection: View {
     @State private var pairs: [PairInfo] = []
     @State private var adding = false
     @State private var unpairing: PairInfo?
+    @State private var showing: PairingResult?
 
     var body: some View {
         Section {
@@ -35,6 +36,7 @@ struct MCPSection: View {
                         Spacer()
                         Toggle("", isOn: Binding(get: { !(p.off ?? false) }, set: { v in Task { await setPair(p, v) } }))
                             .labelsHidden().toggleStyle(.switch).help((p.off ?? false) ? "Off: refused" : "On")
+                        Button("Show code") { Task { showing = await store.run(["op": "mcp-pair-show", "pair": p.id])?.pairing } }
                         Menu {
                             Button("Unpair", role: .destructive) { unpairing = p }
                         } label: { Image(systemName: "ellipsis") }
@@ -51,6 +53,14 @@ struct MCPSection: View {
         }
         .task { await load() }
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) { AddPairingSheet().environmentObject(store) }
+        .sheet(item: $showing) { r in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(r.pair.name).font(.title2).bold()
+                PairingDetails(result: r)
+                HStack { Spacer(); Button("Done") { showing = nil }.keyboardShortcut(.defaultAction) }
+            }
+            .padding(20).frame(width: 620)
+        }
         .confirmationDialog("Unpair \(unpairing?.name ?? "")?", isPresented: Binding(get: { unpairing != nil }, set: { if !$0 { unpairing = nil } })) {
             Button("Unpair", role: .destructive) {
                 if let p = unpairing { Task { await store.run(["op": "mcp-revoke", "pair": p.id]); await load() } }
@@ -85,47 +95,26 @@ struct MCPSection: View {
     }
 }
 
-/// Add pairing: a name, Touch ID, then the code and the command, shown once.
+/// Add pairing: a name, then the code and the command.
 struct AddPairingSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     @State private var name = "Claude Code"
     @State private var busy = false
     @State private var result: PairingResult?
-    @State private var showCode = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let r = result {
                 Text("\(r.pair.name) is paired").font(.title2).bold()
-                Text("Claude Code: run this once in Terminal").font(.headline)
-                CopyLine(text: r.command)
-                Text("It points at \(r.tokenFile), which holds the code and only you can read, so the code isn't in the command.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("Other apps: the code").font(.headline)
-                HStack {
-                    Text(showCode ? r.code : String(repeating: "•", count: 24)).font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Button(showCode ? "Hide" : "Show") { showCode.toggle() }
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(r.code, forType: .string)
-                    }
-                }
-                Text("Give it to the app as CV_MCP_TOKEN, or as its key. It's shown only now; Unpair takes it back.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                DisclosureGroup("Claude Desktop") {
-                    Text("Settings → Developer → Edit Config, merge this into claude_desktop_config.json, then restart Claude.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    CopyLine(text: r.desktop)
-                }
+                PairingDetails(result: r)
                 HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
             } else {
                 Text("Add pairing").font(.title2).bold()
                 Text("Name the app. Its unlock prompts will read “… because \(name.isEmpty ? "Claude Code" : name) asked: …”.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 TextField("Name", text: $name).textFieldStyle(.roundedBorder)
+                    .onSubmit { Task { await add() } }
                 HStack(spacing: 8) {
                     ForEach(["Claude Code", "Claude", "Cursor"], id: \.self) { n in
                         Button(n) { name = n }.buttonStyle(.link)
@@ -135,20 +124,67 @@ struct AddPairingSheet: View {
                 HStack {
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button(busy ? "Waiting for Touch ID…" : "Make code with Touch ID") {
-                        Task {
-                            busy = true
-                            result = await store.run(["op": "mcp-pair-begin", "client": name])?.pairing
-                            busy = false
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Add") { Task { await add() } }
+                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                        .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }
         .padding(20)
-        .frame(width: 580)
+        .frame(width: 620)
+    }
+
+    private func add() async {
+        busy = true
+        result = await store.run(["op": "mcp-pair-begin", "client": name])?.pairing
+        busy = false
+    }
+}
+
+/// The code and the commands for one pairing. The code is hidden until
+/// Reveal; Copy works either way.
+struct PairingDetails: View {
+    let result: PairingResult
+    @State private var reveal = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Code").font(.headline)
+                Spacer()
+                Button(reveal ? "Hide" : "Reveal") { reveal.toggle() }
+            }
+            HStack {
+                Text(reveal ? result.code : String(repeating: "•", count: 28))
+                    .font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                copy(result.code)
+            }
+            Text("Claude Code: run once in Terminal").font(.headline)
+            HStack(alignment: .top) {
+                Text(reveal ? result.command : result.command.replacingOccurrences(of: result.code, with: "cvp_••••"))
+                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                copy(result.command)
+            }
+            DisclosureGroup("Claude Desktop") {
+                HStack(alignment: .top) {
+                    Text(reveal ? result.desktop : result.desktop.replacingOccurrences(of: result.code, with: "cvp_••••"))
+                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    copy(result.desktop)
+                }
+                Text("Settings → Developer → Edit Config, merge it into claude_desktop_config.json, then restart Claude.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func copy(_ text: String) -> some View {
+        Button("Copy") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
     }
 }
 

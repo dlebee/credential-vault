@@ -121,12 +121,6 @@ func auditOf(t *testing.T) []audit.Entry {
 
 func TestMCPPairingStoresOnlyHashes(t *testing.T) {
 	s, fs, toks := mcpSetup(t)
-	if got, want := fs.Prompts[len(fs.Prompts)-1], "let Helper see your vaults and ask to unlock them"; got != want {
-		t.Errorf("pairing prompt %q, want %q", got, want)
-	}
-	if got := dialogText(fs.Prompts[len(fs.Prompts)-1]); got != "credential-vault is trying to let Helper see your vaults and ask to unlock them.\nTouch ID to allow this." {
-		t.Errorf("pairing dialog %q", got)
-	}
 	b, err := os.ReadFile(pairsPath())
 	if err != nil {
 		t.Fatal(err)
@@ -164,14 +158,10 @@ func TestMCPPairingStoresOnlyHashes(t *testing.T) {
 			t.Errorf("pair %q accepted", n)
 		}
 	}
-	// No touch, no pairing.
-	fs.Set(true, false)
-	if r := s.do(request{Op: "mcp-pair-begin", Client: "Other"}); r.OK || r.Kind != "denied" {
-		t.Errorf("paired without Touch ID: %+v", r)
-	}
-	fs.Set(false, false)
-	if _, err := os.Stat(filepath.Join(mcpDir(), "other.token")); err == nil {
-		t.Error("token file written for a denied pairing")
+	// No Touch ID to pair: a pairing can only ask.
+	n := fs.Count()
+	if r := s.do(request{Op: "mcp-pair-begin", Client: "Other"}); !r.OK || fs.Count() != n {
+		t.Errorf("pairing: %+v, prompts %d→%d", r, n, fs.Count())
 	}
 }
 
@@ -185,17 +175,19 @@ func TestMCPCommandsShown(t *testing.T) {
 	if b, _ := os.ReadFile(p.TokenFile); p.Code == "" || p.Code != strings.TrimSpace(string(b)) {
 		t.Errorf("code %q isn't the token in the file", p.Code)
 	}
-	want := fmt.Sprintf("claude mcp add credential-vault -- %q mcp --token-file %s", helperPath(), filepath.Join(mcpDir(), "claude-code.token"))
+	want := fmt.Sprintf("claude mcp add credential-vault -e CV_MCP_TOKEN=%s -- %q mcp", p.Code, helperPath())
 	if p.Command != want || p.TokenFile != filepath.Join(mcpDir(), "claude-code.token") {
 		t.Errorf("command %q\nwant %q", p.Command, want)
 	}
 	var d map[string]map[string]map[string]any
-	if err := json.Unmarshal([]byte(p.Desktop), &d); err != nil || d["mcpServers"]["credential-vault"]["command"] != helperPath() {
+	if err := json.Unmarshal([]byte(p.Desktop), &d); err != nil || d["mcpServers"]["credential-vault"]["command"] != helperPath() ||
+		!strings.Contains(p.Desktop, p.Code) {
 		t.Errorf("desktop snippet %s: %v", p.Desktop, err)
 	}
-	b, _ := os.ReadFile(p.TokenFile)
-	if strings.Contains(p.Command, strings.TrimSpace(string(b))) || strings.Contains(p.Desktop, strings.TrimSpace(string(b))) {
-		t.Error("the token is in the config the user pastes")
+	// Show code gives the same back later.
+	again := s.do(request{Op: "mcp-pair-show", Pair: p.Pair.ID})
+	if !again.OK || again.Pairing.Code != p.Code || again.Pairing.Command != p.Command {
+		t.Errorf("show: %+v", again)
 	}
 }
 

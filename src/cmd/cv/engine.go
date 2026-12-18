@@ -454,6 +454,12 @@ func (e *engine) handle(req request) response {
 			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
 		}
 		return response{ID: req.ID, OK: true}
+	case "mcp-pair-show":
+		r, err := showPairing(req.Pair)
+		if err != nil {
+			return response{ID: req.ID, Error: err.Error(), Kind: "error"}
+		}
+		return response{ID: req.ID, OK: true, Pairing: &r}
 	case "mcp-pairs":
 		res := response{ID: req.ID, OK: true, Pairs: []pairView{}, MCPOn: mcpEnabled()}
 		for _, p := range loadPairs() {

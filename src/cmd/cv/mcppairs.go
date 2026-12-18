@@ -175,8 +175,9 @@ func newToken() (string, error) {
 	return "cvp_" + hex.EncodeToString(b[:]), nil
 }
 
-// pairClient is the app's "Pair an app…": check the name, ask for Touch ID
-// (biometric only, tied to no vault), then make the token and its file.
+// pairClient is the app's "Add pairing": check the name, then make the code
+// and its file. No Touch ID: a pairing can only ask, and every unlock is a
+// Touch ID naming it.
 func (e *engine) pairClient(ctx context.Context, name string) (pairingResult, error) {
 	n, err := cleanClientName(name)
 	if err != nil {
@@ -186,10 +187,6 @@ func (e *engine) pairClient(ctx context.Context, name string) (pairingResult, er
 		if nameKey(p.Name) == nameKey(n) || slug(p.Name) == slug(n) {
 			return pairingResult{}, fmt.Errorf("%q is already paired: revoke it first or pick another name", p.Name)
 		}
-	}
-	if err := vault.VerifyUser(ctx, pairReason(n)); err != nil {
-		recordAs(e.log, "you", "mcp.pair", "", err, map[string]string{"client": n})
-		return pairingResult{}, err
 	}
 	tok, err := newToken()
 	if err != nil {
@@ -227,9 +224,30 @@ func (e *engine) pairClient(ctx context.Context, name string) (pairingResult, er
 		os.Remove(p.TokenFile)
 		return pairingResult{}, err
 	}
+	return pairingFor(p, tok), nil
+}
+
+func pairingFor(p mcpPair, tok string) pairingResult {
 	helper := helperPath()
 	return pairingResult{Pair: p.view(), Helper: helper, TokenFile: p.TokenFile, Code: tok,
-		Command: claudeCodeCommand(helper, p.TokenFile), Desktop: desktopSnippet(helper, p.TokenFile)}, nil
+		Command: claudeCodeCommand(helper, tok), Desktop: desktopSnippet(helper, tok)}
+}
+
+// showPairing reads a pairing's code back from its file, for Show code.
+func showPairing(id string) (pairingResult, error) {
+	p, ok := pairByID(id)
+	if !ok {
+		return pairingResult{}, errors.New("no such pairing")
+	}
+	b, err := os.ReadFile(p.TokenFile)
+	if err != nil || filepath.Dir(p.TokenFile) != mcpDir() {
+		return pairingResult{}, errors.New("this pairing's code file is gone: unpair it and add it again")
+	}
+	tok := strings.TrimSpace(string(b))
+	if tokenHash(tok) != p.KeyHash {
+		return pairingResult{}, errors.New("this pairing's code file was changed: unpair it and add it again")
+	}
+	return pairingFor(p, tok), nil
 }
 
 // revokePair removes a pairing and its token file. No Touch ID: it only
@@ -275,15 +293,27 @@ func shellArg(s string) string {
 	return strconv.Quote(s)
 }
 
-// claudeCodeCommand is the line the app shows for Claude Code.
-func claudeCodeCommand(helper, tokenFile string) string {
-	return fmt.Sprintf("claude mcp add credential-vault -- %s mcp --token-file %s", strconv.Quote(helper), shellArg(tokenFile))
+// claudeCodeCommand is the line the app shows for Claude Code, code included.
+func claudeCodeCommand(helper, tok string) string {
+	return fmt.Sprintf("claude mcp add credential-vault -e CV_MCP_TOKEN=%s -- %s mcp", tok, strconv.Quote(helper))
 }
 
 // desktopSnippet is the claude_desktop_config.json entry the app shows.
-func desktopSnippet(helper, tokenFile string) string {
+func desktopSnippet(helper, tok string) string {
 	v := map[string]any{"mcpServers": map[string]any{"credential-vault": map[string]any{
-		"command": helper, "args": []string{"mcp", "--token-file", tokenFile}}}}
+		"command": helper, "args": []string{"mcp"}, "env": map[string]string{"CV_MCP_TOKEN": tok}}}}
 	b, _ := json.MarshalIndent(v, "", "  ")
 	return string(b)
+}
+
+// pairByID is the record as it is now.
+func pairByID(id string) (mcpPair, bool) {
+	pairsMu.Lock()
+	defer pairsMu.Unlock()
+	for _, p := range loadPairs() {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return mcpPair{}, false
 }

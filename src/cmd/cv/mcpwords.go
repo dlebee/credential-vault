@@ -48,13 +48,6 @@ func mcpAskingLine(client, vaultName string) string {
 	return fmt.Sprintf("%s is trying to unlock vault “%s”…", client, vaultName)
 }
 
-// pairReason is the localizedReason when the user pairs a client in the app.
-//
-//	credential-vault is trying to let Claude Code see your vaults and ask to unlock them.
-func pairReason(client string) string {
-	return fmt.Sprintf("let %s see your vaults and ask to unlock them", client)
-}
-
 // cleanReason makes a client's words safe to show inside quotes in a
 // security prompt: no control or format characters (bidi overrides, zero
 // width), no line breaks, no quote marks that could close ours, one space

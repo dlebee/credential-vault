@@ -41,7 +41,8 @@ struct PairInfo: Codable, Identifiable, Hashable {
 }
 
 // Shown once after pairing: where the token went and what to paste.
-struct PairingResult: Codable {
+struct PairingResult: Codable, Identifiable {
+    var id: String { pair.id }
     let pair: PairInfo
     let helper: String
     let tokenFile: String

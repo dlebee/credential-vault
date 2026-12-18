@@ -49,9 +49,8 @@ Each vault has its own Secure Enclave keys, disk and window. A stopped vault cos
 MCP is off until you turn it on in **Settings → MCP**; only then does the engine listen on `~/.cv/run/mcp.sock`. An app can't just connect: **you** pair it first (details in [mcp.md](mcp.md)):
 
 1. **Add pairing…**: you type its name, such as "Claude Code". The name must be unique ASCII, 32 characters or fewer, and not reserved.
-2. Touch ID, a biometric-only check tied to no vault (`cv_enclave_verify`): "credential-vault is trying to let Claude Code see your vaults and ask to unlock them."
-3. The engine makes a random code, writes it to `~/.cv/mcp/claude-code.token` (0600) and keeps only its SHA-256 in `~/.cv/mcp/pairs.json`. The sheet shows the `claude mcp add …` command (pointing at the file) and the code, once.
-4. Every message on the socket is checked against the pairing again: unpaired or switched off, it stops at once.
+2. The engine makes a random code, writes it to `~/.cv/mcp/claude-code.token` (0600) and keeps only its SHA-256 in `~/.cv/mcp/pairs.json`. The sheet shows the code and the `claude mcp add … -e CV_MCP_TOKEN=…` command; **Show code** brings them back. No Touch ID: a pairing can only ask.
+3. Every message on the socket is checked against the pairing again: unpaired or switched off, it stops at once.
 
 The client's name in every prompt and audit entry comes from its pairing, never from the request: "unlock vault “dev” for 10 minutes because Claude Code asked: “…”". A paired app can still only *ask*. Each unlock still needs your finger, and runs the app's own unlock code (`unlockLocked`).
 

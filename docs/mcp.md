@@ -9,19 +9,12 @@ Design and study: lab e18 (`credential-vault-lab/e18-mcp-pairing/NOTES.md`). Cod
 MCP is **off** until you turn it on. While it's off, there's no `~/.cv/run/mcp.sock` and the launcher answers every tool with "MCP is turned off".
 
 1. Open credential-vault → **Settings** (the sidebar's last row, ⌘, or the menu bar's Settings…) → **MCP**, and turn on **Let AI apps use credential-vault**.
-2. Click **Add pairing…**, name the app (`Claude Code`, `Claude`, `Cursor` or your own), and click **Make code with Touch ID**. The dialog reads:
-
-   > credential-vault is trying to let Claude Code see your vaults and ask to unlock them.
-
-3. The sheet shows, once:
-   - **The command** for Claude Code. It points at the token file the engine wrote (`~/.cv/mcp/claude-code.token`, 0600), so the code itself isn't in it:
-     ```
-     claude mcp add credential-vault -- "/path/to/…/credential-vault" mcp --token-file /Users/you/.cv/mcp/claude-code.token
-     ```
-   - **The code** (`cvp_…`), hidden until you click Show, with Copy. It's for apps that take a key: give it as `CV_MCP_TOKEN`.
-   - **Claude Desktop**'s `claude_desktop_config.json` entry.
-
-   credential-vault never edits an app's config itself.
+2. Click **Add pairing…**, name the app (`Claude Code`, `Claude`, `Cursor` or your own), and click **Add**. No Touch ID: a pairing can only *ask*, and every unlock is a Touch ID that names it.
+3. The sheet shows the **code** (`cvp_…`, hidden until Reveal, with Copy) and the command, code included:
+   ```
+   claude mcp add credential-vault -e CV_MCP_TOKEN=cvp_… -- "/path/to/…/credential-vault" mcp
+   ```
+   plus Claude Desktop's `claude_desktop_config.json` entry. **Show code** on a pairing brings them back later (the code is kept in `~/.cv/mcp/<name>.token`, 0600; `pairs.json` keeps only its hash). credential-vault never edits an app's config itself.
 
 Each pairing has its own name and code. The name is what every unlock prompt quotes, and it's yours, not the app's. Pair each app separately.
 
@@ -107,5 +100,5 @@ Every call is in the hash-chained `~/.cv/audit.log`, actor `agent:<paired name>`
 | T7 | Data leaks through read tools | Allow-listed fields; no commands, output, tokens or kubeconfig contents; out of scope looks like absent | Account names are personal data, readable by any paired app ([known-risks R9](known-risks.md)) |
 | T8 | An unlock opens the vault for everything on the Mac | The prompt says "unlock … because Claude asked", not "let Claude use"; windows are short | The stand-in model ([threat model](threat-model.md)) |
 | T9 | `lock_vault` as a nuisance | Audited; Revoke | |
-| T10 | The token leaks into a model's transcript | Pairing starts in the app; the token is written to a file and never returned by a tool or shown in the config to paste | |
+| T10 | The code leaks | It's never returned by a tool, so it doesn't reach a model's transcript. It's in the app's config (`~/.claude.json`) and the shell history of the add command | Whoever has it can list vaults and ask; every unlock still needs your touch. Unpair takes it back |
 | T11 | Guessing tokens on the socket | 256-bit tokens; after 20 wrong ones, one try per 3 s | |
