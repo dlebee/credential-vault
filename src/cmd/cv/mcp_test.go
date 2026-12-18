@@ -698,14 +698,26 @@ func TestMCPLauncherEndToEnd(t *testing.T) {
 		t.Fatal("launcher didn't exit after stdin closed")
 	}
 
-	// Engine not running (no socket): the launcher still answers, and each
-	// tool says what to do.
+	// A wrong code: refused before anything is served.
+	bad := filepath.Join(t.TempDir(), "bad.token")
+	os.WriteFile(bad, []byte("cvp_"+strings.Repeat("1", 64)+"\n"), 0o600)
+	cmd = exec.Command(bin, "mcp", "--token-file", bad)
+	cmd.Env = append(os.Environ(), "CV_HOME="+vault.Home())
+	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
+	if out, err := cmd.Output(); err != nil || strings.Contains(string(out), `"result"`) || strings.Count(string(out), "not paired") != 2 {
+		t.Fatalf("wrong code: %v %s", err, out)
+	}
+
+	// Engine not running (no socket): nothing is served, not even
+	// initialize or the tool list; each request says what to do.
 	cmd = exec.Command(bin, "mcp", "--token-file", tokenFile)
 	cmd.Env = append(os.Environ(), "CV_HOME="+t.TempDir())
 	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n" +
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_vaults","arguments":{}}}` + "\n")
 	out, err := cmd.Output()
-	if err != nil || !strings.Contains(string(out), `"serverInfo"`) || !strings.Contains(string(out), "credential-vault isn't running") {
+	if err != nil || strings.Contains(string(out), `"serverInfo"`) || strings.Contains(string(out), `"result"`) ||
+		strings.Count(string(out), "credential-vault isn't running") != 2 {
 		t.Fatalf("no engine: %v %s", err, out)
 	}
 	// No token file: a clear error on stderr, exit 2.

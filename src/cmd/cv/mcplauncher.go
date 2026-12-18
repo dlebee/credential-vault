@@ -3,10 +3,10 @@ package main
 // `credential-vault mcp`: the MCP server an MCP client (Claude Code, Claude
 // Desktop) starts over stdio. It holds nothing and decides nothing: it
 // reads its token from a file, sends it in one hello line to the engine's
-// ~/.cv/run/mcp.sock, then relays JSON-RPC lines both ways. When the app
-// isn't running (or the token isn't paired) it still answers initialize
-// and tools/list, and every tool call says what to do, so the client shows
-// a reason instead of a dead server. It reconnects on the next message.
+// ~/.cv/run/mcp.sock, then relays JSON-RPC lines both ways. Nothing is
+// answered without a code the engine accepted: when the app isn't running,
+// MCP is off or the code is refused, every request (initialize included)
+// gets an error saying what to do. It retries on the next message.
 //
 //	credential-vault mcp --token-file ~/.cv/mcp/claude-code.token
 //	CV_MCP_TOKEN=cvp_… credential-vault mcp        (apps that take a key)
@@ -127,7 +127,9 @@ func (l *mcpLauncher) connect() (net.Conn, error) {
 	return c, nil
 }
 
-// local answers a message without the engine: why stands for every tool.
+// local answers a message the engine didn't take: every request, initialize
+// and tools/list included, gets an error saying why. Nothing is served
+// without a code the engine accepted.
 func (l *mcpLauncher) local(line []byte, why string) {
 	var m rpcMsg
 	if json.Unmarshal(line, &m) != nil {
@@ -138,24 +140,7 @@ func (l *mcpLauncher) local(line []byte, why string) {
 	if len(m.ID) == 0 {
 		return // a notification
 	}
-	out := map[string]any{"jsonrpc": "2.0", "id": m.ID}
-	switch m.Method {
-	case "initialize":
-		var ip struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		json.Unmarshal(m.Params, &ip)
-		out["result"] = initializeResult(ip.ProtocolVersion)
-	case "ping":
-		out["result"] = map[string]any{}
-	case "tools/list":
-		out["result"] = map[string]any{"tools": toolsListing()}
-	case "tools/call":
-		out["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": why}}, "isError": true}
-	default:
-		out["error"] = map[string]any{"code": -32601, "message": "method not found"}
-	}
-	b, _ := json.Marshal(out)
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32001, "message": why}})
 	l.writeOut(b)
 }
 
