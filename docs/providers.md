@@ -20,8 +20,7 @@ Each provider lives in `src/providers/<name>/` and has:
 |---|---|---|---|
 | `kube-context` | Real kubeconfigs and their auth plugins (for example kubelogin), plus a reverse proxy that supports upgrades | A kubeconfig per context: `server: http://127.0.0.1:<port>/clusters/<name>`, no credentials | The proxy adds fresh tokens, checks upstream TLS, supports exec/attach/port-forward (SPDY and WebSocket), `logs -f` and watch, and drops incoming `Authorization` and `Impersonate-*` headers |
 | `azure-cli` | `az` and its login cache (device-code login done once, inside) | `cv run <vault> -- az …` | Raw token commands denied. An ARM proxy for the host's `az` is possible but brittle, so not planned |
-| `azure-key-vault` | Access to named Key Vaults | `cv secret <vault> <name>`, step-up by default | Secrets are revealed one at a time. The preferred use is injecting them into commands run inside the vault |
 
 ## Later candidates
 
-SSH keys (agent socket gated per signature), GitHub tokens (`gh` inside the vault), AWS profiles, database credentials.
+Azure Key Vault secrets, SSH keys (agent socket gated per signature), GitHub tokens (`gh` inside the vault), AWS profiles, database credentials.

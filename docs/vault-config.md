@@ -22,11 +22,6 @@ deny = ["account get-access-token"]   # never print raw tokens
 [[provider]]
 type = "kube-context"
 contexts = ["prod-eastus", "prod-westeu"]
-
-[[provider]]
-type = "azure-key-vault"
-vaults = ["kv-prod-shared"]
-reveal = "step-up"           # one secret at a time, fresh touch each time
 ```
 
 ## Suggested split

@@ -1,10 +1,10 @@
 # credential-vault
 
-**Status: design stage. Nothing is built yet, and nothing has been audited.** See [audit/](audit/) for what has been checked so far.
+**Status: design stage. Nothing is built yet, and nothing has been audited.**
 
 Keep powerful credentials on your Mac in sealed vaults that nothing can use without your fingerprint. That includes you, your AI agent and any process running as you.
 
-A **vault** is a tiny Linux VM managed by this app, with its own kernel and its own encrypted disk. You choose what goes inside: an Azure CLI login, Kubernetes contexts, Azure Key Vault access, SSH keys. Nothing comes back out. Your Mac only sends requests into the vault and gets back results, and only during a short window that you open with Touch ID.
+A **vault** is a tiny Linux VM managed by this app, with its own kernel and its own encrypted disk. You choose what goes inside: an Azure CLI login and Kubernetes contexts to start with. Nothing comes back out. Your Mac only sends requests into the vault and gets back results, and only during a short window that you open with Touch ID.
 
 ## Why
 
@@ -37,8 +37,8 @@ An MCP server lets an AI agent *ask* for an unlock. The agent gives a reason, an
 | Folder | What it holds |
 |---|---|
 | [src/](src/) | The code: the macOS runner, the guest side, the `cv` CLI, the MCP server, and one folder per provider |
-| [docs/](docs/) | Architecture, threat model, vault configuration, providers |
-| [audit/](audit/) | Every security check, lab test and review, with evidence, plus the list of known open risks |
+| [docs/](docs/) | Architecture, threat model, known risks, vault configuration, providers |
+| [audit/](audit/) | Security audits of the code in this repo, with evidence |
 
 ## Requirements (planned)
 
@@ -46,7 +46,7 @@ macOS on Apple Silicon with Touch ID, and Apple's Virtualization.framework. Linu
 
 ## Known limits
 
-Read [audit/open-risks.md](audit/open-risks.md) before trusting this with anything. In short: while a vault is unlocked and running, an attacker with root or kernel-level control of your Mac could read its memory. Short windows and shutting the VM down at the end of each window keep that exposure small.
+Read [docs/known-risks.md](docs/known-risks.md) before trusting this with anything. In short: while a vault is unlocked and running, an attacker with root or kernel-level control of your Mac could read its memory. Short windows and shutting the VM down at the end of each window keep that exposure small.
 
 ## License
 

@@ -4,7 +4,7 @@ Nothing is implemented yet.
 
 ## Platforms
 
-macOS comes first. Windows comes later, in its own folder, as a separate implementation (Windows Hello, the TPM, Hyper-V). Both share one Go core: the CLI, MCP server, providers and proxy. No local web UI: an HTTP server on localhost is extra attack surface for a security tool. A native menu bar app (SwiftUI) may come later.
+macOS comes first. Only macOS is being built now. Windows may come later, in its own folder, as a separate implementation (Windows Hello, the TPM, Hyper-V). Both share one Go core: the CLI, MCP server, providers and proxy. No local web UI: an HTTP server on localhost is extra attack surface for a security tool. A native menu bar app (SwiftUI) may come later.
 
 ```
 src/
@@ -32,7 +32,7 @@ Why Go: the Kubernetes proxy can use `client-go` and the standard library's upgr
 
 ## Providers: built in now, plugins later
 
-The supported providers (`azure-cli`, `azure-key-vault`, `kube-context`) live in this monorepo and are compiled in, so there's nothing to download. Each one implements a Go interface (`providers/provider.go`, planned):
+The supported providers (`azure-cli`, `kube-context`) live in this monorepo and are compiled in, so there's nothing to download. Each one implements a Go interface (`providers/provider.go`, planned):
 
 ```go
 type Provider interface {
