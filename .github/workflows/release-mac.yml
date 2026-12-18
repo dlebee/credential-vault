@@ -37,7 +37,7 @@ jobs:
 
   app:
     needs: images
-    runs-on: macos-15
+    runs-on: macos-26 # Swift 6.2: SwiftTerm needs swift-tools 6.2
     environment: release # signing secrets live here, readable only by release jobs
     permissions:
       contents: write # create the release
@@ -53,6 +53,14 @@ jobs:
         with:
           name: vault-images
           path: build/images/
+
+      - name: Use the newest Xcode
+        run: |
+          set -euo pipefail
+          xc="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xc" ] && sudo xcode-select -s "$xc"
+          xcodebuild -version
+          swift --version
 
       - name: Version from tag
         id: v
