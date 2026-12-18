@@ -449,8 +449,33 @@ func (e *engine) pluginAdd(req request) response {
 		need, _ := runtimeOrder(p.Runtimes)
 		rts = runtimesToInstall(need, have)
 	}
+	// Git and the Shell together mean git in the shell: it comes along
+	// with whichever of the two is added second, under the same touch.
+	companion := ""
+	if (id == "git" && has(providers, "shell") || id == "shell" && has(providers, "git")) && !has(providers, "shell-git") {
+		companion = "shell-git"
+		if v == nil {
+			e.mu.Lock()
+			v, ok = e.vms[req.Vault]
+			e.mu.Unlock()
+			if !ok {
+				return fail(fmt.Errorf("%w: adding %s also puts git in the vault's shell", errLocked, pluginName(id)))
+			}
+		}
+		cp, _ := pinFor(companion)
+		have, err := runtimesIn(v)
+		if err != nil {
+			return fail(err)
+		}
+		need, _ := runtimeOrder(append(append([]string(nil), p.Runtimes...), cp.Runtimes...))
+		rts = runtimesToInstall(need, have)
+	}
 	rules := runner.RulesFor([]string{id})
-	if err := vault.Verify(req.Vault, touchReason("add", req.Vault, id, pp, rts, hostsOf(rules))); err != nil {
+	reason := touchReason("add", req.Vault, id, pp, rts, hostsOf(rules))
+	if companion != "" {
+		reason += ", and git in its shell"
+	}
+	if err := vault.Verify(req.Vault, reason); err != nil {
 		record(e.log, "vault.plugin", req.Vault, err, map[string]string{"event": "add", "plugin": id})
 		return fail(err)
 	}
@@ -471,9 +496,28 @@ func (e *engine) pluginAdd(req request) response {
 			res.Output = append(res.Output, "runtimes installed: "+strings.Join(rts, ", "))
 		}
 	}
+	if companion != "" {
+		if !tools {
+			if err := e.installRuntimes(req.Vault, v, rts, companion); err != nil {
+				e.removeUnusedRuntimes(req.Vault, v, providers)
+				return fail(err)
+			}
+		}
+		cp, _ := pinFor(companion)
+		t0 := time.Now()
+		msg, err := e.installTools(req.Vault, v, companion, cp)
+		e.recordInstall(req.Vault, "install", companion, cp, t0, msg, err)
+		if err != nil {
+			return fail(err)
+		}
+		res.Output = append(res.Output, msg)
+	}
 	providers, _ = providersOf(req.Vault)
 	if !has(providers, id) {
 		providers = append(providers, id)
+	}
+	if companion != "" && !has(providers, companion) {
+		providers = append(providers, companion)
 	}
 	err := vault.WriteProviders(req.Vault, providers)
 	record(e.log, "vault.settings", req.Vault, err, map[string]string{"providers": strings.Join(providers, ","), "rules added": strings.Join(hostsOf(rules), ",")})
@@ -590,6 +634,9 @@ func (e *engine) pluginRemove(req request) response {
 	unlock := e.lockInstall(req.Vault)
 	defer unlock()
 	ids := append(extrasOf(id, providers), id)
+	if id == "git" && has(providers, "shell-git") {
+		ids = append([]string{"shell-git"}, ids...) // git leaves the shell with the Git plugin
+	}
 	anyTools := false
 	for _, x := range ids {
 		if _, ok := pinFor(x); ok {

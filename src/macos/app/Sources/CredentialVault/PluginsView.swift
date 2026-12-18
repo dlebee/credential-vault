@@ -446,16 +446,17 @@ struct ShellPluginPanel: View {
         let name: String
         let blurb: String
     }
-    private let extras = [Extra(id: "shell-git", name: "git (in the shell)",
-                                blurb: "The git command inside the vault's Shell. Git on your Mac doesn't need it: the Git plugin works without it.")]
+    // git in the shell comes with the Git plugin; no extras to pick today.
+    private let extras: [Extra] = []
 
     var body: some View {
         Group {
             VStack(alignment: .leading, spacing: 10) {
                 Text("bash with coreutils, ps, which, tar, less, vi and jq, in the vault. Open it from the Shell tab above; each shell asks for Touch ID and every command is logged.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Divider()
-                Text("Extras").font(.headline)
+                Text((vault.providers ?? []).contains("git") ? "git is in the shell: it comes with the Git plugin." : "Add the Git plugin to get git in the shell too.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !extras.isEmpty { Divider(); Text("Extras").font(.headline) }
                 ForEach(extras) { x in
                     let added = (vault.providers ?? []).contains(x.id)
                     HStack(alignment: .top) {
