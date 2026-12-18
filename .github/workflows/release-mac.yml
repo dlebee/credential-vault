@@ -106,23 +106,38 @@ jobs:
           xcrun stapler staple build/credential-vault.app
           spctl --assess --type execute --verbose build/credential-vault.app
 
-      - name: Package
+      - name: Build DMG and zip
         id: pkg
         run: |
           set -euo pipefail
-          name="credential-vault-${{ steps.v.outputs.version }}-macos-arm64.zip"
-          ditto -c -k --keepParent build/credential-vault.app "$name"
-          shasum -a 256 "$name" > "$name.sha256"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
+          base="credential-vault-${{ steps.v.outputs.version }}-macos-arm64"
+          mkdir -p dist
+          packaging/macos/build-dmg.sh build/credential-vault.app "dist/$base.dmg"
+          ditto -c -k --keepParent build/credential-vault.app "dist/$base.zip"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Sign, notarize and staple the DMG
+        env:
+          AC_APPLE_ID: ${{ secrets.AC_APPLE_ID }}
+          AC_APP_PASSWORD: ${{ secrets.AC_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          DMG="dist/${{ steps.pkg.outputs.base }}.dmg"
+          codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$DMG"
+          xcrun notarytool submit "$DMG" --apple-id "$AC_APPLE_ID" --password "$AC_APP_PASSWORD" \
+            --team-id "$AC_TEAM_ID" --wait --timeout 60m
+          xcrun stapler staple "$DMG"
+          spctl --assess --type open --context context:primary-signature -vv "$DMG"
+          (cd dist && shasum -a 256 *.dmg *.zip > SHA256SUMS)
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            "${{ steps.pkg.outputs.name }}" "${{ steps.pkg.outputs.name }}.sha256" \
+          base="${{ steps.pkg.outputs.base }}"
+          gh release create "$GITHUB_REF_NAME" "dist/$base.dmg" "dist/$base.zip" dist/SHA256SUMS \
             --title "credential-vault ${{ steps.v.outputs.version }} for macOS" \
-            --notes "Signed with Developer ID and notarized by Apple. Apple Silicon, macOS 14 or later. Not audited yet: see docs/known-risks.md."
+            --notes "Download the .dmg, open it and drag credential-vault to Applications. Signed with Developer ID and notarized by Apple. Apple Silicon, macOS 14 or later. Not audited yet: see docs/known-risks.md."
 
       - name: Remove temporary keychain
         if: always()

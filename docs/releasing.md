@@ -12,7 +12,8 @@ The `release-mac` workflow then:
 1. builds the vault images on Linux (arm64): the kernel, the vault agent, and the base system, which needs Docker;
 2. builds the app on macOS and signs it with the Developer ID, using the hardened runtime and a secure timestamp. The engine helper also gets the virtualization entitlement;
 3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
-4. publishes a GitHub Release with `credential-vault-<version>-macos-arm64.zip` and its SHA-256.
+4. packs it in a DMG (the app next to an Applications shortcut, window from `packaging/macos/dmg`), then signs, notarizes and staples the DMG too;
+5. publishes a GitHub Release with the `.dmg`, a `.zip`, and `SHA256SUMS`.
 
 ## One-time setup (owner only)
 
