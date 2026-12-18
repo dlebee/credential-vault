@@ -29,9 +29,23 @@ struct VaultsView: View {
                             .buttonStyle(.borderless).help("New vault").accessibilityLabel("New vault")
                     }
                 }
-                Section {
-                    Label("Settings", systemImage: "gearshape").tag(VaultsView.settingsTag)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // Pinned to the bottom, not scrolling with the vaults.
+                VStack(spacing: 0) {
+                    Divider()
+                    Button { selection = VaultsView.settingsTag } label: {
+                        Label("Settings", systemImage: "gearshape")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(selection == VaultsView.settingsTag ? Color.accentColor.opacity(0.18) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(8)
                 }
+                .background(.bar)
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
