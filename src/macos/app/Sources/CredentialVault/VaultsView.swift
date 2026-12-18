@@ -28,6 +28,10 @@ struct VaultsView: View {
                     Button { showNew = true } label: { Label("New vault", systemImage: "plus") }
                         .help("New vault")
                 }
+                ToolbarItem {
+                    SettingsLink { Label("Settings", systemImage: "gearshape") }
+                        .help("Settings: recovery and reset")
+                }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
