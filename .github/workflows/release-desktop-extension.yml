@@ -1,4 +1,7 @@
-# Release the Claude Desktop extension: push a tag like claude-desktop-extension/v1.0.0.
+# Release the Claude Desktop extension: push a tag like claude-desktop-extension/v0.0.1.
+# Runs on Linux: the builder is plain Go (no Swift), signing is Node, and the
+# trust check uses openssl against Apple's root (what macOS checks, minus
+# revocation). macOS runners can queue for a long time.
 # Builds credential-vault.mcpb with `credential-vault mcpb-build` (it holds no
 # secret, so it is the same file for everyone), signs it with the Developer ID
 # certificate (`mcpb sign`, PKCS#7, checked by Claude Desktop against the
@@ -22,7 +25,7 @@ concurrency:
 
 jobs:
   extension:
-    runs-on: macos-26 # mcpb verify checks the chain with macOS's `security verify-cert`
+    runs-on: ubuntu-24.04
     environment: release
     permissions:
       contents: write # create the release
@@ -34,13 +37,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
 
-      - name: Use the newest Xcode # swiftc builds the Touch ID library cv links
-        run: |
-          set -euo pipefail
-          xc="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
-          [ -n "$xc" ] && sudo xcode-select -s "$xc"
-          swift --version
-
       - name: Version from tag
         id: v
         run: echo "version=${GITHUB_REF_NAME#claude-desktop-extension/v}" >> "$GITHUB_OUTPUT"
@@ -49,8 +45,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          make build
-          bin/cv mcpb-build --version "${{ steps.v.outputs.version }}" --out dist/credential-vault.mcpb
+          # The builder needs none of cv's macOS parts, so no Swift or Xcode.
+          CGO_ENABLED=0 go run ./src/cmd/cv mcpb-build --version "${{ steps.v.outputs.version }}" --out dist/credential-vault.mcpb
           npx -y "$MCPB_CLI" info dist/credential-vault.mcpb
 
       - name: Sign with the Developer ID certificate
@@ -86,7 +82,8 @@ jobs:
         # Not `mcpb verify`: it relies on node-forge's PKCS#7 verify(), which
         # node-forge never implemented, so it reports every file unsigned.
         # Check it ourselves: the PKCS#7 signature over the original zip, and
-        # macOS trusting the signer for code signing (what Claude checks).
+        # the signer chaining to Apple's root and marked for code signing
+        # (what macOS checks for Claude, minus revocation).
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/mcpb-verify"
@@ -109,8 +106,14 @@ jobs:
           PY
           openssl cms -verify -binary -inform DER -in "$d/sig.der" -content "$d/content.bin" -noverify -out /dev/null
           openssl pkcs7 -inform DER -in "$d/sig.der" -print_certs -out "$d/certs.pem"
-          openssl x509 -in "$d/certs.pem" -noout -subject -issuer
-          security verify-cert -c "$d/certs.pem" -p codeSign
+          # Split the signer (first) from the intermediates.
+          awk -v d="$d" '/BEGIN CERTIFICATE/{n++} {print > (n==1 ? d"/leaf.pem" : d"/inter.pem")}' "$d/certs.pem"
+          openssl x509 -in "$d/leaf.pem" -noout -subject -issuer
+          openssl x509 -in "$d/leaf.pem" -noout -ext extendedKeyUsage | grep -q "Code Signing" \
+            || { echo "::error::the signer isn't a code-signing certificate"; exit 1; }
+          curl -fsSL https://www.apple.com/appleca/AppleIncRootCertificate.cer -o "$d/root.cer"
+          openssl x509 -inform DER -in "$d/root.cer" -out "$d/root.pem"
+          openssl verify -CAfile "$d/root.pem" -untrusted "$d/inter.pem" "$d/leaf.pem"
 
       - name: Publish the release
         env:
@@ -120,7 +123,7 @@ jobs:
           v="${{ steps.v.outputs.version }}"
           (cd dist && shasum -a 256 credential-vault.mcpb > SHA256SUMS)
           sum="$(cut -d' ' -f1 dist/SHA256SUMS)"
-          size="$(stat -f %z dist/credential-vault.mcpb)"
+          size="$(stat -c %s dist/credential-vault.mcpb)"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/credential-vault.mcpb"
           gh release create "$GITHUB_REF_NAME" dist/credential-vault.mcpb dist/SHA256SUMS \
             --title "Claude Desktop extension $v" \
