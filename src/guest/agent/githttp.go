@@ -8,6 +8,8 @@ package main
 // time, so a refreshed sign-in is picked up at once, and it never leaves:
 //
 //	"gh"     `gh auth token --hostname <host>` (GitHub CLI's sign-in in this vault)
+//	"az"     an Entra token for Azure DevOps from the Azure CLI's sign-in in
+//	         this vault (az account get-access-token), sent as Bearer
 //	"vault"  /root/.cv/git/tokens/<entry key> (github, gitlab, bitbucket,
 //	         azure-devops, or the custom pattern with * as _), saved in the
 //	         vault's Shell with cv-git-token <key>
@@ -101,7 +103,7 @@ func setGitHosts(line string) string {
 		return "error bad hosts\n"
 	}
 	for h, v := range m {
-		if !gitHostRE.MatchString(h) || (v.Token != "gh" && v.Token != "vault") || (v.TokenKey != "" && !gitTokenKeyRE.MatchString(v.TokenKey)) {
+		if !gitHostRE.MatchString(h) || (v.Token != "gh" && v.Token != "vault" && v.Token != "az") || (v.TokenKey != "" && !gitTokenKeyRE.MatchString(v.TokenKey)) {
 			return "error bad host " + h + "\n"
 		}
 		for _, p := range v.Patterns {
@@ -150,6 +152,8 @@ func gitToken(host string, h gitproxy.Host) (string, error) {
 			return "", fmt.Errorf("no token for %s: run cv-git-token %s in the vault's Shell", host, key)
 		}
 		return strings.TrimSpace(string(b)), nil
+	case "az":
+		return azDevOpsToken()
 	case "gh":
 		name, _, _ := strings.Cut(host, ":")
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -214,4 +218,39 @@ func newGitTransport() *http.Transport {
 	t.MaxIdleConnsPerHost = 4
 	t.IdleConnTimeout = 30 * time.Second
 	return t
+}
+
+// Azure DevOps' Entra app id: tokens for it work for git over HTTPS.
+const azDevOpsResource = "499b84ac-1321-427f-aa17-267ca6975798"
+
+var azTok struct {
+	sync.Mutex
+	token string
+	until time.Time
+}
+
+// azDevOpsToken asks the Azure CLI in this vault for an Azure DevOps token,
+// kept for 10 minutes (they last about an hour) so a clone doesn't start az
+// for every request. It never leaves the vault.
+func azDevOpsToken() (string, error) {
+	azTok.Lock()
+	defer azTok.Unlock()
+	if azTok.token != "" && time.Now().Before(azTok.until) {
+		return azTok.token, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "az", "account", "get-access-token", "--resource", azDevOpsResource, "--query", "accessToken", "-o", "tsv")
+	c.Env, c.Dir = env, "/root"
+	rel, err := inRoot(c)
+	if err != nil {
+		return "", errors.New("Azure CLI isn't in this vault: add the Azure CLI plugin, or pick \"token set in the Shell\" for Azure DevOps")
+	}
+	defer rel()
+	out, err := c.Output() // stdout only: the token
+	if err != nil || len(strings.TrimSpace(string(out))) == 0 {
+		return "", errors.New("Azure CLI isn't signed in in this vault: sign in from its tab")
+	}
+	azTok.token, azTok.until = strings.TrimSpace(string(out)), time.Now().Add(10*time.Minute)
+	return azTok.token, nil
 }

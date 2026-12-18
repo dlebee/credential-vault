@@ -73,6 +73,8 @@ struct GitPanel: View {
             PluginStatus(kind: .info, text: "Add a git host, or turn on SSH keys")
         } else if hosts.contains(where: { $0.token == "gh" }) && !hasGH {
             PluginStatus(kind: .warn, text: "GitHub hosts use GitHub CLI's sign-in: add GitHub CLI to this vault")
+        } else if hosts.contains(where: { $0.token == "az" }) && !(vault.providers ?? []).contains("azure-cli") {
+            PluginStatus(kind: .warn, text: "Azure DevOps uses the Azure CLI's sign-in: add Azure CLI to this vault")
         } else if hosts.contains(where: { $0.token == "gh" }) && ghUser == "" {
             PluginStatus(kind: .warn, text: "GitHub CLI isn't signed in in this vault: sign in from the GitHub CLI tab",
                          action: "Check again", perform: { Task { await loadGitHubUser() } })
@@ -136,6 +138,14 @@ struct GitPanel: View {
             Menu {
                 Button(h.push ? "Turn push off" : "Turn push on") {
                     Task { var d = state!; d.hosts?[i].push.toggle(); await send(d) }
+                }
+                let choices = state?.presets?.first { $0.id == h.preset }?.tokens ?? []
+                if choices.count > 1 {
+                    ForEach(choices.filter { $0 != h.token }, id: \.self) { t in
+                        Button("Use " + (t == "az" ? "the Azure CLI's sign-in" : t == "gh" ? "GitHub CLI's sign-in" : "a token set in the Shell")) {
+                            Task { var d = state!; d.hosts?[i].token = t; await send(d) }
+                        }
+                    }
                 }
                 if let cmd = e?.tokenCommand {
                     Button("Copy the token command for the Shell") { copy(cmd) }
@@ -250,6 +260,7 @@ struct GitPanel: View {
     // MARK: helpers
 
     private func tokenText(_ h: GitHostInfo) -> String {
+        if h.token == "az" { return "from the Azure CLI's sign-in (az login)" }
         guard h.token == "gh" else { return "token from the vault's Shell" }
         switch ghUser {
         case .some(let u) where !u.isEmpty: return "as \(u), from GitHub CLI's sign-in"
@@ -402,11 +413,15 @@ struct AddGitHostSheet: View {
             }
             Picker("Token", selection: $token) {
                 if tokens.contains("gh") { Text("GitHub CLI's sign-in in this vault").tag("gh") }
+                if tokens.contains("az") { Text("Azure CLI's sign-in in this vault (az login)").tag("az") }
                 Text("A token set in the vault's Shell").tag("vault")
             }
             .frame(maxWidth: 420)
             if token == "gh" && !hasGitHubCLI {
                 Text("Add the GitHub CLI plugin and sign in there for this to work.").font(.caption).foregroundStyle(.orange)
+            }
+            if token == "az" && !(vault.providers ?? []).contains("azure-cli") {
+                Text("Add the Azure CLI plugin and sign in there for this to work.").font(.caption).foregroundStyle(.orange)
             }
             Toggle("Allow push", isOn: $push).toggleStyle(.checkbox)
             GroupBox("The vault will add its token for these hosts, and only these") {

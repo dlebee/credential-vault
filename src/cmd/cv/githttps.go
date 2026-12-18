@@ -325,7 +325,7 @@ func pushGitHosts(v runner.Vault, s vault.Status) error {
 	m := map[string]gitproxy.Host{}
 	for _, h := range gitHostsOf(s) {
 		m[h.Host] = gitproxy.Host{URL: h.URL, Push: h.Push, Token: h.Token, Patterns: h.HostPatterns(),
-			User: gitUser(h), TokenKey: tokenKey(h), Upstreams: h.Upstreams}
+			User: gitUser(h), TokenKey: tokenKey(h), Upstreams: h.Upstreams, Bearer: h.Token == "az"}
 	}
 	b, _ := json.Marshal(m)
 	out, err := v.Admin("git-https\n" + string(b))
@@ -494,7 +494,7 @@ func (e *engine) gitSet(req request) response {
 		delete(old, h.Host)
 		if ev != "" {
 			record(e.log, "vault.git", req.Vault, nil, map[string]string{"event": ev, "entry": presetName(h), "hosts": strings.Join(h.HostPatterns(), ","),
-				"token": map[string]string{"gh": "GitHub CLI's sign-in in this vault", "vault": "token set in the Shell"}[h.Token], "push": fmt.Sprint(h.Push)})
+				"token": map[string]string{"gh": "GitHub CLI's sign-in in this vault", "az": "Azure CLI's sign-in in this vault", "vault": "token set in the Shell"}[h.Token], "push": fmt.Sprint(h.Push)})
 		}
 	}
 	for _, o := range old {

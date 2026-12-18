@@ -251,3 +251,31 @@ func TestProxyPicksEntryTokenUserAndUpstream(t *testing.T) {
 		t.Fatalf("tokens asked: %v", asked)
 	}
 }
+
+// An Entra token (Azure DevOps through az login) goes as Bearer, not Basic.
+func TestProxySendsBearerWhenAsked(t *testing.T) {
+	var auth string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	p := &Proxy{
+		Hosts: func() (map[string]Host, error) {
+			return map[string]Host{"dev.azure.com": {URL: srv.URL, Token: "az", Bearer: true}}, nil
+		},
+		Token:     func(string, Host) (string, error) { return "entra_token", nil },
+		Transport: srv.Client().Transport,
+		Audit:     func(string, ...any) {},
+	}
+	front := httptest.NewServer(p)
+	defer front.Close()
+	res, err := http.Get(front.URL + "/dev.azure.com/org/project/_git/repo/info/refs?service=git-upload-pack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 || auth != "Bearer entra_token" {
+		t.Fatalf("status %d, upstream auth %q", res.StatusCode, auth)
+	}
+}

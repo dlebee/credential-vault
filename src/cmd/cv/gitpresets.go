@@ -48,7 +48,7 @@ var gitPresets = []gitPreset{
 	{ID: "bitbucket", Name: "Bitbucket", Host: "bitbucket.org", Patterns: []string{"bitbucket.org"}, Tokens: []string{"vault"}, user: "x-token-auth",
 		Note:    "Use a repository, project or workspace access token.",
 		aliases: []gitAlias{{"vault-bitbucket:", "bitbucket.org/"}}},
-	{ID: "azure-devops", Name: "Azure DevOps", Host: "dev.azure.com", Patterns: []string{"dev.azure.com", "*.visualstudio.com"}, Tokens: []string{"vault"}, user: "pat",
+	{ID: "azure-devops", Name: "Azure DevOps", Host: "dev.azure.com", Patterns: []string{"dev.azure.com", "*.visualstudio.com"}, Tokens: []string{"az", "vault"}, user: "pat",
 		Note:    "Older organization URLs (<org>.visualstudio.com) go through the vault as vault-visualstudio:<org>.visualstudio.com/<project>/_git/<repo>.",
 		aliases: []gitAlias{{"vault-azure:", "dev.azure.com/"}, {"vault-visualstudio:", ""}}},
 }
@@ -127,7 +127,7 @@ func normalizeGitHost(h vault.GitHost) (vault.GitHost, error) {
 			}
 		}
 	}
-	if h.Token != "gh" && h.Token != "vault" {
+	if h.Token != "gh" && h.Token != "vault" && h.Token != "az" {
 		return h, fmt.Errorf("%s: pick where its token comes from", h.Host)
 	}
 	if h.Preset == "custom" {
@@ -136,8 +136,8 @@ func normalizeGitHost(h vault.GitHost) (vault.GitHost, error) {
 			return h, err
 		}
 		h.Host, h.Patterns = p, []string{p}
-		if h.Token == "gh" {
-			return h, fmt.Errorf("%s: GitHub CLI's sign-in is only for the GitHub preset; use a token set in the Shell", p)
+		if h.Token != "vault" {
+			return h, fmt.Errorf("%s: a CLI sign-in only works with its own preset (GitHub, Azure DevOps); use a token set in the Shell", p)
 		}
 		return h, nil
 	}
@@ -146,7 +146,7 @@ func normalizeGitHost(h vault.GitHost) (vault.GitHost, error) {
 		return h, fmt.Errorf("unknown git host preset %q", h.Preset)
 	}
 	if !has(p.Tokens, h.Token) {
-		return h, fmt.Errorf("%s: GitHub CLI's sign-in is only for GitHub; use a token set in the Shell", p.Name)
+		return h, fmt.Errorf("%s can't use that token source; pick one it offers", p.Name)
 	}
 	h.Host, h.Patterns = p.Host, append([]string{}, p.Patterns...)
 	return h, nil

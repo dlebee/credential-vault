@@ -189,8 +189,8 @@ func TestGitHostPresets(t *testing.T) {
 		{vault.GitHost{Preset: "custom", Host: "git.corp.test", Token: "vault"}, "git.corp.test", "vault-git-corp-test:", "git.corp.test", ""},
 		{vault.GitHost{Host: "github.com", Token: "gh"}, "github.com", "vault-github:", "github", ""}, // from before presets
 		{vault.GitHost{Host: "gitlab.example.com", Token: "vault"}, "gitlab.example.com", "vault-gitlab-example-com:", "gitlab.example.com", ""},
-		{vault.GitHost{Preset: "gitlab", Token: "gh"}, "", "", "", "only for GitHub"},
-		{vault.GitHost{Preset: "custom", Host: "*.corp.test", Token: "gh"}, "", "", "", "only for the GitHub preset"},
+		{vault.GitHost{Preset: "gitlab", Token: "gh"}, "", "", "", "can't use that token source"},
+		{vault.GitHost{Preset: "custom", Host: "*.corp.test", Token: "gh"}, "", "", "", "only works with its own preset"},
 		{vault.GitHost{Preset: "custom", Host: "*", Token: "vault"}, "", "", "", "every host"},
 		{vault.GitHost{Preset: "custom", Host: "*.com", Token: "vault"}, "", "", "", "top-level domain"},
 		{vault.GitHost{Preset: "nope", Token: "vault"}, "", "", "", "unknown"},

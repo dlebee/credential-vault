@@ -42,6 +42,9 @@ type Host struct {
 	// "*.example.com" (one label) or "**.example.com" (any depth), as in
 	// runner.Match. Empty: only the entry's own name.
 	Patterns []string `json:"patterns,omitempty"`
+	// Bearer sends the token as "Authorization: Bearer" (Entra tokens for
+	// Azure DevOps) instead of Basic.
+	Bearer bool `json:"bearer,omitempty"`
 	// User is the Basic user sent with the token (default x-access-token;
 	// Bitbucket access tokens need x-token-auth).
 	User string `json:"user,omitempty"`
@@ -224,7 +227,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for _, k := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Cv-Token", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
 				pr.Out.Header.Del(k)
 			}
-			pr.Out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(user+":"+token)))
+			if h.Bearer {
+				pr.Out.Header.Set("Authorization", "Bearer "+token)
+			} else {
+				pr.Out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(user+":"+token)))
+			}
 			if kind == "info/lfs/objects/batch" {
 				pr.Out.Header.Del("Accept-Encoding")
 			}
