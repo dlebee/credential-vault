@@ -78,6 +78,12 @@ const appRequester = "the credential-vault app"
 // testExtraAllow lets tests reach a local fake cluster. Never set in the app.
 var testExtraAllow []string
 
+// testAllowRun enables the generic "run" op (any command) for tests only.
+// The app uses only named ops (azure-login, azure-account, kube-contexts),
+// so nothing outside a test can run an arbitrary command, such as one that
+// prints a token file (lab e11).
+var testAllowRun bool
+
 var (
 	errLocked  = errors.New("the vault is locked: unlock it first")
 	errRefused = errors.New("refused: that command would print a credential")
@@ -586,6 +592,10 @@ func (e *engine) runIn(req request) response {
 		argv, timeout = []string{"az", "login", "--use-device-code", "-o", "none"}, 15*time.Minute
 	case "azure-account":
 		argv = []string{"az", "account", "show", "-o", "json"}
+	}
+	if req.Op == "run" && !testAllowRun {
+		res.Error, res.Kind = "arbitrary commands are not available; use the vault shell", "refused"
+		return res
 	}
 	if len(argv) == 0 {
 		res.Error, res.Kind = "no command", "error"

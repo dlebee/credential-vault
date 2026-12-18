@@ -34,6 +34,7 @@ func start(t *testing.T) (*session, *fake.Store) {
 	vault.Use(fs)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
+	testAllowRun = true
 	fr := &fakeRunner{}
 	go runEngine(inR, outW, audit.Log{Path: filepath.Join(vault.Home(), "audit.log")}, fr.start)
 	return &session{t: t, in: inW, out: bufio.NewScanner(outR), runner: fr}, fs
@@ -203,5 +204,18 @@ func TestEngineOnboardingAndVaults(t *testing.T) {
 	r = s.do(request{Op: "audit"})
 	if !r.OK || len(r.Audit) < 10 {
 		t.Fatalf("audit: ok=%v entries=%d err=%s", r.OK, len(r.Audit), r.Error)
+	}
+}
+
+func TestRunOpDisabledOutsideTests(t *testing.T) {
+	s, _ := start(t)
+	testAllowRun = false
+	defer func() { testAllowRun = true }()
+	r := s.do(request{Op: "init-begin"})
+	s.do(request{Op: "init-confirm", Answers: []string{r.Words[r.Check[0]-1], r.Words[r.Check[1]-1]}})
+	s.do(request{Op: "create", Vault: "dev"})
+	s.do(request{Op: "unlock", Vault: "dev"})
+	if r := s.do(request{Op: "run", Vault: "dev", Argv: []string{"cat", "/root/.config/gh/hosts.yml"}}); r.Kind != "refused" {
+		t.Fatalf("generic run allowed: %+v", r)
 	}
 }

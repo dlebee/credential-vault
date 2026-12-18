@@ -33,6 +33,7 @@ func TestEngineWithRealVault(t *testing.T) {
 		t.Skip("no vault images")
 	}
 	t.Setenv("CV_IMAGES", imgs)
+	testAllowRun = true
 
 	t.Setenv("CV_HOME", t.TempDir())
 	vault.Use(&fake.Store{})
