@@ -176,6 +176,15 @@ func TestEngineOnboardingAndVaults(t *testing.T) {
 	if r := s.do(request{Op: "destroy", Vault: "dev"}); !r.OK {
 		t.Fatal("destroy")
 	}
+	if r := s.do(request{Op: "create", Vault: "prod"}); !r.OK {
+		t.Fatal("create prod")
+	}
+	if r := s.do(request{Op: "reset"}); !r.OK {
+		t.Fatalf("reset: %+v", r)
+	}
+	if r := s.do(request{Op: "status"}); r.Initialized || len(r.Vaults) != 0 {
+		t.Fatalf("after reset: %+v", r)
+	}
 	r = s.do(request{Op: "audit"})
 	if !r.OK || len(r.Audit) < 10 {
 		t.Fatalf("audit: ok=%v entries=%d err=%s", r.OK, len(r.Audit), r.Error)

@@ -379,3 +379,14 @@ func human(d time.Duration) string {
 	}
 	return d.String()
 }
+
+// Reset deletes every vault and the recovery key, returning this Mac to
+// before setup. Like Destroy it needs no Touch ID. The audit log is kept.
+func Reset() error {
+	for _, p := range []string{filepath.Join(Home(), "vaults"), filepath.Join(Home(), "windows"), recoveryFile()} {
+		if err := os.RemoveAll(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}

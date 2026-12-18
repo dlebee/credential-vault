@@ -317,6 +317,18 @@ func (e *engine) handle(req request) response {
 		}
 		res.OK, res.Recovered = true, names
 
+	case "reset":
+		for name := range e.vms {
+			e.stopVM(name)
+		}
+		e.pendingPhrase, e.pendingCheck = "", nil
+		err := vault.Reset()
+		record(e.log, "setup.reset", "", err, map[string]string{"what": "all vaults and the recovery key deleted"})
+		if err != nil {
+			return fail(err)
+		}
+		res.OK = true
+
 	case "audit":
 		es, err := e.log.Read()
 		if err != nil {

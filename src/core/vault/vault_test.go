@@ -145,3 +145,22 @@ func TestDestroy(t *testing.T) {
 		t.Fatal("still listed")
 	}
 }
+
+func TestReset(t *testing.T) {
+	fs, _ := setup(t)
+	Create("dev", nil, time.Minute)
+	Create("prod", nil, time.Minute)
+	fs.Deny = true // no biometrics needed
+	if err := Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if Initialized() {
+		t.Fatal("still set up after reset")
+	}
+	if l, _ := List(); len(l) != 0 {
+		t.Fatal("vaults left after reset")
+	}
+	if _, err := Create("dev", nil, time.Minute); err == nil {
+		t.Fatal("created a vault with no recovery phrase after reset")
+	}
+}

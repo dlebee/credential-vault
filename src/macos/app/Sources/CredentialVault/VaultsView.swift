@@ -7,6 +7,8 @@ struct VaultsView: View {
     @State private var tab = 0
     @State private var showNew = false
     @State private var showRecover = false
+    @State private var showReset = false
+    @State private var askReset = false
     @State private var confirmDestroy = false
     @State private var audit: [AuditEntry] = []
 
@@ -29,6 +31,7 @@ struct VaultsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Button { showNew = true } label: { Label("New vault", systemImage: "plus") }
                     Button { showRecover = true } label: { Label("Recover after a fingerprint change", systemImage: "key") }
+                    Button(role: .destructive) { askReset = true } label: { Label("Reset credential-vault…", systemImage: "trash").foregroundStyle(.red) }
                 }
                 .buttonStyle(.plain).padding(12)
             }
@@ -52,6 +55,13 @@ struct VaultsView: View {
         .onChange(of: tab) { _, t in if t == 1 { Task { await loadAudit() } } }
         .sheet(isPresented: $showNew) { NewVaultSheet().environmentObject(store) }
         .sheet(isPresented: $showRecover) { RecoverSheet().environmentObject(store) }
+        .confirmationDialog("Erase everything?", isPresented: $askReset, titleVisibility: .visible) {
+            Button("Continue to erase…", role: .destructive) { showReset = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every vault, everything inside them, and your recovery phrase's key will be deleted from this Mac.")
+        }
+        .sheet(isPresented: $showReset) { ResetSheet { selection = nil; openWindow(id: "onboarding") }.environmentObject(store) }
     }
 
     @ViewBuilder private var detail: some View {
@@ -250,6 +260,42 @@ struct AzurePanel: View {
             account = "Signed in: \(user) · \(obj["name"] as? String ?? "")"
         } else {
             account = nil
+        }
+    }
+}
+
+struct ResetSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    var onDone: () -> Void
+    @State private var typed = ""
+    @State private var finalCheck = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Reset credential-vault").font(.title2).bold()
+            Text("This powers off and deletes every vault and everything inside them, and deletes your recovery phrase's key from this Mac. Your old 12 words won't work anymore. You'd sign in to your tools again after setting up.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("No Touch ID is needed, like destroying a single vault. The activity log is kept.")
+                .font(.caption).foregroundStyle(.secondary)
+            TextField("Type reset to confirm", text: $typed).textFieldStyle(.roundedBorder)
+            if let m = store.message { Text(m).foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Erase everything", role: .destructive) { finalCheck = true }
+                    .disabled(typed.trimmingCharacters(in: .whitespaces).lowercased() != "reset")
+            }
+        }
+        .padding(20).frame(width: 460)
+        .alert("This can't be undone", isPresented: $finalCheck) {
+            Button("Erase everything now", role: .destructive) {
+                Task {
+                    if await store.run(["op": "reset"]) != nil { dismiss(); onDone() }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All vaults and your recovery phrase's key will be deleted now.")
         }
     }
 }
