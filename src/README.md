@@ -8,7 +8,7 @@ Milestone 1 is in:
 | `core/vault/` | Vaults on disk: create, unlock window, lock, destroy |
 | `core/seal/` | ECIES sealing (P-256 ECDH, HKDF-SHA256, AES-256-GCM), bound to the vault name |
 | `core/audit/` | Append-only, hash-chained audit log |
-| `macos/enclave/` | `cv-enclave.swift`, the only native code (Secure Enclave key + Touch ID ECDH), and its Go wrapper |
+| `macos/enclave/` | `enclave.swift`, the only native code (Secure Enclave key + Touch ID ECDH), built as a static library and linked into `cv` through cgo. There's no helper process |
 
 The plan below is the target layout.
 

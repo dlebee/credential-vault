@@ -1,18 +1,19 @@
 .PHONY: build test clean
 
-build: bin/cv bin/cv-enclave
+LIB := src/macos/enclave/libcvenclave.a
 
-bin/cv-enclave: src/macos/enclave/cv-enclave.swift
-	@mkdir -p bin
-	swiftc -O -o $@ $<
+build: bin/cv
 
-bin/cv: $(shell find src -name '*.go')
+$(LIB): src/macos/enclave/enclave.swift
+	swiftc -O -parse-as-library -emit-library -static -module-name cvenclave -o $@ $<
+
+bin/cv: $(LIB) $(shell find src -name '*.go')
 	@mkdir -p bin
 	go build -o $@ ./src/cmd/cv
 
-test:
+test: $(LIB)
 	go vet ./...
 	go test ./...
 
 clean:
-	rm -rf bin
+	rm -rf bin $(LIB)

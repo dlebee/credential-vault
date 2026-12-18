@@ -1,16 +1,21 @@
-// Package enclave talks to cv-enclave, the small Swift helper that holds the
-// only native code: Secure Enclave key creation and Touch ID-gated ECDH.
+// Package enclave wraps the Secure Enclave and Touch ID code in enclave.swift,
+// which is built into a static library (make build) and linked into cv. There
+// is no helper process: the ECDH result stays in this process's memory.
 package enclave
 
+/*
+#cgo LDFLAGS: -L${SRCDIR} -lcvenclave -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -framework Foundation -framework CryptoKit -framework LocalAuthentication -framework Security
+#include <stdint.h>
+#include <stdlib.h>
+int cv_enclave_create(uint8_t **handle, long *hlen, uint8_t **pub, long *plen, char **err);
+int cv_enclave_agree(const uint8_t *handle, long hlen, const uint8_t *peer, long plen, const char *reason, uint8_t *out, char **err);
+*/
+import "C"
+
 import (
-	"bytes"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"unsafe"
 )
 
 // Key is a Secure Enclave key as stored on disk: an opaque handle that only
@@ -27,83 +32,59 @@ var ErrDenied = errors.New("Touch ID was not approved")
 // fingerprints changed after the key was made. The vault must be destroyed.
 var ErrInvalidated = errors.New("this vault's key is permanently invalidated because Touch ID fingerprints changed; destroy it with cv destroy and create a new one")
 
-// helperPath finds cv-enclave next to the running executable, unless
-// CV_ENCLAVE overrides it (used by tests).
-func helperPath() (string, error) {
-	if p := os.Getenv("CV_ENCLAVE"); p != "" {
-		return p, nil
+func takeErr(p *C.char) string {
+	if p == nil {
+		return "unknown error"
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	exe, _ = filepath.EvalSymlinks(exe)
-	return filepath.Join(filepath.Dir(exe), "cv-enclave"), nil
-}
-
-func run(cmd string, in any) (map[string]string, int, error) {
-	p, err := helperPath()
-	if err != nil {
-		return nil, 0, err
-	}
-	c := exec.Command(p, cmd)
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return nil, 0, err
-		}
-		c.Stdin = bytes.NewReader(b)
-	}
-	var out bytes.Buffer
-	c.Stdout = &out
-	c.Stderr = os.Stderr
-	runErr := c.Run()
-	code := 0
-	if ee, ok := runErr.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if runErr != nil {
-		return nil, 0, fmt.Errorf("cv-enclave: %w", runErr)
-	}
-	res := map[string]string{}
-	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
-		return nil, code, fmt.Errorf("cv-enclave: bad output")
-	}
-	if e, ok := res["error"]; ok {
-		return nil, code, fmt.Errorf("cv-enclave: %s", e)
-	}
-	return res, code, nil
+	s := C.GoString(p)
+	C.free(unsafe.Pointer(p))
+	return s
 }
 
 // Create makes a new Touch ID-only Secure Enclave key. No prompt is shown.
 func Create() (*Key, error) {
-	res, _, err := run("create", nil)
-	if err != nil {
-		return nil, err
+	var h, p *C.uint8_t
+	var hl, pl C.long
+	var cerr *C.char
+	if rc := C.cv_enclave_create(&h, &hl, &p, &pl, &cerr); rc != 0 {
+		return nil, fmt.Errorf("secure enclave: %s", takeErr(cerr))
 	}
-	h, err1 := base64.StdEncoding.DecodeString(res["handle"])
-	pk, err2 := base64.StdEncoding.DecodeString(res["publicKey"])
-	if err1 != nil || err2 != nil || len(pk) != 65 {
-		return nil, errors.New("cv-enclave: bad key output")
+	k := &Key{
+		Handle:    C.GoBytes(unsafe.Pointer(h), C.int(hl)),
+		PublicKey: C.GoBytes(unsafe.Pointer(p), C.int(pl)),
 	}
-	return &Key{Handle: h, PublicKey: pk}, nil
+	C.free(unsafe.Pointer(h))
+	C.free(unsafe.Pointer(p))
+	if len(k.PublicKey) != 65 {
+		return nil, errors.New("secure enclave: bad public key")
+	}
+	return k, nil
 }
 
 // Agree shows a Touch ID prompt with reason, then returns the ECDH shared
 // secret between the enclave key and peer (an X9.63 P-256 public key).
+// The caller should wipe the result after use.
 func Agree(k *Key, peer []byte, reason string) ([]byte, error) {
-	res, code, err := run("agree", map[string]string{
-		"handle":        base64.StdEncoding.EncodeToString(k.Handle),
-		"peerPublicKey": base64.StdEncoding.EncodeToString(peer),
-		"reason":        reason,
-	})
-	switch code {
+	if len(k.Handle) == 0 || len(peer) == 0 {
+		return nil, errors.New("secure enclave: empty key")
+	}
+	cr := C.CString(reason)
+	defer C.free(unsafe.Pointer(cr))
+	out := make([]byte, 32)
+	var cerr *C.char
+	rc := C.cv_enclave_agree(
+		(*C.uint8_t)(unsafe.Pointer(&k.Handle[0])), C.long(len(k.Handle)),
+		(*C.uint8_t)(unsafe.Pointer(&peer[0])), C.long(len(peer)),
+		cr, (*C.uint8_t)(unsafe.Pointer(&out[0])), &cerr)
+	switch rc {
+	case 0:
+		return out, nil
 	case 3:
-		return nil, fmt.Errorf("%w (%v)", ErrDenied, err)
+		return nil, fmt.Errorf("%w (%s)", ErrDenied, takeErr(cerr))
 	case 4:
+		takeErr(cerr)
 		return nil, ErrInvalidated
+	default:
+		return nil, fmt.Errorf("secure enclave: %s", takeErr(cerr))
 	}
-	if err != nil {
-		return nil, err
-	}
-	return base64.StdEncoding.DecodeString(res["sharedSecret"])
 }

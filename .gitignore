@@ -5,3 +5,4 @@
 /build/
 .build/
 /bin/
+src/macos/enclave/libcvenclave.a
