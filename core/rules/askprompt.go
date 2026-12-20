@@ -1,0 +1,152 @@
+package rules
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+)
+
+// askWordsKeep is how many characters of the plugin's own words a prompt
+// keeps room for while addresses are packed into it. Addresses come
+// first: a prompt that is full of addresses drops the words.
+const askWordsKeep = 60
+
+// askWordsMin is the fewest characters of the plugin's words worth
+// showing. With less room than this, the words are left out.
+const askWordsMin = 16
+
+// askPrompt is one Touch ID prompt of AskMany: the addresses it names
+// and the exact text it shows. Approving it adds those addresses only.
+type askPrompt struct {
+	hosts []string
+	text  string
+}
+
+// askPrompts splits hosts into prompts whose text fits the Touch ID
+// limit and names every address it would allow. A list that fits in one
+// prompt gives one prompt. The plugin's reason goes after the addresses,
+// quoted and attributed to the plugin, cut short when space is tight and
+// left out before any address is. An address too long to show even on
+// its own fails the whole call before any prompt is shown.
+//
+// listed returns the " (listed by …)" note for a group of hosts, or "".
+func askPrompts(title, vault string, hosts []string, listed func([]string) string, reason string) ([]askPrompt, error) {
+	if len(hosts) == 0 {
+		return nil, nil
+	}
+	words := askWords(reason)
+	wordsLen := utf8.RuneCountInString(words)
+	keep := 0
+	if wordsLen > 0 {
+		keep = runes(wordsFrame(title)) + min(wordsLen, askWordsKeep)
+	}
+	// The part label of a split list is "Part i of n. "; packing assumes
+	// the widest label the list could need, so the real one fits, except
+	// beside an address that only fits alone, where it is left out.
+	widest := len(hosts)
+
+	var groups [][]string
+	var cur []string
+	for _, h := range hosts {
+		next := append(append([]string(nil), cur...), h)
+		if runes(askHead(title, vault, next, listed, widest, widest))+keep <= biometric.MaxReasonLen {
+			cur = next
+			continue
+		}
+		if len(cur) > 0 {
+			groups = append(groups, cur)
+			cur = nil
+		}
+		alone := []string{h}
+		if runes(askHead(title, vault, alone, listed, 0, 0)) > biometric.MaxReasonLen {
+			return nil, fmt.Errorf("rules: ask: address %s is too long to show in a Touch ID prompt", h)
+		}
+		cur = alone
+	}
+	if len(cur) > 0 {
+		groups = append(groups, cur)
+	}
+
+	out := make([]askPrompt, 0, len(groups))
+	for i, g := range groups {
+		part, of := 0, 0
+		if len(groups) > 1 {
+			part, of = i+1, len(groups)
+		}
+		text := askHead(title, vault, g, listed, part, of)
+		if runes(text) > biometric.MaxReasonLen {
+			// An address that only just fits alone: the part label goes
+			// before the address does.
+			text = askHead(title, vault, g, listed, 0, 0)
+		}
+		if room := biometric.MaxReasonLen - runes(text) - runes(wordsFrame(title)); wordsLen > 0 && room >= askWordsMin {
+			text += fmt.Sprintf(wordsFormat, title, clipWords(words, room))
+		}
+		if err := checkReason(text); err != nil {
+			return nil, err
+		}
+		out = append(out, askPrompt{hosts: g, text: text})
+	}
+	return out, nil
+}
+
+// askHead is a prompt's text without the plugin's words. part and of
+// number the prompt when the list is split; zero means it is not.
+func askHead(title, vault string, hosts []string, listed func([]string) string, part, of int) string {
+	var b strings.Builder
+	if of > 0 {
+		fmt.Fprintf(&b, "Part %d of %d. ", part, of)
+	}
+	fmt.Fprintf(&b, "Allow %s in %s to reach ", title, vault)
+	if len(hosts) == 1 {
+		b.WriteString(hosts[0])
+	} else {
+		fmt.Fprintf(&b, "%d addresses: %s", len(hosts), strings.Join(hosts, ", "))
+	}
+	if listed != nil {
+		b.WriteString(listed(hosts))
+	}
+	b.WriteString(".")
+	return b.String()
+}
+
+// wordsFormat marks the plugin's reason as its own words, not the vault's.
+const wordsFormat = ` %s says: "%s"`
+
+func wordsFrame(title string) string {
+	return fmt.Sprintf(wordsFormat, title, "")
+}
+
+// askWords makes the plugin's reason safe to quote: one line, no
+// characters the dialog refuses, and no double quotes that could close
+// the quote early and make the plugin's text look like the vault's.
+func askWords(reason string) string {
+	var b strings.Builder
+	for _, r := range reason {
+		switch {
+		case r == '"' || r == '“' || r == '”':
+			b.WriteRune('\'')
+		case unicode.IsSpace(r):
+			b.WriteRune(' ')
+		case (biometric.Request{Reason: string(r)}).Validate() != nil:
+			b.WriteRune(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// clipWords cuts s to at most n characters, marking a cut with "…".
+func clipWords(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return strings.TrimSpace(string(r[:n-1])) + "…"
+}
+
+func runes(s string) int { return utf8.RuneCountInString(s) }

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync/atomic"
 
 	pdk "github.com/extism/go-pdk"
@@ -31,6 +32,11 @@ const (
 	varFetch     = "fetch"
 	varSecret    = "secret"
 	varExport    = "export"
+	// askHostsID is a submit with values "hosts" (comma-separated) and
+	// "reason". It calls askHosts, which only a plugin whose manifest
+	// sets networkRules.dynamic may use; tests flip that in a copy.
+	askHostsID = "ask-hosts"
+	varAsk     = "ask"
 )
 
 var nextID atomic.Int64
@@ -75,6 +81,7 @@ func stop() int32 {
 	pdk.SetVar(varFetch, nil)
 	pdk.SetVar(varSecret, nil)
 	pdk.SetVar(varExport, nil)
+	pdk.SetVar(varAsk, nil)
 	if err := pdk.OutputJSON(map[string]any{}); err != nil {
 		return fail(err)
 	}
@@ -120,6 +127,11 @@ func ui() int32 {
 		if err := writeExport(); err != nil {
 			pdk.SetVar(varExport, []byte(err.Error()))
 		}
+	}
+	if ev.Kind == protocol.UISubmit && ev.ID == askHostsID {
+		hosts, _ := ev.Values["hosts"].Text()
+		reason, _ := ev.Values["reason"].Text()
+		pdk.SetVar(varAsk, []byte(askHosts(strings.Split(hosts, ","), reason)))
 	}
 	tree := view()
 	if err := pdk.OutputJSON(tree); err != nil {
@@ -435,6 +447,37 @@ func askSecret(box bool) error {
 	return nil
 }
 
+// askHosts asks the vault to allow hosts and returns a line for the tab:
+// "added: …", or "error: …" with the hosts allowed before a refusal.
+func askHosts(hosts []string, reason string) string {
+	id := nextID.Add(1)
+	req, err := protocol.NewRequest(protocol.NumberID(id), "askHosts", map[string]any{"hosts": hosts, "reason": reason})
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	var out struct {
+		Added []string `json:"added"`
+	}
+	if resp.Error != nil {
+		_ = json.Unmarshal(resp.Error.Data, &out)
+		return fmt.Sprintf("error: %s; added: %s", resp.Error.Message, strings.Join(out.Added, ", "))
+	}
+	_ = json.Unmarshal(resp.Result, &out)
+	return "added: " + strings.Join(out.Added, ", ")
+}
+
 func curlLine(ch protocol.Channel) string {
 	return fmt.Sprintf("curl --cacert %s --cert %s --key %s %s/", ch.CA, ch.Cert, ch.Key, ch.Address)
 }
@@ -461,21 +504,23 @@ func view() map[string]any {
 	if exportText == "" {
 		exportText = "no export yet"
 	}
-	return map[string]any{
-		"stack": []any{
-			map[string]any{"status": map[string]any{"level": level, "text": status}},
-			map[string]any{"heading": map[string]any{"value": "Hello"}},
-			map[string]any{"copyLine": map[string]any{"value": curl}},
-			map[string]any{"button": map[string]any{"id": buttonID, "label": "Check again"}},
-			map[string]any{"status": map[string]any{"level": "ready", "text": fetchText}},
-			map[string]any{"button": map[string]any{"id": fetchID, "label": "Fetch GitHub"}},
-			map[string]any{"button": map[string]any{"id": fetchOtherID, "label": "Fetch other"}},
-			map[string]any{"status": map[string]any{"level": "ready", "text": secretText}},
-			map[string]any{"button": map[string]any{"id": secretID, "label": "Ask secret"}},
-			map[string]any{"status": map[string]any{"level": "ready", "text": exportText}},
-			map[string]any{"button": map[string]any{"id": exportID, "label": "Export"}},
-		},
+	stack := []any{
+		map[string]any{"status": map[string]any{"level": level, "text": status}},
+		map[string]any{"heading": map[string]any{"value": "Hello"}},
+		map[string]any{"copyLine": map[string]any{"value": curl}},
+		map[string]any{"button": map[string]any{"id": buttonID, "label": "Check again"}},
+		map[string]any{"status": map[string]any{"level": "ready", "text": fetchText}},
+		map[string]any{"button": map[string]any{"id": fetchID, "label": "Fetch GitHub"}},
+		map[string]any{"button": map[string]any{"id": fetchOtherID, "label": "Fetch other"}},
+		map[string]any{"status": map[string]any{"level": "ready", "text": secretText}},
+		map[string]any{"button": map[string]any{"id": secretID, "label": "Ask secret"}},
+		map[string]any{"status": map[string]any{"level": "ready", "text": exportText}},
+		map[string]any{"button": map[string]any{"id": exportID, "label": "Export"}},
 	}
+	if ask := string(pdk.GetVar(varAsk)); ask != "" {
+		stack = append(stack, map[string]any{"status": map[string]any{"level": "ready", "text": ask}})
+	}
+	return map[string]any{"stack": stack}
 }
 
 func fail(err error) int32 {
