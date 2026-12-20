@@ -163,7 +163,6 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, req prot
 		}
 		err := errors.New(gitUpdateMessage + " (git config text from a plugin is refused: the app writes Git's config from gitConfig data)")
 		e.auditExportRefuse(vault, plugin, params.Name, len(body), err)
-		e.emit(Event{Kind: EventView, Vault: vault, Plugin: plugin})
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, gitUpdateMessage)
 	}
 	if err := e.filterExport(vault, plugin, m, params.Name, body); err != nil {

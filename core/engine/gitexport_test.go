@@ -346,7 +346,8 @@ func TestGitRawExportRefusedAndGitConfigOfficialOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := e.hostExport("prod", "git", m, req)
-	if !strings.Contains(string(raw), "git config text from a plugin is refused") {
+	// The reply tells an old Git (which shows it as its status) to update.
+	if !strings.Contains(string(raw), gitUpdateMessage) || !strings.Contains(string(raw), `"error"`) {
 		t.Fatalf("raw export: %s", raw)
 	}
 	if _, err := os.Stat(filepath.Join(e.root, "exports", "git", "prod.gitconfig")); err == nil {
