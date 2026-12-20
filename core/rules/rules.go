@@ -14,6 +14,7 @@ import (
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -146,6 +147,19 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// WithReviewer sets the app's window that lists a long address list in
+// full before one Touch ID (see AskMany). Without one, or when it reports
+// prompt.ErrUnavailable, a long list is asked in parts.
+func WithReviewer(r prompt.HostReviewer) Option {
+	return func(s *Store) error {
+		if r == nil {
+			return errors.New("rules: nil reviewer")
+		}
+		s.reviewer = r
+		return nil
+	}
+}
+
 // Store is the network rules of every vault under one directory.
 //
 // A Store is safe for concurrent use. Methods that ask for Touch ID do
@@ -158,6 +172,7 @@ type Store struct {
 	approver biometric.Approver
 	logs     LogFunc
 	clock    func() time.Time
+	reviewer prompt.HostReviewer
 }
 
 type hold struct {
@@ -950,15 +965,23 @@ func (s *Store) Refresh(vault string, m *manifest.Manifest) error {
 // too long to show in a prompt, fails the whole call before any prompt.
 // An empty list, or every host already allowed, does not prompt.
 //
-// Every prompt names each address it allows. When the list does not fit
-// in one Touch ID text it is split into parts, asked one after another;
-// each approved part adds only its own addresses. The plugin's reason is
-// shown after the addresses, quoted as the plugin's words and cut short
-// when space is tight.
+// Every address is shown before it is allowed:
+//   - A list that fits in one Touch ID text with the plugin's reason is
+//     asked there, naming every address.
+//   - A longer list is shown in full in the reviewer window (see
+//     WithReviewer) with the plugin's reason labeled as its words and a
+//     fingerprint of the list. Cancel there adds nothing and asks no
+//     Touch ID. After Continue, one Touch ID names the plugin, the vault,
+//     the count and the same fingerprint; approving it adds exactly the
+//     reviewed list, re-checked, with one audit entry naming every host.
+//   - Without a reviewer, or when it cannot show the window, the list is
+//     split into parts whose Touch ID text names their addresses, asked
+//     one after another. Each approved part adds only its own addresses.
+//     When a part is refused or fails, the asking stops: the hosts of the
+//     parts approved before it stay added and are returned together with
+//     the error.
 //
-// It returns the hosts that were added. When a part is refused or fails,
-// the asking stops: the hosts of the parts approved before it stay added
-// and are returned together with the error.
+// It returns the hosts that were added.
 //
 // via optionally names, per host, the plugin whose integration listed it
 // (Kubernetes adding a cluster Azure CLI listed). Each must be installed
@@ -1071,14 +1094,41 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 	if err != nil || len(todo) == 0 {
 		return nil, err
 	}
-	// Every address is named in the prompt that allows it. A list too
-	// long for one Touch ID text is split, and each part is asked and
-	// added on its own.
-	prompts, err := askPrompts(st.Plugins[plugin].title(), vault, todo, func(hs []string) string {
-		return listedBy(st, hs, viaOf)
-	}, reason)
-	if err != nil {
-		return nil, err
+	// Every address is named before it is allowed. A list that fits in
+	// one Touch ID text is asked there. A longer one is shown in full in
+	// the app's own review window, then one Touch ID names its count and
+	// fingerprint. Without that window, the list is asked in parts that
+	// each name their addresses.
+	title := st.Plugins[plugin].title()
+	listed := func(hs []string) string { return listedBy(st, hs, viaOf) }
+	var prompts []askPrompt
+	fingerprint := ""
+	if one, ok := askOnePrompt(title, vault, todo, listed, reason); ok {
+		prompts = []askPrompt{one}
+	} else if s.reviewer != nil {
+		review := hostReview(title, vault, todo, listed, reason)
+		h.unlock()
+		err := s.reviewer.ReviewHosts(ctx, review)
+		h.lock()
+		switch {
+		case err == nil:
+			text := reviewedText(title, vault, len(todo), review.Fingerprint)
+			if err := checkReason(text); err != nil {
+				return nil, err
+			}
+			prompts = []askPrompt{{hosts: todo, text: text}}
+			fingerprint = review.Fingerprint
+		case errors.Is(err, prompt.ErrCancelled):
+			return nil, fmt.Errorf("rules: ask: address list cancelled: %w", ErrNotApproved)
+		case !errors.Is(err, prompt.ErrUnavailable):
+			return nil, fmt.Errorf("rules: ask: address list: %w", err)
+		}
+	}
+	if prompts == nil {
+		prompts, err = askPrompts(title, vault, todo, listed, reason)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var added []string
@@ -1112,12 +1162,7 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 			Vault:  vault,
 			Plugin: plugin,
 			Kind:   EventAsk,
-			Fields: map[string]string{
-				"host":   strings.Join(got, ", "),
-				"daemon": daemon,
-				"reason": reason,
-				"via":    viaList(got, viaOf),
-			},
+			Fields: askFields(got, daemon, reason, viaList(got, viaOf), fingerprint),
 		}); err != nil {
 			return added, err
 		}

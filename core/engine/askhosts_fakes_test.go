@@ -12,6 +12,7 @@ import (
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
@@ -100,12 +101,7 @@ func TestAskHostsShortList(t *testing.T) {
 	}
 }
 
-// Thirteen long addresses with an unrelated one among them: several
-// prompts, each naming its own addresses within the Touch ID limit.
-// Refusing the third part keeps the first two parts' addresses, and the
-// plugin is told exactly those.
-func TestAskHostsLongListParts(t *testing.T) {
-	h := dynamicHelloHarness(t)
+func thirteenHosts() []string {
 	var hosts []string
 	for i := 0; i < 12; i++ {
 		if i == 6 {
@@ -113,6 +109,72 @@ func TestAskHostsLongListParts(t *testing.T) {
 		}
 		hosts = append(hosts, fmt.Sprintf("aks-prod-region%02d-dns-%08x.hcp.region%02d.azmk8s.io", i, 0x0a1b2c3d+i, i))
 	}
+	return hosts
+}
+
+// Thirteen long addresses: the app's review window lists all of them
+// with the plugin's words and a fingerprint, then one Touch ID names the
+// count and the same fingerprint, and all thirteen are added.
+func TestAskHostsLongListReviewed(t *testing.T) {
+	h := dynamicHelloHarness(t)
+	hosts := thirteenHosts()
+	h.approve(1)
+	status, prompts := askHostsEvent(t, h, hosts, "Add 13 clusters")
+	reviews := h.prompt.Reviews()
+	if len(reviews) != 1 || len(prompts) != 1 {
+		t.Fatalf("reviews %d prompts %q", len(reviews), prompts)
+	}
+	r := reviews[0]
+	shown := strings.Join(r.Hosts, "\n")
+	for _, host := range hosts {
+		if !strings.Contains(shown, host+":443") {
+			t.Errorf("%s not in the review", host)
+		}
+	}
+	if r.Plugin != "Hello" || r.Vault != "prod" || r.Reason != "Add 13 clusters" {
+		t.Fatalf("review %+v", r)
+	}
+	want := fmt.Sprintf("Allow Hello in prod to reach the 13 addresses you just reviewed (list %s).", r.Fingerprint)
+	if prompts[0] != want {
+		t.Fatalf("Touch ID %q, want %q", prompts[0], want)
+	}
+	if got := askedHosts(t, h); len(got) != 13 || !got["collector.unrelated-example.net:443"] {
+		t.Fatalf("rules %v", got)
+	}
+	if !strings.HasPrefix(status, "added: ") {
+		t.Fatalf("status %q", status)
+	}
+	entries, err := h.eng.Audit("prod", audit.Filter{Kind: "rules.ask"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Fields["list"] != r.Fingerprint || strings.Count(entries[0].Fields["host"], ":443") != 13 {
+		t.Fatalf("audit %+v", entries)
+	}
+}
+
+// Cancel in the review window adds nothing and asks no Touch ID.
+func TestAskHostsReviewCancelled(t *testing.T) {
+	h := dynamicHelloHarness(t)
+	if err := h.prompt.SetReview(prompt.ErrCancelled); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	status, prompts := askHostsEvent(t, h, thirteenHosts(), "Add 13 clusters")
+	if len(prompts) != 0 || h.bio.Queued() != 1 || len(askedHosts(t, h)) != 0 || !strings.HasPrefix(status, "error: ") {
+		t.Fatalf("prompts %q queued %d status %q", prompts, h.bio.Queued(), status)
+	}
+}
+
+// Without the review window, the list is asked in parts, each naming its
+// own addresses within the Touch ID limit. Refusing the third part keeps
+// the first two parts' addresses, and the plugin is told exactly those.
+func TestAskHostsLongListParts(t *testing.T) {
+	h := dynamicHelloHarness(t)
+	if err := h.prompt.SetReview(prompt.ErrUnavailable); err != nil {
+		t.Fatal(err)
+	}
+	hosts := thirteenHosts()
 	if err := h.bio.Script(biometric.Approved, biometric.Approved, biometric.Cancelled); err != nil {
 		t.Fatal(err)
 	}

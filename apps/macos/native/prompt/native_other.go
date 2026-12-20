@@ -30,3 +30,7 @@ func (nativeUI) checkRecovery(context.Context, int, int) ([]byte, []byte, error)
 func (nativeUI) showPairing(context.Context, string, []byte) error {
 	return errors.New("prompt: native windows require darwin with cgo")
 }
+
+func (nativeUI) reviewHosts(context.Context, port.HostReview) error {
+	return port.ErrUnavailable
+}

@@ -248,7 +248,13 @@ func New(cfg Config) (*Engine, error) {
 
 	logFn := func(vault string) (*audit.Log, error) { return mgr.Log(vault) }
 
-	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), cfg.Approver, logFn, rules.WithClock(clock.Now))
+	ruleOpts := []rules.Option{rules.WithClock(clock.Now)}
+	// A plugin's long address list is shown in the app's own window
+	// before one Touch ID, when the prompter can show it.
+	if r, ok := cfg.Prompt.(prompt.HostReviewer); ok && r != nil {
+		ruleOpts = append(ruleOpts, rules.WithReviewer(r))
+	}
+	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), cfg.Approver, logFn, ruleOpts...)
 	if err != nil {
 		return nil, err
 	}

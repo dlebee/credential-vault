@@ -48,8 +48,8 @@ Helpers:
 | `TestScenarioInstallHello` | Install Hello from a local folder; refuse a changed asset, a missing checksum, and a mismatched repository. |
 | `TestScenarioHelloTab` | Check calls the daemon over control; the TLS channel echoes with the client certificate; refused without it; refused when locked. |
 | `TestScenarioLockChannel` | Lock while a channel is open cuts the pipe and writes `channel.close`. |
-| `TestScenarioAskHostsNamesEveryHost` | Hello with `networkRules.dynamic` asks for 3, 13 (one unrelated among cluster names) and 2 to 64 addresses, and with a 512-character reason. Every address allowed is named in an approved Touch ID prompt; a long list is asked in parts, each within the 300-character limit; 65 addresses are refused. |
-| `TestScenarioAskHostsSecondPartRefused` | Refusing the second part keeps only the first part's addresses, and the plugin is told which ones. |
+| `TestScenarioAskHostsNamesEveryHost` | Hello with `networkRules.dynamic` asks for 3, 13 (one unrelated among cluster names) and 2 to 64 addresses, and with a 512-character reason. A short list is one Touch ID naming every address. A longer one is listed in full in the app's review window (fake `Prompt`), then one Touch ID names the count and the same fingerprint; Cancel there, or a refused Touch ID, adds nothing. Without the window, the list is asked in parts that each name their addresses. 65 addresses are refused. |
+| `TestScenarioAskHostsSecondPartRefused` | Without the review window, refusing the second part keeps only the first part's addresses, and the plugin is told which ones. |
 | `TestScenarioUpdateHost` | A Hello 0.1.1 release adds `example.com`; the plan lists only that host; cancelling Touch ID keeps 0.1.0 and the old rules. |
 | `TestScenarioRemovePlugin` | Remove GitHub CLI and Hello: tools, sign-ins, exports, and rules are gone; audit records `plugin.remove`. Destroying `prod` also removes that vault's Hello export. |
 | `TestScenarioAzureCLI` | Device-code sign-in against fake Entra; list AKS across both fake subscriptions; add kubelogin from the tab. |
