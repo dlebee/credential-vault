@@ -434,3 +434,29 @@ main.page { padding: 14px 20px; gap: 10px; }
 .cv-switch-text { display: flex; flex-direction: column; min-width: 0; }
 .cv-switch-label { font-size: 12.5px; }
 .cv-switch-hint { font-size: 11.5px; color: var(--ink-muted); }
+
+/* Processes tab (the vault's task manager) and its banner. */
+.svc-banner { margin: 0 0 16px; }
+.tb.compact.procs td { vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+.procs .c-kind { width: 118px; }
+.procs .c-state { width: 92px; }
+.procs .c-pid { width: 64px; }
+.procs .c-up { width: 72px; }
+.procs .c-restarts { width: 76px; }
+.procs .c-details { width: 76px; }
+.tb.compact.procs td.num { width: auto; }
+.proc-state { font-weight: 600; }
+.proc-state.running { color: var(--accent); }
+.proc-state.restarting, .proc-state.starting { color: var(--warning); }
+.proc-state.stopped, .proc-state.failed { color: var(--danger); }
+.proc-problem td { background: var(--danger-soft); }
+.proc-out-badge.problem { color: var(--danger); border-color: var(--danger-line); background: var(--danger-soft); }
+.proc-pop-problem { display: block; color: var(--danger); font-weight: 600; margin-bottom: 4px; }
+.proc-pop-item { display: block; color: var(--ink); font-size: 12.5px; line-height: 18px; }
+.proc-out { position: relative; display: inline-block; cursor: default; outline: none; }
+.proc-out-badge { font-size: 11px; line-height: 16px; padding: 0 7px; border-radius: var(--radius-pill); border: 1px solid var(--line-strong); color: var(--ink-muted); white-space: nowrap; }
+.proc-out:hover .proc-out-badge, .proc-out:focus .proc-out-badge { color: var(--ink); border-color: var(--accent); }
+.proc-out-pop { position: fixed; z-index: 50; overflow: auto; white-space: normal; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); text-align: left; }
+.proc-out-title { display: block; font-size: 11px; color: var(--ink-muted); margin: 8px 0 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+.proc-out-pop .proc-out-title:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.proc-out-pop pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11.5px; line-height: 16px; margin: 0; color: var(--ink); }

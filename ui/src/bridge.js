@@ -22,6 +22,7 @@ const TOUCH_CMDS = new Set([
   "vault.setShells",
   "mcp.setEnabled",
   "mcp.pair",
+  "system.setFileLimit",
 ]);
 
 export class BridgeError extends Error {

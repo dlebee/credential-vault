@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -767,12 +768,11 @@ func TestCrashRecovery(t *testing.T) {
 			records: 2,
 		},
 		{
+			// One group-committed batch that crashed before the head was
+			// written: every whole, chained record is kept.
 			name:    "two records past head",
 			setup:   func(t *testing.T, dir string) { restoreHeadAfter(t, dir, 0, 2, 2) },
-			reason:  BreakExtended,
-			file:    "000001.jsonl",
-			line:    3,
-			seq:     3,
+			recover: true,
 			records: 4,
 		},
 		{
@@ -822,10 +822,8 @@ func TestCrashRecovery(t *testing.T) {
 				}
 				writeRaw(t, dir, "000001.jsonl", append(append([]byte{}, raw...), []byte(`{"torn`)...))
 			},
-			reason: BreakTruncated,
-			file:   "000001.jsonl",
-			line:   4,
-			seq:    4,
+			recover: true,
+			records: 3,
 		},
 	}
 	for _, tt := range tests {
@@ -1096,4 +1094,40 @@ func kindsOf(es []Entry) []string {
 		out[i] = e.Kind
 	}
 	return out
+}
+
+// Appends that arrive together are group-committed: all of them land, in
+// one chain, each with its own sequence number.
+func TestAppendGroupCommitConcurrent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	l, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 300
+	var wg sync.WaitGroup
+	seqs := make(chan uint64, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := l.Append(Entry{Vault: "prod", Kind: "burst", Fields: map[string]string{"i": strconv.Itoa(i)}}); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(seqs)
+	if err := l.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := l.Query(Filter{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != n {
+		t.Fatalf("%d records, want %d", len(got), n)
+	}
+	assertChain(t, dir)
 }

@@ -11,9 +11,32 @@ import {
   SettingsRecovery,
 } from "../screens.jsx";
 import { useScreenState } from "./state.js";
+import { FileLimitSection } from "../filelimit.jsx";
 
 export function SettingsGeneralContainer({ settings, setSettings, bridge }) {
   const screen = useScreenState();
+  // macOS's open-file limit: read on open; changes ask macOS for an
+  // administrator password, so they wait without a timeout.
+  const [limit, setLimit] = useState(null);
+  const [limitBusy, setLimitBusy] = useState("");
+  const [limitError, setLimitError] = useState("");
+  useEffect(() => {
+    bridge
+      .call("system.fileLimit", {})
+      .then(setLimit)
+      .catch(() => setLimit(null));
+  }, []);
+  const onSetLimit = async (args) => {
+    setLimitBusy(args.mode);
+    setLimitError("");
+    try {
+      setLimit(await bridge.call("system.setFileLimit", args));
+    } catch (err) {
+      if (err.message !== "cancelled") setLimitError(err.message);
+    } finally {
+      setLimitBusy("");
+    }
+  };
   return (
     <SettingsGeneral
       settings={settings}
@@ -25,7 +48,9 @@ export function SettingsGeneralContainer({ settings, setSettings, bridge }) {
           setSettings((s) => ({ ...s, general: g }));
         })
       }
-    />
+    >
+      <FileLimitSection state={limit} busy={limitBusy} error={limitError} onDismissError={() => setLimitError("")} onSet={onSetLimit} />
+    </SettingsGeneral>
   );
 }
 

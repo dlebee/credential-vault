@@ -167,6 +167,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		bcfg.ClaudeCode, bcfg.ClaudeCodeCommand = adder, cmd
 	}
 	bcfg.ClaudeDesktop = ClaudeDesktop{Root: root}
+	bcfg.FileLimit = NewLaunchdLimits(root)
 	br, err := bridge.New(bcfg)
 	if err != nil {
 		_ = eng.Close()

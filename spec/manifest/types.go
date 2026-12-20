@@ -154,6 +154,11 @@ type Channel struct {
 	// message naming the vault, instead of closing the connection with no
 	// bytes, so a client such as gh prints why. False is the default.
 	HTTP bool `yaml:"http,omitempty"`
+	// HTTP2 offers HTTP/2 on a tls channel (ALPN h2, then http/1.1), and
+	// the daemon must accept HTTP/2 without TLS (prior knowledge). A client
+	// such as kubectl then sends all its requests to one cluster over one
+	// connection instead of one connection per watch. False is the default.
+	HTTP2 bool `yaml:"http2,omitempty"`
 }
 
 // NetworkRules is where the vault may connect.

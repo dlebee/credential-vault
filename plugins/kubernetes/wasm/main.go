@@ -39,7 +39,13 @@ const (
 	varExported   = "exported"
 	varExportName = "exportName"
 	varSharedOff  = "sharedOff"
-	varK9s        = "k9s"
+	// varMac is the app's "kubectl on this Mac" hookup: on, off, conflict,
+	// or empty when it could not be read. varMacFile/varMacOriginal are
+	// the paths it reports.
+	varMac         = "mac"
+	varMacFile     = "macFile"
+	varMacOriginal = "macOriginal"
+	varK9s         = "k9s"
 
 	screenHome = "home"
 	screenAdd  = "add"
@@ -133,7 +139,7 @@ func stop() int32 {
 	if body, name := pdk.GetVar(varExported), string(pdk.GetVar(varExportName)); len(body) > 0 && name != "" && string(pdk.GetVar(varSharedOff)) != "1" {
 		_ = exportFile(name, []byte(sharedMarker(markerLocked)+string(body)))
 	}
-	for _, k := range []string{varVault, varExports, varChannel, varScreen, varStatus, varLevel, varClusters, varDiscover, varPicked, varFilter, varFrom, varProgress, varError, varSelected, varJob, varExported, varExportName, varSharedOff} {
+	for _, k := range []string{varVault, varExports, varChannel, varScreen, varStatus, varLevel, varClusters, varDiscover, varPicked, varFilter, varFrom, varProgress, varError, varSelected, varJob, varExported, varExportName, varSharedOff, varMac, varMacFile, varMacOriginal} {
 		pdk.SetVar(k, nil)
 	}
 	if err := pdk.OutputJSON(map[string]any{}); err != nil {
@@ -208,6 +214,13 @@ func handleUI(ev protocol.UIParams) error {
 	case protocol.UIToggle:
 		if ev.ID == "shared-kube" && ev.On != nil {
 			return setSharedOn(*ev.On)
+		}
+		if ev.ID == "kube-on-mac" && ev.On != nil {
+			op := "off"
+			if *ev.On {
+				op = "on"
+			}
+			return macHookup(op)
 		}
 		return nil
 	case protocol.UISelect:
@@ -540,6 +553,7 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 }
 
 func refresh() error {
+	_ = macHookup("get") // the switch is hidden when this fails
 	st, err := daemonCall("status", nil)
 	if err != nil {
 		pdk.SetVar(varLevel, []byte("error"))
@@ -1230,7 +1244,75 @@ func useLines(rows []clusterRow) []any {
 		}},
 		map[string]any{"copyLine": map[string]any{"label": "Shared kubeconfig", "value": dir + "/kube/config"}},
 	)
-	return out
+	return append(out, macLines()...)
+}
+
+// macLines is the "kubectl on this Mac" switch: the app makes kubectl's
+// default kubeconfig a link to the shared one, and puts the person's own
+// file back as it was when it goes off. It is one switch for the Mac,
+// the same in every vault.
+func macLines() []any {
+	state := string(pdk.GetVar(varMac))
+	file := string(pdk.GetVar(varMacFile))
+	if state == "" || file == "" {
+		return nil
+	}
+	orig := string(pdk.GetVar(varMacOriginal))
+	hint := "Off: kubectl uses your own " + file + "."
+	switch state {
+	case "on":
+		hint = "On: " + file + " is the shared kubeconfig, so plain kubectl sees the clusters of every unlocked vault. Your own file is kept as " + orig + " and comes back unchanged when you turn this off. A KUBECONFIG set in your shell still wins."
+	case "conflict":
+		hint = orig + " is still there from an earlier switch, and " + file + " has been replaced since. Put your file back by hand, then turn this on again."
+	}
+	return []any{map[string]any{"switch": map[string]any{
+		"id":       "kube-on-mac",
+		"label":    "kubectl on this Mac uses the shared kubeconfig",
+		"value":    state == "on",
+		"hint":     hint,
+		"disabled": state == "conflict",
+	}}}
+}
+
+// macHookup asks the app to read, turn on or turn off the link from
+// ~/.kube/config. Only the app touches that file.
+func macHookup(op string) error {
+	id := nextID.Add(1)
+	req, err := protocol.NewRequest(protocol.NumberID(id), "macHookup", map[string]string{"op": op})
+	if err != nil {
+		return err
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		pdk.SetVar(varMac, nil)
+		return err
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return err
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		if op == "get" {
+			pdk.SetVar(varMac, nil)
+		}
+		return fmt.Errorf("kubectl on this Mac: %s", resp.Error.Message)
+	}
+	var st struct {
+		State    string `json:"state"`
+		File     string `json:"file"`
+		Original string `json:"original"`
+	}
+	if err := json.Unmarshal(resp.Result, &st); err != nil {
+		return err
+	}
+	pdk.SetVar(varMac, []byte(st.State))
+	pdk.SetVar(varMacFile, []byte(st.File))
+	pdk.SetVar(varMacOriginal, []byte(st.Original))
+	return nil
 }
 
 // shellQuote quotes s for a POSIX shell when it needs it.

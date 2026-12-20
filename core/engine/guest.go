@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/dlebee/credential-vault/spec/vmux"
 	"io"
 	"net"
 	"os"
@@ -160,20 +161,25 @@ func readFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func readIdentity(c net.Conn) (plugin, daemon string, rest net.Conn, err error) {
+// readIdentity reads an egress connection's first line: a proxy identity,
+// or the vmux preface (mux true), after which rest carries smux.
+func readIdentity(c net.Conn) (plugin, daemon string, rest net.Conn, mux bool, err error) {
 	br := bufio.NewReaderSize(c, 4<<10)
 	line, err := readLine(br, 512)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, false, err
+	}
+	if string(line) == vmux.Preface {
+		return "", "", &prefixConn{Conn: c, r: br}, true, nil
 	}
 	var id agent.ProxyIdentity
 	if err := json.Unmarshal(line, &id); err != nil {
-		return "", "", nil, err
+		return "", "", nil, false, err
 	}
 	if id.Plugin == "" || id.Daemon == "" {
-		return "", "", nil, fmt.Errorf("engine: empty proxy identity")
+		return "", "", nil, false, fmt.Errorf("engine: empty proxy identity")
 	}
-	return id.Plugin, id.Daemon, &prefixConn{Conn: c, r: br}, nil
+	return id.Plugin, id.Daemon, &prefixConn{Conn: c, r: br}, false, nil
 }
 
 func readLine(r *bufio.Reader, max int) ([]byte, error) {

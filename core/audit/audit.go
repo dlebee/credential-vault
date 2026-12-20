@@ -187,7 +187,11 @@ func WithMaxBytes(n int64) Option {
 // a later Open sees what the first has committed, and Append on the
 // first then refuses because its tip is stale.
 type Log struct {
-	mu       sync.RWMutex
+	mu sync.RWMutex
+	// qmu guards queue and flushing, the group-commit queue of Append.
+	qmu      sync.Mutex
+	queue    []*appendReq
+	flushing bool
 	dir      string
 	maxBytes int64
 	clock    func() time.Time
@@ -205,7 +209,7 @@ type Log struct {
 
 // Open opens the log in dir, creating the directory if needed.
 // It verifies the chain once and remembers the tip. A crash that left
-// exactly one well-formed record past the head, or a single cut-off
+// a run of well-formed records past the head (one batch), then at most one cut-off
 // line at the end of the newest segment, is repaired before that check.
 // A log that still fails verification opens so Verify can report the
 // break; Append returns that break and does not write.
@@ -283,73 +287,181 @@ func (l *Log) Append(e Entry) (Entry, error) {
 	if l == nil {
 		return Entry{}, errors.New("audit: append: nil log")
 	}
+	// Group commit: appends that arrive together are written in one batch
+	// with one fsync, in arrival order, each chained to the one before.
+	// Every caller still returns only once its record is on disk. One
+	// caller at a time commits the queue, then hands the job to the next
+	// waiter, so none is held up for long under a steady stream.
+	req := &appendReq{e: e, done: make(chan struct{}), lead: make(chan struct{})}
+	l.qmu.Lock()
+	l.queue = append(l.queue, req)
+	if l.flushing {
+		l.qmu.Unlock()
+		select {
+		case <-req.done:
+			return req.out, req.err
+		case <-req.lead:
+		}
+	} else {
+		l.flushing = true
+		l.qmu.Unlock()
+	}
+	// Leading: commit what is queued (this request included).
+	l.qmu.Lock()
+	batch := l.queue
+	l.queue = nil
+	l.qmu.Unlock()
+	l.commit(batch)
+	l.qmu.Lock()
+	if len(l.queue) > 0 {
+		close(l.queue[0].lead)
+	} else {
+		l.flushing = false
+	}
+	l.qmu.Unlock()
+	<-req.done
+	return req.out, req.err
+}
+
+type appendReq struct {
+	e    Entry
+	out  Entry
+	err  error
+	done chan struct{}
+	lead chan struct{}
+}
+
+// commit writes batch: each record chained to the one before, the lines
+// for each segment in one write and one fsync, then the head once.
+func (l *Log) commit(batch []*appendReq) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	finish := func(err error) {
+		for _, r := range batch {
+			if err != nil && r.err == nil {
+				r.err = err
+			}
+			close(r.done)
+		}
+	}
 	if l.broken != nil {
-		return Entry{}, fmt.Errorf("audit: append: %w", l.broken)
+		finish(fmt.Errorf("audit: append: %w", l.broken))
+		return
 	}
 	if err := l.confirmTip(); err != nil {
-		return Entry{}, err
+		finish(err)
+		return
 	}
-
-	now := l.now().UTC()
-	prev := genesis
-	if l.seq > 0 {
-		prev = l.hash
+	// pending is the run of lines for one segment not yet written. It is
+	// written and committed before the batch moves to a new segment, so a
+	// crash leaves records past the head in one segment only (see
+	// repairTail).
+	var (
+		pending  []byte
+		pendName string
+		pendBase int64
+		pendReqs []*appendReq
+	)
+	seq, hash, file, size := l.seq, l.hash, l.file, l.size
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		if err := appendLine(filepath.Join(l.dir, pendName), pending); err != nil {
+			return err
+		}
+		if pendBase == 0 {
+			if err := syncDir(l.dir); err != nil {
+				return err
+			}
+		}
+		tip := commit{Seq: seq, Hash: hash, File: file, Size: size}
+		if err := writeCommit(l.dir, tip); err != nil {
+			return err
+		}
+		l.seq, l.hash, l.file, l.size = tip.Seq, tip.Hash, tip.File, tip.Size
+		for _, r := range pendReqs {
+			close(r.done)
+		}
+		pending, pendReqs = nil, nil
+		return nil
 	}
-	rec := stored{
-		Seq:    l.seq + 1,
-		Time:   now.Format(time.RFC3339Nano),
-		Vault:  e.Vault,
-		Plugin: e.Plugin,
-		Kind:   e.Kind,
-		Fields: copyMap(e.Fields),
-		Prev:   prev,
+	fail := func(err error, from int) {
+		// Nothing past the last commit counts: every request not yet
+		// answered gets err.
+		for _, r := range pendReqs {
+			r.err = err
+			close(r.done)
+		}
+		for _, r := range batch[from:] {
+			if r.err == nil {
+				r.err = err
+			}
+			close(r.done)
+		}
 	}
-	sum, err := hashBody(rec)
-	if err != nil {
-		return Entry{}, fmt.Errorf("audit: append: hash: %w", err)
-	}
-	rec.Hash = sum
-	raw, err := marshalJSON(rec)
-	if err != nil {
-		return Entry{}, fmt.Errorf("audit: append: encode: %w", err)
-	}
-	line := append(raw, '\n')
-	if len(line) > maxRecordBytes {
-		return Entry{}, fmt.Errorf("audit: append: record is %d bytes, limit is %d", len(line), maxRecordBytes)
-	}
-
-	name, base := l.file, l.size
-	if l.file == "" || (l.size > 0 && l.size+int64(len(line)) > l.maxBytes) {
-		name, err = nextSegment(l.file)
+	for i, r := range batch {
+		now := l.now().UTC()
+		prev := genesis
+		if seq > 0 {
+			prev = hash
+		}
+		rec := stored{
+			Seq:    seq + 1,
+			Time:   now.Format(time.RFC3339Nano),
+			Vault:  r.e.Vault,
+			Plugin: r.e.Plugin,
+			Kind:   r.e.Kind,
+			Fields: copyMap(r.e.Fields),
+			Prev:   prev,
+		}
+		sum, err := hashBody(rec)
 		if err != nil {
-			return Entry{}, err
+			r.err = fmt.Errorf("audit: append: hash: %w", err)
+			close(r.done)
+			continue
 		}
-		base = 0
-	}
-	path := filepath.Join(l.dir, name)
-	if err := appendLine(path, line); err != nil {
-		return Entry{}, err
-	}
-	if base == 0 {
-		if err := syncDir(l.dir); err != nil {
-			return Entry{}, err
+		rec.Hash = sum
+		raw, err := marshalJSON(rec)
+		if err != nil {
+			r.err = fmt.Errorf("audit: append: encode: %w", err)
+			close(r.done)
+			continue
 		}
+		line := append(raw, '\n')
+		if len(line) > maxRecordBytes {
+			r.err = fmt.Errorf("audit: append: record is %d bytes, limit is %d", len(line), maxRecordBytes)
+			close(r.done)
+			continue
+		}
+		if file == "" || (size > 0 && size+int64(len(line)) > l.maxBytes) {
+			if err := flush(); err != nil {
+				fail(err, i)
+				return
+			}
+			name, err := nextSegment(file)
+			if err != nil {
+				r.err = err
+				close(r.done)
+				continue
+			}
+			file, size = name, 0
+		}
+		if len(pending) == 0 {
+			pendName, pendBase = file, size
+		}
+		pending = append(pending, line...)
+		pendReqs = append(pendReqs, r)
+		size += int64(len(line))
+		seq, hash = rec.Seq, rec.Hash
+		out := r.e
+		out.Time = now
+		out.Fields = copyMap(rec.Fields)
+		r.out = out
 	}
-	newSize := base + int64(len(line))
-	tip := commit{Seq: rec.Seq, Hash: rec.Hash, File: name, Size: newSize}
-	if err := writeCommit(l.dir, tip); err != nil {
-		return Entry{}, err
+	if err := flush(); err != nil {
+		fail(err, len(batch))
 	}
-	l.seq = tip.Seq
-	l.hash = tip.Hash
-	l.file = tip.File
-	l.size = tip.Size
-
-	e.Time = now
-	e.Fields = copyMap(rec.Fields)
-	return e, nil
 }
 
 // Query returns matching entries, newest appended first.

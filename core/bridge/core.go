@@ -48,6 +48,7 @@ type Core interface {
 	Unblock(ctx context.Context, vault, host string) error
 
 	Activity(vault string, since time.Time) (egress.Snapshot, error)
+	Processes(ctx context.Context, vault string) (engine.ProcessList, error)
 	Audit(vault string, filter audit.Filter) ([]audit.Entry, error)
 
 	Events() <-chan engine.Event

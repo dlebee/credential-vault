@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dlebee/credential-vault/guest/supervisor"
+	"github.com/dlebee/credential-vault/spec/vmux"
 	"github.com/dlebee/credential-vault/spec/wire"
 )
 
@@ -156,14 +158,24 @@ func (a *Agent) Serve(ctx context.Context, ln net.Listener) error {
 
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	var delay time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			if sctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("agent: accept: %w", err)
+			if errors.Is(err, net.ErrClosed) {
+				return fmt.Errorf("agent: accept: %w", err)
+			}
+			// Out of file descriptors or another passing error: wait
+			// and keep serving. Returning would leave the vault with no
+			// agent until it is locked.
+			delay = AcceptBackoff(delay)
+			time.Sleep(delay)
+			continue
 		}
+		delay = 0
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -196,6 +208,16 @@ func (a *Agent) serveConn(ctx context.Context, conn net.Conn) {
 	fields, ferr := decodeFields(line)
 	if ferr != nil {
 		_ = writeResult(conn, &wire.ReplyError{Reason: "malformed"})
+		return
+	}
+	if _, ok := fields["mux"]; ok {
+		// The Mac carries many connections over this one (see spec/vmux):
+		// each stream is served as a connection of its own.
+		if string(line) != vmux.Preface {
+			_ = writeResult(conn, &wire.ReplyError{Reason: "unknown mux version"})
+			return
+		}
+		_ = vmux.Serve(cr, func(st net.Conn) { a.serveConn(ctx, st) })
 		return
 	}
 	if _, ok := fields["op"]; ok {
@@ -374,4 +396,15 @@ func (a *Agent) isUnlocked() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.unlocked
+}
+
+// AcceptBackoff is the wait after a failed Accept: 5 ms doubling to 1 s.
+func AcceptBackoff(d time.Duration) time.Duration {
+	if d == 0 {
+		return 5 * time.Millisecond
+	}
+	if d *= 2; d > time.Second {
+		d = time.Second
+	}
+	return d
 }

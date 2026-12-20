@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/spec/vmux"
 	"net"
 	"os"
 	"path/filepath"
@@ -248,6 +249,7 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = router.Close()
 		return fail(err)
 	}
+	e.channels.SetMaxPipes(vault, pipesForMemory(info.MemoryMB))
 	if err := e.channels.SetLocked(vault, false); err != nil {
 		_ = router.Close()
 		return fail(err)
@@ -261,6 +263,7 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		plugins: map[string]*pluginRun{},
 		cancel:  cancel,
 		ln:      ln,
+		started: time.Now(),
 	}
 	e.mu.Lock()
 	e.open[vault] = sess
@@ -274,11 +277,15 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	}
 
 	go e.serveEgress(sctx, vault, ln)
+	go e.watchMachine(sctx, vault, sess)
 
 	recs, err := e.installer.Installed(vault)
 	if err != nil {
 		_ = e.teardown(vault, true)
 		return err
+	}
+	for _, rec := range recs {
+		e.markStarting(vault, rec.ID, true)
 	}
 	for _, rec := range recs {
 		// One plugin that cannot start must not keep the vault locked: it is
@@ -535,15 +542,63 @@ func (e *Engine) serveEgress(ctx context.Context, vault string, ln net.Listener)
 		if err != nil {
 			return
 		}
-		go func(conn net.Conn) {
-			defer conn.Close()
-			plugin, daemon, rest, err := readIdentity(conn)
-			if err != nil {
-				return
-			}
-			_ = e.egress.Serve(ctx, rest, egress.Identity{Vault: vault, Plugin: plugin, Daemon: daemon})
-		}(c)
+		go e.serveEgressConn(ctx, vault, c, true)
 	}
+}
+
+// pipesForMemory is how many connections from the Mac one vault may hold
+// open at once: 2 per MB of vault memory (4096 for the default 2 GB),
+// between 256 and 16384. Each costs the vault a goroutine, buffers and a
+// socket to its daemon; past the cap, clients get "busy" instead of the
+// vault running out of memory.
+func pipesForMemory(mb int) int {
+	n := mb * 2
+	if n < 256 {
+		n = 256
+	}
+	if n > 16384 {
+		n = 16384
+	}
+	return n
+}
+
+// serveEgressConn serves one connection from the vault's egress proxy: an
+// identity line then the request, or (top level only) the vmux preface and
+// then one such stream per outbound connection.
+func (e *Engine) serveEgressConn(ctx context.Context, vault string, conn net.Conn, top bool) {
+	defer conn.Close()
+	plugin, daemon, rest, mux, err := readIdentity(conn)
+	if err != nil {
+		return
+	}
+	if mux {
+		if top {
+			_ = vmux.Serve(rest, func(st net.Conn) { e.serveEgressConn(ctx, vault, st, false) })
+		}
+		return
+	}
+	_ = e.egress.Serve(ctx, rest, egress.Identity{Vault: vault, Plugin: plugin, Daemon: daemon})
+}
+
+// watchMachine locks the vault when its VM stops on its own (the guest
+// powered off or crashed), so the app shows it locked and the next unlock
+// boots it again, instead of listing a vault as open with nothing behind it.
+func (e *Engine) watchMachine(ctx context.Context, vault string, sess *session) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-sess.machine.Done():
+	}
+	e.mu.Lock()
+	cur := e.open[vault]
+	e.mu.Unlock()
+	if cur != sess {
+		return // locked on purpose
+	}
+	if log, err := e.logFor(vault); err == nil {
+		_, _ = log.Append(audit.Entry{Vault: vault, Kind: "vault.stopped", Fields: map[string]string{"reason": "the vault's machine stopped on its own"}})
+	}
+	_ = e.Lock(vault)
 }
 
 func (e *Engine) teardown(vault string, lockChannels bool) error {

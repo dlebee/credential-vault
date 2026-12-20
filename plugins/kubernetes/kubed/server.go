@@ -128,10 +128,21 @@ func serve(ctx context.Context, cfg config) error {
 	defer kube.Close()
 	defer os.Remove(cfg.KubeSocket)
 
+	// HTTP/2 without TLS (prior knowledge) as well as HTTP/1.1: the Mac
+	// ends TLS and offers h2, so kubectl and cluster watchers send every
+	// request for a cluster over one connection. A vault can hold only a
+	// few hundred connections from the Mac at once.
+	protos := new(http.Protocols)
+	protos.SetHTTP1(true)
+	protos.SetUnencryptedHTTP2(true)
 	httpSrv := &http.Server{
 		Handler:           d.proxy,
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
+		Protocols:         protos,
+		// Watches are streams that stay open: a cluster watcher keeps
+		// hundreds on one connection. Go's default is 250 per connection.
+		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 1000},
 	}
 
 	errc := make(chan error, 2)
@@ -178,14 +189,23 @@ func serveControl(ctx context.Context, ln net.Listener, d *daemon) error {
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
+	var delay time.Duration
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			return fmt.Errorf("control accept: %w", err)
+			// Out of file descriptors: wait and keep serving.
+			if delay = delay * 2; delay == 0 {
+				delay = 5 * time.Millisecond
+			} else if delay > time.Second {
+				delay = time.Second
+			}
+			time.Sleep(delay)
+			continue
 		}
+		delay = 0
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

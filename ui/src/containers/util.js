@@ -36,6 +36,7 @@ export async function planPlugin(bridge, args) {
 
 export const VAULT_SCREENS = new Set([
   "DVault",
+  "DProcesses",
   "DP_azure",
   "DP_gh",
   "DP_git",

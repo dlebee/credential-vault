@@ -134,6 +134,13 @@ type session struct {
 	plugins map[string]*pluginRun
 	cancel  context.CancelFunc
 	ln      net.Listener
+	// started is when the vault's machine finished starting.
+	started time.Time
+	// startErrs is the last start error of plugins that did not start.
+	startErrs map[string]string
+	// starting lists plugins being started (at unlock, install or
+	// update), so the task manager says "starting", not "stopped".
+	starting map[string]bool
 }
 
 type pluginRun struct {
@@ -145,6 +152,8 @@ type pluginRun struct {
 	notes    []protocol.Notification
 	// stopped is set once stop ran during a lock.
 	stopped bool
+	// started is when plugin.wasm was loaded and started.
+	started time.Time
 }
 
 // pendingExport is a per-vault file written while plugin.wasm was inside a

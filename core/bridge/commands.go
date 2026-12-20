@@ -75,6 +75,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.rulesBlock(args)
 	case "rules.unblock":
 		return b.rulesUnblock(ctx, args)
+	case "vault.processes":
+		return b.vaultProcesses(args)
 	case "activity.network":
 		return b.activityNetwork(args)
 	case "activity.audit":
@@ -103,6 +105,10 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.mcpAddClaudeCode(ctx, args)
 	case "mcp.installClaudeDesktop":
 		return b.mcpInstallClaudeDesktop(ctx, args)
+	case "system.fileLimit":
+		return b.fileLimit()
+	case "system.setFileLimit":
+		return b.setFileLimit(ctx, args)
 	case "loginbox.state":
 		return b.loginBoxState(args)
 	case "loginbox.open":
@@ -647,6 +653,23 @@ func (b *Bridge) rulesUnblock(ctx context.Context, args json.RawMessage) (any, e
 	return map[string]any{"vault": a.Vault, "host": a.Host}, nil
 }
 
+// vaultProcesses is the vault's task manager: its services, plugin.wasm
+// and daemons, with state, restarts and recent daemon logs.
+func (b *Bridge) vaultProcesses(args json.RawMessage) (any, error) {
+	var a struct {
+		Vault string `json:"vault"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return b.core.Processes(ctx, a.Vault)
+}
+
 func (b *Bridge) activityNetwork(args json.RawMessage) (any, error) {
 	var a activityArgs
 	if err := decodeArgs(args, &a); err != nil {
@@ -987,4 +1010,48 @@ func wipeBytes(b []byte) {
 	for i := range b {
 		b[i] = 0
 	}
+}
+
+// MinFileLimit and MaxFileLimit bound the soft limit the app may set.
+const (
+	MinFileLimit = 1024
+	MaxFileLimit = 65536
+)
+
+func (b *Bridge) fileLimit() (any, error) {
+	if b.limits == nil {
+		return nil, errf("the open-file limit cannot be changed here")
+	}
+	return b.limits.State()
+}
+
+// setFileLimit raises macOS's open-file limit until restart or always, or
+// puts it back (mode off). macOS asks for an administrator password.
+func (b *Bridge) setFileLimit(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		Mode  string `json:"mode"`
+		Value int    `json:"value"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if b.limits == nil {
+		return nil, errf("the open-file limit cannot be changed here")
+	}
+	var err error
+	switch a.Mode {
+	case "off":
+		err = b.limits.Restore(ctx)
+	case "session", "always":
+		if a.Value < MinFileLimit || a.Value > MaxFileLimit {
+			return nil, errf("value must be between %d and %d", MinFileLimit, MaxFileLimit)
+		}
+		err = b.limits.Set(ctx, a.Value, a.Mode == "always")
+	default:
+		return nil, errf("mode must be session, always or off")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return b.limits.State()
 }

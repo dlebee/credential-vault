@@ -147,3 +147,7 @@ func (s *stubCore) Audit(string, audit.Filter) ([]audit.Entry, error) {
 func (s *stubCore) Events() <-chan engine.Event { return s.events }
 
 var _ bridge.Core = (*stubCore)(nil)
+
+func (s *stubCore) Processes(_ context.Context, vault string) (engine.ProcessList, error) {
+	return engine.ProcessList{Vault: vault, Processes: []engine.Process{}}, nil
+}

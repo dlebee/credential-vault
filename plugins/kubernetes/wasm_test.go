@@ -385,6 +385,7 @@ type fakeHost struct {
 	declineHosts map[string]bool
 	jobStatus    map[string]any
 	dropped      []string
+	mac          string // the macHookup state: on or off
 	dropPrompts  int
 }
 
@@ -449,6 +450,26 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			h.exports = append(h.exports, params.Name)
 			h.mu.Unlock()
 			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{}`))
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case "macHookup":
+			var params struct {
+				Op string `json:"op"`
+			}
+			_ = json.Unmarshal(got.Params, &params)
+			h.mu.Lock()
+			switch params.Op {
+			case "on", "off":
+				h.mac = params.Op
+			}
+			state := h.mac
+			if state == "" {
+				state = "off"
+			}
+			h.mu.Unlock()
+			resp, err := protocol.NewResult(got.ID, map[string]string{"state": state, "file": "~/.kube/config", "original": "~/.kube/config.credential-vault-original"})
 			if err != nil {
 				return nil, err
 			}
@@ -809,5 +830,28 @@ func TestPluginWasmAddErrorSurvivesRefresh(t *testing.T) {
 	view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
 	if strings.Contains(string(view), "kubeconfig has no cluster server") {
 		t.Fatalf("old error kept after a new action: %s", view)
+	}
+}
+
+// The "kubectl on this Mac" switch reads the app's hookup on open and
+// asks the app to turn it on and off; the plugin never touches the file.
+func TestPluginWasmKubectlOnMacSwitch(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
+	if !strings.Contains(view, `"id":"kube-on-mac"`) || !strings.Contains(view, "Off: kubectl uses your own ~/.kube/config.") {
+		t.Fatalf("no off switch: %s", view)
+	}
+	on, off := true, false
+	view = string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &on}))
+	if h.mac != "on" || !strings.Contains(view, "~/.kube/config.credential-vault-original") {
+		t.Fatalf("on: mac=%q %s", h.mac, view)
+	}
+	uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &off})
+	if h.mac != "off" {
+		t.Fatalf("off: mac=%q", h.mac)
 	}
 }

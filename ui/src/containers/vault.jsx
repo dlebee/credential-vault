@@ -14,6 +14,8 @@ import {
 } from "../screens.jsx";
 import { useScreenState } from "./state.js";
 import { ShellsContainer } from "./shells.jsx";
+import { ProcessesScreen } from "../processes.jsx";
+import { VaultProblem } from "../ui.jsx";
 import { findVault, secretPromptClick, treeHasSecretPrompt } from "./util.js";
 
 const PLUGIN_SCREENS = ["DVault", "DP_azure", "DP_gh", "DP_git", "DP_git_keys", "DP_git_setup", "DP_do", "DP_linode", "DK8sAdd", "DSecret", "DShells"];
@@ -180,6 +182,35 @@ export function VaultContainer({
 
   const name = vaultName(vault);
   const locked = vaultState(vault) !== "open";
+
+  // The vault's task manager, polled while it is open: the Processes tab
+  // shows it, and every vault page shows a banner when a service stopped.
+  const [procs, setProcs] = useState(null);
+  const [procsError, setProcsError] = useState("");
+  useEffect(() => {
+    if (!name || locked) {
+      setProcs(null);
+      return;
+    }
+    let live = true;
+    const load = () =>
+      bridge
+        .call("vault.processes", { vault: name })
+        .then((res) => {
+          if (!live) return;
+          setProcs(res);
+          setProcsError("");
+        })
+        .catch((err) => live && setProcsError(err.message));
+    load();
+    const every = route.screen === "DProcesses" ? 2000 : 5000;
+    const timer = setInterval(load, every);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [name, locked, route.screen]);
+  const procProblem = !locked && procs ? pick(procs, "problem", "Problem") : "";
   const pluginScreen = PLUGIN_SCREENS.includes(route.screen);
 
   const onUnlock = () =>
@@ -291,6 +322,19 @@ export function VaultContainer({
         onDismissError={screen.dismiss}
       />
     );
+  } else if (route.screen === "DProcesses") {
+    page = (
+      <ProcessesScreen
+        vault={vault}
+        list={procs}
+        error={procsError}
+        onDismissError={() => setProcsError("")}
+        now={now}
+        onKeep={onKeep}
+        onLock={onLock}
+        pending={!!screen.busy}
+      />
+    );
   } else if (route.screen === "DActivity" || route.screen === "DAudit") {
     page = (
       <ActivityScreen
@@ -380,7 +424,7 @@ export function VaultContainer({
 
   return (
     <>
-      {page}
+      <VaultProblem.Provider value={route.screen !== "DProcesses" ? procProblem : ""}>{page}</VaultProblem.Provider>
       {confirm && confirm.kind === "destroy" ? (
         <ConfirmDialog
           title={"Destroy vault " + name + "?"}

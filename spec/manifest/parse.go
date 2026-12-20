@@ -35,7 +35,7 @@ var (
 	reLaunchItem = regexp.MustCompile(`^tools\[[^\[\]]+\]\.launcher\.(env|exec)\[\d+\]$`)
 	reRuntimeI   = regexp.MustCompile(`^runtimes\[\d+\]$`)
 	reChanType   = regexp.MustCompile(`^daemons\[[^\[\]]+\]\.channels\[[^\[\]]+\]\.type$`)
-	reChanTLS    = regexp.MustCompile(`^daemons\[[^\[\]]+\]\.channels\[[^\[\]]+\]\.(?:tls|http)$`)
+	reChanTLS    = regexp.MustCompile(`^daemons\[[^\[\]]+\]\.channels\[[^\[\]]+\]\.(?:tls|http|http2)$`)
 	reVarStr     = regexp.MustCompile(`^variables\[[^\[\]]+\]\.(description|type|pattern)$`)
 	reVarBool    = regexp.MustCompile(`^variables\[[^\[\]]+\]\.(list|custom)$`)
 	reAssetItem  = regexp.MustCompile(`^assets\[[^\[\]]+\]$`)
@@ -466,7 +466,7 @@ func mapSchema(path string) (free bool, allowed map[string]bool, ok bool) {
 	case reChannels.MatchString(path):
 		return true, nil, true
 	case reChannel.MatchString(path):
-		return false, map[string]bool{"type": true, "tls": true, "http": true}, true
+		return false, map[string]bool{"type": true, "tls": true, "http": true, "http2": true}, true
 	case reVar.MatchString(path):
 		return false, map[string]bool{
 			"description": true, "type": true, "list": true,

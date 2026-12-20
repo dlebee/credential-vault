@@ -18,8 +18,36 @@ import (
 
 	"github.com/dlebee/credential-vault/guest/agent"
 	"github.com/dlebee/credential-vault/guest/supervisor"
+	"github.com/dlebee/credential-vault/spec/vmux"
 	"golang.org/x/sys/unix"
 )
+
+// vaultFiles is the open-file limit for init and everything it starts. The
+// kernel's default of 1024 (4096 hard) is used up by a Mac program that
+// holds a few thousand connections open through a channel, such as a
+// cluster watcher on every context: each one is a vsock, a socket to the
+// daemon and an upstream connection.
+const vaultFiles = 1 << 20
+
+// raiseFileLimit sets the open-file limit (soft and hard) before any daemon
+// starts, so they all inherit it. It also lifts the kernel-wide limits
+// when they are lower.
+func raiseFileLimit() {
+	for _, f := range []string{"/proc/sys/fs/nr_open", "/proc/sys/fs/file-max"} {
+		raw, err := os.ReadFile(f)
+		var cur int
+		if err == nil {
+			fmt.Sscan(strings.TrimSpace(string(raw)), &cur)
+		}
+		if cur < vaultFiles {
+			_ = os.WriteFile(f, []byte(fmt.Sprint(vaultFiles)), 0o644)
+		}
+	}
+	lim := unix.Rlimit{Cur: vaultFiles, Max: vaultFiles}
+	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
+		say("open-file limit: %v", err)
+	}
+}
 
 func say(f string, a ...any) { fmt.Printf("[vault] "+f+"\n", a...) }
 
@@ -51,6 +79,7 @@ func run() error {
 	_ = os.MkdirAll("/root", 0o700)
 	_ = unix.Sethostname([]byte("vault"))
 	loopbackUp()
+	raiseFileLimit()
 	_ = os.Setenv("PATH", "/root/.cv/tools:/usr/sbin:/usr/bin:/sbin:/bin")
 	_ = os.Setenv("HOME", "/root")
 
@@ -151,7 +180,17 @@ func validVault(s string) bool {
 	return true
 }
 
+// egressPool carries the vault's outbound connections as streams over a
+// few vsock connections to the host (spec/vmux): daemons may hold far more
+// connections than the VM can have vsock connections.
+var egressPool = &vmux.Pool{Dial: func(context.Context) (net.Conn, error) {
+	return dialVsock(hostCID, agentProxyPort)
+}}
+
 func dialHost() (net.Conn, error) {
+	if c, err := egressPool.Open(context.Background()); err == nil {
+		return c, nil
+	}
 	return dialVsock(hostCID, agentProxyPort)
 }
 

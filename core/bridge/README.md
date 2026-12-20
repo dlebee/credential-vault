@@ -62,6 +62,9 @@ App → UI, push:
 | `rules.list` | `Rules` | `vault` |
 | `rules.block` | `Block` | `vault`, `host` (`host:port`) |
 | `rules.unblock` | `Unblock` | `vault`, `host` |
+| `vault.processes` | `Processes` | `vault`. The task manager: services, plugin.wasm, daemons (state, PID, uptime, restarts, last exit, recent daemon output) and `problem` for the banner |
+| `system.fileLimit` | `FileLimiter.State` | none. macOS's open-file limit for new processes (launchd's `maxfiles`): `soft`, `hard`, `always` (boot setting installed), `recommended`, `default` |
+| `system.setFileLimit` | `FileLimiter.Set` / `Restore` | `mode` (`session` until restart, `always` at every boot, `off` to put back) and `value` (1024–65536). macOS asks for an administrator password; no timeout |
 | `activity.network` | `Activity` | `vault`, optional `since` (RFC3339) |
 | `activity.audit` | `Audit` | `vault`, optional `plugin`, `kind`, `since`, `until`, `limit` |
 | `settings.get` | settings store | `{}` |

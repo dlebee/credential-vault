@@ -514,6 +514,9 @@ func (m *Manifest) validateDaemons() error {
 				return fmt.Errorf("manifest: daemon %q: channel name %q must match [a-z0-9-]", name, chName)
 			}
 			ch := m.Daemons[name].Channels[chName]
+			if ch.HTTP2 && !ch.TLS {
+				return fmt.Errorf("manifest: daemon %q: channel %q: http2 needs tls", name, chName)
+			}
 			switch ch.Type {
 			case ChannelTCP:
 			case ChannelUnix:

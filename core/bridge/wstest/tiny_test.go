@@ -74,3 +74,7 @@ func (s *tinyCore) Audit(string, audit.Filter) ([]audit.Entry, error) { return n
 func (s *tinyCore) Events() <-chan engine.Event                       { return s.events }
 
 var _ bridge.Core = (*tinyCore)(nil)
+
+func (s *tinyCore) Processes(_ context.Context, vault string) (engine.ProcessList, error) {
+	return engine.ProcessList{Vault: vault, Processes: []engine.Process{}}, nil
+}

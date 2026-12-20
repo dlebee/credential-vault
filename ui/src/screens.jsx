@@ -1202,7 +1202,7 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
   );
 }
 
-export function SettingsGeneral({ settings, onSave, error, onDismissError }) {
+export function SettingsGeneral({ settings, onSave, error, onDismissError, children }) {
   const g = (settings && settings.general) || {};
   const yn = [
     { value: "yes", label: "Yes" },
@@ -1266,6 +1266,7 @@ export function SettingsGeneral({ settings, onSave, error, onDismissError }) {
             onChange={(v) => onSave({ lockOnSleep: !!g.lockOnSleep, startAtLogin: !!g.startAtLogin, menuBar: v === "show", appearance: g.appearance || "dark", maxUnlock: g.maxUnlock || "8h" })}
           />
         </section>
+        {children}
       </div>
       </TabPanel>
     </main>

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os/exec"
@@ -148,7 +149,18 @@ func (p *proc) runOnce(ctx context.Context) error {
 	} else {
 		p.lastExit = "exited 0"
 	}
+	exit, since := p.lastExit, p.since
 	p.mu.Unlock()
+	if ctx.Err() == nil {
+		// The daemon exited on its own: say so in its log, with the time
+		// (in the line's Time), how long it ran and its peak memory, so
+		// a crash leaves something to match against the audit log.
+		text := fmt.Sprintf("[supervisor] %s exited (%s) after %s", p.name, exit, p.now().Sub(since).Round(time.Second))
+		if mem := peakMemory(cmd.ProcessState); mem > 0 {
+			text += fmt.Sprintf(", peak memory %d MB", mem>>20)
+		}
+		p.logs.add(LogLine{Stream: "supervisor", Text: text + "; restarting", Time: p.now()})
+	}
 	return waitErr
 }
 

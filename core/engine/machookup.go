@@ -20,6 +20,10 @@ import (
 //
 // git: a marked include block in ~/.gitconfig pointing at Git's shared
 // export, which covers every vault with Git.
+//
+// kubernetes: ~/.kube/config becomes a link to Kubernetes' shared
+// kubeconfig (see kubehookup.go). The person's own file is set aside and
+// put back unchanged when the switch goes off.
 
 const (
 	hookupBegin = "# >>> credential-vault: git through your vaults (the app adds and removes this block)"
@@ -40,7 +44,7 @@ func hookupHome() (string, error) {
 }
 
 func (e *Engine) hostMacHookup(vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
-	if m == nil || m.ID != "git" || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+	if m == nil || (m.ID != "git" && m.ID != "kubernetes") || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
 	}
 	var p macHookupParams
@@ -50,6 +54,9 @@ func (e *Engine) hostMacHookup(vault, plugin string, m *manifest.Manifest, req p
 	home, err := hookupHome()
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	if m.ID == "kubernetes" {
+		return e.kubeMacHookup(vault, plugin, home, p.Op, req)
 	}
 	path := filepath.Join(home, ".gitconfig")
 	include := filepath.Join(e.root, "exports", "git", "config")

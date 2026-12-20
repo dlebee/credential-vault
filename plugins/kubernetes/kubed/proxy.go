@@ -2,16 +2,21 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +32,39 @@ type proxy struct {
 	run    Runner
 	now    func() time.Time
 	tokens sync.Map // cluster -> cachedExec
+
+	// trMu guards trs: one upstream transport per cluster, kept across
+	// requests so connections are reused. Each upstream connection leaves
+	// the vault through the egress proxy over vsock, and the VM holds only
+	// a few hundred of those at once.
+	trMu sync.Mutex
+	trs  map[string]clusterTransport
+
+	// flightMu guards flights: at most one exec credential run per
+	// cluster at a time; requests that arrive meanwhile wait for it.
+	flightMu sync.Mutex
+	flights  map[string]*tokenFlight
+	// execSlots caps exec credential runs across all clusters. Each run
+	// is kubelogin plus az (a Python process of about 100 MB): 22
+	// clusters at once ran a 2 GB vault out of memory, and the kernel
+	// killed kubed (20 Dec 2026).
+	execOnce  sync.Once
+	execSlots chan struct{}
+}
+
+// maxExecRuns is how many exec credential commands run at once; the rest
+// wait their turn.
+const maxExecRuns = 4
+
+type tokenFlight struct {
+	done  chan struct{}
+	token string
+	err   error
+}
+
+type clusterTransport struct {
+	key string // the TLS settings it was made with
+	tr  *http.Transport
 }
 
 const execRefreshSkew = 30 * time.Second
@@ -75,7 +113,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			stripClientCreds(req.Header)
 			applyClusterCreds(req, creds, auth)
 		},
-		Transport: p.transport(creds),
+		Transport: p.transport(cluster, creds),
 		ModifyResponse: func(resp *http.Response) error {
 			if resp != nil && resp.StatusCode == http.StatusUnauthorized {
 				p.tokens.Delete(cluster)
@@ -92,6 +130,9 @@ func proxyError(w http.ResponseWriter, r *http.Request, err error) {
 	msg := "cluster request failed"
 	if err != nil {
 		msg = err.Error()
+	}
+	if !errors.Is(err, context.Canceled) {
+		log.Printf("proxy %s %s: %s", r.Method, r.URL.Path, msg)
 	}
 	http.Error(w, msg, http.StatusBadGateway)
 }
@@ -214,10 +255,42 @@ func (c *prefixConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
-func (p *proxy) transport(creds kubeFile) http.RoundTripper {
+// transport is the cluster's upstream transport, made once and reused
+// while its TLS settings stay the same. It speaks HTTP/2 to the API
+// server, so every request and watch for one cluster shares a connection.
+// Upgrades (exec, port-forward) do not use it: serveUpgrade dials its own
+// HTTP/1.1 connection.
+func (p *proxy) transport(cluster string, creds kubeFile) http.RoundTripper {
+	key := transportKey(creds)
+	p.trMu.Lock()
+	defer p.trMu.Unlock()
+	if ct, ok := p.trs[cluster]; ok {
+		if ct.key == key {
+			return ct.tr
+		}
+		ct.tr.CloseIdleConnections()
+	}
+	if p.trs == nil {
+		p.trs = map[string]clusterTransport{}
+	}
+	tr := newUpstreamTransport(creds)
+	p.trs[cluster] = clusterTransport{key: key, tr: tr}
+	return tr
+}
+
+func transportKey(creds kubeFile) string {
+	h := sha256.New()
+	for _, b := range [][]byte{creds.CAData, creds.CertData, creds.KeyData} {
+		h.Write(b)
+		h.Write([]byte{0})
+	}
+	fmt.Fprintf(h, "%t", creds.Insecure)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func newUpstreamTransport(creds kubeFile) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.ForceAttemptHTTP2 = false
-	tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	tr.ForceAttemptHTTP2 = true
 	tr.TLSClientConfig = tlsConfig(creds)
 	tr.Proxy = http.ProxyFromEnvironment
 	tr.ResponseHeaderTimeout = 0
@@ -270,10 +343,61 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 			return cached.token, nil
 		}
 	}
+	// One run per cluster: a client that opens many connections at once
+	// (a cluster watcher's first lists) would otherwise start kubelogin
+	// and az once per request.
+	p.flightMu.Lock()
+	if f, ok := p.flights[cluster]; ok {
+		p.flightMu.Unlock()
+		select {
+		case <-f.done:
+			return f.token, f.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if p.flights == nil {
+		p.flights = map[string]*tokenFlight{}
+	}
+	f := &tokenFlight{done: make(chan struct{})}
+	p.flights[cluster] = f
+	p.flightMu.Unlock()
+	// The fetch does not belong to the request that started it: it waits
+	// for a slot and runs to the end even if that request gives up, so
+	// the next request for the cluster finds the token cached.
+	go func() {
+		p.execOnce.Do(func() { p.execSlots = make(chan struct{}, maxExecRuns) })
+		p.execSlots <- struct{}{}
+		f.token, f.err = p.runExec(context.Background(), cluster, creds)
+		<-p.execSlots
+		p.flightMu.Lock()
+		delete(p.flights, cluster)
+		p.flightMu.Unlock()
+		close(f.done)
+	}()
+	select {
+	case <-f.done:
+		return f.token, f.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// runExec runs the cluster's exec credential command and caches the token.
+func (p *proxy) runExec(ctx context.Context, cluster string, creds kubeFile) (token string, err error) {
 	cmd := creds.Exec.Command
 	if cmd == "" {
 		return "", fmt.Errorf("exec credential has no command")
 	}
+	start := time.Now()
+	defer func() {
+		// Never the token: the cluster, the tool, how long, and the error.
+		if err != nil {
+			log.Printf("token for %s: %s failed after %s: %v", cluster, path.Base(cmd), time.Since(start).Round(time.Millisecond), err)
+		} else {
+			log.Printf("token for %s: %s took %s", cluster, path.Base(cmd), time.Since(start).Round(time.Millisecond))
+		}
+	}()
 	if i := strings.LastIndex(cmd, "/"); i >= 0 {
 		cmd = cmd[i+1:]
 	}

@@ -58,6 +58,35 @@ type Config struct {
 	// ClaudeDesktop installs the Claude Desktop extension. Nil makes
 	// mcp.installClaudeDesktop fail.
 	ClaudeDesktop ClaudeDesktopInstaller
+	// FileLimit, when set, reads and raises macOS's open-file limit for
+	// new processes (launchd's maxfiles), which Apple's VM process uses.
+	FileLimit FileLimiter
+}
+
+// FileLimitState is macOS's open-file limit for new processes.
+type FileLimitState struct {
+	// Soft is launchd's soft maxfiles: what each new process, Apple's VM
+	// process included, may open. macOS's default is 256.
+	Soft int `json:"soft"`
+	// Hard is launchd's hard maxfiles ("unlimited" on macOS).
+	Hard string `json:"hard"`
+	// Always is true when the app's LaunchDaemon sets the limit at boot.
+	Always bool `json:"always"`
+	// Recommended is the soft limit the app suggests.
+	Recommended int `json:"recommended"`
+	// Default is macOS's default soft limit.
+	Default int `json:"default"`
+}
+
+// FileLimiter raises or restores macOS's open-file limit. Set and Restore
+// ask for an administrator password through macOS's own prompt.
+type FileLimiter interface {
+	State() (FileLimitState, error)
+	// Set raises the soft limit to n; always also sets it at every boot.
+	Set(ctx context.Context, n int, always bool) error
+	// Restore puts back the limit from before Set and removes the boot
+	// setting.
+	Restore(ctx context.Context) error
 }
 
 // ClaudeDesktopInstaller hands the app's extension to Claude Desktop.
@@ -90,6 +119,7 @@ type Bridge struct {
 	claude    ClaudeCodeAdder
 	claudeCmd func(string) string
 	desktop   ClaudeDesktopInstaller
+	limits    FileLimiter
 
 	mu     sync.Mutex
 	tr     Transport
@@ -137,6 +167,7 @@ func New(cfg Config) (*Bridge, error) {
 		claude:    cfg.ClaudeCode,
 		desktop:   cfg.ClaudeDesktop,
 		claudeCmd: cfg.ClaudeCodeCommand,
+		limits:    cfg.FileLimit,
 		pairs:     cfg.Pairings,
 		prompt:    cfg.Prompt,
 		wait:      wait,
@@ -311,7 +342,8 @@ func waitsOnUser(cmd string) bool {
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
 		"plugin.install", "plugin.remove", "plugin.update",
 		"rules.unblock", "settings.catalog",
-		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop":
+		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop",
+		"system.setFileLimit":
 		return true
 	default:
 		return false

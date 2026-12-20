@@ -10,6 +10,7 @@ import (
 )
 
 func main() {
+	raiseFileLimit()
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "credential-vault: %v\n", err)
 		os.Exit(1)

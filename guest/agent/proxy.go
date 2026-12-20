@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/dlebee/credential-vault/spec/wire"
 )
@@ -49,14 +50,21 @@ func ServeProxy(ctx context.Context, ln net.Listener, dialHost func() (net.Conn,
 
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	var delay time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			if sctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("agent: proxy accept: %w", err)
+			if errors.Is(err, net.ErrClosed) {
+				return fmt.Errorf("agent: proxy accept: %w", err)
+			}
+			delay = AcceptBackoff(delay)
+			time.Sleep(delay)
+			continue
 		}
+		delay = 0
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

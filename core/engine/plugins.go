@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -31,6 +32,12 @@ func (e *Engine) Plan(ctx context.Context, src installer.Source, vault string, v
 func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choices installer.Choices, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
+	}
+	if e.isOpen(plan.Vault) {
+		// Until it runs again (or the install fails), the plugin is
+		// starting, not stopped.
+		e.markStarting(plan.Vault, plan.ID, true)
+		defer e.markStarting(plan.Vault, plan.ID, false)
 	}
 	if plan.Replaces != "" && e.isOpen(plan.Vault) {
 		_ = e.stopPlugin(plan.Vault, plan.ID)
@@ -120,6 +127,9 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 		if err := e.dropExports(vault, m, false); err != nil {
 			return fmt.Errorf("engine: remove %s exports: %w", id, err)
 		}
+		if m.ID == "kubernetes" && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			e.kubeHookupOffIfLast(vault)
+		}
 	}
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)
@@ -134,7 +144,37 @@ func (e *Engine) Installed(vault string) ([]installer.Record, error) {
 	return e.installer.Installed(vault)
 }
 
-func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Record) error {
+// markStarting records that plugin id of vault is being started, or no
+// longer is.
+func (e *Engine) markStarting(vault, id string, on bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sess := e.open[vault]
+	if sess == nil {
+		return
+	}
+	if sess.starting == nil {
+		sess.starting = map[string]bool{}
+	}
+	if on {
+		sess.starting[id] = true
+	} else {
+		delete(sess.starting, id)
+	}
+}
+
+func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Record) (err error) {
+	e.markStarting(vault, rec.ID, true)
+	defer func() {
+		e.markStarting(vault, rec.ID, false)
+		if err == nil {
+			e.mu.Lock()
+			if sess := e.open[vault]; sess != nil {
+				delete(sess.startErrs, rec.ID)
+			}
+			e.mu.Unlock()
+		}
+	}()
 	sess := e.session(vault)
 	if sess == nil {
 		return fmt.Errorf("engine: vault %s is locked", vault)
@@ -157,7 +197,7 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 		_ = e.channels.Stop(vault, rec.ID)
 		return err
 	}
-	run := &pluginRun{wasm: p, manifest: m, record: rec}
+	run := &pluginRun{wasm: p, manifest: m, record: rec, started: time.Now()}
 	e.mu.Lock()
 	if sess.plugins == nil {
 		sess.plugins = map[string]*pluginRun{}
@@ -494,6 +534,14 @@ func (discardAudit) Append(en audit.Entry) (audit.Entry, error) { return en, nil
 // auditStartFailure records that a plugin could not start. The error text is
 // cut to 300 bytes: it may quote what the plugin returned.
 func (e *Engine) auditStartFailure(vault, id string, err error) {
+	e.mu.Lock()
+	if sess := e.open[vault]; sess != nil {
+		if sess.startErrs == nil {
+			sess.startErrs = map[string]string{}
+		}
+		sess.startErrs[id] = err.Error()
+	}
+	e.mu.Unlock()
 	log, lerr := e.logFor(vault)
 	if lerr != nil {
 		return

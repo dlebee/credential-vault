@@ -1,4 +1,5 @@
-import { useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useState } from "preact/hooks";
 import { VERSION_LABEL } from "./version.js";
 import { href } from "./routes.js";
 import {
@@ -201,9 +202,29 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
   );
 }
 
+/** VaultProblem carries the vault's task-manager problem (a service that
+ * stopped or keeps restarting) to VaultHeader, which every vault screen
+ * renders, so the banner sits at the top of the page. */
+export const VaultProblem = createContext("");
+
+/** ServiceBanner says an internal service of the vault needs attention,
+ * with a link to the Processes tab. */
+export function ServiceBanner({ vault, problem }) {
+  if (!problem) return null;
+  return (
+    <div class="banner error svc-banner" role="alert">
+      An internal service of {vault} needs attention: {problem}.{" "}
+      <a href={href("DProcesses", vault)}>See processes</a>
+    </div>
+  );
+}
+
 export function VaultHeader({ vault, now, onKeep, onLock, pending }) {
   const name = vaultName(vault);
+  const problem = useContext(VaultProblem);
   return (
+    <>
+    <ServiceBanner vault={name} problem={problem} />
     <div class="page-head">
       <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
         <Ring vault={vault} size={30} now={now} />
@@ -230,6 +251,7 @@ export function VaultHeader({ vault, now, onKeep, onLock, pending }) {
         ) : null}
       </div>
     </div>
+    </>
   );
 }
 
@@ -270,6 +292,7 @@ export function VaultTabs({ vault, screen }) {
     ...(shellVaults.has(vault) ? [["DShells", "Shells"]] : []),
     ["DActivity", "Activity"],
     ["DRules", "Rules"],
+    ["DProcesses", "Processes"],
     ["DVaultSettings", "Settings"],
   ];
   const current = vaultTabCurrent(screen);

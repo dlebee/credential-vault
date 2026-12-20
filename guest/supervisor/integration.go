@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -156,11 +157,23 @@ func (s *Supervisor) serveIntegration(ctx context.Context, ln net.Listener, plug
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
+	var delay time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
-			return
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// A passing error (out of file descriptors): keep serving.
+			if delay = delay * 2; delay == 0 {
+				delay = 5 * time.Millisecond
+			} else if delay > time.Second {
+				delay = time.Second
+			}
+			time.Sleep(delay)
+			continue
 		}
+		delay = 0
 		go s.serveIntegrationConn(ctx, c, plugin, daemon)
 	}
 }

@@ -53,39 +53,77 @@ func (l *Log) repairTail() error {
 		return nil
 	}
 	rest := refs[n:]
-	if len(rest) != 1 {
+	// Past the head: a run of whole records chained from it (one batch of
+	// Append, which never spans segments), then at most one cut-off line,
+	// all in one segment.
+	k := 0
+	seq, hash := c.Seq, c.Hash
+	for k < len(rest) && rest[k].reason == "" && rest[k].rec.Seq == seq+1 && rest[k].rec.Prev == hash {
+		seq, hash = rest[k].rec.Seq, rest[k].rec.Hash
+		k++
+	}
+	tail := rest[k:]
+	torn := len(tail) == 1 && tail[0].reason == BreakTruncated && len(tail[0].raw) > 0
+	if len(tail) > 1 || (len(tail) == 1 && !torn) {
 		return nil
 	}
-	extra := rest[0]
-	if extra.reason == "" && extra.rec.Seq == c.Seq+1 && extra.rec.Prev == c.Hash {
-		return l.rollHead(c, extra)
+	if k == 0 {
+		if torn {
+			return l.dropPartial(c, tail[0])
+		}
+		return nil
 	}
-	if extra.reason == BreakTruncated && len(extra.raw) > 0 {
-		return l.dropPartial(c, extra)
+	for _, r := range rest {
+		if r.file != rest[0].file {
+			return nil
+		}
 	}
-	return nil
+	if torn {
+		ok, err := l.cutTorn(rest[0].file, tail[0].raw)
+		if err != nil || !ok {
+			return err
+		}
+	}
+	return l.rollHeadMany(c, rest[:k])
 }
 
-// rollHead commits extra when it is the single record past c.
-func (l *Log) rollHead(c commit, extra ref) error {
+// cutTorn removes a cut-off last line raw from file when it follows a
+// whole line.
+func (l *Log) cutTorn(file string, raw []byte) (bool, error) {
+	path := filepath.Join(l.dir, file)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	if bytes.Contains(raw, []byte("\n")) || len(data) <= len(raw) || !bytes.HasSuffix(data, raw) || data[len(data)-len(raw)-1] != '\n' {
+		return false, nil
+	}
+	return true, truncateFile(l.dir, path, int64(len(data)-len(raw)))
+}
+
+// rollHeadMany commits good, the whole records just past c, when they
+// are exactly what follows c in c's segment or fill the next segment.
+func (l *Log) rollHeadMany(c commit, good []ref) error {
+	var want []byte
+	for _, r := range good {
+		want = append(want, withNL(r.raw)...)
+	}
+	last := good[len(good)-1]
 	next, err := nextSegment(c.File)
 	if err != nil {
 		next = ""
 	}
-	switch extra.file {
+	switch last.file {
 	case c.File:
 		data, err := os.ReadFile(filepath.Join(l.dir, c.File))
 		if err != nil {
 			return err
 		}
 		suffix, ok := suffixAfter(data, c)
-		if !ok || !bytes.Equal(suffix, withNL(extra.raw)) {
+		if !ok || !bytes.Equal(suffix, want) {
 			return nil
 		}
-		return writeCommit(l.dir, commit{
-			Seq: extra.rec.Seq, Hash: extra.rec.Hash,
-			File: c.File, Size: int64(len(data)),
-		})
+		return writeCommit(l.dir, commit{Seq: last.rec.Seq, Hash: last.rec.Hash, File: c.File, Size: int64(len(data))})
 	case next:
 		head, err := os.ReadFile(filepath.Join(l.dir, c.File))
 		if err != nil {
@@ -99,13 +137,10 @@ func (l *Log) rollHead(c commit, extra ref) error {
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(data, withNL(extra.raw)) {
+		if !bytes.Equal(data, want) {
 			return nil
 		}
-		return writeCommit(l.dir, commit{
-			Seq: extra.rec.Seq, Hash: extra.rec.Hash,
-			File: next, Size: int64(len(data)),
-		})
+		return writeCommit(l.dir, commit{Seq: last.rec.Seq, Hash: last.rec.Hash, File: next, Size: int64(len(data))})
 	default:
 		return nil
 	}

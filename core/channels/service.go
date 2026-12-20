@@ -21,6 +21,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
+	"github.com/dlebee/credential-vault/spec/vmux"
 	"github.com/dlebee/credential-vault/spec/wire"
 )
 
@@ -70,9 +71,27 @@ const (
 	ReasonOff = "off"
 	// ReasonReset means the machine crashed and the pipe was reset.
 	ReasonReset = "reset"
+	// ReasonBusy means the vault already had MaxPipesPerVault connections
+	// open from the Mac: the client is told to come back later.
+	ReasonBusy = "busy"
+	// FieldRepeats is on a refusal entry: how many more refusals of the
+	// same kind on the same channel were not written since the last one.
+	FieldRepeats = "repeats"
 
 	handshakeTimeout = 10 * time.Second
 )
+
+// MaxPipesPerVault caps the connections open at once from the Mac into one
+// vault, across its channels, when the engine has not set a cap sized by
+// the vault's memory (SetMaxPipes). Connections travel as streams over a
+// few vsock connections (spec/vmux), so the cap protects the vault's
+// memory, not the VM's vsock limit. A client over the cap gets "busy"
+// (503) and the vault keeps serving. A var for tests.
+var MaxPipesPerVault = 1024
+
+// refuseEvery is how often one kind of refusal on one channel is written
+// to the audit log; the ones between are counted in the next entry.
+var refuseEvery = 10 * time.Second
 
 // nameRE is the intersection of a manifest id and a start-params slug:
 // a letter, then letters, digits, or dashes, not ending in a dash.
@@ -106,12 +125,26 @@ type Service struct {
 	runs    map[string]*running
 	pending map[string]bool
 	pipes   map[*pipe]*endpoint
+	// refused throttles refusal entries: key is endpoint key + reason.
+	refused map[string]*refuseCount
+}
+
+type refuseCount struct {
+	last   time.Time
+	missed int
 }
 
 type vaultState struct {
 	machine vm.Machine
 	auditor Auditor
 	locked  bool
+	// pool carries this vault's channel connections as streams over a
+	// few vsock connections (spec/vmux), so the number of Mac clients is
+	// not bounded by the VM's vsock limit.
+	pool *vmux.Pool
+	// maxPipes caps open connections into this vault; 0 is
+	// MaxPipesPerVault.
+	maxPipes int
 }
 
 type running struct {
@@ -225,6 +258,7 @@ type chanSpec struct {
 	tls    bool
 	unix   bool
 	http   bool
+	http2  bool
 }
 
 // Open prepares root for channel listeners, certificates, and sockets.
@@ -279,14 +313,36 @@ func (s *Service) SetMachine(vault string, m vm.Machine) error {
 	same := v.machine == m
 	v.machine = m
 	var pipes []*pipe
+	var oldPool *vmux.Pool
 	if !same {
 		pipes = s.takePipes(vault, "")
+		oldPool = v.pool
+		v.pool = nil
+		if m != nil {
+			v.pool = &vmux.Pool{Dial: func(ctx context.Context) (net.Conn, error) {
+				return m.Dial(ctx, SupervisorPort)
+			}}
+		}
 	}
 	s.mu.Unlock()
 	for _, p := range pipes {
 		p.close()
 	}
+	if oldPool != nil {
+		oldPool.Close()
+	}
 	return nil
+}
+
+// SetMaxPipes sets the cap on open connections into one vault (sized by
+// the vault's memory). Zero or less goes back to MaxPipesPerVault.
+func (s *Service) SetMaxPipes(vault string, n int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureVault(vault).maxPipes = n
 }
 
 // SetAuditor records the vault audit log. Start refuses a vault without one.
@@ -468,6 +524,13 @@ func (s *Service) Close() error {
 	}
 	s.runs = nil
 	pipes := s.takePipes("", "")
+	var pools []*vmux.Pool
+	for _, v := range s.vaults {
+		if v.pool != nil {
+			pools = append(pools, v.pool)
+			v.pool = nil
+		}
+	}
 	s.mu.Unlock()
 	for _, r := range all {
 		for _, ep := range r.ends {
@@ -476,6 +539,9 @@ func (s *Service) Close() error {
 	}
 	for _, p := range pipes {
 		p.close()
+	}
+	for _, p := range pools {
+		p.Close()
 	}
 	for _, r := range all {
 		r.wg.Wait()
@@ -575,6 +641,10 @@ func (s *Service) listenOne(vault, plugin, key string, sp chanSpec) (*endpoint, 
 				ln.Close()
 				return nil, err
 			}
+			if sp.http2 {
+				cfg = cfg.Clone()
+				cfg.NextProtos = []string{"h2", "http/1.1"}
+			}
 			ep.tlsCfg = cfg
 			ep.info = protocol.Channel{
 				Address: "https://" + host,
@@ -592,16 +662,36 @@ func (s *Service) listenOne(vault, plugin, key string, sp chanSpec) (*endpoint, 
 }
 
 func (s *Service) accept(ep *endpoint) {
+	delay := time.Duration(0)
 	for {
 		c, err := ep.ln.Accept()
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// Out of file descriptors, or another passing error: wait and
+			// keep serving, so the channel never stops for good.
+			delay = acceptBackoff(delay)
+			time.Sleep(delay)
+			continue
 		}
+		delay = 0
 		if !s.spawn(ep, c) {
 			_ = c.Close()
 			return
 		}
 	}
+}
+
+// acceptBackoff is the wait after a failed Accept: 5 ms doubling to 1 s.
+func acceptBackoff(d time.Duration) time.Duration {
+	if d == 0 {
+		return 5 * time.Millisecond
+	}
+	if d *= 2; d > time.Second {
+		d = time.Second
+	}
+	return d
 }
 
 func (s *Service) spawn(ep *endpoint, c net.Conn) bool {
@@ -633,6 +723,9 @@ func (s *Service) serveConn(ep *endpoint, raw net.Conn) {
 		// be noise, so only plain channels answer here.
 		if reason == ReasonLocked && ep.tlsCfg == nil {
 			httpRefuse(ep, raw, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
+		}
+		if reason == ReasonBusy {
+			refuseBusy(ep, raw)
 		}
 		_ = raw.Close()
 		return
@@ -681,7 +774,7 @@ func (s *Service) serveConn(ep *endpoint, raw net.Conn) {
 		}
 		return
 	}
-	vs, err := machine.Dial(p.ctx, SupervisorPort)
+	vs, err := s.dialVault(p.ctx, ep.vault, machine)
 	if err != nil {
 		s.auditDial(ep, p)
 		return
@@ -764,6 +857,19 @@ func (s *Service) track(ep *endpoint, p *pipe) (bool, string) {
 	if s.pipes == nil {
 		s.pipes = map[*pipe]*endpoint{}
 	}
+	open := 0
+	for _, other := range s.pipes {
+		if other.vault == ep.vault {
+			open++
+		}
+	}
+	limit := MaxPipesPerVault
+	if v.maxPipes > 0 {
+		limit = v.maxPipes
+	}
+	if open >= limit {
+		return false, ReasonBusy
+	}
 	s.pipes[p] = ep
 	return true, ""
 }
@@ -779,6 +885,57 @@ func (s *Service) isLocked(vault string) bool {
 	defer s.mu.Unlock()
 	v := s.vaults[vault]
 	return v == nil || v.locked
+}
+
+// Stats is what the relay holds for one vault: connections open from the
+// Mac, the cap, and streams open on the vault's vsock pool.
+type Stats struct {
+	Open    int `json:"open"`
+	Max     int `json:"max"`
+	Streams int `json:"streams"`
+}
+
+// Stats reports the relay's connections into vault.
+func (s *Service) Stats(vault string) Stats {
+	if s == nil {
+		return Stats{}
+	}
+	s.mu.Lock()
+	st := Stats{Max: MaxPipesPerVault}
+	var pool *vmux.Pool
+	if v := s.vaults[vault]; v != nil {
+		if v.maxPipes > 0 {
+			st.Max = v.maxPipes
+		}
+		pool = v.pool
+	}
+	for _, ep := range s.pipes {
+		if ep.vault == vault {
+			st.Open++
+		}
+	}
+	s.mu.Unlock()
+	if pool != nil {
+		st.Streams = pool.Streams()
+	}
+	return st
+}
+
+// dialVault opens a connection into the vault: a stream on the vault's
+// pool, or a vsock connection of its own when the pool cannot open one.
+func (s *Service) dialVault(ctx context.Context, vault string, machine vm.Machine) (net.Conn, error) {
+	s.mu.Lock()
+	var pool *vmux.Pool
+	if v := s.vaults[vault]; v != nil && v.machine == machine {
+		pool = v.pool
+	}
+	s.mu.Unlock()
+	if pool != nil {
+		if st, err := pool.Open(ctx); err == nil {
+			return st, nil
+		}
+	}
+	return machine.Dial(ctx, SupervisorPort)
 }
 
 func (s *Service) machineOf(vault string) vm.Machine {
@@ -800,6 +957,15 @@ func (s *Service) auditor(vault string) Auditor {
 }
 
 func (s *Service) audit(ep *endpoint, kind string, fields map[string]string) error {
+	if kind == KindRefuse {
+		write, missed := s.throttleRefuse(ep.key + "\x00" + fields[FieldReason])
+		if !write {
+			return nil
+		}
+		if missed > 0 {
+			fields[FieldRepeats] = strconv.Itoa(missed)
+		}
+	}
 	a := s.auditor(ep.vault)
 	if a == nil {
 		return ErrNoAuditor
@@ -814,6 +980,50 @@ func (s *Service) audit(ep *endpoint, kind string, fields map[string]string) err
 		return fmt.Errorf("channels: audit %s: %w", kind, err)
 	}
 	return nil
+}
+
+// throttleRefuse says whether to write a refusal now, and how many of the
+// same were skipped since the last one written.
+func (s *Service) throttleRefuse(key string) (bool, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused == nil {
+		s.refused = map[string]*refuseCount{}
+	}
+	now := time.Now()
+	rc := s.refused[key]
+	if rc == nil {
+		s.refused[key] = &refuseCount{last: now}
+		return true, 0
+	}
+	if now.Sub(rc.last) < refuseEvery {
+		rc.missed++
+		return false, 0
+	}
+	missed := rc.missed
+	rc.last, rc.missed = now, 0
+	return true, missed
+}
+
+// refuseBusy answers a connection over the cap: a plain HTTP channel gets
+// a 503 at once; a TLS channel gets its handshake first, so kubectl and
+// other clients read the 503 instead of a dropped connection.
+func refuseBusy(ep *endpoint, raw net.Conn) {
+	msg := "vault " + ep.vault + " has too many connections open from this Mac; try again shortly"
+	if ep.tlsCfg == nil {
+		httpRefuse(ep, raw, msg)
+		return
+	}
+	_ = raw.SetDeadline(time.Now().Add(handshakeTimeout))
+	// HTTP/1.1 only, so the 503 below is what the client expects to read.
+	cfg := ep.tlsCfg.Clone()
+	cfg.NextProtos = []string{"http/1.1"}
+	tc := tls.Server(raw, cfg)
+	if tc.Handshake() != nil {
+		return
+	}
+	writeRefusal(tc, msg)
+	_ = tc.Close()
 }
 
 func pipeFields(ep *endpoint, to, from int64, reason string) map[string]string {
@@ -868,7 +1078,7 @@ func channelSpecs(m *manifest.Manifest) ([]chanSpec, error) {
 func specFrom(daemon, name string, ch manifest.Channel) (chanSpec, error) {
 	switch ch.Type {
 	case manifest.ChannelTCP:
-		return chanSpec{daemon: daemon, name: name, tls: ch.TLS, http: ch.HTTP}, nil
+		return chanSpec{daemon: daemon, name: name, tls: ch.TLS, http: ch.HTTP, http2: ch.HTTP2 && ch.TLS}, nil
 	case manifest.ChannelUnix:
 		if ch.TLS {
 			return chanSpec{}, fmt.Errorf("channel %s: tls is only valid for tcp", name)
@@ -906,6 +1116,11 @@ func httpRefuse(ep *endpoint, c net.Conn, msg string) {
 	if !ep.http || c == nil {
 		return
 	}
+	writeRefusal(c, msg)
+}
+
+// writeRefusal reads the client's request and answers 503 with msg.
+func writeRefusal(c net.Conn, msg string) {
 	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 	_, _ = http.ReadRequest(bufio.NewReader(c))
 	body, _ := json.Marshal(map[string]string{"message": "credential-vault: " + msg})

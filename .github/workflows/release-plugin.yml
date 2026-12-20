@@ -1,0 +1,80 @@
+# Release one official plugin: push a tag like plugins/git/v0.1.0.
+#
+# The tag names the plugin folder and its version; the version must equal
+# the `version:` in plugins/<id>/cvplugin.yaml. The job runs that plugin's
+# `make dist` (pure Go, -trimpath, no build id, so the bytes are
+# reproducible), builds it a second time and fails unless both builds match,
+# checks SHA256SUMS, and publishes the dist files as the release assets.
+# The app installs from exactly these files and checks them against
+# SHA256SUMS and the digests pinned in cvplugin.yaml.
+name: release-plugin
+
+on:
+  push:
+    tags: ["plugins/*/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-plugin-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plugin:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+
+      - name: Plugin and version from tag
+        id: t
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          rest="${TAG#plugins/}"
+          id="${rest%%/v*}"
+          version="${rest#*/v}"
+          case "$id" in
+            kubernetes|azure-cli|github-cli|git|digitalocean|linode) ;;
+            *) echo "::error::$id is not an official plugin"; exit 1 ;;
+          esac
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "::error::bad version $version"; exit 1; }
+          manifest="$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "plugins/$id/cvplugin.yaml" | head -1)"
+          [ "$manifest" = "$version" ] || { echo "::error::tag says $version, plugins/$id/cvplugin.yaml says $manifest"; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build twice and compare
+        env:
+          ID: ${{ steps.t.outputs.id }}
+        run: |
+          set -euo pipefail
+          make -C "plugins/$ID" dist DIST="$RUNNER_TEMP/a"
+          make -C "plugins/$ID" dist DIST="$RUNNER_TEMP/b"
+          diff -r "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+          (cd "$RUNNER_TEMP/a" && shasum -a 256 -c SHA256SUMS)
+          # cvplugin.yaml must pin real digests, not the source placeholders.
+          if grep -q 'sha256:…' "$RUNNER_TEMP/a/cvplugin.yaml"; then echo "::error::placeholder digest left in cvplugin.yaml"; exit 1; fi
+          # SHA256SUMS lists every file and nothing else.
+          diff <(cd "$RUNNER_TEMP/a" && ls | grep -v '^SHA256SUMS$' | sort) <(awk '{print $2}' "$RUNNER_TEMP/a/SHA256SUMS" | sort)
+          cat "$RUNNER_TEMP/a/SHA256SUMS"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          ID: ${{ steps.t.outputs.id }}
+          VERSION: ${{ steps.t.outputs.version }}
+        run: |
+          set -euo pipefail
+          # --latest=false: the repository's Latest release stays the app.
+          gh release create "$TAG" "$RUNNER_TEMP"/a/* \
+            --latest=false \
+            --title "Plugin $ID $VERSION" \
+            --notes "Official credential-vault plugin \`$ID\` $VERSION. Installed by the app from these files, checked against SHA256SUMS and the digests in cvplugin.yaml."
