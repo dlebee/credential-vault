@@ -289,7 +289,10 @@ export function PluginsScreen({
               {plugins.length === 0 ? <Empty text="No plugins in this vault yet." /> : null}
               {plugins.map((p) => {
                 const id = pluginId(p);
-                const st = pluginStatus(views[id] || (id === (rec && pluginId(rec)) ? view : null));
+                const notice = pick(p, "notice", "Notice");
+                const st = notice
+                  ? { level: "warning", text: "Update needed" }
+                  : pluginStatus(views[id] || (id === (rec && pluginId(rec)) ? view : null));
                 return (
                   <a key={id} href={href("DVault", name, id)} class={"plugin-tab" + (id === (rec && pluginId(rec)) ? " on" : "")}>
                     <StatusDot level={st ? st.level : "ready"} />
@@ -318,6 +321,14 @@ export function PluginsScreen({
                     </button>
                   </span>
                 </div>
+                {pick(rec, "notice", "Notice") ? (
+                  <div class="banner reminder-banner" role="status">
+                    <span class="banner-text">{pick(rec, "notice", "Notice")}</span>
+                    <button type="button" class="btn s" onClick={() => onUpdate && onUpdate(pluginId(rec))}>
+                      Update {pluginName(rec)}
+                    </button>
+                  </div>
+                ) : null}
                 {loading ? <Loading text="Loading plugin…" /> : null}
                 {viewError ? <ErrorBox text={viewError} onDismiss={onDismissError} recovery={viewError === FINGERPRINT_ERROR} /> : null}
                 {secretWait ? <SecretWait /> : null}

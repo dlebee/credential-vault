@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dlebee/credential-vault/core/gitconfig"
+	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -370,5 +371,25 @@ func TestGitRawExportRefusedAndGitConfigOfficialOnly(t *testing.T) {
 	raw, _ = e.hostGitConfig("prod", "git", m, bad)
 	if !strings.Contains(string(raw), "invalid gitConfig params") {
 		t.Fatalf("unknown field: %s", raw)
+	}
+}
+
+func TestPluginNoticeByVersion(t *testing.T) {
+	e := &Engine{}
+	official := manifest.OfficialRepository
+	for _, tc := range []struct {
+		rec  installer.Record
+		want string
+	}{
+		{installer.Record{ID: "git", Version: "0.1.0", Repository: official}, gitUpdateMessage},
+		{installer.Record{ID: "git", Version: "0.1.9", Repository: official}, gitUpdateMessage},
+		{installer.Record{ID: "git", Version: "0.2.0", Repository: official}, ""},
+		{installer.Record{ID: "git", Version: "1.0.0", Repository: official}, ""},
+		{installer.Record{ID: "git", Version: "0.1.0", Repository: "github.com/acme/git"}, ""},
+		{installer.Record{ID: "kubernetes", Version: "0.1.0", Repository: official}, ""},
+	} {
+		if got := e.pluginNotice("prod", tc.rec); got != tc.want {
+			t.Errorf("%s %s %s: notice %q, want %q", tc.rec.ID, tc.rec.Version, tc.rec.Repository, got, tc.want)
+		}
 	}
 }

@@ -19,6 +19,8 @@ import (
 
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/gitconfig"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -30,6 +32,30 @@ import (
 // strict reader that accepts only what the app writes, and once with git
 // itself (git config --list, which runs no program) when git is installed.
 // A plugin-written git config sent through export is refused.
+
+// gitConfigSince is the first official Git release that sends gitConfig
+// data instead of git config text. An older Git cannot set up git on
+// this Mac with this app.
+const gitConfigSince = "0.2.0"
+
+// gitUpdateMessage is what an older Git's tab says, and what its refused
+// export is answered with.
+const gitUpdateMessage = "Update Git: this version of Credential Vault needs Git " + gitConfigSince + " or newer to set up git on this Mac."
+
+// pluginNotice is the sentence the plugin's tab shows when this installed
+// version must be updated to work with this app, or "".
+func (e *Engine) pluginNotice(vault string, rec installer.Record) string {
+	if exportFormat(rec.ID) != formatGitConfig || !strings.EqualFold(rec.Repository, manifest.OfficialRepository) {
+		return ""
+	}
+	if cmp, err := toolsrc.Compare(rec.Version, gitConfigSince); err == nil && cmp < 0 {
+		return gitUpdateMessage
+	}
+	if run := e.plugin(vault, rec.ID); run != nil && run.record.Version == rec.Version && run.rawGitExport.Load() {
+		return gitUpdateMessage
+	}
+	return ""
+}
 
 // hostGitConfig writes this vault's gitconfig from the plugin's data.
 func (e *Engine) hostGitConfig(vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {

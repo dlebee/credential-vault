@@ -52,6 +52,10 @@ type Record struct {
 	Optional []string
 	// Installed is when the record was written, in UTC.
 	Installed time.Time
+	// Notice is set by the engine, never stored: one sentence for the
+	// plugin's tab when this version must be updated to work with this
+	// app (Git before 0.2.0). Empty when nothing is needed.
+	Notice string `json:",omitempty"`
 }
 
 type indexFile struct {

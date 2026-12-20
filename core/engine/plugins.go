@@ -141,7 +141,14 @@ func (e *Engine) Installed(vault string) ([]installer.Record, error) {
 	if e == nil {
 		return nil, errors.New("engine: nil engine")
 	}
-	return e.installer.Installed(vault)
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return nil, err
+	}
+	for i := range recs {
+		recs[i].Notice = e.pluginNotice(vault, recs[i])
+	}
+	return recs, nil
 }
 
 // markStarting records that plugin id of vault is being started, or no

@@ -155,10 +155,16 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, req prot
 	}
 	if exportFormat(plugin) == formatGitConfig {
 		// Git's config is rendered by the app from data (gitConfig). Text
-		// written by plugin.wasm is never judged or moved into place.
-		err := errors.New("git config text from a plugin is refused: the app writes Git's config from gitConfig data")
+		// written by plugin.wasm is never judged or moved into place. A
+		// Git that still sends text predates gitConfig: say to update it.
+		// Old Git shows this message as its tab's status.
+		if run := e.plugin(vault, plugin); run != nil {
+			run.rawGitExport.Store(true)
+		}
+		err := errors.New(gitUpdateMessage + " (git config text from a plugin is refused: the app writes Git's config from gitConfig data)")
 		e.auditExportRefuse(vault, plugin, params.Name, len(body), err)
-		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
+		e.emit(Event{Kind: EventView, Vault: vault, Plugin: plugin})
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, gitUpdateMessage)
 	}
 	if err := e.filterExport(vault, plugin, m, params.Name, body); err != nil {
 		e.auditExportRefuse(vault, plugin, params.Name, len(body), err)

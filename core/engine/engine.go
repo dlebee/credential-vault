@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -160,6 +161,9 @@ type pluginRun struct {
 	stopped bool
 	// started is when plugin.wasm was loaded and started.
 	started time.Time
+	// rawGitExport is set when the Git plugin sent git config text, which
+	// this app refuses: that Git predates gitConfig and must be updated.
+	rawGitExport atomic.Bool
 }
 
 // pendingExport is a per-vault file written while plugin.wasm was inside a
