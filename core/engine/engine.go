@@ -91,6 +91,10 @@ type Config struct {
 	// ReminderLead is how long before lock the reminder fires. Zero uses
 	// vaults.DefaultReminderLead. A later SetUnlockLimits call may turn it off.
 	ReminderLead time.Duration
+	// AppVersion is the running app's release, such as 0.9.0. A plugin
+	// release whose minApp is newer is refused at install and update.
+	// Empty or "dev" (development builds and tests) skips that check.
+	AppVersion string
 }
 
 // Engine is the running app core. Do not copy it.
@@ -257,14 +261,15 @@ func New(cfg Config) (*Engine, error) {
 	e.rules = rs
 
 	ins, err := installer.Open(installer.Config{
-		Root:     cfg.Root,
-		Approver: cfg.Approver,
-		Rules:    rs,
-		Logs:     logFn,
-		Arch:     arch,
-		Sources:  cfg.Sources,
-		Releases: cfg.Releases,
-		Clock:    clock.Now,
+		Root:       cfg.Root,
+		Approver:   cfg.Approver,
+		Rules:      rs,
+		Logs:       logFn,
+		Arch:       arch,
+		Sources:    cfg.Sources,
+		Releases:   cfg.Releases,
+		Clock:      clock.Now,
+		AppVersion: cfg.AppVersion,
 	})
 	if err != nil {
 		return nil, err

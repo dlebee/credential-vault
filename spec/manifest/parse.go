@@ -393,7 +393,7 @@ func humanTag(tag string) string {
 
 func allowsNull(path string) bool {
 	switch path {
-	case "path", "description", "license", "tools", "daemons", "exports", "networkRules", "variables", "networkRules.static", "runtimes":
+	case "path", "description", "license", "minApp", "tools", "daemons", "exports", "networkRules", "variables", "networkRules.static", "runtimes":
 		return true
 	}
 	return reChoices.MatchString(path) || reChannels.MatchString(path) || reToolCheck.MatchString(path)
@@ -414,7 +414,7 @@ func scalarTag(path string) (string, bool) {
 	switch path {
 	case "manifest":
 		return "!!int", true
-	case "id", "name", "version", "protocol", "author", "repository", "path", "description", "license":
+	case "id", "name", "version", "protocol", "author", "repository", "path", "description", "license", "minApp":
 		return "!!str", true
 	case "networkRules.dynamic":
 		return "!!bool", true
@@ -438,7 +438,7 @@ func mapSchema(path string) (free bool, allowed map[string]bool, ok bool) {
 		return false, map[string]bool{
 			"manifest": true, "id": true, "name": true, "version": true,
 			"protocol": true, "author": true, "repository": true, "path": true,
-			"description": true, "license": true, "tools": true, "daemons": true,
+			"description": true, "license": true, "minApp": true, "tools": true, "daemons": true,
 			"exports": true, "networkRules": true, "variables": true, "assets": true,
 			"runtimes": true, "integrations": true,
 		}, true

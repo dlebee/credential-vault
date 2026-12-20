@@ -210,7 +210,7 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	t.Helper()
 	dist, daemon := requireHello(t)
 	// Unix channel sockets live under Root; darwin sun_path is 104 bytes.
@@ -240,7 +240,7 @@ func newHarness(t *testing.T) *harness {
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
-	eng, err := engine.New(engine.Config{
+	cfg := engine.Config{
 		Root:        root,
 		Approver:    bio,
 		Sealer:      enc,
@@ -262,7 +262,11 @@ func newHarness(t *testing.T) *harness {
 			}
 			return installed, nil
 		},
-	})
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	eng, err := engine.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

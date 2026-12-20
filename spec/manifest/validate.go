@@ -52,6 +52,9 @@ func (m *Manifest) Validate() error {
 	if !semverRE.MatchString(m.Version) {
 		return fmt.Errorf("manifest: version %q must be a semver without a leading v", m.Version)
 	}
+	if m.MinApp != "" && !semverRE.MatchString(m.MinApp) {
+		return fmt.Errorf("manifest: minApp %q must be a semver without a leading v", m.MinApp)
+	}
 	if m.Protocol != ProtocolV1 {
 		return fmt.Errorf("manifest: protocol %q must be %s", m.Protocol, ProtocolV1)
 	}
