@@ -1,4 +1,4 @@
-package gitconfig_test
+package git_test
 
 import (
 	"bufio"
@@ -13,115 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dlebee/credential-vault/plugins/git/gitconfig"
+	"github.com/dlebee/credential-vault/core/gitconfig"
 )
 
-func TestRenderGitConfig(t *testing.T) {
-	helper := "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"
-	pub := "ssh-ed25519 AAAATEST work@prod"
-	cases := []struct {
-		name       string
-		file       gitconfig.File
-		wantKeys   map[string]string
-		absentKeys []string
-	}{
-		{
-			name: "no signing key",
-			file: gitconfig.File{
-				Vault: "prod", GitAddr: "127.0.0.1:9", Local: "local",
-				Hosts: []gitconfig.Host{{Patterns: []string{"github.com", "*.visualstudio.com"}}},
-			},
-			wantKeys: map[string]string{
-				"http.http://127.0.0.1:9/.extraheader":         "X-CV-Token: local",
-				"url.http://127.0.0.1:9/github.com/.insteadof": "https://github.com/",
-			},
-			absentKeys: []string{"gpg.format", "gpg.ssh.program", "commit.gpgsign", "user.signingkey"},
-		},
-		{
-			name: "signing without helper",
-			file: gitconfig.File{
-				Vault: "prod", GitAddr: "127.0.0.1:9", Local: "local",
-				Hosts:   []gitconfig.Host{{Patterns: []string{"github.com"}}},
-				Signing: gitconfig.Signing{Public: pub, Sign: true},
-			},
-			wantKeys: map[string]string{
-				"gpg.format":      "ssh",
-				"user.signingkey": pub,
-			},
-			absentKeys: []string{"gpg.ssh.program", "commit.gpgsign", "credential-vault.vault"},
-		},
-		{
-			name: "signing with helper path containing a space",
-			file: gitconfig.File{
-				Vault: "prod", GitAddr: "127.0.0.1:9", Local: "local",
-				Hosts:   []gitconfig.Host{{Patterns: []string{"github.com"}}},
-				Signing: gitconfig.Signing{Public: pub, Sign: true},
-				Helper:  helper,
-			},
-			wantKeys: map[string]string{
-				"gpg.format":      "ssh",
-				"gpg.ssh.program": helper,
-				"user.signingkey": pub,
-				"commit.gpgsign":  "true",
-			},
-			absentKeys: []string{"credential-vault.vault"},
-		},
-	}
-	gitBin := realGit(t)
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			text := gitconfig.Render(tc.file)
-			if strings.Contains(text, "sshCommand") {
-				t.Fatal("export must not set core.sshCommand")
-			}
-			if strings.Contains(text, "[credential-vault]") {
-				t.Fatal("export must not write a vault name for the helper")
-			}
-			if strings.Contains(text, "insteadOf = https://*.") {
-				t.Fatal("wildcard insteadOf is not a git prefix")
-			}
-			path := filepath.Join(t.TempDir(), "prod.gitconfig")
-			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			listed := gitConfigList(t, gitBin, path)
-			for key, want := range tc.wantKeys {
-				got, ok := listed[strings.ToLower(key)]
-				if !ok {
-					t.Fatalf("missing %s in %v\n%s", key, listed, text)
-				}
-				if got != want {
-					t.Fatalf("%s = %q, want %q\n%s", key, got, want, text)
-				}
-			}
-			for _, key := range tc.absentKeys {
-				if _, ok := listed[strings.ToLower(key)]; ok {
-					t.Fatalf("%s should be absent\n%s", key, text)
-				}
-			}
-		})
-	}
-}
-
-func TestQuote(t *testing.T) {
-	cases := []struct {
-		in, want string
-	}{
-		{`/tmp/cv-helper`, `"/tmp/cv-helper"`},
-		{`/Applications/Credential Vault.app/Contents/MacOS/cv-helper`, `"/Applications/Credential Vault.app/Contents/MacOS/cv-helper"`},
-		{`a"b`, `"a\"b"`},
-		{`a\b`, `"a\\b"`},
-	}
-	for _, tc := range cases {
-		if got := gitconfig.Quote(tc.in); got != tc.want {
-			t.Errorf("Quote(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 func TestHelperExportSignsCommit(t *testing.T) {
-	requireSSHKeygen(t)
-	gitBin := realGit(t)
+	renderNeedsKeygen(t)
+	gitBin := renderGit(t)
 
 	helperDir := filepath.Join(t.TempDir(), "Credential Vault.app", "Contents", "MacOS")
 	if err := os.MkdirAll(helperDir, 0o700); err != nil {
@@ -143,7 +40,7 @@ func TestHelperExportSignsCommit(t *testing.T) {
 	if err := os.WriteFile(exportPath, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	listed := gitConfigList(t, gitBin, exportPath)
+	listed := renderConfigList(t, gitBin, exportPath)
 	if listed["gpg.ssh.program"] != helper {
 		t.Fatalf("gpg.ssh.program = %q, want %q\n%s", listed["gpg.ssh.program"], helper, text)
 	}
@@ -191,7 +88,7 @@ func TestHelperExportSignsCommit(t *testing.T) {
 }
 
 func TestNoHelperPlainCommit(t *testing.T) {
-	gitBin := realGit(t)
+	gitBin := renderGit(t)
 	text := gitconfig.Render(gitconfig.File{
 		Vault:   "prod",
 		GitAddr: "127.0.0.1:9",
@@ -202,7 +99,7 @@ func TestNoHelperPlainCommit(t *testing.T) {
 	if err := os.WriteFile(exportPath, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	listed := gitConfigList(t, gitBin, exportPath)
+	listed := renderConfigList(t, gitBin, exportPath)
 	if _, ok := listed["commit.gpgsign"]; ok {
 		t.Fatalf("no-helper export set commit.gpgsign\n%s", text)
 	}
@@ -233,7 +130,7 @@ func TestNoHelperPlainCommit(t *testing.T) {
 	run("-c", "user.name=Lab", "-c", "user.email=lab@example.com", "commit", "--allow-empty", "-m", "plain")
 }
 
-func gitConfigList(t *testing.T, gitBin, path string) map[string]string {
+func renderConfigList(t *testing.T, gitBin, path string) map[string]string {
 	t.Helper()
 	cmd := exec.Command(gitBin, "config", "--file", path, "--list")
 	out, err := cmd.CombinedOutput()
@@ -253,7 +150,7 @@ func gitConfigList(t *testing.T, gitBin, path string) map[string]string {
 	return got
 }
 
-func realGit(t *testing.T) string {
+func renderGit(t *testing.T) string {
 	t.Helper()
 	for _, p := range []string{"/opt/homebrew/bin/git", "/usr/bin/git", "/usr/local/bin/git"} {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
@@ -264,7 +161,7 @@ func realGit(t *testing.T) string {
 	return ""
 }
 
-func requireSSHKeygen(t *testing.T) {
+func renderNeedsKeygen(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
 		t.Skip("ssh-keygen is not installed")
@@ -277,7 +174,7 @@ func copyStandinHelper(t *testing.T, dst string) {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	src := filepath.Join(filepath.Dir(file), "..", "testdata", "helper")
+	src := filepath.Join(filepath.Dir(file), "testdata", "helper")
 	body, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +193,7 @@ func startSigningAgent(t *testing.T) (sshSock, public string) {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	build.Dir = filepath.Join(filepath.Dir(file), "..", "agent")
+	build.Dir = filepath.Join(filepath.Dir(file), "agent")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build agent: %v\n%s", err, out)
 	}
@@ -397,54 +294,4 @@ func waitPath(t *testing.T, path string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", path)
-}
-
-// The URL forms Azure DevOps uses all reach the vault: git itself reads
-// the rendered file and rewrites each. Prefixes for hosts the row does not
-// cover, or that are not plain https://[user@]host/, are not written.
-func TestOrganizationURLsRewrite(t *testing.T) {
-	gitBin, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("no git")
-	}
-	body := gitconfig.Render(gitconfig.File{
-		Vault: "dev", GitAddr: "127.0.0.1:41000", Local: "lab-local",
-		Hosts: []gitconfig.Host{{
-			Patterns: []string{"dev.azure.com", "*.visualstudio.com"},
-			URLs: []gitconfig.URL{
-				{Prefix: "https://Contoso-Lab@dev.azure.com/", Host: "dev.azure.com"},
-				{Prefix: "https://contoso-lab.visualstudio.com/", Host: "contoso-lab.visualstudio.com"},
-				{Prefix: "https://evil.example.com/", Host: "evil.example.com"},
-				{Prefix: "https://a.b.visualstudio.com/", Host: "a.b.visualstudio.com"},
-				{Prefix: "https://x@dev.azure.com/", Host: "github.com"},
-				{Prefix: "http://dev.azure.com/", Host: "dev.azure.com"},
-				{Prefix: "https://dev.azure.com/org/", Host: "dev.azure.com"},
-			},
-		}},
-	})
-	file := filepath.Join(t.TempDir(), "dev.gitconfig")
-	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for in, want := range map[string]string{
-		"https://dev.azure.com/org/proj/_git/repo":            "http://127.0.0.1:41000/dev.azure.com/org/proj/_git/repo",
-		"https://Contoso-Lab@dev.azure.com/org/proj/_git/repo": "http://127.0.0.1:41000/dev.azure.com/org/proj/_git/repo",
-		"https://contoso-lab.visualstudio.com/proj/_git/repo":  "http://127.0.0.1:41000/contoso-lab.visualstudio.com/proj/_git/repo",
-		"https://evil.example.com/x/y":                         "https://evil.example.com/x/y",
-	} {
-		cmd := exec.Command(gitBin, "-c", "include.path="+file, "ls-remote", "--get-url", in)
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1"}
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("%s: %v", in, err)
-		}
-		if got := strings.TrimSpace(string(out)); got != want {
-			t.Errorf("%s -> %s, want %s", in, got, want)
-		}
-	}
-	for _, bad := range []string{"evil.example.com", "a.b.visualstudio.com", "x@dev.azure.com", "http://dev.azure.com/", "dev.azure.com/org/"} {
-		if strings.Contains(body, bad) {
-			t.Errorf("wrote a rule for %s:\n%s", bad, body)
-		}
-	}
 }

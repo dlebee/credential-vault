@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -98,6 +99,10 @@ type Config struct {
 	// recorded, because dev builds refresh installed plugins from it.
 	// Empty in release builds.
 	BundledPlugins string
+	// AppVersion is the running app's release, such as 0.9.0. A plugin
+	// release whose minApp is newer is refused at install and update.
+	// Empty or "dev" (development builds and tests) skips that check.
+	AppVersion string
 }
 
 // Engine is the running app core. Do not copy it.
@@ -164,12 +169,17 @@ type pluginRun struct {
 	wasm     *wasmhost.Plugin
 	manifest *manifest.Manifest
 	record   installer.Record
+	// channels are the channel addresses the app gave this plugin at start.
+	channels map[string]protocol.Channel
 	pending  []pendingExport
 	notes    []protocol.Notification
 	// stopped is set once stop ran during a lock.
 	stopped bool
 	// started is when plugin.wasm was loaded and started.
 	started time.Time
+	// rawGitExport is set when the Git plugin sent git config text, which
+	// this app refuses: that Git predates gitConfig and must be updated.
+	rawGitExport atomic.Bool
 }
 
 // pendingExport is a per-vault file written while plugin.wasm was inside a
@@ -271,22 +281,29 @@ func New(cfg Config) (*Engine, error) {
 
 	logFn := func(vault string) (*audit.Log, error) { return mgr.Log(vault) }
 
-	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), e.approver, logFn, rules.WithClock(clock.Now), rules.WithKeys(keys))
+	ruleOpts := []rules.Option{rules.WithClock(clock.Now), rules.WithKeys(keys)}
+	// A plugin's long address list is shown in the app's own window
+	// before one Touch ID, when the prompter can show it.
+	if r, ok := cfg.Prompt.(prompt.HostReviewer); ok && r != nil {
+		ruleOpts = append(ruleOpts, rules.WithReviewer(r))
+	}
+	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), e.approver, logFn, ruleOpts...)
 	if err != nil {
 		return nil, err
 	}
 	e.rules = rs
 
 	ins, err := installer.Open(installer.Config{
-		Root:     cfg.Root,
-		Approver: e.approver,
-		Keys:     keys,
-		Rules:    rs,
-		Logs:     logFn,
-		Arch:     arch,
-		Sources:  cfg.Sources,
-		Releases: cfg.Releases,
-		Clock:    clock.Now,
+		Root:       cfg.Root,
+		Approver:   e.approver,
+		Keys:       keys,
+		Rules:      rs,
+		Logs:       logFn,
+		Arch:       arch,
+		Sources:    cfg.Sources,
+		Releases:   cfg.Releases,
+		Clock:      clock.Now,
+		AppVersion: cfg.AppVersion,
 	})
 	if err != nil {
 		return nil, err

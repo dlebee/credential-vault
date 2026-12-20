@@ -35,6 +35,13 @@ err = p.ShowPairingCode(ctx, "Cursor", code)
   MCP pairing code once, with Copy and Continue. Closing the sheet
   without Continue is `ErrCancelled`. The code is never logged.
 
+- **ReviewHosts** — a panel titled **Review addresses** that lists every
+  address a plugin asks for, one per line, in a scrolling read-only
+  view, with the list's fingerprint and the plugin's reason labeled as
+  its own words. Continue or Cancel; closing is Cancel. The app draws it
+  from the engine's data; plugin.wasm cannot draw or change it. One
+  Touch ID naming the same fingerprint follows Continue.
+
 Cancel is `prompt.ErrCancelled`. Context cancel closes the panel.
 
 The recovery settings screen (`DSetRecovery.dc.html`) is the Preact

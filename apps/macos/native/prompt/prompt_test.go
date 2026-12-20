@@ -25,6 +25,13 @@ type fakeUI struct {
 	pairName   string
 	pairCode   []byte
 	pairErr    error
+	review     port.HostReview
+	reviewErr  error
+}
+
+func (f *fakeUI) reviewHosts(ctx context.Context, r port.HostReview) error {
+	f.review = r
+	return f.reviewErr
 }
 
 func (f *fakeUI) askSecret(ctx context.Context, req port.Request) ([]byte, error) {
@@ -211,6 +218,9 @@ func (c *checkUI) checkRecovery(ctx context.Context, groupA, groupB int) ([]byte
 func (c *checkUI) showPairing(ctx context.Context, name string, code []byte) error {
 	return c.inner.showPairing(ctx, name, code)
 }
+func (c *checkUI) reviewHosts(ctx context.Context, r port.HostReview) error {
+	return c.inner.reviewHosts(ctx, r)
+}
 
 func TestGroupsMatchWords(t *testing.T) {
 	code := []byte("legal winner thank year wave sausage worth useful legal winner thank yellow")
@@ -274,5 +284,31 @@ func TestAcceptRecoveryWords(t *testing.T) {
 		if err := acceptRecovery([]byte(c)); err == nil {
 			t.Fatalf("%q accepted", c)
 		}
+	}
+}
+
+func TestReviewHostsValidatesAndPasses(t *testing.T) {
+	ui := &fakeUI{}
+	p := newWith(ui)
+	r := port.HostReview{Vault: "prod", Plugin: "Git", Hosts: []string{"a.example.com:443", "b.example.com:443"}, Reason: "Add hosts", Fingerprint: "7F3A"}
+	if err := p.ReviewHosts(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(ui.review.Hosts) != 2 || ui.review.Fingerprint != "7F3A" {
+		t.Fatalf("review %+v", ui.review)
+	}
+	ui.reviewErr = port.ErrCancelled
+	if err := p.ReviewHosts(context.Background(), r); err != port.ErrCancelled {
+		t.Fatalf("cancel err %v", err)
+	}
+	bad := r
+	bad.Hosts = []string{"a.example.com:443\nevil.example.com:443"}
+	if err := p.ReviewHosts(context.Background(), bad); err == nil {
+		t.Fatal("an address with a newline was shown")
+	}
+	bad = r
+	bad.Hosts = nil
+	if err := p.ReviewHosts(context.Background(), bad); err == nil {
+		t.Fatal("an empty list was shown")
 	}
 }

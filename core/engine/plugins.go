@@ -140,7 +140,14 @@ func (e *Engine) Installed(vault string) ([]installer.Record, error) {
 	if e == nil {
 		return nil, errors.New("engine: nil engine")
 	}
-	return e.installer.Installed(vault)
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return nil, err
+	}
+	for i := range recs {
+		recs[i].Notice = e.pluginNotice(vault, recs[i])
+	}
+	return recs, nil
 }
 
 // markStarting records that plugin id of vault is being started, or no
@@ -207,7 +214,7 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 		_ = e.channels.Stop(vault, rec.ID)
 		return err
 	}
-	run := &pluginRun{wasm: p, manifest: m, record: rec, started: time.Now()}
+	run := &pluginRun{wasm: p, manifest: m, record: rec, channels: chans, started: time.Now()}
 	e.mu.Lock()
 	if sess.plugins == nil {
 		sess.plugins = map[string]*pluginRun{}

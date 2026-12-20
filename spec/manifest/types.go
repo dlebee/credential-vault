@@ -51,6 +51,10 @@ type Manifest struct {
 	Description string `yaml:"description,omitempty"`
 	// License is one SPDX identifier, such as Apache-2.0. Empty means omitted.
 	License string `yaml:"license,omitempty"`
+	// MinApp is the oldest Credential Vault release this plugin works with,
+	// as a semver without a leading v, such as 0.9.0. Empty means any app.
+	// An app older than MinApp refuses to install or update to this release.
+	MinApp string `yaml:"minApp,omitempty"`
 	// Tools are the programs to install in the vault, keyed by tool name.
 	// A short-form entry is a version range string and is stored in Version.
 	Tools map[string]Tool `yaml:"tools,omitempty"`

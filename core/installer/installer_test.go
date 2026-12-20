@@ -816,6 +816,7 @@ type harness struct {
 	srv     *fakereleases.Server
 	quiet   bool
 	sources *toolsrc.Resolver
+	app     string
 }
 
 func newHarness(t *testing.T, quiet bool) *harness {
@@ -859,6 +860,7 @@ func (h *harness) openInstaller(t *testing.T) {
 		Releases:     h.rel,
 		QuietUpdates: h.quiet,
 		Clock:        testClock,
+		AppVersion:   h.app,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1088,5 +1090,83 @@ func TestPublisherPinAcrossVaults(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), helloRepo) || !strings.Contains(err.Error(), "github.com/other/cv-hello") {
 		t.Fatalf("error %v does not name both repositories", err)
+	}
+}
+
+func TestMinApp(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		app    string
+		minApp string
+		want   string
+	}{
+		{name: "older app refused", app: "0.8.0", minApp: "0.9.0", want: "Hello 0.1.0 needs Credential Vault 0.9.0 or newer; this is 0.8.0. Update Credential Vault first."},
+		{name: "pre-release of minApp refused", app: "0.9.0-rc.1", minApp: "0.9.0", want: "needs Credential Vault 0.9.0 or newer; this is 0.9.0-rc.1"},
+		{name: "same app", app: "0.9.0", minApp: "0.9.0"},
+		{name: "newer app", app: "1.0.0", minApp: "0.9.0"},
+		{name: "dev build skips", app: "dev", minApp: "99.0.0"},
+		{name: "unknown version skips", app: "", minApp: "99.0.0"},
+		{name: "no minApp", app: "0.1.0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := &harness{t: t, root: t.TempDir(), bio: fakebio.New(), app: tt.app}
+			h.reopen(t, nil, false)
+			extra := ""
+			if tt.minApp != "" {
+				extra = "minApp: \"" + tt.minApp + "\"\n"
+			}
+			src := h.publish(t, helloFiles(t, "0.1.0", extra), false)
+			_, err := h.ins.Plan(context.Background(), src, "prod", nil)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !errors.Is(err, installer.ErrAppTooOld) {
+				t.Fatalf("plan = %v, want ErrAppTooOld", err)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error %q does not contain %q", err.Error(), tt.want)
+			}
+		})
+	}
+}
+
+func TestUpdateRefusesNewerMinApp(t *testing.T) {
+	t.Parallel()
+	h := &harness{t: t, root: t.TempDir(), bio: fakebio.New(), app: "0.8.0"}
+	h.reopen(t, nil, true)
+	v1 := helloFiles(t, "0.1.0", "")
+	v2 := helloFiles(t, "0.2.0", "minApp: \"0.9.0\"\n")
+	h.publishVersions(t, map[string]map[string][]byte{"v0.1.0": v1, "v0.2.0": v2})
+	src := installer.Source{
+		Repo:   portreleases.Repo{Owner: "acme", Name: "cv-hello"},
+		Client: h.rel,
+		Tag:    "v0.1.0",
+	}
+	plan, err := h.ins.Plan(context.Background(), src, "prod", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bio.Script(biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ins.Apply(context.Background(), plan, installer.Choices{}, "Add Hello 0.1.0 to vault prod."); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.ins.Update(context.Background(), "prod", "hello")
+	if !errors.Is(err, installer.ErrAppTooOld) || !strings.Contains(err.Error(), "Hello 0.2.0 needs Credential Vault 0.9.0 or newer; this is 0.8.0. Update Credential Vault first.") {
+		t.Fatalf("update = %v", err)
+	}
+	recs, err := h.ins.Installed("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Version != "0.1.0" {
+		t.Fatalf("installed = %+v", recs)
 	}
 }

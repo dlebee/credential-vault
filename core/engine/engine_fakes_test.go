@@ -144,6 +144,7 @@ type harness struct {
 	box       *loginboxfake.Box
 	enc       *sealfake.Enclave
 	daemon    func(plugin, daemonName, installed string) (string, error)
+	opts      []func(*engine.Config)
 }
 
 var (
@@ -212,7 +213,7 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	t.Helper()
 	dist, daemon := requireHello(t)
 	// Unix channel sockets live under Root; darwin sun_path is 104 bytes.
@@ -252,6 +253,7 @@ func newHarness(t *testing.T) *harness {
 		}
 		return installed, nil
 	}
+	h.opts = opts
 	h.eng = h.newEngine()
 	return h
 }
@@ -260,7 +262,7 @@ func newHarness(t *testing.T) *harness {
 // launch. A test that restarts closes the previous engine first.
 func (h *harness) newEngine() *engine.Engine {
 	h.t.Helper()
-	eng, err := engine.New(engine.Config{
+	cfg := engine.Config{
 		Root:        h.root,
 		Approver:    h.bio,
 		Sealer:      h.enc,
@@ -274,7 +276,11 @@ func (h *harness) newEngine() *engine.Engine {
 		// Not the public sites: nothing here may download a runtime.
 		Sources:    &toolsrc.Resolver{KubeBase: "http://127.0.0.1:1"},
 		DaemonFile: h.daemon,
-	})
+	}
+	for _, opt := range h.opts {
+		opt(&cfg)
+	}
+	eng, err := engine.New(cfg)
 	if err != nil {
 		h.t.Fatal(err)
 	}

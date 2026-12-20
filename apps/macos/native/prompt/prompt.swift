@@ -619,6 +619,106 @@ private final class PairingShowPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// HostReviewPanel lists every address a plugin asks for, one per line
+// in a scrolling read-only view, with the plugin's reason labeled as its
+// words and the list's fingerprint. The app draws it; the plugin cannot.
+// Continue or Cancel. Closing the window is Cancel.
+private final class HostReviewPanel: NSPanel, NSWindowDelegate {
+    var confirmed = false
+
+    init(vault: String, plugin: String, hosts: [String], reason: String, fingerprint: String) {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 470),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        title = "Review addresses"
+        isFloatingPanel = true
+        isReleasedWhenClosed = false
+        backgroundColor = bg
+        appearance = NSAppearance(named: .darkAqua)
+        delegate = self
+        center()
+
+        let root = NSView(frame: contentView!.bounds)
+        root.wantsLayer = true
+        root.layer?.backgroundColor = bg.cgColor
+        contentView = root
+
+        let heading = labelView("\(plugin) in \(vault) asks to reach \(hosts.count) addresses", size: 16, weight: .semibold, color: ink)
+        heading.frame = NSRect(x: 22, y: 418, width: 516, height: 40)
+        root.addSubview(heading)
+
+        let fp = labelView("List \(fingerprint). Touch ID will name this list next.", size: 12, weight: .medium, color: accent)
+        fp.frame = NSRect(x: 22, y: 396, width: 516, height: 18)
+        root.addSubview(fp)
+
+        let list = scrollingText(hosts.joined(separator: "\n"), mono: true)
+        list.frame = NSRect(x: 22, y: 172, width: 516, height: 216)
+        root.addSubview(list)
+
+        let says = labelView("\(plugin)'s own words (not checked by Credential Vault):", size: 12, weight: .medium, color: muted)
+        says.frame = NSRect(x: 22, y: 144, width: 516, height: 18)
+        root.addSubview(says)
+
+        let words = scrollingText(reason.isEmpty ? "(none)" : reason, mono: false)
+        words.frame = NSRect(x: 22, y: 72, width: 516, height: 66)
+        root.addSubview(words)
+
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
+        cancel.bezelStyle = .rounded
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.frame = NSRect(x: 282, y: 24, width: 110, height: 28)
+        root.addSubview(cancel)
+
+        let next = NSButton(title: "Continue", target: self, action: #selector(onContinue))
+        next.bezelStyle = .rounded
+        next.frame = NSRect(x: 400, y: 24, width: 138, height: 28)
+        root.addSubview(next)
+    }
+
+    private func scrollingText(_ text: String, mono: Bool) -> NSScrollView {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 516, height: 100))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.drawsBackground = true
+        scroll.backgroundColor = fieldBg
+        let view = NSTextView(frame: scroll.contentView.bounds)
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.drawsBackground = true
+        view.backgroundColor = fieldBg
+        view.textColor = ink
+        view.font = mono ? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) : NSFont.systemFont(ofSize: 12)
+        view.autoresizingMask = [.width]
+        view.isVerticallyResizable = true
+        view.textContainer?.widthTracksTextView = true
+        view.string = text
+        scroll.documentView = view
+        return scroll
+    }
+
+    @objc func onContinue() {
+        confirmed = true
+        NSApp.stopModal(withCode: .OK)
+        close()
+    }
+
+    @objc func onCancel() {
+        confirmed = false
+        NSApp.stopModal(withCode: .cancel)
+        close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        confirmed = false
+        NSApp.stopModal(withCode: .cancel)
+        return true
+    }
+}
+
 private func runModal(_ window: NSWindow) {
     ensureApp()
     NSApp.activate(ignoringOtherApps: true)
@@ -799,6 +899,45 @@ public func cv_prompt_show_pairing(
     var rc: Int32 = 1
     onMain {
         let panel = PairingShowPanel(name: nameS, code: codeS)
+        guard register(token, panel) else {
+            rc = 3
+            err.pointee = cstr("withdrawn")
+            return
+        }
+        runModal(panel)
+        if finish(token) {
+            rc = 3
+            err.pointee = cstr("withdrawn")
+            return
+        }
+        if panel.confirmed {
+            rc = 0
+        } else {
+            rc = 2
+            err.pointee = cstr("cancelled")
+        }
+    }
+    return rc
+}
+
+@_cdecl("cv_prompt_review_hosts")
+public func cv_prompt_review_hosts(
+    _ vault: UnsafePointer<CChar>,
+    _ plugin: UnsafePointer<CChar>,
+    _ hosts: UnsafePointer<CChar>,
+    _ reason: UnsafePointer<CChar>,
+    _ fingerprint: UnsafePointer<CChar>,
+    _ token: Int64,
+    _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32 {
+    let vaultS = String(cString: vault)
+    let pluginS = String(cString: plugin)
+    let hostsL = String(cString: hosts).components(separatedBy: "\n")
+    let reasonS = String(cString: reason)
+    let fpS = String(cString: fingerprint)
+    var rc: Int32 = 1
+    onMain {
+        let panel = HostReviewPanel(vault: vaultS, plugin: pluginS, hosts: hostsL, reason: reasonS, fingerprint: fpS)
         guard register(token, panel) else {
             rc = 3
             err.pointee = cstr("withdrawn")

@@ -314,6 +314,10 @@ export function createFakeBridge(overrides = {}) {
         return { vault: args.vault, plugin: args.plugin };
       case "plugin.update": {
         const asks = state.updateAsks || { newHosts: [], newTools: [] };
+        state.updated = (state.updated || []).concat(args.vault + "/" + args.plugin);
+        for (const p of state.plugins[args.vault] || []) {
+          if (p.ID === args.plugin) delete p.Notice;
+        }
         return { updated: true, newHosts: asks.newHosts || [], newTools: asks.newTools || [] };
       }
       case "plugin.view":

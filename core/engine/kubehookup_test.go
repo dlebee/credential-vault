@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -112,14 +114,15 @@ func TestKubeHookupOnOff(t *testing.T) {
 func TestKubeMacHookupRequest(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	e := &Engine{root: t.TempDir()}
+	appr := &stubApprover{result: biometric.Approved}
+	e := &Engine{root: t.TempDir(), approver: appr}
 	m := &manifest.Manifest{ID: "kubernetes", Repository: manifest.OfficialRepository}
 	call := func(op string) string {
 		r, err := protocol.NewRequest(protocol.NumberID(1), "macHookup", map[string]string{"op": op})
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, _ := e.hostMacHookup("dev", "kubernetes", m, r)
+		raw, _ := e.hostMacHookup(context.Background(), "dev", "kubernetes", m, r)
 		return string(raw)
 	}
 	if got := call("get"); !strings.Contains(got, `"state":"off"`) || !strings.Contains(got, `"file":"~/.kube/config"`) {
@@ -128,12 +131,15 @@ func TestKubeMacHookupRequest(t *testing.T) {
 	if got := call("on"); !strings.Contains(got, `"state":"on"`) {
 		t.Fatalf("on %s", got)
 	}
+	if len(appr.reqs) != 1 || !strings.Contains(appr.reqs[0].Reason, "kubectl on this Mac") {
+		t.Fatalf("on asked %+v", appr.reqs)
+	}
 	if got := call("off"); !strings.Contains(got, `"state":"off"`) {
 		t.Fatalf("off %s", got)
 	}
 	other := &manifest.Manifest{ID: "kubernetes", Repository: "github.com/example/cv-kube"}
 	r, _ := protocol.NewRequest(protocol.NumberID(1), "macHookup", map[string]string{"op": "on"})
-	if raw, _ := e.hostMacHookup("dev", "kubernetes", other, r); !strings.Contains(string(raw), "has no Mac hookup") {
+	if raw, _ := e.hostMacHookup(context.Background(), "dev", "kubernetes", other, r); !strings.Contains(string(raw), "has no Mac hookup") {
 		t.Fatalf("unofficial %s", raw)
 	}
 	if _, err := os.Lstat(filepath.Join(home, ".kube", "config")); err == nil {

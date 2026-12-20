@@ -140,6 +140,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Helper:       helper,
 		MaxUnlock:    maxUnlock,
 		ReminderLead: lead,
+		AppVersion:   appVersion,
 
 		BundledPlugins: bundled,
 	})

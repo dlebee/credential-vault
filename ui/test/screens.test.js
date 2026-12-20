@@ -729,6 +729,22 @@ describe("screens", () => {
     expect(text(root)).toContain("Updated kubernetes");
   });
 
+  it("shows an app notice on a plugin that needs an update, with an Update button", async () => {
+    const bridge = createFakeBridge();
+    const msg = "Update Git: this version of Credential Vault needs Git 0.2.0 or newer to set up git on this Mac.";
+    bridge.state.plugins.git.find((p) => p.ID === "git").Notice = msg;
+    const { root } = await mount("#/DVault/git/git", bridge);
+    await waitFor(() => text(root).includes(msg));
+    const tab = [...root.querySelectorAll(".plugin-tab")].find((a) => a.textContent.includes("Git") && !a.textContent.includes("GitHub"));
+    expect(tab?.textContent).toContain("Update needed");
+    expect(tab?.querySelector(".g.w")).toBeTruthy();
+    const update = [...root.querySelectorAll(".banner button")].find((b) => b.textContent === "Update Git");
+    update.click();
+    await waitFor(() => !text(root).includes(msg));
+    expect(bridge.state.updated).toContain("git/git");
+    expect(text(root)).not.toContain("Update needed");
+  });
+
   it("hides catalog Check for updates and Add a repository", async () => {
     const { root } = await mount("#/DCatalog");
     await waitFor(() => text(root).includes("Plugin catalog"));

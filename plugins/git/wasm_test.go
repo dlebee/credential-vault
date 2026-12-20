@@ -1,6 +1,7 @@
 package git_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/gitconfig"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/components"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -319,16 +321,71 @@ func TestPluginWasm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, err := p.Call(context.Background(), protocol.MethodMerge, merge)
-	if err != nil {
-		t.Fatalf("merge: %v", err)
-	}
-	if !strings.Contains(string(merged), "contentBase64") {
-		t.Fatalf("merge %s", merged)
+	// The app writes Git's shared include itself: plugin.wasm has no merge.
+	if _, err := p.Call(context.Background(), protocol.MethodMerge, merge); err == nil {
+		t.Fatal("plugin.wasm still exports merge")
 	}
 
 	if _, err := p.Call(context.Background(), protocol.MethodStop, json.RawMessage(`{}`)); err != nil {
 		t.Fatalf("stop: %v", err)
+	}
+}
+
+// A source with many hosts may be asked in parts. When a later part is
+// refused, Git gives back what earlier parts allowed and does not add
+// the source.
+func TestPluginWasmAddSourcePartlyApproved(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	h.sources = []map[string]any{{
+		"plugin": "sample-git", "title": "Sample", "signedIn": true,
+		"hosts": []string{"a.example.com", "b.example.com"},
+		"ask":   []string{"a.example.com", "b.example.com"},
+	}}
+	h.askAdded = []string{"a.example.com:443"}
+	p, err := wasmhost.Load(context.Background(), wasm, wasmhost.Limits{Host: h.handle})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	start, err := json.Marshal(protocol.StartParams{
+		Vault: "prod",
+		Channels: map[string]protocol.Channel{
+			"git":    {Address: "127.0.0.1:41913"},
+			"ssh":    {Address: "/tmp/cv-root/sockets/prod/git/ssh.sock"},
+			"secret": {Address: "/tmp/git-secret.sock"},
+		},
+		Variables: map[string][]string{"hosts": {"github.com"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Call(context.Background(), protocol.MethodStart, start); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := p.Call(context.Background(), protocol.MethodUI, mustUI(t, protocol.UIParams{Kind: protocol.UIClick, ID: "add-host-btn"})); err != nil {
+		t.Fatal(err)
+	}
+	pick, _ := protocol.NewStringValue("sample-git")
+	push, _ := protocol.NewStringValue("denied")
+	view, err := p.Call(context.Background(), protocol.MethodUI, mustUI(t, protocol.UIParams{Kind: protocol.UISubmit, ID: "add-host", Values: map[string]protocol.UIValue{
+		"add-source": pick, "add-push": push,
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.called("proxy", "addSource") {
+		t.Fatal("source added though a part was refused")
+	}
+	h.mu.Lock()
+	dropped := strings.Join(h.dropped, ",")
+	h.mu.Unlock()
+	if dropped != "a.example.com:443" {
+		t.Fatalf("dropped %q, want the host the earlier part allowed", dropped)
+	}
+	if !strings.Contains(string(view), "was not added") {
+		t.Fatalf("refusal not shown: %s", view)
 	}
 }
 
@@ -344,6 +401,7 @@ func TestPluginWasmSigningHelper(t *testing.T) {
 	t.Cleanup(func() { _ = p.Close() })
 
 	helper := "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"
+	h.helper = helper
 	start, err := json.Marshal(protocol.StartParams{
 		Vault:  "prod",
 		Helper: helper,
@@ -435,7 +493,13 @@ type fakeHost struct {
 	store      map[string]string
 	exportName string
 	exportBody string
+	helper     string
 	askSecret  bool
+	// sources is what proxy.sources returns; askAdded, when set, makes
+	// askHosts refuse after allowing these hosts in an earlier part.
+	sources  []map[string]any
+	askAdded []string
+	dropped  []string
 }
 
 func newFakeHost() *fakeHost {
@@ -487,7 +551,27 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			return nil, err
 		}
 		return json.Marshal(resp)
+	case "askHosts":
+		h.mu.Lock()
+		added := h.askAdded
+		h.mu.Unlock()
+		perr, err := protocol.NewError(protocol.CodeInternalError, "only part allowed: declined", map[string]any{"added": added})
+		if err != nil {
+			return nil, err
+		}
+		resp, err := protocol.NewErrorResponse(got.ID, perr)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(resp)
 	case "dropHosts":
+		var dp struct {
+			Hosts []string `json:"hosts"`
+		}
+		_ = json.Unmarshal(got.Params, &dp)
+		h.mu.Lock()
+		h.dropped = append(h.dropped, dp.Hosts...)
+		h.mu.Unlock()
 		resp, err := protocol.NewResult(got.ID, map[string]any{"dropped": []string{}})
 		if err != nil {
 			return nil, err
@@ -526,17 +610,34 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 		}
 		return json.Marshal(resp)
 	case protocol.MethodExport:
-		params, err := got.DecodeExport()
-		if err != nil {
-			return nil, err
-		}
-		body, err := protocol.DecodeContent(params.ContentBase64)
-		if err != nil {
+		// The Git plugin never writes git config text itself.
+		return nil, fmt.Errorf("plugin.wasm sent a raw export")
+	case protocol.MethodGitConfig:
+		// Do what the app does: check the data, then render it with the
+		// app's own renderer, using the app's vault, channel and helper.
+		var params protocol.GitConfigParams
+		dec := json.NewDecoder(bytes.NewReader(got.Params))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&params); err != nil {
 			return nil, err
 		}
 		h.mu.Lock()
-		h.exportName = params.Name
-		h.exportBody = string(body)
+		f := gitconfig.File{Vault: "prod", GitAddr: "127.0.0.1:41913", Local: params.Local, Helper: h.helper,
+			Signing: gitconfig.Signing{Public: params.Signing.Public, Sign: params.Signing.Sign}}
+		h.mu.Unlock()
+		for _, row := range params.Hosts {
+			hr := gitconfig.Host{Patterns: row.Patterns}
+			for _, u := range row.URLs {
+				hr.URLs = append(hr.URLs, gitconfig.URL{Prefix: u.Prefix, Host: u.Host})
+			}
+			f.Hosts = append(f.Hosts, hr)
+		}
+		if err := gitconfig.Validate(f); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		h.exportName = "prod.gitconfig"
+		h.exportBody = gitconfig.Render(f)
 		h.mu.Unlock()
 		resp, err := protocol.NewResult(got.ID, map[string]any{})
 		if err != nil {
@@ -647,6 +748,8 @@ func (h *fakeHost) daemonResult(daemon, method string, params json.RawMessage) a
 			h.hosts = out
 		}
 		return map[string]any{"localToken": "local-test", "hosts": h.hosts, "gitVersion": "2.47.1"}
+	case "proxy.sources":
+		return map[string]any{"sources": h.sources}
 	case "proxy.listHosts":
 		return map[string]any{"hosts": h.hosts}
 	case "proxy.addHost":
