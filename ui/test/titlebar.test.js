@@ -52,3 +52,47 @@ describe("titlebarMouseDown", () => {
     expect(press(bar)).toBe(false);
   });
 });
+
+import { applyAppearance } from "../src/errors.js";
+
+describe("applyAppearance tells the Mac window its theme", () => {
+  function fakeWin(prefersLight, withHandler = true) {
+    const sent = [];
+    const win = {
+      document: { documentElement: { dataset: {} } },
+      matchMedia: () => ({ matches: prefersLight }),
+    };
+    if (withHandler) win.webkit = { messageHandlers: { cvwin: { postMessage: (m) => sent.push(m) } } };
+    return { win, sent };
+  }
+
+  it("posts the theme the user picked", () => {
+    const a = fakeWin(true);
+    expect(applyAppearance("light", a.win)).toBe("light");
+    expect(applyAppearance("dark", a.win)).toBe("dark");
+    expect(a.sent).toEqual(["theme:light", "theme:dark"]);
+  });
+
+  it("marks Match the Mac, with how it resolved", () => {
+    const light = fakeWin(true);
+    expect(applyAppearance("system", light.win)).toBe("light");
+    const dark = fakeWin(false);
+    expect(applyAppearance("system", dark.win)).toBe("dark");
+    expect(light.sent).toEqual(["theme:system:light"]);
+    expect(dark.sent).toEqual(["theme:system:dark"]);
+    expect(light.win.document.documentElement.dataset.theme).toBe("light");
+  });
+
+  it("only ever posts one of the four allowed strings", () => {
+    const a = fakeWin(false);
+    applyAppearance("purple", a.win);
+    applyAppearance(undefined, a.win);
+    expect(a.sent).toEqual(["theme:dark", "theme:dark"]);
+  });
+
+  it("works without the Mac app", () => {
+    const a = fakeWin(true, false);
+    expect(applyAppearance("light", a.win)).toBe("light");
+    expect(a.sent).toEqual([]);
+  });
+});

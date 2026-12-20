@@ -93,5 +93,10 @@ export function applyAppearance(appearance, win = typeof window !== "undefined" 
   }
   if (theme !== "light" && theme !== "dark") theme = "dark";
   win.document.documentElement.dataset.theme = theme;
+  // The Mac app matches its window (title bar area, resize background) to
+  // the theme. "Match the Mac" says so, so the window keeps following the
+  // system and prefers-color-scheme keeps seeing the real appearance.
+  const h = win.webkit && win.webkit.messageHandlers && win.webkit.messageHandlers.cvwin;
+  if (h) h.postMessage("theme:" + (pref === "system" ? "system:" : "") + theme);
   return theme;
 }

@@ -86,6 +86,13 @@ static void openExternalIfAllowed(NSURL *u) {
     }
     decide(WKNavigationActionPolicyCancel);
 }
+- (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)nav {
+    // A page loaded while the window is already full screen still needs the
+    // class the full-screen notification would have set.
+    if (wv == gMainView && (gMainWindow.styleMask & NSWindowStyleMaskFullScreen)) {
+        [wv evaluateJavaScript:@"document.documentElement.classList.add('fullscreen')" completionHandler:nil];
+    }
+}
 - (WKWebView *)webView:(WKWebView *)webView
     createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
                forNavigationAction:(WKNavigationAction *)navigationAction
@@ -231,11 +238,26 @@ static void buddyRestorePlace(void) {
 }
 
 
+// applyWindowTheme matches the main window to the page's theme: its
+// background is the theme's --bg (ui/src/tokens.css), so the title bar area
+// and resizing never show another colour. appearanceName is Aqua or
+// DarkAqua for a theme the user picked, or nil for "Match the Mac": the
+// window then follows the system, so the page's prefers-color-scheme still
+// sees the real Mac appearance.
+static void applyWindowTheme(NSAppearanceName appearanceName, BOOL dark) {
+    gMainWindow.appearance = appearanceName ? [NSAppearance appearanceNamed:appearanceName] : nil;
+    gMainWindow.backgroundColor = dark
+        ? [NSColor colorWithSRGBRed:0x11/255.0 green:0x14/255.0 blue:0x18/255.0 alpha:1]
+        : [NSColor colorWithSRGBRed:0xf4/255.0 green:0xf7/255.0 blue:0xf5/255.0 alpha:1];
+}
+
 // CVWindowMessages takes the window commands the pages may send. It never
 // reaches Go or the bridge:
 //   "openMain"            the buddy's Open button and header double-click
 //   "dragMain"            mouse-down on the main window's top bar: drag the window
 //   "titlebarDoubleClick" double-click on that bar: zoom or minimize, as set in System Settings
+//   "theme:light" / "theme:dark"                the theme the user picked
+//   "theme:system:light" / "theme:system:dark"  "Match the Mac", as it resolved
 //   "hideBuddy"           the buddy's close button
 //   "moveBuddy:dx:dy"     drag by the buddy's header, in screen points
 //   "buddySize:w:h"       the buddy card's size, so the panel fits it
@@ -262,6 +284,14 @@ static void buddyRestorePlace(void) {
                 (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseDragged)) {
                 [gMainWindow performWindowDragWithEvent:e];
             }
+        } else if ([body isEqualToString:@"theme:light"]) {
+            applyWindowTheme(NSAppearanceNameAqua, NO);
+        } else if ([body isEqualToString:@"theme:dark"]) {
+            applyWindowTheme(NSAppearanceNameDarkAqua, YES);
+        } else if ([body isEqualToString:@"theme:system:light"]) {
+            applyWindowTheme(nil, NO);
+        } else if ([body isEqualToString:@"theme:system:dark"]) {
+            applyWindowTheme(nil, YES);
         } else if ([body isEqualToString:@"titlebarDoubleClick"]) {
             NSString *action = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
             if ([action isEqualToString:@"None"]) return;
@@ -628,9 +658,9 @@ void cv_run(const char *uiDir) {
         bar.showsBaselineSeparator = NO;
         gMainWindow.toolbar = bar;
         gMainWindow.toolbarStyle = NSWindowToolbarStyleUnified;
-        // The theme's --bg, so resizing never flashes the system grey.
-        gMainWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-        gMainWindow.backgroundColor = [NSColor colorWithSRGBRed:0x11/255.0 green:0x14/255.0 blue:0x18/255.0 alpha:1];
+        // Until the page says which theme it shows ("theme:..."), follow
+        // the Mac's appearance and use the default (dark) theme's --bg.
+        applyWindowTheme(nil, YES);
         // Full screen, like Electron's hiddenInset: the toolbar comes off
         // before entering (macOS otherwise leaves a blank band over the
         // page's bar) and back on after leaving. The window buttons hide in
