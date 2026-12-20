@@ -11,6 +11,7 @@ int cv_prompt_show_recovery(const char *code, int64_t token, char **err);
 int cv_prompt_ask_recovery(int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
 int cv_prompt_show_pairing(const char *name, const char *code, int64_t token, char **err);
+int cv_prompt_review_hosts(const char *vault, const char *plugin, const char *hosts, const char *reason, const char *fingerprint, int64_t token, char **err);
 void cv_prompt_cancel(int64_t token);
 void cv_prompt_main_init(void);
 void cv_prompt_main_run(void);
@@ -21,6 +22,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"unsafe"
 
@@ -107,6 +109,27 @@ func (nativeUI) showPairing(ctx context.Context, name string, code []byte) error
 	stop := withdrawOnDone(ctx, token)
 	var cerr *C.char
 	rc := C.cv_prompt_show_pairing(cname, ccode, C.int64_t(token), &cerr)
+	stop()
+	detail := takeErr(cerr)
+	return finishStatus(ctx, rc, detail)
+}
+
+func (nativeUI) reviewHosts(ctx context.Context, r port.HostReview) error {
+	cvault := C.CString(r.Vault)
+	cplugin := C.CString(r.Plugin)
+	// Validate refused control characters, so no address holds a newline.
+	chosts := C.CString(strings.Join(r.Hosts, "\n"))
+	creason := C.CString(r.Reason)
+	cfp := C.CString(r.Fingerprint)
+	defer C.free(unsafe.Pointer(cvault))
+	defer C.free(unsafe.Pointer(cplugin))
+	defer C.free(unsafe.Pointer(chosts))
+	defer C.free(unsafe.Pointer(creason))
+	defer C.free(unsafe.Pointer(cfp))
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var cerr *C.char
+	rc := C.cv_prompt_review_hosts(cvault, cplugin, chosts, creason, cfp, C.int64_t(token), &cerr)
 	stop()
 	detail := takeErr(cerr)
 	return finishStatus(ctx, rc, detail)

@@ -1,12 +1,15 @@
 package rules
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/prompt"
 )
 
 // askWordsKeep is how many characters of the plugin's own words a prompt
@@ -150,3 +153,64 @@ func clipWords(s string, n int) string {
 }
 
 func runes(s string) int { return utf8.RuneCountInString(s) }
+
+// askOnePrompt is the single Touch ID prompt for hosts when every address
+// and the plugin's whole reason fit in one text; ok is false otherwise.
+func askOnePrompt(title, vault string, hosts []string, listed func([]string) string, reason string) (askPrompt, bool) {
+	text := askHead(title, vault, hosts, listed, 0, 0)
+	if words := askWords(reason); words != "" {
+		text += fmt.Sprintf(wordsFormat, title, words)
+	}
+	if runes(text) > biometric.MaxReasonLen || checkReason(text) != nil {
+		return askPrompt{}, false
+	}
+	return askPrompt{hosts: hosts, text: text}, true
+}
+
+// hostReview is the window that lists every host before one Touch ID.
+// Each line is one address, with the plugin that listed it when there is
+// one.
+func hostReview(title, vault string, hosts []string, listed func([]string) string, reason string) prompt.HostReview {
+	lines := make([]string, len(hosts))
+	for i, h := range hosts {
+		lines[i] = h + listed([]string{h})
+	}
+	words := askWords(reason)
+	if runes(words) > prompt.MaxReviewReason {
+		words = clipWords(words, prompt.MaxReviewReason)
+	}
+	return prompt.HostReview{
+		Vault:       vault,
+		Plugin:      title,
+		Hosts:       lines,
+		Reason:      words,
+		Fingerprint: listFingerprint(vault, title, hosts),
+	}
+}
+
+// listFingerprint is a short code for this exact list in this vault for
+// this plugin, shown in the review window and in the Touch ID text that
+// follows, so the person can tell the two belong together.
+func listFingerprint(vault, title string, hosts []string) string {
+	sum := sha256.Sum256([]byte(vault + "\x00" + title + "\x00" + strings.Join(hosts, "\n")))
+	return strings.ToUpper(hex.EncodeToString(sum[:2]))
+}
+
+// reviewedText is the one Touch ID text after the review window.
+func reviewedText(title, vault string, n int, fingerprint string) string {
+	return fmt.Sprintf("Allow %s in %s to reach the %d addresses you just reviewed (list %s).", title, vault, n, fingerprint)
+}
+
+// askFields is the rules.ask audit entry for hosts added by one approval.
+func askFields(hosts []string, daemon, reason, via, fingerprint string) map[string]string {
+	f := map[string]string{
+		"host":   strings.Join(hosts, ", "),
+		"daemon": daemon,
+		"reason": reason,
+		"via":    via,
+	}
+	if fingerprint != "" {
+		f["list"] = fingerprint
+	}
+	return f
+}

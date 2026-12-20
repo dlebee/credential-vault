@@ -507,9 +507,10 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 		_ = refresh()
 		return fmt.Errorf("%s", note.Error)
 	}
-	// Touch ID for every new cluster address. The vault names each address
-	// in the prompt that allows it, so a long list may take several
-	// prompts. A cluster whose address was not allowed is taken out again,
+	// Touch ID for every new cluster address. A long list is shown in the
+	// app's review window first, then one Touch ID; where that window
+	// cannot be shown, the vault asks in parts and a later part may be
+	// refused. A cluster whose address was not allowed is taken out again,
 	// so nothing is left half-added.
 	var dropped []string
 	var lastDecline error
@@ -1362,11 +1363,10 @@ func dropHosts(hosts []string) error {
 	return nil
 }
 
-// askHosts asks the vault to allow hosts, with one Touch ID per part
-// when the list is long. via names, per host, the plugin whose
-// integration listed the cluster. On an error, allowed holds the hosts
-// the vault added from parts approved before one was refused (keys as
-// askKey gives them); they stay allowed.
+// askHosts asks the vault to allow hosts. via names, per host, the
+// plugin whose integration listed the cluster. On an error, allowed holds
+// the hosts that parts approved before a refusal added (only when the
+// vault asked in parts; keys as askKey gives them); they stay allowed.
 func askHosts(hosts []string, reason string, via map[string]string) (allowed map[string]bool, err error) {
 	id := nextID.Add(1)
 	params := map[string]any{"hosts": hosts, "reason": reason}

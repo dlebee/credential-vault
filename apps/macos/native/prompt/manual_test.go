@@ -4,6 +4,7 @@ package prompt
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime"
 	"testing"
@@ -104,5 +105,20 @@ func TestManualShowPairingCancel(t *testing.T) {
 	err := p.ShowPairingCode(context.Background(), "LAB TEST", []byte("cvp_labtestpairingcode0001"))
 	if err != port.ErrCancelled {
 		t.Fatalf("err %v, want cancelled", err)
+	}
+}
+
+func TestManualReviewHosts(t *testing.T) {
+	p := New().(*Prompter)
+	var hosts []string
+	for i := 0; i < 13; i++ {
+		hosts = append(hosts, fmt.Sprintf("aks-lab-%02d.hcp.eastus.azmk8s.io:443", i))
+	}
+	err := p.ReviewHosts(context.Background(), port.HostReview{
+		Vault: "prod", Plugin: "LAB TEST", Hosts: hosts,
+		Reason: "LAB TEST: please check the list scrolls, then press Continue", Fingerprint: "7F3A",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

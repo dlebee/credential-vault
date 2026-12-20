@@ -891,7 +891,7 @@ func (c *clock) set(t time.Time) {
 	c.mu.Unlock()
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, opts ...rules.Option) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	h := &harness{
@@ -909,7 +909,7 @@ func newHarness(t *testing.T) *harness {
 			return nil, errors.New("audit disk full")
 		}
 		return h.log, nil
-	}, rules.WithClock(h.clk.now))
+	}, append([]rules.Option{rules.WithClock(h.clk.now)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

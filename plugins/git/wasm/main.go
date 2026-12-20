@@ -1102,9 +1102,10 @@ func addSource(plugin, push string) error {
 			via[h+":443"] = plugin
 		}
 		if allowed, err := askHosts(hosts, "Git: add "+strings.Join(src.Ask, ", ")+" from "+src.Title, via); err != nil {
-			// A long list is asked in parts. If a later part was refused,
-			// give back what the earlier parts allowed: the source is
-			// added whole or not at all.
+			// Where the vault cannot show its review window, a long list
+			// is asked in parts. If a later part was refused, give back
+			// what the earlier parts allowed: the source is added whole
+			// or not at all.
 			if len(allowed) > 0 {
 				_ = dropHosts(allowed)
 			}
@@ -1117,10 +1118,10 @@ func addSource(plugin, push string) error {
 	return nil
 }
 
-// askHosts asks the vault to allow hosts, with one Touch ID per part
-// when the list is long; via names the plugin that provided each one. On
-// an error, allowed lists the hosts that parts approved before the
-// refusal added; they stay allowed until given back.
+// askHosts asks the vault to allow hosts; via names the plugin that
+// provided each one. On an error, allowed lists the hosts that parts
+// approved before a refusal added (only when the vault asked in parts);
+// they stay allowed until given back.
 func askHosts(hosts []string, reason string, via map[string]string) (allowed []string, err error) {
 	id := nextID.Add(1)
 	params := map[string]any{"hosts": hosts, "reason": reason}

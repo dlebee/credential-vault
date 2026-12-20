@@ -22,6 +22,8 @@ type Prompter interface {
 
 `ShowPairingCode` shows an MCP pairing code once. `name` is the paired app. The code never crosses the UI bridge. Cancel is `ErrCancelled`.
 
+`HostReviewer` is optional. `ReviewHosts` shows a `HostReview` (vault, plugin name, every address one per line, the plugin's reason labeled as its words, and a short fingerprint of the list) with Continue and Cancel. It returns nil on Continue, `ErrCancelled` on Cancel, and `ErrUnavailable` when the window cannot be shown here. The rules store uses it when a plugin asks for more addresses than one Touch ID text can name: the person reviews the list in this window, then one Touch ID names the count and the same fingerprint. Without it, the store asks Touch ID in parts that each name their addresses.
+
 Tests use `core/fakes/prompt` with `-tags fakes`. This package does not import a fakes package.
 
 ## Decisions

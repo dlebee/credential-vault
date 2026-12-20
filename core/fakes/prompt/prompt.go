@@ -43,6 +43,8 @@ type Prompter struct {
 	checks     []CheckAnswer
 	pairings   [][]byte
 	pairCancel bool
+	reviews    []port.HostReview
+	reviewErr  error
 }
 
 // CheckAnswer is one scripted CheckRecoveryCode result.
@@ -54,7 +56,10 @@ type CheckAnswer struct {
 // New returns a prompter with an empty script.
 func New() *Prompter { return &Prompter{} }
 
-var _ port.Prompter = (*Prompter)(nil)
+var (
+	_ port.Prompter     = (*Prompter)(nil)
+	_ port.HostReviewer = (*Prompter)(nil)
+)
 
 // Script appends answers. AskSecret consumes them in order.
 func (p *Prompter) Script(answers ...Answer) error {
@@ -338,4 +343,57 @@ func (a Answer) String() string {
 		return "cancel"
 	}
 	return fmt.Sprintf("value(%d)", len(a.Value))
+}
+
+// ReviewHosts implements prompt.HostReviewer. It records the review and
+// continues unless SetReview set an answer.
+func (p *Prompter) ReviewHosts(ctx context.Context, r port.HostReview) error {
+	if p == nil {
+		return errors.New("prompt: nil prompter")
+	}
+	if ctx == nil {
+		return errors.New("prompt: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if errors.Is(p.reviewErr, port.ErrUnavailable) {
+		return p.reviewErr
+	}
+	r.Hosts = append([]string(nil), r.Hosts...)
+	p.reviews = append(p.reviews, r)
+	return p.reviewErr
+}
+
+// SetReview sets what ReviewHosts returns: nil to continue,
+// prompt.ErrCancelled to cancel, or prompt.ErrUnavailable to act like a
+// prompter that cannot show the window (nothing is recorded then).
+func (p *Prompter) SetReview(err error) error {
+	if p == nil {
+		return errors.New("prompt: nil prompter")
+	}
+	p.mu.Lock()
+	p.reviewErr = err
+	p.mu.Unlock()
+	return nil
+}
+
+// Reviews returns copies of every host review that was shown.
+func (p *Prompter) Reviews() []port.HostReview {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]port.HostReview, len(p.reviews))
+	for i, r := range p.reviews {
+		r.Hosts = append([]string(nil), r.Hosts...)
+		out[i] = r
+	}
+	return out
 }

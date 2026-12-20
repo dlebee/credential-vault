@@ -12,13 +12,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
 // A plugin that asks for several addresses at once (askHosts) gets each
-// one only through a Touch ID prompt that named it. A long list is asked
-// in parts; nothing is allowed by a count alone.
+// one only after it was shown: in a Touch ID prompt that named it, or in
+// the app's review window whose fingerprint the approved Touch ID names.
+// Without the review window a long list is asked in parts. Nothing is
+// allowed by a count alone.
 
 const askListReason = "Kubernetes in this vault needs the cluster API addresses listed below so kubectl can reach each managed cluster that was just added. Please review every address and approve only the ones you expect."
 
@@ -84,6 +87,7 @@ type askOutcome struct {
 	added   []string // allowed rules that were not there before
 	status  string   // the line Hello shows for the ask
 	entries int      // rules.ask audit entries written by this ask
+	reviews []prompt.HostReview
 }
 
 // ask submits Hello's ask-hosts form with script as the Touch ID answers.
@@ -95,6 +99,7 @@ func ask(t *testing.T, h *Harness, hosts []string, reason string, script ...biom
 	}
 	entriesBefore := countAsk(h)
 	reqsBefore := len(h.Bio.Requests())
+	reviewsBefore := len(h.Prompt.Reviews())
 	if len(script) > 0 {
 		if err := h.Bio.Script(script...); err != nil {
 			t.Fatal(err)
@@ -112,6 +117,7 @@ func ask(t *testing.T, h *Harness, hosts []string, reason string, script ...biom
 			out.added = append(out.added, r.Host)
 		}
 	}
+	out.reviews = h.Prompt.Reviews()[reviewsBefore:]
 	out.status = lastStatus(view)
 	out.entries = countAsk(h) - entriesBefore
 	// Leave no scripted answer behind for the next ask.
@@ -145,8 +151,10 @@ func lastStatus(view json.RawMessage) string {
 	return text
 }
 
-// requireNamed fails when a newly allowed address was not named in one
-// of the first approved prompts, or a prompt is over the Touch ID limit.
+// requireNamed fails when a newly allowed address was not shown before
+// one of the first approved Touch ID prompts: named in it, or listed in a
+// review whose fingerprint it names. It also fails on a prompt over the
+// Touch ID limit.
 func requireNamed(t *testing.T, o askOutcome, approved int) {
 	t.Helper()
 	for _, p := range o.prompts {
@@ -155,17 +163,30 @@ func requireNamed(t *testing.T, o askOutcome, approved int) {
 		}
 	}
 	for _, host := range o.added {
-		name := host[:strings.LastIndex(host, ":")]
 		named := false
 		for _, p := range o.prompts[:min(approved, len(o.prompts))] {
-			if strings.Contains(p, name) {
+			if strings.Contains(p, host) {
 				named = true
+			}
+			for _, r := range o.reviews {
+				if strings.Contains(p, "(list "+r.Fingerprint+")") && slicesContains(r.Hosts, host) {
+					named = true
+				}
 			}
 		}
 		if !named {
-			t.Errorf("%s was allowed but no approved prompt named it; prompts %q", host, o.prompts)
+			t.Errorf("%s was allowed but was not shown before an approval; prompts %q", host, o.prompts)
 		}
 	}
+}
+
+func slicesContains(lines []string, host string) bool {
+	for _, l := range lines {
+		if l == host || strings.HasPrefix(l, host+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 func approvals(n int) []biometric.Result {
@@ -181,8 +202,8 @@ func TestScenarioAskHostsNamesEveryHost(t *testing.T) {
 
 	t.Run("control-short", func(t *testing.T) {
 		o := ask(t, h, []string{"a.example.com", "b.example.com", "c.example.com"}, "Sample: add three addresses", biometric.Approved)
-		if len(o.prompts) != 1 || len(o.added) != 3 || o.entries != 1 {
-			t.Fatalf("prompts %q added %v entries %d status %q", o.prompts, o.added, o.entries, o.status)
+		if len(o.prompts) != 1 || len(o.reviews) != 0 || len(o.added) != 3 || o.entries != 1 {
+			t.Fatalf("prompts %q reviews %d added %v entries %d status %q", o.prompts, len(o.reviews), o.added, o.entries, o.status)
 		}
 		requireNamed(t, o, 1)
 		if !strings.Contains(o.prompts[0], `Hello says: "Sample: add three addresses"`) {
@@ -192,50 +213,90 @@ func TestScenarioAskHostsNamesEveryHost(t *testing.T) {
 
 	t.Run("long-list", func(t *testing.T) {
 		hosts := askLongList()
-		o := ask(t, h, hosts, askListReason, approvals(len(hosts))...)
-		if len(o.prompts) < 2 || len(o.added) != len(hosts) || o.entries != len(o.prompts) {
-			t.Fatalf("prompts %d added %d entries %d status %q", len(o.prompts), len(o.added), o.entries, o.status)
+		o := ask(t, h, hosts, askListReason, biometric.Approved)
+		if len(o.reviews) != 1 || len(o.prompts) != 1 || len(o.added) != len(hosts) || o.entries != 1 {
+			t.Fatalf("reviews %d prompts %d added %d entries %d status %q", len(o.reviews), len(o.prompts), len(o.added), o.entries, o.status)
 		}
-		requireNamed(t, o, len(o.prompts))
-		shown := strings.Join(o.prompts, "\n")
-		if !strings.Contains(shown, "collector.unrelated-example.net:443") {
-			t.Fatal("the unrelated address was allowed without being shown")
+		r := o.reviews[0]
+		if len(r.Hosts) != len(hosts) || !slicesContains(r.Hosts, "collector.unrelated-example.net:443") || r.Reason != askListReason {
+			t.Fatalf("review %+v", r)
 		}
-		for _, p := range o.prompts {
-			if strings.Contains(p, "new addresses") {
-				t.Fatalf("count-only prompt %q", p)
-			}
+		if o.prompts[0] != fmt.Sprintf("Allow Hello in prod to reach the 13 addresses you just reviewed (list %s).", r.Fingerprint) {
+			t.Fatalf("Touch ID %q", o.prompts[0])
+		}
+		requireNamed(t, o, 1)
+	})
+
+	t.Run("long-list-review-cancelled", func(t *testing.T) {
+		if err := h.Prompt.SetReview(prompt.ErrCancelled); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = h.Prompt.SetReview(nil) }()
+		hosts := []string{}
+		for _, x := range askLongList() {
+			hosts = append(hosts, "c-"+x)
+		}
+		o := ask(t, h, hosts, askListReason, biometric.Approved)
+		if len(o.prompts) != 0 || len(o.added) != 0 || o.entries != 0 || !strings.HasPrefix(o.status, "error: ") {
+			t.Fatalf("prompts %q added %v status %q", o.prompts, o.added, o.status)
+		}
+	})
+
+	t.Run("long-list-touchid-refused", func(t *testing.T) {
+		hosts := []string{}
+		for _, x := range askLongList() {
+			hosts = append(hosts, "r-"+x)
+		}
+		o := ask(t, h, hosts, askListReason, biometric.Cancelled)
+		if len(o.reviews) != 1 || len(o.prompts) != 1 || len(o.added) != 0 || o.entries != 0 {
+			t.Fatalf("reviews %d prompts %q added %v", len(o.reviews), o.prompts, o.added)
 		}
 	})
 
 	t.Run("long-reason", func(t *testing.T) {
 		o := ask(t, h, []string{"d.example.com", "collector2.unrelated-example.net"}, askLongReason(), biometric.Approved)
-		if len(o.prompts) != 1 || len(o.added) != 2 {
-			t.Fatalf("prompts %q added %v status %q", o.prompts, o.added, o.status)
+		if len(o.reviews) != 1 || len(o.prompts) != 1 || len(o.added) != 2 {
+			t.Fatalf("reviews %d prompts %q added %v status %q", len(o.reviews), o.prompts, o.added, o.status)
 		}
 		requireNamed(t, o, 1)
-		if !strings.HasSuffix(o.prompts[0], `…"`) {
-			t.Fatalf("long words not cut: %q", o.prompts[0])
-		}
 	})
 
-	// Lists of 2 to 64 addresses: every allowed address is named in an
-	// approved prompt. 9 to 30 of these used to be refused outright (one
-	// prompt over the Touch ID limit), and 31 or more used to be allowed
-	// by a prompt that gave only their count.
-	t.Run("every-size", func(t *testing.T) {
-		for _, n := range []int{2, 3, 8, 9, 10, 15, 20, 30, 31, 32, 48, 64} {
-			hosts := make([]string, n)
-			for i := range hosts {
-				hosts[i] = fmt.Sprintf("p%02d-%02d.probe.example.com", n, i)
+	// Lists of 2 to 64 addresses, with the review window and without it:
+	// every allowed address was shown before an approval. 9 to 30 of
+	// these used to be refused outright (one prompt over the Touch ID
+	// limit), and 31 or more used to be allowed by a prompt that gave only
+	// their count.
+	for _, mode := range []struct {
+		name   string
+		review error
+	}{{"every-size-reviewed", nil}, {"every-size-in-parts", prompt.ErrUnavailable}} {
+		t.Run(mode.name, func(t *testing.T) {
+			if err := h.Prompt.SetReview(mode.review); err != nil {
+				t.Fatal(err)
 			}
-			o := ask(t, h, hosts, "Sample: add probe addresses", approvals(n)...)
-			if len(o.added) != n || o.entries != len(o.prompts) {
-				t.Fatalf("n=%d: added %d prompts %d entries %d status %q", n, len(o.added), len(o.prompts), o.entries, o.status)
+			defer func() { _ = h.Prompt.SetReview(nil) }()
+			for _, n := range []int{2, 3, 8, 9, 10, 15, 20, 30, 31, 32, 48, 64} {
+				hosts := make([]string, n)
+				for i := range hosts {
+					hosts[i] = fmt.Sprintf("%s-p%02d-%02d.probe.example.com", mode.name[11:13], n, i)
+				}
+				o := ask(t, h, hosts, "Sample: add probe addresses", approvals(n)...)
+				if len(o.added) != n {
+					t.Fatalf("n=%d: added %d prompts %d status %q", n, len(o.added), len(o.prompts), o.status)
+				}
+				if mode.review == nil && n >= 9 && len(o.reviews) != 1 {
+					t.Fatalf("n=%d: reviews %d, want the list reviewed", n, len(o.reviews))
+				}
+				if mode.review == nil && len(o.reviews) > 0 && (len(o.prompts) != 1 || o.entries != 1) {
+					t.Fatalf("n=%d reviewed: prompts %d entries %d", n, len(o.prompts), o.entries)
+				}
+				if mode.review != nil && (len(o.reviews) != 0 || o.entries != len(o.prompts)) {
+					t.Fatalf("n=%d in parts: reviews %d prompts %d entries %d", n, len(o.reviews), len(o.prompts), o.entries)
+				}
+				requireNamed(t, o, len(o.prompts))
 			}
-			requireNamed(t, o, len(o.prompts))
-		}
-	})
+		})
+	}
 
 	t.Run("over-cap", func(t *testing.T) {
 		hosts := make([]string, 65)
@@ -243,16 +304,19 @@ func TestScenarioAskHostsNamesEveryHost(t *testing.T) {
 			hosts[i] = fmt.Sprintf("q%02d.probe.example.com", i)
 		}
 		o := ask(t, h, hosts, "Too many", approvals(1)...)
-		if len(o.prompts) != 0 || len(o.added) != 0 || !strings.Contains(o.status, "64") {
+		if len(o.prompts) != 0 || len(o.reviews) != 0 || len(o.added) != 0 || !strings.Contains(o.status, "64") {
 			t.Fatalf("prompts %d added %v status %q", len(o.prompts), o.added, o.status)
 		}
 	})
 }
 
-// Refusing the second part keeps only the first part's addresses, and
-// the plugin is told which ones.
+// Without the review window, refusing the second part keeps only the
+// first part's addresses, and the plugin is told which ones.
 func TestScenarioAskHostsSecondPartRefused(t *testing.T) {
 	h := newAskHarness(t)
+	if err := h.Prompt.SetReview(prompt.ErrUnavailable); err != nil {
+		t.Fatal(err)
+	}
 	hosts := askLongList()
 	o := ask(t, h, hosts, "Add clusters", biometric.Approved, biometric.Cancelled)
 	if len(o.prompts) != 2 || o.entries != 1 || len(o.added) == 0 || len(o.added) == len(hosts) {

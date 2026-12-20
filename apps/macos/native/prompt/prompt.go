@@ -21,6 +21,7 @@ type ui interface {
 	askRecovery(ctx context.Context) ([]byte, error)
 	checkRecovery(ctx context.Context, groupA, groupB int) (typedA, typedB []byte, err error)
 	showPairing(ctx context.Context, name string, code []byte) error
+	reviewHosts(ctx context.Context, r port.HostReview) error
 }
 
 // Prompter draws the native windows. Construct with New.
@@ -34,7 +35,10 @@ func New() port.Prompter {
 	return &Prompter{ui: nativeUI{}}
 }
 
-var _ port.Prompter = (*Prompter)(nil)
+var (
+	_ port.Prompter     = (*Prompter)(nil)
+	_ port.HostReviewer = (*Prompter)(nil)
+)
 
 func newWith(u ui) *Prompter {
 	return &Prompter{ui: u}
@@ -165,4 +169,20 @@ func (p *Prompter) ShowPairingCode(ctx context.Context, name string, code []byte
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.ui.showPairing(ctx, name, shown)
+}
+
+// ReviewHosts implements core/ports/prompt.HostReviewer: an app-drawn
+// sheet that lists every address, one per line, the plugin's reason
+// labeled as its words, and the list's fingerprint, with Continue and
+// Cancel. Cancel is ErrCancelled.
+func (p *Prompter) ReviewHosts(ctx context.Context, r port.HostReview) error {
+	if err := p.ready(ctx); err != nil {
+		return err
+	}
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ui.reviewHosts(ctx, r)
 }
