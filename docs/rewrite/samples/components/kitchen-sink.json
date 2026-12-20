@@ -1,0 +1,55 @@
+{
+  "stack": [
+    { "heading": { "value": "Kitchen sink", "level": 1 } },
+    { "badge": { "text": "v1", "tone": "neutral" } },
+    { "code": { "value": "kubectl get ns" } },
+    { "progress": { "value": 40, "label": "Installing" } },
+    { "divider": {} },
+    {
+      "tabs": {
+        "id": "demo-tabs",
+        "selected": "one",
+        "tabs": [
+          { "id": "one", "label": "One", "children": [{ "text": { "value": "Tab one" } }] },
+          { "id": "two", "label": "Two", "children": [{ "text": { "value": "Tab two" } }] }
+        ]
+      }
+    },
+    {
+      "form": {
+        "id": "demo-form",
+        "submitLabel": "Save",
+        "children": [
+          { "field": { "id": "name", "kind": "text", "label": "Name", "value": "lab" } },
+          { "field": { "id": "token", "kind": "secret", "label": "Token", "placeholder": "hidden" } },
+          { "field": { "id": "count", "kind": "number", "label": "Count", "value": 2 } },
+          {
+            "pick": {
+              "id": "many-pick",
+              "mode": "many",
+              "label": "Many",
+              "options": [
+                { "value": "a", "label": "A" },
+                { "value": "b", "label": "B" }
+              ],
+              "value": ["a"]
+            }
+          },
+          {
+            "pick": {
+              "id": "grouped-pick",
+              "mode": "grouped",
+              "label": "Grouped",
+              "groups": [
+                { "label": "Cloud", "options": [{ "value": "aks", "label": "AKS" }] },
+                { "label": "Other", "options": [{ "value": "kind", "label": "kind" }] }
+              ],
+              "value": "aks"
+            }
+          }
+        ]
+      }
+    },
+    { "log": { "lines": ["line one", "line two"] } }
+  ]
+}

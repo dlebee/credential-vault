@@ -1,0 +1,44 @@
+{
+  "stack": [
+    { "status": { "level": "ready", "text": "kubectl 1.39.2" } },
+    { "heading": { "value": "Clusters", "level": 2 } },
+    {
+      "table": {
+        "id": "clusters",
+        "columns": [
+          { "id": "cluster", "label": "Cluster" },
+          { "id": "where", "label": "Where" },
+          { "id": "version", "label": "Version" }
+        ],
+        "rows": [
+          { "id": "aks-prod", "cells": { "cluster": "aks-prod", "where": "Azure · eastus", "version": "1.29.7" } },
+          { "id": "doks-lab", "cells": { "cluster": "doks-lab", "where": "DigitalOcean · nyc1", "version": "1.30.2" } },
+          { "id": "lke-dev", "cells": { "cluster": "lke-dev", "where": "Linode · us-east", "version": "1.29.4" } }
+        ],
+        "select": "many",
+        "sortable": true,
+        "searchable": true,
+        "empty": "No clusters in this vault yet."
+      }
+    },
+    {
+      "row": [
+        { "button": { "id": "add-clusters", "label": "Add clusters" } },
+        { "filePick": { "id": "import-kubeconfig", "label": "Import kubeconfig", "accept": ".kubeconfig,.yaml,.yml" } },
+        { "button": { "id": "remove-clusters", "label": "Remove", "needs": "clusters" } }
+      ]
+    },
+    {
+      "text": {
+        "value": "Add clusters lists them from the Azure CLI, DigitalOcean and Linode plugins in this vault.",
+        "tone": "muted"
+      }
+    },
+    {
+      "copyLine": {
+        "label": "KUBECONFIG",
+        "value": "export KUBECONFIG=\"$HOME/.kube/config:$HOME/.cv/kube/lab.kubeconfig\""
+      }
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+package loginbox
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	port "github.com/dlebee/credential-vault/core/ports/loginbox"
+)
+
+// Files the image directory holds.
+const (
+	kernelFile = "Image"
+	initrdFile = "initramfs.gz"
+	diskFile   = "disk.img"
+)
+
+// CancelPort is the vsock port the box's helper reaches: Cancel, and in
+// token mode the sealed token.
+const CancelPort = 7001
+
+// available reports whether dir holds the image.
+func available(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	for _, f := range []string{kernelFile, initrdFile, diskFile} {
+		st, err := os.Stat(filepath.Join(dir, f))
+		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// cmdline is the box's kernel command line. req must be valid: its URL
+// and code hold no spaces or quotes.
+func cmdline(req port.Request, scale int) string {
+	s := "console=hvc0 quiet cvmode=device cvurl=" + req.URL
+	if req.Code != "" {
+		s += " cvcode=" + req.Code
+	}
+	return s + scaleArg(scale)
+}
+
+// tokenCmdline is a token-mode box's command line. req must be valid; the
+// label's spaces travel as underscores (the box turns them back).
+func tokenCmdline(req port.TokenRequest, scale int) string {
+	return "console=hvc0 quiet cvmode=token cvurl=" + req.URL +
+		" cvkey=" + req.Key + " cvlabel=" + strings.ReplaceAll(req.Label, " ", "_") + scaleArg(scale)
+}
+
+func scaleArg(scale int) string {
+	if scale == 1 {
+		return " cvscale=1"
+	}
+	return ""
+}

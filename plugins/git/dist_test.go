@@ -1,0 +1,168 @@
+package git_test
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dlebee/credential-vault/spec/manifest"
+)
+
+func TestSourceManifestParses(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(moduleRoot(t), "cvplugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "git" || m.Path != "plugins/git" {
+		t.Fatalf("manifest %+v", m)
+	}
+}
+
+func TestDistRelease(t *testing.T) {
+	requireWasip1(t)
+	root := moduleRoot(t)
+	dist := t.TempDir()
+	runMakeDist(t, root, dist)
+	checkDist(t, dist)
+	first := snapshotDist(t, dist)
+	runMakeDist(t, root, dist)
+	second := snapshotDist(t, dist)
+	for name, sum := range first {
+		if second[name] != sum {
+			t.Fatalf("%s changed across rebuilds", name)
+		}
+	}
+}
+
+func runMakeDist(t *testing.T, root, dist string) {
+	t.Helper()
+	cmd := exec.Command("make", "dist", "DIST="+dist)
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make dist: %v\n%s", err, out)
+	}
+}
+
+func checkDist(t *testing.T, dist string) {
+	t.Helper()
+	wantFiles := []string{
+		"cvplugin.yaml", "plugin.wasm",
+		"proxy-linux-arm64", "proxy-linux-amd64",
+		"agent-linux-arm64", "agent-linux-amd64",
+		"SHA256SUMS",
+	}
+	entries, err := os.ReadDir(dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, e := range entries {
+		got[e.Name()] = true
+	}
+	for _, name := range wantFiles {
+		if !got[name] {
+			t.Errorf("missing %s", name)
+		}
+	}
+	if len(got) != len(wantFiles) {
+		t.Errorf("dist files %v", got)
+	}
+	sums := readSHA256SUMS(t, filepath.Join(dist, "SHA256SUMS"))
+	for _, name := range wantFiles {
+		if name == "SHA256SUMS" {
+			continue
+		}
+		sum := fileSHA256(t, filepath.Join(dist, name))
+		if sums[name] != sum {
+			t.Errorf("%s digest %s, SHA256SUMS %s", name, sum, sums[name])
+		}
+	}
+	if len(sums) != 6 {
+		t.Errorf("SHA256SUMS entries %d, want 6", len(sums))
+	}
+	raw, err := os.ReadFile(filepath.Join(dist, "cvplugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Parse(raw)
+	if err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	if m.Author != "credential-vault" || m.Repository != "github.com/dlebee/credential-vault" || m.Path != "plugins/git" {
+		t.Fatalf("manifest origin %+v", m)
+	}
+	if _, ok := m.Daemons["proxy"].Channels["secret"]; !ok {
+		t.Fatal("missing secret channel")
+	}
+	for _, name := range []string{"plugin.wasm", "proxy-linux-arm64", "proxy-linux-amd64", "agent-linux-arm64", "agent-linux-amd64"} {
+		want := "sha256:" + fileSHA256(t, filepath.Join(dist, name))
+		if m.Assets[name] != want {
+			t.Errorf("asset %s digest %s, want %s", name, m.Assets[name], want)
+		}
+	}
+	home, _ := os.UserHomeDir()
+	for _, name := range wantFiles {
+		body, err := os.ReadFile(filepath.Join(dist, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), "/Users/") {
+			t.Errorf("%s contains /Users/", name)
+		}
+		if home != "" && strings.Contains(string(body), home) {
+			t.Errorf("%s contains the home directory path", name)
+		}
+	}
+}
+
+func readSHA256SUMS(t *testing.T, path string) map[string]string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	out := map[string]string{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) != 2 {
+			t.Fatalf("SHA256SUMS line %q", sc.Text())
+		}
+		out[fields[1]] = fields[0]
+	}
+	return out
+}
+
+func fileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func snapshotDist(t *testing.T, dist string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	entries, err := os.ReadDir(dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		out[e.Name()] = fileSHA256(t, filepath.Join(dist, e.Name()))
+	}
+	return out
+}

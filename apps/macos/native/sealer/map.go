@@ -1,0 +1,44 @@
+package sealer
+
+import (
+	"context"
+	"fmt"
+
+	port "github.com/dlebee/credential-vault/core/ports/sealer"
+)
+
+func mapNativeErr(ctx context.Context, op string, code int32, detail string) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("sealer: %s: %w", op, err)
+		}
+	}
+	switch code {
+	case codeOK:
+		return nil
+	case codeUnknownKey:
+		return port.ErrUnknownKey
+	case codeNotApproved:
+		if detail == "" {
+			detail = "cancelled"
+		}
+		return fmt.Errorf("%w (%s)", port.ErrNotApproved, detail)
+	case codeInvalidated:
+		return port.ErrKeyInvalidated
+	case codeWithdrawn:
+		if ctx != nil && ctx.Err() != nil {
+			return fmt.Errorf("sealer: %s: %w", op, ctx.Err())
+		}
+		return fmt.Errorf("%w (withdrawn)", port.ErrNotApproved)
+	case codeUnavailable:
+		if detail == "" {
+			detail = "Secure Enclave unavailable"
+		}
+		return fmt.Errorf("sealer: %s: %s", op, detail)
+	default:
+		if detail == "" {
+			detail = "native error"
+		}
+		return fmt.Errorf("sealer: %s: %s", op, detail)
+	}
+}

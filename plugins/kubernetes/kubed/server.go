@@ -1,0 +1,563 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	jsonrpcVersion     = "2.0"
+	codeParseError     = -32700
+	codeInvalidRequest = -32600
+	codeMethodNotFound = -32601
+	codeInvalidParams  = -32602
+	codeInternal       = -32603
+	maxControlLine     = 1 << 20
+)
+
+type config struct {
+	Vault         string
+	ControlSocket string
+	KubeSocket    string
+	DataDir       string
+	StateDir      string
+	Now           func() time.Time
+	Runner        Runner
+	// Integrations reaches provider plugins. Nil uses CV_INTEGRATION_SOCKET.
+	Integrations integrator
+}
+
+func configFromEnv(getenv func(string) string) (config, error) {
+	cfg := config{
+		Vault:         strings.TrimSpace(getenv("CV_VAULT")),
+		ControlSocket: strings.TrimSpace(getenv("CV_CONTROL_SOCKET")),
+		KubeSocket:    strings.TrimSpace(getenv("CV_CHANNEL_KUBECTL_SOCKET")),
+		DataDir:       strings.TrimSpace(getenv("CV_DATA_DIR")),
+		Now:           time.Now,
+		Runner:        execRunner{},
+		Integrations:  socketIntegrator{path: strings.TrimSpace(getenv("CV_INTEGRATION_SOCKET"))},
+	}
+	if cfg.Vault == "" {
+		return config{}, errors.New("CV_VAULT is empty")
+	}
+	if cfg.ControlSocket == "" {
+		return config{}, errors.New("CV_CONTROL_SOCKET is empty")
+	}
+	if cfg.KubeSocket == "" {
+		return config{}, errors.New("CV_CHANNEL_KUBECTL_SOCKET is empty")
+	}
+	if cfg.DataDir == "" {
+		return config{}, errors.New("CV_DATA_DIR is empty")
+	}
+	cfg.StateDir = cfg.DataDir
+	return cfg, nil
+}
+
+type daemon struct {
+	cfg   config
+	store *store
+	proxy *proxy
+	run   Runner
+	jobs  jobHub
+	integ integrator
+
+	// found is the last discovery's clusters by id: only a cluster a
+	// provider listed can be fetched.
+	foundMu sync.Mutex
+	found   map[string]discovered
+}
+
+func serve(ctx context.Context, cfg config) error {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Runner == nil {
+		cfg.Runner = execRunner{}
+	}
+	if cfg.StateDir == "" {
+		cfg.StateDir = cfg.DataDir
+	}
+	if cfg.StateDir == "" {
+		return errors.New("CV_DATA_DIR is empty")
+	}
+	st, err := openStore(cfg.StateDir, cfg.Now)
+	if err != nil {
+		return err
+	}
+	st.home = homeKubeFor(os.Getenv("HOME"), cfg.DataDir, cfg.Vault)
+	st.writeHome() // clusters already in the vault, at every start
+	d := &daemon{
+		cfg:   cfg,
+		store: st,
+		run:   cfg.Runner,
+		proxy: &proxy{store: st, run: cfg.Runner, now: cfg.Now},
+		integ: cfg.Integrations,
+	}
+	if d.integ == nil {
+		d.integ = socketIntegrator{}
+	}
+
+	if err := removeStaleSocket(cfg.ControlSocket); err != nil {
+		return fmt.Errorf("control socket: %w", err)
+	}
+	if err := removeStaleSocket(cfg.KubeSocket); err != nil {
+		return fmt.Errorf("kubectl socket: %w", err)
+	}
+	control, err := net.Listen("unix", cfg.ControlSocket)
+	if err != nil {
+		return fmt.Errorf("listen control: %w", err)
+	}
+	defer control.Close()
+	defer os.Remove(cfg.ControlSocket)
+
+	kube, err := net.Listen("unix", cfg.KubeSocket)
+	if err != nil {
+		return fmt.Errorf("listen kubectl: %w", err)
+	}
+	defer kube.Close()
+	defer os.Remove(cfg.KubeSocket)
+
+	httpSrv := &http.Server{
+		Handler:           d.proxy,
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+
+	errc := make(chan error, 2)
+	go func() {
+		err := httpSrv.Serve(kube)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			errc <- fmt.Errorf("kubectl: %w", err)
+			return
+		}
+		errc <- nil
+	}()
+	go func() {
+		errc <- serveControl(ctx, control, d)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+		_ = control.Close()
+		_ = kube.Close()
+		<-errc
+		<-errc
+		_ = st.flush()
+		return nil
+	case err := <-errc:
+		_ = httpSrv.Close()
+		_ = control.Close()
+		_ = kube.Close()
+		<-errc
+		_ = st.flush()
+		if err != nil {
+			return err
+		}
+		return errors.New("server stopped")
+	}
+}
+
+func serveControl(ctx context.Context, ln net.Listener, d *daemon) error {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return fmt.Errorf("control accept: %w", err)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			serveControlConn(conn, d)
+		}()
+	}
+}
+
+type controlConn struct {
+	conn net.Conn
+	mu   sync.Mutex
+}
+
+func (c *controlConn) write(b []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err := c.conn.Write(append(b, '\n'))
+	return err
+}
+
+func serveControlConn(conn net.Conn, d *daemon) {
+	defer conn.Close()
+	out := &controlConn{conn: conn}
+	d.jobs.setNotify(func(method string, params any) {
+		note, err := json.Marshal(map[string]any{
+			"jsonrpc": jsonrpcVersion,
+			"method":  method,
+			"params":  params,
+		})
+		if err != nil {
+			return
+		}
+		_ = out.write(note)
+	})
+	defer d.jobs.setNotify(nil)
+	in := bufio.NewScanner(conn)
+	in.Buffer(make([]byte, 0, 64*1024), maxControlLine)
+	for in.Scan() {
+		reply := d.handleRPC(in.Bytes())
+		if reply != nil {
+			if err := out.write(reply); err != nil {
+				return
+			}
+		}
+		d.runPendingJob()
+	}
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+func (d *daemon) handleRPC(line []byte) []byte {
+	line = []byte(strings.TrimSpace(string(line)))
+	if len(line) == 0 {
+		return nil
+	}
+	var req rpcRequest
+	if err := json.Unmarshal(line, &req); err != nil {
+		return marshalRPC(rpcResponse{
+			JSONRPC: jsonrpcVersion,
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: codeParseError, Message: "parse error"},
+		})
+	}
+	if req.JSONRPC != jsonrpcVersion || req.Method == "" {
+		id := req.ID
+		if len(id) == 0 {
+			id = json.RawMessage("null")
+		}
+		if len(req.ID) == 0 {
+			return nil
+		}
+		return marshalRPC(rpcResponse{
+			JSONRPC: jsonrpcVersion,
+			ID:      id,
+			Error:   &rpcError{Code: codeInvalidRequest, Message: "invalid request"},
+		})
+	}
+	if len(req.ID) == 0 {
+		return nil
+	}
+	result, rpcErr := d.dispatch(req.Method, req.Params)
+	if rpcErr != nil {
+		return marshalRPC(rpcResponse{JSONRPC: jsonrpcVersion, ID: req.ID, Error: rpcErr})
+	}
+	return marshalRPC(rpcResponse{JSONRPC: jsonrpcVersion, ID: req.ID, Result: result})
+}
+
+func (d *daemon) dispatch(method string, params json.RawMessage) (any, *rpcError) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	switch method {
+	case "status":
+		return d.status(ctx)
+	case "listClusters":
+		return map[string]any{"clusters": d.store.list()}, nil
+	case "discover":
+		if err := d.queueDiscover(params); err != nil {
+			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+		}
+		return map[string]any{"started": true}, nil
+	case "addClusters":
+		if err := d.queueAdd(params); err != nil {
+			code := codeInternal
+			if err.Error() == "invalid params" || err.Error() == "ids is empty" {
+				code = codeInvalidParams
+			}
+			return nil, &rpcError{Code: code, Message: err.Error()}
+		}
+		return map[string]any{"started": true}, nil
+	case "importKubeconfig":
+		if err := d.queueImport(params); err != nil {
+			code := codeInternal
+			if err.Error() == "invalid params" || err.Error() == "contentBase64 is empty" {
+				code = codeInvalidParams
+			}
+			return nil, &rpcError{Code: code, Message: err.Error()}
+		}
+		return map[string]any{"started": true}, nil
+	case "jobStatus":
+		return d.jobs.snapshot(), nil
+	case "removeClusters":
+		return d.removeClusters(params)
+	case "exportConfig":
+		return d.exportConfig(params)
+	default:
+		return nil, &rpcError{Code: codeMethodNotFound, Message: "method not found"}
+	}
+}
+
+func (d *daemon) status(ctx context.Context) (any, *rpcError) {
+	ver, err := kubectlVersion(ctx, d.run)
+	missingKubectl := err != nil
+	clusters := d.store.list()
+	needLogin := false
+	for _, c := range clusters {
+		if c.AAD {
+			needLogin = true
+			break
+		}
+	}
+	login := kubeloginPresent(d.run)
+	_, k9sErr := d.run.Look("k9s")
+	text := "kubectl"
+	levelHint := "ready"
+	if missingKubectl {
+		text = "kubectl is not installed"
+		levelHint = "error"
+		ver = ""
+	} else {
+		text = "kubectl " + ver
+	}
+	if login {
+		text += " · kubelogin"
+	} else if needLogin {
+		text += " · kubelogin missing"
+		if levelHint == "ready" {
+			levelHint = "warning"
+		}
+	}
+	text += fmt.Sprintf(" · %d clusters in %s", len(clusters), d.cfg.Vault)
+	return map[string]any{
+		"vault":           d.cfg.Vault,
+		"kubectl":         ver,
+		"kubectlMissing":  missingKubectl,
+		"kubelogin":       login,
+		"kubeloginNeeded": needLogin && !login,
+		"k9s":             k9sErr == nil,
+		"clusters":        len(clusters),
+		"text":            text,
+		"level":           levelHint,
+	}, nil
+}
+
+func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
+	var added []map[string]string
+	var failed []string
+	for _, id := range ids {
+		item, ok := d.listed(id)
+		if !ok {
+			// Not from the last list (an app restart, say): ask that
+			// provider again before fetching anything.
+			plugin, _, _ := strings.Cut(id, "|")
+			d.remember(discover(ctx, d.integ, plugin, d.store.sourceIDs()))
+			if item, ok = d.listed(id); !ok {
+				failed = append(failed, id+": not listed by its plugin")
+				continue
+			}
+		}
+		raw, err := fetchKubeconfig(ctx, d.integ, item)
+		if err != nil {
+			failed = append(failed, item.Name+": "+err.Error())
+			continue
+		}
+		// A kubeconfig this cluster's plugin returned but kubed cannot use
+		// fails that cluster only; the others still go in.
+		parsed, err := parseKubeconfig(raw)
+		if err != nil {
+			failed = append(failed, item.Name+": "+err.Error())
+			continue
+		}
+		host, err := askHostFromServer(parsed.Server)
+		if err != nil {
+			failed = append(failed, item.Name+": "+err.Error())
+			continue
+		}
+		name, err := d.store.uniqueName(item.Name)
+		if err != nil {
+			return nil, err
+		}
+		meta := clusterMeta{
+			Name:     name,
+			Where:    item.Where,
+			Version:  item.Version,
+			Group:    item.Group,
+			Host:     host,
+			Server:   parsed.Server,
+			AAD:      kubeconfigNeedsKubelogin(parsed),
+			SourceID: item.ID,
+		}
+		if err := d.store.put(meta, raw); err != nil {
+			return nil, err
+		}
+		// via: the plugin whose integration listed it, for the rule.
+		via, _, _ := strings.Cut(item.ID, "|")
+		added = append(added, map[string]string{"name": name, "host": host, "via": via})
+	}
+	if len(added) == 0 && len(failed) > 0 {
+		return nil, fmt.Errorf("no cluster was added: %s", strings.Join(failed, "; "))
+	}
+	if added == nil {
+		added = []map[string]string{}
+	}
+	return map[string]any{"added": added, "failed": failed}, nil
+}
+
+func (d *daemon) importKubeconfig(content, override string) (any, error) {
+	raw, err := base64.StdEncoding.DecodeString(content)
+	if err != nil {
+		return nil, fmt.Errorf("contentBase64 is invalid")
+	}
+	parts, err := parseKubeconfigContexts(raw)
+	if err != nil {
+		return nil, err
+	}
+	var added []map[string]string
+	for _, part := range parts {
+		name := part.Name
+		if override != "" && len(parts) == 1 {
+			name = override
+		}
+		name, err = d.store.uniqueName(name)
+		if err != nil {
+			return nil, err
+		}
+		host, err := askHostFromServer(part.File.Server)
+		if err != nil {
+			return nil, err
+		}
+		meta := clusterMeta{
+			Name:    name,
+			Where:   "Imported",
+			Version: "",
+			Group:   "Imported",
+			Host:    host,
+			Server:  part.File.Server,
+			AAD:     kubeconfigNeedsKubelogin(part.File),
+		}
+		if err := d.store.put(meta, part.Raw); err != nil {
+			return nil, err
+		}
+		added = append(added, map[string]string{"name": name, "host": host})
+	}
+	return map[string]any{"added": added}, nil
+}
+
+func (d *daemon) removeClusters(params json.RawMessage) (any, *rpcError) {
+	var p struct {
+		Names []string `json:"names"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, &rpcError{Code: codeInvalidParams, Message: "invalid params"}
+	}
+	before := d.store.list()
+	if err := d.store.remove(p.Names); err != nil {
+		return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+	}
+	return map[string]any{"removed": p.Names, "unusedHosts": unusedHosts(before, d.store.list())}, nil
+}
+
+func (d *daemon) exportConfig(params json.RawMessage) (any, *rpcError) {
+	var p exportParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, &rpcError{Code: codeInvalidParams, Message: "invalid params"}
+	}
+	if p.Vault == "" {
+		p.Vault = d.cfg.Vault
+	}
+	body := renderExport(p, d.store.list())
+	return map[string]any{"kubeconfig": body, "name": exportName(p.Vault)}, nil
+}
+
+func marshalRPC(resp rpcResponse) []byte {
+	b, err := json.Marshal(resp)
+	if err != nil {
+		return []byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error"}}`)
+	}
+	return b
+}
+
+func removeStaleSocket(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s exists and is not a socket", path)
+	}
+	return os.Remove(path)
+}
+
+// unusedHosts are the cluster addresses (host:port) that clusters in
+// before used and no cluster in after does, so the plugin can drop their
+// rules.
+func unusedHosts(before, after []clusterMeta) []string {
+	inUse := map[string]bool{}
+	for _, c := range after {
+		if h := hostPort(c.Host); h != "" {
+			inUse[h] = true
+		}
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, c := range before {
+		h := hostPort(c.Host)
+		if h == "" || inUse[h] || seen[h] {
+			continue
+		}
+		seen[h] = true
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// hostPort writes an ask host with its port: example.com -> example.com:443.
+func hostPort(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if h == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(h); err == nil {
+		return h
+	}
+	return net.JoinHostPort(h, "443")
+}

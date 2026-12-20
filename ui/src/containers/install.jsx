@@ -1,0 +1,115 @@
+import { useEffect, useState } from "preact/hooks";
+import { asArray, pick, pluginId, repoParts, vaultName, vaultState } from "../format.js";
+import { href } from "../routes.js";
+import { InstallScreen } from "../screens.jsx";
+import { useScreenState } from "./state.js";
+import { go, planPlugin } from "./util.js";
+
+export function InstallContainer({ bridge, route, vaults, pluginsByVault, refreshVaults, onTouchId }) {
+  const screen = useScreenState();
+  const [catalog, setCatalog] = useState([]);
+  const [plan, setPlan] = useState(null);
+  const [installVault, setInstallVault] = useState("");
+  const [variables, setVariables] = useState({});
+  const [customHost, setCustomHost] = useState("");
+  // progress is the engine's latest install.progress: a download with
+  // bytes, then "approve" (Touch ID), then "transfer" into the vault.
+  const [progress, setProgress] = useState(null);
+
+  useEffect(() => {
+    return bridge.on("install.progress", (data) => {
+      setProgress(data && data.phase !== "done" ? data : null);
+    });
+  }, []);
+
+  useEffect(() => {
+    let gone = false;
+    screen.setLoading(true);
+    bridge
+      .call("plugin.catalog", {})
+      .then((cat) => {
+        if (gone) return;
+        const list = asArray(pick(cat, "plugins", "Plugins"));
+        setCatalog(list);
+        const plugin = route.vault;
+        const entry = list.find((p) => pluginId(p) === plugin);
+        if (!entry) {
+          screen.setError("No such plugin");
+          return;
+        }
+        const parts = repoParts(pick(entry, "repository", "Repository"), pick(entry, "path", "Path"));
+        const locked = vaults.find((x) => vaultState(x) !== "open");
+        const target = (locked && vaultName(locked)) || (vaults[0] && vaultName(vaults[0])) || "";
+        if (!target) return;
+        setInstallVault(target);
+        return planPlugin(bridge, { vault: target, owner: parts.owner, repo: parts.repo, path: parts.path }).then((p) => {
+          if (gone) return;
+          setPlan(p);
+          const vars = {};
+          for (const vr of asArray(pick(p, "variables", "Variables"))) {
+            vars[pick(vr, "name", "Name")] = asArray(pick(vr, "values", "Values"));
+          }
+          setVariables(vars);
+        });
+      })
+      .catch((err) => {
+        if (!gone) screen.fail(err);
+      })
+      .finally(() => {
+        if (!gone) screen.setLoading(false);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [route.vault, vaults.length]);
+
+  return (
+    <InstallScreen
+      progress={progress}
+      plan={plan}
+      vaults={vaults}
+      pluginsByVault={pluginsByVault}
+      selectedVault={installVault}
+      setSelectedVault={(n) => {
+        setInstallVault(n);
+        const cat = catalog.find((p) => pluginId(p) === route.vault);
+        if (!cat) return;
+        const parts = repoParts(pick(cat, "repository", "Repository"), pick(cat, "path", "Path"));
+        planPlugin(bridge, { vault: n, owner: parts.owner, repo: parts.repo, path: parts.path, variables })
+          .then(setPlan)
+          .catch((err) => screen.fail(err));
+      }}
+      variables={variables}
+      setVariables={setVariables}
+      customHost={customHost}
+      setCustomHost={setCustomHost}
+      pending={screen.busy === "install"}
+      error={screen.error}
+      onDismissError={screen.dismiss}
+      onCancel={() => {
+        go(href("DCatalog"));
+      }}
+      onAdd={() =>
+        screen.run(
+          "install",
+          async () => {
+            if (plan && variables) {
+              const parts = repoParts(pick(plan, "repository", "Repository"), pick(plan, "path", "Path"));
+              const fresh = await planPlugin(bridge, {
+                vault: installVault,
+                owner: parts.owner,
+                repo: parts.repo,
+                path: parts.path,
+                variables,
+              });
+              await bridge.call("plugin.install", { planId: pick(fresh, "planId", "PlanID"), variables });
+              await refreshVaults();
+              go(href("DVault", installVault, pick(plan, "id", "ID")));
+            }
+          },
+          { touchId: true, onTouchId }
+        )
+      }
+    />
+  );
+}

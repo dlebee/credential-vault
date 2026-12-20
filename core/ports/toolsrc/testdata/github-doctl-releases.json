@@ -1,0 +1,157 @@
+[
+  {
+    "tag_name": "v2.19.0",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "doctl-2.19.0-checksums.sha256",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.19.0/doctl-2.19.0-checksums.sha256",
+        "size": 872,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.19.0-linux-386.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.19.0/doctl-2.19.0-linux-386.tar.gz",
+        "size": 24179259,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.19.0-linux-amd64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.19.0/doctl-2.19.0-linux-amd64.tar.gz",
+        "size": 25455799,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.19.0-linux-arm64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.19.0/doctl-2.19.0-linux-arm64.tar.gz",
+        "size": 23337611,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.18.0",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "doctl-2.18.0-checksums.sha256",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.18.0/doctl-2.18.0-checksums.sha256",
+        "size": 872,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.18.0-linux-386.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.18.0/doctl-2.18.0-linux-386.tar.gz",
+        "size": 24098050,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.18.0-linux-amd64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.18.0/doctl-2.18.0-linux-amd64.tar.gz",
+        "size": 25371725,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.18.0-linux-arm64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.18.0/doctl-2.18.0-linux-arm64.tar.gz",
+        "size": 23258525,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.17.0",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "doctl-2.17.0-checksums.sha256",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-checksums.sha256",
+        "size": 872,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.17.0-linux-386.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-386.tar.gz",
+        "size": 23828655,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.17.0-linux-amd64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-amd64.tar.gz",
+        "size": 25083650,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.17.0-linux-arm64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-arm64.tar.gz",
+        "size": 23002004,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.16.0",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "doctl-2.16.0-checksums.sha256",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.16.0/doctl-2.16.0-checksums.sha256",
+        "size": 872,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.16.0-linux-386.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.16.0/doctl-2.16.0-linux-386.tar.gz",
+        "size": 23827745,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.16.0-linux-amd64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.16.0/doctl-2.16.0-linux-amd64.tar.gz",
+        "size": 25077915,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.16.0-linux-arm64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.16.0/doctl-2.16.0-linux-arm64.tar.gz",
+        "size": 22998622,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.15.1",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "doctl-2.15.1-checksums.sha256",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.15.1/doctl-2.15.1-checksums.sha256",
+        "size": 872,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.15.1-linux-386.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.15.1/doctl-2.15.1-linux-386.tar.gz",
+        "size": 23827528,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.15.1-linux-amd64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.15.1/doctl-2.15.1-linux-amd64.tar.gz",
+        "size": 25083132,
+        "state": "uploaded"
+      },
+      {
+        "name": "doctl-2.15.1-linux-arm64.tar.gz",
+        "browser_download_url": "https://github.com/digitalocean/doctl/releases/download/v2.15.1/doctl-2.15.1-linux-arm64.tar.gz",
+        "size": 23002582,
+        "state": "uploaded"
+      }
+    ]
+  }
+]

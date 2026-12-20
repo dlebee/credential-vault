@@ -1,0 +1,46 @@
+# Screen containers
+
+Each file here is the state owner for one route (or a small group of related
+routes). Presentational markup stays in `../screens.jsx`.
+
+## What lives here
+
+- Errors, busy state and loading for that screen. An `ErrorBox` on the screen
+  is dismissable. Leaving the route unmounts the container, so the error does
+  not follow the user.
+- Bridge calls that belong to that screen (`vault.configure`, `mcp.*`,
+  `plugin.update`, recover, and so on).
+
+Global state stays in `../app.jsx`: the vault list, setup state, the bridge
+connection, settings needed for appearance and the buddy, the footer Touch ID
+indicator, `approval.pending`, and the unlock reminder.
+
+## Build and test
+
+From `ui/`:
+
+```bash
+npm ci
+npm run check
+npm test
+npm run build
+```
+
+Unit tests mount `App` with `test/fake-bridge.js`. They do not open a window.
+
+## Decisions
+
+- A route that names a vault which is not in the list shows **No such vault**
+  and a link to All vaults. The UI never falls back to another vault.
+- The footer shows **Waiting for Touch ID…** only while a prompting action is
+  in flight or `approval.pending` is active. Saving General settings does not.
+- `plugin.update` is one call that applies the update and asks Touch ID
+  itself. When the answer lists new hosts or tools, the screen shows them.
+- Pairing asks for a name, then says the code is in a native window. The
+  pairing code never appears in the page.
+
+## Open issues
+
+- Piece A owns the real bridge commands. Until those land, only the fake
+  bridge answers `vault.configure`, `mcp.*` and `plugin.update`.
+- Shells stay hidden until the bridge has shell commands.

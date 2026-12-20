@@ -1,0 +1,630 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/control"
+	"github.com/dlebee/credential-vault/core/egress"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/vm"
+	"github.com/dlebee/credential-vault/core/resolver"
+	"github.com/dlebee/credential-vault/core/vaults"
+	"github.com/dlebee/credential-vault/spec/manifest"
+)
+
+// Vault is the UI view of one vault.
+type Vault struct {
+	Name      string        `json:"name"`
+	Label     string        `json:"label,omitempty"`
+	Created   time.Time     `json:"created"`
+	MemoryMB  int           `json:"memoryMB"`
+	CPUs      int           `json:"cpus"`
+	UnlockFor time.Duration `json:"unlockFor"`
+	State     string        `json:"state"`
+	OpenUntil time.Time     `json:"openUntil,omitempty"`
+	// Shells is true when interactive shells are allowed in the vault.
+	Shells bool `json:"shells"`
+}
+
+// Created is the result of CreateVault. Setup shows the recovery code;
+// CreateVault never does.
+type Created struct {
+	Name  string `json:"name"`
+	Shown bool   `json:"shown"`
+}
+
+// ListVaults returns every vault.
+// SetupDone reports whether the shared sign-in exists: Setup saved the
+// recovery code. It is false again after DestroyAll.
+func (e *Engine) SetupDone() (bool, error) {
+	if e == nil {
+		return false, errors.New("engine: nil engine")
+	}
+	_, ok, err := e.vaults.Installation()
+	return ok, err
+}
+
+func (e *Engine) ListVaults() ([]Vault, error) {
+	if e == nil {
+		return nil, errors.New("engine: nil engine")
+	}
+	list, err := e.vaults.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Vault, len(list))
+	for i, v := range list {
+		out[i] = Vault{
+			Name:      v.Name,
+			Label:     v.Label,
+			Created:   v.Created,
+			MemoryMB:  v.MemoryMB,
+			CPUs:      v.CPUs,
+			UnlockFor: v.UnlockFor,
+			State:     string(v.State),
+			OpenUntil: v.OpenUntil,
+			Shells:    v.Shells,
+		}
+	}
+	return out, nil
+}
+
+// Setup saves the shared sign-in and recovery code. No vault is created.
+// The code is shown and checked only in native sheets, then wiped.
+func (e *Engine) Setup(ctx context.Context) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.Setup(ctx, func(code string) error {
+		buf := []byte(code)
+		defer wipe(buf)
+		return e.prompt.ShowRecoveryCode(ctx, buf)
+	}, func(code string) error {
+		buf := []byte(code)
+		defer wipe(buf)
+		return e.prompt.CheckRecoveryCode(ctx, buf)
+	})
+}
+
+// CreateVault creates a locked vault and an empty disk image file.
+// Setup must already have saved the recovery code.
+func (e *Engine) CreateVault(ctx context.Context, name string, opt vaults.Options) (Created, error) {
+	if e == nil {
+		return Created{}, errors.New("engine: nil engine")
+	}
+	created, err := e.vaults.Create(ctx, name, opt)
+	if err != nil {
+		return Created{}, err
+	}
+	path := e.diskPath(name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return Created{}, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil && !os.IsExist(err) {
+		return Created{}, err
+	}
+	if f != nil {
+		_ = f.Close()
+	}
+	if log, err := e.logFor(name); err == nil {
+		_ = e.channels.SetAuditor(name, log)
+		_ = e.exports.SetAuditor(name, log)
+	}
+	return Created{Name: created.Name, Shown: false}, nil
+}
+
+// Unlock opens the vault window, boots the VM, starts plugins, and serves egress.
+func (e *Engine) Unlock(ctx context.Context, vault, reason string, d time.Duration) error {
+	return e.unlock(ctx, vault, reason, d, nil)
+}
+
+// UnlockAfterApproval is Unlock. afterApproval runs when Touch ID returns
+// (approved, refused, or cancelled), before the VM starts. It also runs
+// if Unlock fails before Touch ID, so a caller that already showed a
+// pending banner can clear it. A nil afterApproval is Unlock.
+func (e *Engine) UnlockAfterApproval(ctx context.Context, vault, reason string, d time.Duration, afterApproval func()) error {
+	return e.unlock(ctx, vault, reason, d, afterApproval)
+}
+
+func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Duration, afterApproval func()) error {
+	notify := func() {
+		if afterApproval != nil {
+			afterApproval()
+			afterApproval = nil
+		}
+	}
+	if e == nil {
+		notify()
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		notify()
+		return errors.New("engine: closed")
+	}
+	if e.starting[vault] {
+		// A second press while the first unlock is still asking Touch ID
+		// or booting: the first one finishes the job.
+		e.mu.Unlock()
+		notify()
+		return nil
+	}
+	_, running := e.open[vault]
+	e.starting[vault] = true
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.starting, vault)
+		e.mu.Unlock()
+	}()
+	if running {
+		// Unlocking an open vault is not an error: there is nothing to do.
+		// A session left behind by a vault that is no longer open (locked
+		// while it was starting) is torn down, and the unlock goes on.
+		if e.vaultOpen(vault) {
+			notify()
+			return nil
+		}
+		_ = e.teardown(vault, true)
+	}
+
+	key, err := e.vaults.Unlock(ctx, vault, reason, d)
+	notify()
+	if err != nil {
+		return err
+	}
+	defer wipe(key)
+
+	info, err := e.vaultInfo(vault)
+	if err != nil {
+		_ = e.vaults.Lock(vault)
+		return err
+	}
+	machine, err := e.hyper.Create(ctx, vm.Spec{
+		Vault:    vault,
+		MemoryMB: info.MemoryMB,
+		CPUs:     info.CPUs,
+		DiskPath: e.diskPath(vault),
+		DiskKey:  key,
+	})
+	if err != nil {
+		_ = e.vaults.Lock(vault)
+		return err
+	}
+	ln, err := machine.Listen(vm.EgressPort)
+	if err != nil {
+		_ = e.vaults.Lock(vault)
+		return err
+	}
+	if err := machine.Start(ctx); err != nil {
+		_ = ln.Close()
+		_ = e.vaults.Lock(vault)
+		return err
+	}
+
+	fail := func(cause error) error {
+		_ = ln.Close()
+		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = machine.Stop(stopCtx)
+		cancel()
+		_ = e.vaults.Lock(vault)
+		return cause
+	}
+
+	if err := e.waitAgent(ctx, machine); err != nil {
+		return fail(err)
+	}
+	if err := e.agentUnlock(ctx, machine, key); err != nil {
+		return fail(err)
+	}
+	if err := e.pushInstalled(ctx, vault, machine); err != nil {
+		return fail(err)
+	}
+
+	router, err := control.New(control.Config{Machine: machine})
+	if err != nil {
+		return fail(err)
+	}
+	if log, err := e.logFor(vault); err == nil {
+		_ = e.channels.SetAuditor(vault, log)
+		_ = e.exports.SetAuditor(vault, log)
+	}
+	if err := e.channels.SetMachine(vault, machine); err != nil {
+		_ = router.Close()
+		return fail(err)
+	}
+	if err := e.channels.SetLocked(vault, false); err != nil {
+		_ = router.Close()
+		return fail(err)
+	}
+	router.Unlock()
+
+	sctx, cancel := context.WithCancel(context.Background())
+	sess := &session{
+		machine: machine,
+		control: router,
+		plugins: map[string]*pluginRun{},
+		cancel:  cancel,
+		ln:      ln,
+	}
+	e.mu.Lock()
+	e.open[vault] = sess
+	e.mu.Unlock()
+	// A Lock while the VM was starting found no session to stop, and its
+	// locked event has already passed. Stop this one now instead of
+	// keeping a running VM for a locked vault.
+	if !e.vaultOpen(vault) {
+		_ = e.teardown(vault, true)
+		return nil
+	}
+
+	go e.serveEgress(sctx, vault, ln)
+
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		_ = e.teardown(vault, true)
+		return err
+	}
+	for _, rec := range recs {
+		// One plugin that cannot start must not keep the vault locked: it is
+		// recorded and skipped, and the others start.
+		if err := e.startPlugin(ctx, vault, rec); err != nil {
+			e.auditStartFailure(vault, rec.ID, err)
+		}
+	}
+	return nil
+}
+
+// KeepOpen extends the unlock window.
+func (e *Engine) KeepOpen(ctx context.Context, vault string, d time.Duration) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	return e.vaults.KeepOpen(ctx, vault, d)
+}
+
+// Lock stops plugins, closes channels, stops the VM, and locks the vault.
+func (e *Engine) Lock(vault string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if err := e.teardown(vault, true); err != nil {
+		return err
+	}
+	return e.vaults.Lock(vault)
+}
+
+// Destroy locks and removes one vault.
+func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	_ = e.teardown(vault, true)
+	var ms []*manifest.Manifest
+	if recs, err := e.installer.Installed(vault); err == nil {
+		for _, r := range recs {
+			_ = e.channels.Stop(vault, r.ID)
+			if m := e.installedManifest(vault, r.ID); m != nil {
+				ms = append(ms, m)
+			}
+		}
+	}
+	if err := e.vaults.Destroy(ctx, vault, reason); err != nil {
+		return err
+	}
+	for _, m := range ms {
+		if err := e.dropExports(vault, m, true); err != nil {
+			return fmt.Errorf("engine: destroy %s: remove %s exports: %w", vault, m.ID, err)
+		}
+	}
+	return nil
+}
+
+// DestroyAll locks and removes every vault.
+func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	list, err := e.vaults.List()
+	if err != nil {
+		return err
+	}
+	for _, v := range list {
+		_ = e.teardown(v.Name, true)
+		e.stopChannels(v.Name)
+	}
+	return e.vaults.DestroyAll(ctx, reason)
+}
+
+// Recover asks for the recovery code in a native prompt and restores vaults.
+// The code never crosses the UI bridge. The returned count is how many
+// vaults the installation holds after recovery.
+func (e *Engine) Recover(ctx context.Context) (int, error) {
+	if e == nil {
+		return 0, errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	code, err := e.prompt.AskRecoveryCode(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer wipe(code)
+	if err := e.vaults.Recover(ctx, string(code)); err != nil {
+		return 0, err
+	}
+	list, err := e.vaults.List()
+	if err != nil {
+		return 0, err
+	}
+	return len(list), nil
+}
+
+// NewRecoveryCode rotates the recovery code. The new code is shown and
+// checked in the same native sheets as setup. A cancel keeps the old code.
+func (e *Engine) NewRecoveryCode(ctx context.Context, reason string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.NewRecoveryCode(ctx, reason, func(code string) error {
+		buf := []byte(code)
+		defer wipe(buf)
+		return e.prompt.ShowRecoveryCode(ctx, buf)
+	}, func(code string) error {
+		buf := []byte(code)
+		defer wipe(buf)
+		return e.prompt.CheckRecoveryCode(ctx, buf)
+	})
+}
+
+// Configure updates a vault's stored memory, CPUs, or unlock window.
+func (e *Engine) Configure(ctx context.Context, vault string, opt vaults.ConfigureOpts) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.Configure(ctx, vault, opt)
+}
+
+// SetUnlockLimits re-applies the app-wide unlock cap and the reminder lead.
+// reminderLead of zero turns the reminder off.
+func (e *Engine) SetUnlockLimits(maxUnlock, reminderLead time.Duration) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if err := e.vaults.SetMaxUnlock(maxUnlock); err != nil {
+		return err
+	}
+	return e.vaults.SetReminderLead(reminderLead)
+}
+
+// ApprovalPending records that a Touch ID prompt started by an MCP app is up.
+func (e *Engine) ApprovalPending(vault, app, reason string) {
+	if e == nil {
+		return
+	}
+	e.emit(Event{Kind: EventApprovalPending, Vault: vault, App: app, Reason: reason})
+}
+
+// ApprovalDone records that the MCP Touch ID prompt has ended.
+func (e *Engine) ApprovalDone(vault string) {
+	if e == nil {
+		return
+	}
+	e.emit(Event{Kind: EventApprovalDone, Vault: vault})
+}
+
+// vaultOpen reports whether the vault's unlock window is open.
+func (e *Engine) vaultOpen(name string) bool {
+	v, err := e.vaultInfo(name)
+	return err == nil && string(v.State) == "open"
+}
+
+func (e *Engine) vaultInfo(name string) (vaults.Vault, error) {
+	list, err := e.vaults.List()
+	if err != nil {
+		return vaults.Vault{}, err
+	}
+	for _, v := range list {
+		if v.Name == name {
+			return v, nil
+		}
+	}
+	return vaults.Vault{}, fmt.Errorf("engine: vault %s not found", name)
+}
+
+func (e *Engine) pushInstalled(ctx context.Context, vault string, machine vm.Machine) error {
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return err
+	}
+	var start []map[string]any
+	for _, rec := range recs {
+		part, err := e.pushPluginFiles(ctx, vault, machine, rec)
+		if err != nil {
+			return err
+		}
+		start = append(start, part...)
+	}
+	if start == nil {
+		start = []map[string]any{}
+	}
+	return e.agentStart(ctx, machine, start)
+}
+
+func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.Machine, rec installer.Record) ([]map[string]any, error) {
+	dir := e.pluginDir(vault, rec.ID, rec.Version)
+	m, err := e.loadManifest(vault, rec.ID, rec.Version)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := resolver.Load(filepath.Join(dir, "tools.lock"))
+	if err != nil {
+		return nil, err
+	}
+	if err := e.installRuntimes(ctx, machine, m); err != nil {
+		return nil, err
+	}
+	for _, tool := range lock.Tools {
+		if err := e.pushLockedTool(ctx, machine, rec.ID, m, tool); err != nil {
+			return nil, err
+		}
+	}
+	var start []map[string]any
+	for name, daemon := range m.Daemons {
+		asset := fmt.Sprintf("%s-linux-%s", name, e.arch)
+		path := filepath.Join(dir, asset)
+		if e.daemonFile != nil {
+			alt, err := e.daemonFile(rec.ID, name, path)
+			if err != nil {
+				return nil, err
+			}
+			path = alt
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.agentPush(ctx, machine, "daemon", map[string]any{
+			"plugin": rec.ID,
+			"name":   name,
+		}, body); err != nil {
+			return nil, err
+		}
+		chans := make([]string, 0, len(daemon.Channels))
+		for ch := range daemon.Channels {
+			chans = append(chans, ch)
+		}
+		spec := map[string]any{
+			"plugin":   rec.ID,
+			"name":     name,
+			"channels": chans,
+		}
+		if in := integrationSpec(m); in != nil {
+			spec["integration"] = in
+		}
+		start = append(start, spec)
+	}
+	return start, nil
+}
+
+func (e *Engine) serveEgress(ctx context.Context, vault string, ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func(conn net.Conn) {
+			defer conn.Close()
+			plugin, daemon, rest, err := readIdentity(conn)
+			if err != nil {
+				return
+			}
+			_ = e.egress.Serve(ctx, rest, egress.Identity{Vault: vault, Plugin: plugin, Daemon: daemon})
+		}(c)
+	}
+}
+
+func (e *Engine) teardown(vault string, lockChannels bool) error {
+	e.closeShells(vault)
+	e.mu.Lock()
+	sess := e.open[vault]
+	if sess != nil {
+		delete(e.open, vault)
+	}
+	e.mu.Unlock()
+	if sess == nil {
+		if lockChannels {
+			_ = e.channels.SetLocked(vault, true)
+		}
+		return nil
+	}
+	for id, p := range sess.plugins {
+		if p.wasm != nil {
+			p.mu.Lock()
+			_, _ = p.wasm.Call(context.Background(), "stop", []byte(`{}`))
+			_ = p.wasm.Close()
+			p.mu.Unlock()
+		}
+		// An http channel stays bound while locked, so its client gets
+		// "vault … is locked" (503) instead of a missing socket. Destroy
+		// and remove stop it.
+		if !hasHTTPChannel(p.manifest) {
+			_ = e.channels.Stop(vault, id)
+		}
+		_ = sess.control.Remove(id)
+	}
+	_ = e.channels.SetLocked(vault, true)
+	_ = e.channels.SetMachine(vault, nil)
+	sess.control.Lock()
+	_ = sess.control.Close()
+	if sess.cancel != nil {
+		sess.cancel()
+	}
+	if sess.ln != nil {
+		_ = sess.ln.Close()
+	}
+	if sess.machine != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = sess.machine.Stop(ctx)
+		cancel()
+	}
+	if log, err := e.logFor(vault); err == nil {
+		_, _ = log.Append(audit.Entry{Vault: vault, Kind: "engine.locked"})
+	}
+	return nil
+}
+
+func wipe(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+// hasHTTPChannel reports whether a plugin declares a channel marked http.
+func hasHTTPChannel(m *manifest.Manifest) bool {
+	if m == nil {
+		return false
+	}
+	for _, d := range m.Daemons {
+		for _, ch := range d.Channels {
+			if ch.HTTP {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stopChannels stops every installed plugin's channels for vault, the
+// http ones a lock keeps included.
+func (e *Engine) stopChannels(vault string) {
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return
+	}
+	for _, r := range recs {
+		_ = e.channels.Stop(vault, r.ID)
+	}
+}

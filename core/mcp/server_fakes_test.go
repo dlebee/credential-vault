@@ -1,0 +1,525 @@
+//go:build fakes
+
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+)
+
+type fakeEngine struct {
+	mu       sync.Mutex
+	approver biometric.Approver
+	vaults   map[string]VaultInfo
+	activity map[string][]ActivityEntry
+	unlocks  []unlockCall
+}
+
+type unlockCall struct {
+	Vault  string
+	App    string
+	Reason string
+	Window time.Duration
+}
+
+func newFakeEngine(a biometric.Approver) *fakeEngine {
+	now := time.Date(2026, 12, 19, 0, 10, 0, 0, time.UTC)
+	return &fakeEngine{
+		approver: a,
+		vaults: map[string]VaultInfo{
+			"prod": {
+				Name: "prod", State: "locked", Window: 15 * time.Minute, WindowMinutes: 15,
+				MemoryMB: 2048, CPUs: 2, Plugins: []string{"hello"},
+				Accounts:     []Account{{Plugin: "github-cli", Account: "octocat", LastSeen: now.Add(-time.Hour)}},
+				KubeContexts: []string{"aks-prod"},
+				GitHosts:     []string{"github.com"},
+				Rules:        []RuleInfo{{Host: "github.com:443", Reason: "git", From: "git"}},
+			},
+			"dev": {
+				Name: "dev", State: "open", Window: 15 * time.Minute, WindowMinutes: 15,
+				OpenUntil: now.Add(10 * time.Minute), MinutesLeft: 10,
+				MemoryMB: 2048, CPUs: 2, Plugins: []string{"hello"},
+			},
+		},
+		activity: map[string][]ActivityEntry{
+			"prod": {{
+				Time: now, Event: "vault.locked", Actor: "you", Result: "ok",
+				Detail: map[string]string{"reason": "window ended"},
+			}},
+		},
+	}
+}
+
+func (f *fakeEngine) Approver() biometric.Approver { return f.approver }
+
+func (f *fakeEngine) ListVaults(context.Context) ([]VaultInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]VaultInfo, 0, len(f.vaults))
+	for _, name := range []string{"dev", "prod"} {
+		if v, ok := f.vaults[name]; ok {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeEngine) DescribeVault(_ context.Context, name string) (VaultInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.vaults[name]
+	if !ok {
+		return VaultInfo{}, ErrNoVault
+	}
+	return v, nil
+}
+
+func (f *fakeEngine) Unlock(ctx context.Context, vault, app, reason string, window time.Duration) (UnlockResult, error) {
+	f.mu.Lock()
+	f.unlocks = append(f.unlocks, unlockCall{Vault: vault, App: app, Reason: reason, Window: window})
+	v, ok := f.vaults[vault]
+	f.mu.Unlock()
+	if !ok {
+		return UnlockResult{}, ErrNoVault
+	}
+	if v.State == "open" {
+		return UnlockResult{Result: "already-open", Until: v.OpenUntil}, ErrAlreadyOpen
+	}
+	res, err := f.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return UnlockResult{}, ErrCancelled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return UnlockResult{}, ErrTimeout
+		}
+		return UnlockResult{}, err
+	}
+	switch res {
+	case biometric.Approved:
+		until := time.Date(2026, 12, 19, 0, 25, 0, 0, time.UTC)
+		f.mu.Lock()
+		v.State = "open"
+		v.OpenUntil = until
+		f.vaults[vault] = v
+		f.mu.Unlock()
+		return UnlockResult{Result: "unlocked", Until: until}, nil
+	case biometric.TimedOut:
+		return UnlockResult{}, ErrTimeout
+	case biometric.Cancelled:
+		return UnlockResult{}, ErrDenied
+	default:
+		return UnlockResult{}, ErrDenied
+	}
+}
+
+func (f *fakeEngine) Lock(_ context.Context, vault string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.vaults[vault]
+	if !ok {
+		return ErrNoVault
+	}
+	v.State = "locked"
+	v.OpenUntil = time.Time{}
+	f.vaults[vault] = v
+	return nil
+}
+
+func (f *fakeEngine) Activity(_ context.Context, vault string, limit int) ([]ActivityEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.vaults[vault]; !ok {
+		return nil, ErrNoVault
+	}
+	all := f.activity[vault]
+	if limit > 0 && len(all) > limit {
+		all = all[:limit]
+	}
+	out := make([]ActivityEntry, len(all))
+	copy(out, all)
+	return out, nil
+}
+
+type stdioClient struct {
+	t  *testing.T
+	in io.WriteCloser
+	br *bufio.Reader
+	id int
+}
+
+func startSession(t *testing.T, srv *Server, code string) *stdioClient {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.Serve(ctx, inR, outW, code)
+		_ = outW.Close()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = inW.Close()
+		_ = outR.Close()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("server did not stop")
+		}
+	})
+	return &stdioClient{t: t, in: inW, br: bufio.NewReader(outR)}
+}
+
+func (c *stdioClient) rpc(method string, params any) map[string]any {
+	c.t.Helper()
+	c.id++
+	msg := map[string]any{"jsonrpc": "2.0", "id": c.id, "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	b, err := json.Marshal(msg)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if _, err := c.in.Write(append(b, '\n')); err != nil {
+		c.t.Fatalf("%s write: %v", method, err)
+	}
+	line, err := c.br.ReadBytes('\n')
+	if err != nil {
+		c.t.Fatalf("%s read: %v", method, err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(line, &out); err != nil {
+		c.t.Fatalf("%s decode %s: %v", method, line, err)
+	}
+	return out
+}
+
+func (c *stdioClient) notify(method string) {
+	c.t.Helper()
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
+	if _, err := c.in.Write(append(b, '\n')); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *stdioClient) call(tool string, args map[string]any) (string, bool, map[string]any) {
+	c.t.Helper()
+	if args == nil {
+		args = map[string]any{}
+	}
+	out := c.rpc("tools/call", map[string]any{"name": tool, "arguments": args})
+	if out["error"] != nil {
+		c.t.Fatalf("%s rpc error: %v", tool, out)
+	}
+	res, _ := out["result"].(map[string]any)
+	if res == nil {
+		c.t.Fatalf("%s: no result: %v", tool, out)
+	}
+	content, _ := res["content"].([]any)
+	if len(content) == 0 {
+		c.t.Fatalf("%s: no content: %v", tool, res)
+	}
+	text, _ := content[0].(map[string]any)["text"].(string)
+	return text, res["isError"] == true, res
+}
+
+func setupMCP(t *testing.T) (*Server, *Pairings, *fakeEngine, *biofake.Approver, PairResult) {
+	t.Helper()
+	root := t.TempDir()
+	approver := biofake.New()
+	approver.Script(biometric.Approved, biometric.Approved) // enable, pair
+	pairs, err := OpenPairings(PairingsConfig{
+		Root: root, Approver: approver,
+		Clock: frozenClock{t: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := pairs.SetEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	paired, err := pairs.Pair(ctx, DesktopPairName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := newFakeEngine(approver)
+	srv := NewServerConfig(eng, pairs, ServerConfig{
+		Clock:      frozenClock{t: time.Date(2026, 12, 19, 0, 10, 0, 0, time.UTC)},
+		UnlockWait: 50 * time.Millisecond,
+	})
+	return srv, pairs, eng, approver, paired
+}
+
+func TestStdioInitializeListAndTools(t *testing.T) {
+	srv, _, _, approver, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+
+	init := c.rpc("initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"clientInfo":      map[string]any{"name": "claude-desktop", "version": "1.0"},
+	})
+	res, _ := init["result"].(map[string]any)
+	if res["protocolVersion"] != "2025-06-18" {
+		t.Fatalf("initialize: %v", init)
+	}
+	info, _ := res["serverInfo"].(map[string]any)
+	if info["name"] != "credential-vault" {
+		t.Fatalf("serverInfo %v", info)
+	}
+	c.notify("notifications/initialized")
+
+	listed := c.rpc("tools/list", nil)
+	tools, _ := listed["result"].(map[string]any)["tools"].([]any)
+	var names []string
+	for _, item := range tools {
+		names = append(names, item.(map[string]any)["name"].(string))
+	}
+	if strings.Join(names, ",") != "list_vaults,describe_vault,get_vault_activity,whoami,unlock_vault,lock_vault" {
+		t.Fatalf("tools %v", names)
+	}
+
+	text, isErr, _ := c.call("list_vaults", nil)
+	if isErr || !strings.Contains(text, `"name":"prod"`) || !strings.Contains(text, `"account":"octocat"`) ||
+		!strings.Contains(text, `"aks-prod"`) || !strings.Contains(text, `"github.com"`) {
+		t.Fatalf("list_vaults: %s", text)
+	}
+
+	text, isErr, _ = c.call("describe_vault", map[string]any{"vault": "prod"})
+	if isErr || !strings.Contains(text, `"github.com:443"`) {
+		t.Fatalf("describe_vault: %s", text)
+	}
+
+	text, isErr, _ = c.call("get_vault_activity", map[string]any{"vault": "prod", "limit": 10})
+	if isErr || !strings.Contains(text, `"vault.locked"`) {
+		t.Fatalf("activity: %s", text)
+	}
+
+	text, isErr, _ = c.call("whoami", nil)
+	if isErr || !strings.Contains(text, `"name":"Claude Desktop"`) || !strings.Contains(text, `"promptSays"`) {
+		t.Fatalf("whoami: %s", text)
+	}
+
+	approver.Script(biometric.Approved)
+	text, isErr, raw := c.call("unlock_vault", map[string]any{"vault": "prod", "reason": "run kubectl get pods"})
+	if isErr || !strings.Contains(text, `"result":"unlocked"`) {
+		t.Fatalf("unlock: %s", text)
+	}
+	sc, _ := raw["structuredContent"].(map[string]any)
+	if sc["result"] != "unlocked" {
+		t.Fatalf("structured %v", raw)
+	}
+	reqs := approver.Requests()
+	last := reqs[len(reqs)-1]
+	if !strings.Contains(last.Reason, "Claude Desktop") {
+		t.Errorf("approver missing app name: %q", last.Reason)
+	}
+	if !strings.Contains(last.Reason, "“run kubectl get pods”") {
+		t.Errorf("approver missing quoted reason: %q", last.Reason)
+	}
+
+	text, isErr, _ = c.call("lock_vault", map[string]any{"vault": "prod"})
+	if isErr || !strings.Contains(text, `"result":"locked"`) {
+		t.Fatalf("lock: %s", text)
+	}
+
+	for _, bad := range []string{"cvp_", "token", "credential", "PLANTED"} {
+		if strings.Contains(text, bad) && bad != "credential" {
+			t.Errorf("tool output contains %q", bad)
+		}
+	}
+}
+
+func TestProtocolVersionFallback(t *testing.T) {
+	srv, _, _, _, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	init := c.rpc("initialize", map[string]any{"protocolVersion": "1999-01-01"})
+	res := init["result"].(map[string]any)
+	if res["protocolVersion"] != "2025-06-18" {
+		t.Fatalf("fallback %v", res["protocolVersion"])
+	}
+	c2 := startSession(t, srv, paired.Code)
+	init = c2.rpc("initialize", map[string]any{"protocolVersion": "2024-11-05"})
+	if init["result"].(map[string]any)["protocolVersion"] != "2024-11-05" {
+		t.Fatalf("echo %v", init)
+	}
+}
+
+func TestWrongOrMissingCodeRefused(t *testing.T) {
+	srv, _, _, _, _ := setupMCP(t)
+	for _, code := range []string{"", "cvp_" + strings.Repeat("0", 64), "not-a-code"} {
+		c := startSession(t, srv, code)
+		out := c.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
+		errObj, _ := out["error"].(map[string]any)
+		if errObj == nil {
+			t.Fatalf("code %q: served %v", code, out)
+		}
+		msg, _ := errObj["message"].(string)
+		if !strings.Contains(msg, "not paired") {
+			t.Errorf("code %q: %q", code, msg)
+		}
+		out = c.rpc("tools/list", nil)
+		if out["error"] == nil {
+			t.Errorf("code %q: tools/list served", code)
+		}
+	}
+}
+
+func TestGlobalSwitchOff(t *testing.T) {
+	srv, pairs, _, approver, paired := setupMCP(t)
+	if err := pairs.SetEnabled(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	c := startSession(t, srv, paired.Code)
+	out := c.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
+	errObj, _ := out["error"].(map[string]any)
+	if errObj == nil {
+		t.Fatalf("served while off: %v", out)
+	}
+	msg, _ := errObj["message"].(string)
+	if !strings.Contains(strings.ToLower(msg), "turned off") {
+		t.Fatalf("off message %q", msg)
+	}
+	if _, err := pairs.Pair(context.Background(), "Cursor"); err == nil {
+		t.Fatal("paired while off")
+	}
+
+	approver.Script(biometric.Cancelled)
+	if err := pairs.SetEnabled(context.Background(), true); err == nil {
+		t.Fatal("turned on without Touch ID")
+	}
+	approver.Script(biometric.Approved)
+	if err := pairs.SetEnabled(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	c2 := startSession(t, srv, paired.Code)
+	init := c2.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
+	if init["result"] == nil {
+		t.Fatalf("after enable: %v", init)
+	}
+}
+
+func TestUnpairRefusesLaterCalls(t *testing.T) {
+	srv, pairs, _, _, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	if c.rpc("tools/list", nil)["result"] == nil {
+		t.Fatal("tools/list before unpair")
+	}
+	if err := pairs.Unpair(paired.Pair.ID); err != nil {
+		t.Fatal(err)
+	}
+	out := c.rpc("tools/list", nil)
+	if out["error"] == nil {
+		t.Fatalf("unpaired client still served: %v", out)
+	}
+	c2 := startSession(t, srv, paired.Code)
+	if c2.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})["error"] == nil {
+		t.Fatal("unpaired code still opens a session")
+	}
+}
+
+func TestUnlockPassesNameAndReasonToApprover(t *testing.T) {
+	srv, _, eng, approver, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	c.rpc("initialize", map[string]any{"protocolVersion": "2025-11-25"})
+	approver.Script(biometric.Approved)
+	text, isErr, _ := c.call("unlock_vault", map[string]any{"vault": "prod", "reason": "run kubectl get pods"})
+	if isErr {
+		t.Fatal(text)
+	}
+	reqs := approver.Requests()
+	if len(reqs) == 0 {
+		t.Fatal("approver was not called")
+	}
+	got := reqs[len(reqs)-1]
+	if got.Vault != "prod" {
+		t.Errorf("vault %q", got.Vault)
+	}
+	want := `unlock vault “prod” for 15 minutes because Claude Desktop asked: “run kubectl get pods”`
+	if got.Reason != want {
+		t.Errorf("reason\n got %q\nwant %q", got.Reason, want)
+	}
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if len(eng.unlocks) != 1 || eng.unlocks[0].Reason != want || eng.unlocks[0].App != "Claude Desktop" {
+		t.Fatalf("engine unlock %+v", eng.unlocks)
+	}
+}
+
+func TestHiddenVaultNames(t *testing.T) {
+	srv, pairs, _, _, paired := setupMCP(t)
+	if err := pairs.SetShowVaultNames(false); err != nil {
+		t.Fatal(err)
+	}
+	c := startSession(t, srv, paired.Code)
+	text, isErr, _ := c.call("list_vaults", nil)
+	if isErr {
+		t.Fatal(text)
+	}
+	if strings.Contains(text, "prod") || strings.Contains(text, "dev") || strings.Contains(text, "octocat") {
+		t.Fatalf("names leaked: %s", text)
+	}
+	if !strings.Contains(text, `"state":"locked"`) || !strings.Contains(text, `"state":"open"`) {
+		t.Fatalf("states missing: %s", text)
+	}
+	if text, isErr, _ := c.call("describe_vault", map[string]any{"vault": "prod"}); !isErr || !strings.Contains(text, "cannot see vault names") {
+		t.Fatalf("describe while hidden: %s", text)
+	}
+}
+
+func TestUnknownArgumentRefused(t *testing.T) {
+	srv, _, _, _, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	text, isErr, _ := c.call("unlock_vault", map[string]any{"vault": "prod", "reason": "x", "client": "Claude Desktop"})
+	if !isErr || !strings.Contains(text, `unknown argument "client"`) {
+		t.Fatalf("%s", text)
+	}
+}
+
+func TestToolsNeverReturnSecrets(t *testing.T) {
+	srv, _, eng, approver, paired := setupMCP(t)
+	eng.mu.Lock()
+	eng.activity["prod"] = append(eng.activity["prod"], ActivityEntry{
+		Time: time.Date(2026, 12, 19, 0, 11, 0, 0, time.UTC), Event: "vault.unlock",
+		Detail: map[string]string{"reason": "run kubectl"},
+	})
+	eng.mu.Unlock()
+	c := startSession(t, srv, paired.Code)
+	approver.Script(biometric.Approved)
+	var all strings.Builder
+	for _, call := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"list_vaults", nil},
+		{"describe_vault", map[string]any{"vault": "prod"}},
+		{"get_vault_activity", map[string]any{"vault": "prod"}},
+		{"whoami", nil},
+		{"unlock_vault", map[string]any{"vault": "dev", "reason": "already open"}},
+		{"lock_vault", map[string]any{"vault": "dev"}},
+	} {
+		text, isErr, _ := c.call(call.tool, call.args)
+		if isErr {
+			t.Errorf("%s: %s", call.tool, text)
+		}
+		all.WriteString(text)
+	}
+	out := all.String()
+	for _, bad := range []string{paired.Code, "keyHash", "gho_", "BEGIN "} {
+		if strings.Contains(out, bad) {
+			t.Errorf("output contains %q", bad)
+		}
+	}
+}

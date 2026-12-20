@@ -1,0 +1,491 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { asArray, pick, pluginId, pluginName, vaultName, vaultState } from "../format.js";
+import { href, resolveSelectedPlugin } from "../routes.js";
+import { go } from "./util.js";
+import {
+  ActivityScreen,
+  ConfirmDialog,
+  LockedPlugins,
+  MissingVault,
+  PluginsScreen,
+  RulesScreen,
+  VaultSettingsScreen,
+  ShellsScreen,
+} from "../screens.jsx";
+import { useScreenState } from "./state.js";
+import { ShellsContainer } from "./shells.jsx";
+import { findVault, secretPromptClick, treeHasSecretPrompt } from "./util.js";
+
+const PLUGIN_SCREENS = ["DVault", "DP_azure", "DP_gh", "DP_git", "DP_git_keys", "DP_git_setup", "DP_do", "DP_linode", "DK8sAdd", "DSecret", "DShells"];
+
+export function VaultContainer({
+  bridge,
+  route,
+  vaults,
+  pluginsByVault,
+  rulesByVault,
+  setRulesByVault,
+  now,
+  refreshVaults,
+  onTouchId,
+  loadViewRef,
+  loadActivityRef,
+  loadPluginViewsRef,
+}) {
+  const screen = useScreenState();
+  const vault = findVault(vaults, route.vault);
+  const [view, setView] = useState(null);
+  const [viewError, setViewError] = useState("");
+  const [pluginViews, setPluginViews] = useState({});
+  const shownPluginRef = useRef("");
+  const [snap, setSnap] = useState(null);
+  const [audit, setAudit] = useState([]);
+  // What the Network or Audit tab shows now, so ticks redraw only changes.
+  const activityShownRef = useRef({ key: "", text: "" });
+  const [pendingHost, setPendingHost] = useState("");
+  const [secretWait, setSecretWait] = useState(false);
+  const [confirm, setConfirm] = useState(null);
+  // removing is true from the moment Touch ID approves a removal until it
+  // ends: the dialog then says "Removing…" instead of waiting for Touch ID.
+  const [removing, setRemoving] = useState(false);
+  useEffect(() => {
+    return bridge.on("install.progress", (data) => {
+      setRemoving(!!data && data.phase === "removing");
+    });
+  }, []);
+  const [updateAsk, setUpdateAsk] = useState(null);
+  // The throwaway login box: one at a time, for one vault and plugin.
+  const [box, setBox] = useState({ available: false, open: false });
+  useEffect(() => {
+    bridge
+      .call("loginbox.state", {})
+      .then((s) => s && setBox(s))
+      .catch(() => {});
+    return bridge.on("loginbox.changed", (s) => s && setBox(s));
+  }, []);
+  const secretWaitRef = useRef(false);
+  const viewLoadSeq = useRef(0);
+  const selectedRef = useRef("");
+
+  const installedPlugins = asArray((vault && pluginsByVault[vaultName(vault)]) || []);
+  const selectedPlugin = resolveSelectedPlugin(route.screen === "DShells" ? { ...route, screen: "DVault" } : route, installedPlugins);
+  selectedRef.current = selectedPlugin;
+
+  function markSecretWait(on) {
+    secretWaitRef.current = on;
+    setSecretWait(on);
+  }
+
+  async function loadView(v, plugin) {
+    if (secretWaitRef.current) return;
+    // Another plugin changed: refresh only its tab chip, never the box.
+    if (plugin !== selectedRef.current) {
+      bridge
+        .call("plugin.view", { vault: v, plugin })
+        .then((res) => setPluginViews((prev) => ({ ...prev, [plugin]: pick(res, "view", "View") || res })))
+        .catch(() => {});
+      return;
+    }
+    const seq = ++viewLoadSeq.current;
+    // The box keeps showing the current screen until the new one arrives;
+    // it shows loading only when it has nothing for this plugin yet.
+    if (shownPluginRef.current !== v + "/" + plugin) setView(null);
+    setViewError("");
+    try {
+      const res = await bridge.call("plugin.view", { vault: v, plugin });
+      if (seq !== viewLoadSeq.current || plugin !== selectedRef.current) return;
+      const tree = pick(res, "view", "View") || res;
+      shownPluginRef.current = v + "/" + plugin;
+      setView(tree);
+      if (!treeHasSecretPrompt(tree)) markSecretWait(false);
+      else if (secretWaitRef.current || route.screen === "DSecret") markSecretWait(true);
+      setPluginViews((prev) => ({ ...prev, [plugin]: tree }));
+    } catch (err) {
+      if (seq !== viewLoadSeq.current || plugin !== selectedRef.current) return;
+      setViewError(err.message || "Could not load the plugin screen");
+    }
+  }
+
+  async function loadPluginViews(v) {
+    const plugs = asArray(pluginsByVault[v] || []);
+    const next = {};
+    for (const p of plugs) {
+      const id = pluginId(p);
+      try {
+        const res = await bridge.call("plugin.view", { vault: v, plugin: id });
+        next[id] = pick(res, "view", "View") || res;
+      } catch {
+        next[id] = null;
+      }
+    }
+    setPluginViews(next);
+  }
+
+  // loadActivity fills the Network or Audit tab. The first load of a tab
+  // shows "Loading…"; the refresh every activity tick is quiet: no loading
+  // line (it pushed the table down and back each second), no redraw when
+  // nothing changed, and a failed refresh keeps what is shown.
+  async function loadActivity(v, isAudit) {
+    const key = v + (isAudit ? "/audit" : "/network");
+    const quiet = activityShownRef.current.key === key;
+    if (!quiet) screen.setLoading(true);
+    try {
+      const res = isAudit
+        ? await bridge.call("activity.audit", { vault: v })
+        : await bridge.call("activity.network", { vault: v });
+      const data = isAudit ? asArray(pick(res, "entries", "Entries")) : res;
+      const text = JSON.stringify(data);
+      if (quiet && activityShownRef.current.text === text) return;
+      activityShownRef.current = { key, text };
+      if (isAudit) setAudit(data);
+      else setSnap(data);
+    } catch (err) {
+      if (!quiet) screen.fail(err);
+    } finally {
+      if (!quiet) screen.setLoading(false);
+    }
+  }
+
+  loadViewRef.current = loadView;
+  loadActivityRef.current = loadActivity;
+  loadPluginViewsRef.current = loadPluginViews;
+
+  useEffect(() => {
+    if (!vault) return;
+    const v = vaultName(vault);
+    const pluginScreen = PLUGIN_SCREENS.includes(route.screen);
+    if (pluginScreen && vaultState(vault) === "open" && selectedPlugin) {
+      loadView(v, selectedPlugin);
+      loadPluginViews(v);
+    }
+    if (route.screen === "DActivity") loadActivity(v, false);
+    if (route.screen === "DAudit") loadActivity(v, true);
+    if (route.screen === "DRules") {
+      screen.setLoading(true);
+      bridge
+        .call("rules.list", { vault: v })
+        .then((r) => setRulesByVault((prev) => ({ ...prev, [v]: asArray(pick(r, "rules", "Rules")) })))
+        .catch((err) => screen.fail(err))
+        .finally(() => screen.setLoading(false));
+    }
+    if (route.screen === "DK8sAdd" && vaultState(vault) === "open") {
+      bridge
+        .call("plugin.event", { vault: v, plugin: "kubernetes", event: { kind: "click", id: "add-clusters" } })
+        .then((res) => setView(pick(res, "view", "View") || res))
+        .catch(() => loadView(v, "kubernetes"));
+    }
+  }, [route.screen, route.vault, route.extra, selectedPlugin, vault && vaultState(vault), installedPlugins.length]);
+
+  if (!vault) return <MissingVault />;
+
+  const name = vaultName(vault);
+  const locked = vaultState(vault) !== "open";
+  const pluginScreen = PLUGIN_SCREENS.includes(route.screen);
+
+  const onUnlock = () =>
+    screen.run(
+      "unlock",
+      async () => {
+        await bridge.call("vault.unlock", { vault: name, reason: "unlock " + name });
+        await refreshVaults();
+      },
+      { touchId: true, onTouchId }
+    );
+  const onLock = () =>
+    screen.run("lock", async () => {
+      await bridge.call("vault.lock", { vault: name });
+      await refreshVaults();
+    });
+  const onKeep = () =>
+    screen.run(
+      "keep",
+      async () => {
+        await bridge.call("vault.keepOpen", { vault: name });
+        await refreshVaults();
+      },
+      { touchId: true, onTouchId }
+    );
+
+  async function onPluginEvent(event) {
+    if (event && event.kind === "click" && secretPromptClick(event.id)) {
+      markSecretWait(true);
+    }
+    try {
+      const res = await bridge.call("plugin.event", { vault: name, plugin: selectedPlugin, event });
+      const tree = pick(res, "view", "View") || res;
+      setView(tree);
+      markSecretWait(false);
+    } catch (err) {
+      markSecretWait(false);
+      setViewError(err.message);
+    }
+  }
+
+  async function applyUpdate(plugin) {
+    const res = await bridge.call("plugin.update", { vault: name, plugin });
+    const hosts = asArray(pick(res, "newHosts", "NewHosts"));
+    const tools = asArray(pick(res, "newTools", "NewTools"));
+    const updated = !!pick(res, "updated", "Updated");
+    if (!updated && (hosts.length || tools.length)) {
+      setUpdateAsk({ plugin, hosts, tools });
+      return;
+    }
+    if (hosts.length || tools.length) {
+      setUpdateAsk({ plugin, hosts, tools, done: true });
+    }
+    await refreshVaults();
+    if (selectedPlugin) loadView(name, selectedPlugin);
+  }
+
+  let page = null;
+  if (route.screen === "DVaultSettings") {
+    page = (
+      <VaultSettingsScreen
+        vault={vault}
+        now={now}
+        onKeep={onKeep}
+        onLock={onLock}
+        pending={!!screen.busy}
+        error={screen.error}
+        onDismissError={screen.dismiss}
+        onConfigure={(patch) =>
+          screen.run(
+            "configure",
+            async () => {
+              await bridge.call("vault.configure", { vault: name, ...patch });
+              await refreshVaults();
+            },
+            { touchId: !!patch.unlockFor, onTouchId }
+          )
+        }
+        onShells={(allow) =>
+          screen.run(
+            "shells",
+            async () => {
+              await bridge.call("vault.setShells", { vault: name, allow });
+              await refreshVaults();
+            },
+            { touchId: allow, onTouchId }
+          )
+        }
+        onDestroy={() => setConfirm({ kind: "destroy" })}
+      />
+    );
+  } else if (route.screen === "DShells" && pick(vault, "shells", "Shells")) {
+    page = (
+      <ShellsScreen vault={vault} now={now} onKeep={onKeep} onLock={onLock} pending={screen.busy === "unlock"} locked={locked} onUnlock={onUnlock}>
+        <ShellsContainer bridge={bridge} vault={name} />
+      </ShellsScreen>
+    );
+  } else if (locked && route.screen !== "DVaultSettings") {
+    page = (
+        <LockedPlugins
+        vault={vault}
+        now={now}
+        pending={screen.busy === "unlock"}
+        onUnlock={onUnlock}
+        onKeep={() => {}}
+        onLock={() => {}}
+        screen={route.screen === "DShells" ? "DVault" : route.screen}
+        error={screen.error}
+        onDismissError={screen.dismiss}
+      />
+    );
+  } else if (route.screen === "DActivity" || route.screen === "DAudit") {
+    page = (
+      <ActivityScreen
+        vault={vault}
+        snap={snap}
+        entries={audit}
+        loading={screen.loading}
+        error={screen.error}
+        onDismissError={screen.dismiss}
+        now={now}
+        onKeep={onKeep}
+        onLock={onLock}
+        pending={!!screen.busy}
+        locked={locked}
+        onUnlock={onUnlock}
+        audit={route.screen === "DAudit"}
+      />
+    );
+  } else if (route.screen === "DRules") {
+    page = (
+      <RulesScreen
+        vault={vault}
+        rules={rulesByVault[name]}
+        loading={screen.loading}
+        error={screen.error}
+        onDismissError={screen.dismiss}
+        pendingHost={pendingHost}
+        now={now}
+        onKeep={onKeep}
+        onLock={onLock}
+        pending={!!screen.busy}
+        locked={locked}
+        onUnlock={onUnlock}
+        onBlock={(host) =>
+          screen.run("block", async () => {
+            await bridge.call("rules.block", { vault: name, host });
+            const r = await bridge.call("rules.list", { vault: name });
+            setRulesByVault((prev) => ({ ...prev, [name]: asArray(pick(r, "rules", "Rules")) }));
+          })
+        }
+        onUnblock={(host) => {
+          setPendingHost(host);
+          screen
+            .run(
+              "unblock",
+              async () => {
+                await bridge.call("rules.unblock", { vault: name, host });
+                const r = await bridge.call("rules.list", { vault: name });
+                setRulesByVault((prev) => ({ ...prev, [name]: asArray(pick(r, "rules", "Rules")) }));
+              },
+              { touchId: true, onTouchId }
+            )
+            .finally(() => setPendingHost(""));
+        }}
+      />
+    );
+  } else if (pluginScreen) {
+    page = (
+      <PluginsScreen
+        vault={vault}
+        plugins={installedPlugins}
+        pluginViews={pluginViews}
+        selected={selectedPlugin}
+        view={view}
+        viewError={viewError || screen.error}
+        onDismissError={() => {
+          setViewError("");
+          screen.dismiss();
+        }}
+        loading={!view && !viewError}
+        pending={screen.busy === "unlock"}
+        secretWait={secretWait || route.screen === "DSecret"}
+        onEvent={onPluginEvent}
+        loginBox={loginBoxFor(bridge, box, setBox, vault, installedPlugins, selectedPlugin)}
+        onUnlock={onUnlock}
+        onUpdate={(plugin) =>
+          screen.run("update", () => applyUpdate(plugin), { touchId: true, onTouchId })
+        }
+        onRemove={(plugin) => setConfirm({ kind: "remove", plugin })}
+        now={now}
+        onKeep={onKeep}
+        onLock={onLock}
+        screen={route.screen === "DShells" ? "DVault" : route.screen}
+      />
+    );
+  }
+
+  return (
+    <>
+      {page}
+      {confirm && confirm.kind === "destroy" ? (
+        <ConfirmDialog
+          title={"Destroy vault " + name + "?"}
+          body="Everything inside it is gone for good."
+          confirmLabel={"Destroy " + name}
+          danger
+          pending={screen.busy === "destroy"}
+          touchId
+          onClose={() => setConfirm(null)}
+          onConfirm={() =>
+            screen.run(
+              "destroy",
+              async () => {
+                await bridge.call("vault.destroy", { vault: name });
+                setConfirm(null);
+                await refreshVaults();
+                go(href("DVaults"));
+              },
+              { touchId: true, onTouchId }
+            )
+          }
+        />
+      ) : null}
+      {confirm && confirm.kind === "remove" ? (
+        <ConfirmDialog
+          title={"Remove " + confirm.plugin + " from " + name + "?"}
+          body="Its tools, sign-ins, exports and rules in this vault are removed."
+          confirmLabel="Remove"
+          danger
+          pending={screen.busy === "remove"}
+          touchId
+          working={removing ? "Removing " + confirm.plugin + "…" : ""}
+          onClose={() => setConfirm(null)}
+          onConfirm={() =>
+            screen.run(
+              "remove",
+              async () => {
+                await bridge.call("plugin.remove", { vault: name, plugin: confirm.plugin });
+                setConfirm(null);
+                await refreshVaults();
+              },
+              { touchId: true, onTouchId }
+            )
+          }
+        />
+      ) : null}
+      {updateAsk && !updateAsk.done ? (
+        <ConfirmDialog
+          title={"Update " + updateAsk.plugin + "?"}
+          body={
+            <>
+              <p>This update asks for:</p>
+              {updateAsk.hosts.length ? <p>New hosts: {updateAsk.hosts.join(", ")}</p> : null}
+              {updateAsk.tools.length ? <p>New tools: {updateAsk.tools.join(", ")}</p> : null}
+            </>
+          }
+          confirmLabel="Update with Touch ID"
+          pending={screen.busy === "update"}
+          touchId
+          onClose={() => setUpdateAsk(null)}
+          onConfirm={() =>
+            screen.run(
+              "update",
+              async () => {
+                await applyUpdate(updateAsk.plugin);
+                setUpdateAsk(null);
+              },
+              { touchId: true, onTouchId }
+            )
+          }
+        />
+      ) : null}
+      {updateAsk && updateAsk.done ? (
+        <ConfirmDialog
+          title={"Updated " + updateAsk.plugin}
+          body={
+            <>
+              {updateAsk.hosts.length ? <p>New hosts: {updateAsk.hosts.join(", ")}</p> : null}
+              {updateAsk.tools.length ? <p>New tools: {updateAsk.tools.join(", ")}</p> : null}
+            </>
+          }
+          confirmLabel="OK"
+          onClose={() => setUpdateAsk(null)}
+          onConfirm={() => setUpdateAsk(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+// loginBoxFor is the device-code component's handle on the login box for
+// the plugin shown: open means the box is open for this vault and plugin.
+export function loginBoxFor(bridge, box, setBox, vault, plugins, selected) {
+  const name = vaultName(vault);
+  const rec = plugins.find((p) => pluginId(p) === selected);
+  return {
+    available: !!box.available,
+    open: !!box.open && box.vault === name && box.plugin === selected,
+    async openFor(url, code) {
+      const title = ((rec && pluginName(rec)) || selected) + " sign-in";
+      const s = await bridge.call("loginbox.open", { vault: name, plugin: selected, url, code: code || "", title });
+      if (s) setBox(s);
+    },
+    async close() {
+      await bridge.call("loginbox.close", {});
+    },
+  };
+}

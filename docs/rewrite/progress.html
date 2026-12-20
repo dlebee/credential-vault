@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rewrite progress</title>
+<meta name="claude:search" content="A live progress board for the credential-vault rewrite: the dependency graph of every piece, top to bottom, each with a progress bar and status, and an overall summary that updates on its own as work moves. A one-screen tracker with no other content.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--soft:light-dark(#4a4f57,#a9bdb1);--green:#00a862;--mist:light-dark(#eafaf2,#0d2419);--line:light-dark(#dfe5e1,#1d3a2b);--code:light-dark(#f5f7f6,#0a1c13);--card:light-dark(#ffffff,#0b1d14);--dim:light-dark(#c9d1cc,#2a4536)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;line-height:1.1;margin:0 0 .5em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(24px,3vw,32px)}h3{font-size:19px;margin-top:1.4em}
+p{max-width:72ch;margin:.5em 0 1em}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--green);color:#03180d}
+.hero .grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);align-items:start}
+.hero ul{padding-left:1.1em;margin:.4em 0}.hero li{margin:.35em 0}
+.tag{display:inline-block;background:#03180d;color:#d7f7e6;padding:2px 10px;border-radius:99px;font-size:13px;margin-bottom:14px}
+.hero pre{background:#03180d;color:#d7f7e6;border:0}
+nav{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);z-index:5}
+nav .scroll{display:flex;gap:4px;padding:8px max(5vw,16px);white-space:nowrap}
+nav a{flex:none;text-decoration:none;padding:8px 12px;border-radius:8px;font-size:14px;color:var(--soft)}
+nav a:hover,nav a:focus-visible{background:var(--mist);color:var(--ink)}
+@media(max-width:900px){nav{position:static}}
+pre,.scroll{overflow-x:auto}
+pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:16px;font:13.5px/1.55 "JetBrains Mono",ui-monospace,Menlo,monospace;margin:0;font-variant-ligatures:none;tab-size:4}
+code{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:.9em;overflow-wrap:anywhere}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:500;color:var(--soft);font-size:13px}
+.alt{background:var(--mist)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px}
+.note{border-left:4px solid var(--green);border-radius:0;padding:4px 0 4px 14px;margin:14px 0;max-width:76ch}
+button{font:500 14px Inter,sans-serif;min-height:40px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#03180d}
+button:focus-visible,a:focus-visible,.node:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+/* graph */
+.gwrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.graph{position:relative;padding:18px 18px 4px;min-width:760px}
+.layer{position:relative;z-index:1;margin:0 0 40px}
+.layer h4{margin:0 0 10px;font:500 13px Inter,sans-serif;color:var(--soft)}
+.lnodes{display:flex;flex-wrap:wrap;gap:12px}
+.lnodes .node{width:200px}
+.node{border:1.5px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--card);font-size:13.5px;line-height:1.3;cursor:default;transition:opacity .15s,border-color .15s}
+.node b{display:block;font-weight:500;font-size:14px}
+.node span{color:var(--soft);font-size:12.5px}
+.node.k-spec{border-color:#6b4fd8}.node.k-fake{border-color:#c47a00}.node.k-core{border-color:var(--green)}.node.k-os{border-color:#2457c5}.node.k-test{border-color:#b4232a}.node.k-later{border-style:dashed}.node.k-exp{border-color:#0e7c86;border-style:dotted;border-width:2px}
+.prog{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--soft)}
+.prog .bar{flex:1;height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin:0}
+.prog .bar i{display:block;height:100%;background:var(--green)}
+.prog.doing .bar i{background:#c47a00}
+.prog .st{white-space:nowrap}
+.summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 24px;margin:10px -12px 14px;padding:10px 12px;font-size:14px;color:var(--soft);position:sticky;top:0;z-index:6;background:var(--bg);border-bottom:1px solid var(--line)}
+.summary .bar{flex-basis:100%;height:4px;border-radius:2px;background:var(--line);overflow:hidden}.summary .bar i{display:block;height:100%;background:var(--green)}
+.summary b{font:500 26px "Space Grotesk",sans-serif;color:var(--ink);margin-right:6px}
+.graph.focus .node{opacity:.28}.graph.focus .node.hi{opacity:1}.graph.focus .node.me{box-shadow:0 0 0 3px var(--green)}
+svg.edges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
+svg.edges path{fill:none;stroke:var(--dim);stroke-width:1.2}
+svg.edges path.hi{stroke:var(--green);stroke-width:2.2}
+.graph.focus svg.edges path:not(.hi){opacity:.15}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13.5px;color:var(--soft);margin:12px 0}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:4px;border:2px solid;margin-right:6px;vertical-align:-2px}
+.steps{list-style:none;padding:0;margin:16px 0;display:grid;gap:10px;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:36px minmax(0,1fr);gap:12px;align-items:start}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--green);color:#03180d;font-weight:500}
+.ms{display:grid;gap:8px;margin:16px 0}
+.ms div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;align-items:start;border-bottom:1px solid var(--line);padding-bottom:8px}
+.ms b{font:500 15px "Space Grotesk",sans-serif;color:var(--green)}
+.codebox{margin:12px 0 20px}
+.bar{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--soft);margin-bottom:6px}
+@media (prefers-reduced-motion:reduce){.node{transition:none}}
+@media(max-width:860px){.hero .grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}}
+
+.top{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 24px;padding:16px max(3vw,16px) 0}
+.top h1{font-size:clamp(24px,3vw,32px);margin:0}
+.top a{color:var(--soft);font-size:14px}
+main{padding:0 max(3vw,16px) 24px}
+.node{cursor:pointer}
+.phrase{margin-top:4px;font-size:12px;color:var(--soft);font-style:italic;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panel{position:fixed;top:0;right:0;bottom:0;width:min(460px,100vw);background:var(--card);border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(0,0,0,.18);z-index:20;display:flex;flex-direction:column;padding:18px}
+.panel[hidden]{display:none}
+.panel header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.panel h2{font-size:22px;margin:0}
+.panel .now{margin:10px 0 4px;font-size:15px}
+.panel .meta{font-size:13px;color:var(--soft);margin-bottom:10px}
+.panel ol{list-style:none;margin:0;padding:0;overflow:auto;flex:1;border-top:1px solid var(--line)}
+.panel li{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px;line-height:1.45}
+.panel li time{display:block;font-size:12px;color:var(--soft)}
+.panel .empty{color:var(--soft);font-size:14px;padding:10px 0}
+@media(max-width:600px){.panel{top:auto;height:70vh;width:100vw;border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<div class="top"><h1>Rewrite progress</h1><a href="index.html">The full plan</a></div>
+<main>
+<div class="summary" id="summary"></div>
+<p id="updated" style="font-size:13.5px;color:var(--soft);margin:-6px 0 8px">Connecting to live progress…</p>
+<p style="font-size:13.5px;color:var(--soft);margin:0 0 8px">Click a box to see what its agent is doing and its log.</p>
+<div class="legend">
+<span><i style="border-color:#0e7c86;border-style:dotted"></i>Independent experiments</span><span><i style="border-color:#6b4fd8"></i>Contracts</span><span><i style="border-color:#c47a00"></i>Ports with fakes</span><span><i style="border-color:var(--green)"></i>Core (shared Go)</span><span><i style="border-color:#b4232a"></i>Test suites</span><span><i style="border-color:#2457c5"></i>OS apps</span><span><i style="border-style:dashed;border-color:var(--soft)"></i>After the rewrite</span>
+</div>
+<div class="gwrap"><div class="graph" id="g">
+<svg class="edges" id="edges" aria-hidden="true"></svg>
+<div class="layer"><h4>0 · Experiments, in parallel</h4><div class="lnodes">
+<div class="node k-exp" tabindex="0" id="n-x-wasm" data-deps=""><b>Lab e20: WASM host</b><span>Extism or our own, on wazero; a plugin in a second language</span></div>
+<div class="node k-exp" tabindex="0" id="n-x-comps" data-deps=""><b>Component set</b><span>prototype the Preact components and the tree format</span></div>
+<div class="node k-exp" tabindex="0" id="n-x-webview" data-deps=""><b>Web view, no port</b><span>custom scheme and message bridge on macOS</span></div>
+</div></div>
+<div class="layer"><h4>1 · Contracts</h4><div class="lnodes">
+<div class="node k-spec" tabindex="0" id="n-manifest" data-deps=""><b>Manifest</b><span>cvplugin.yaml, strict parser, templates, variables</span></div>
+<div class="node k-spec" tabindex="0" id="n-protocol" data-deps=""><b>Protocol</b><span>cv.plugin.v1 JSON-RPC, View blocks</span></div>
+<div class="node k-spec" tabindex="0" id="n-wire" data-deps=""><b>Wire</b><span>vsock open line, control routing</span></div>
+<div class="node k-spec" tabindex="0" id="n-design" data-deps="x-comps x-webview"><b>Design every screen</b><span>all screens drawn with the agreed components, before building</span></div>
+<div class="node k-spec" tabindex="0" id="n-comps" data-deps="protocol x-comps"><b>Component set</b><span>the UI pieces plugins may use, as a tree</span></div>
+</div></div>
+<div class="layer"><h4>2 · Ports and fakes</h4><div class="lnodes">
+<div class="node k-fake" tabindex="0" id="n-bio" data-deps=""><b>Biometric</b><span>fake Touch ID: scripted yes, no, timeout</span></div>
+<div class="node k-fake" tabindex="0" id="n-seal" data-deps=""><b>Key sealing</b><span>fake Secure Enclave: software key</span></div>
+<div class="node k-fake" tabindex="0" id="n-vm" data-deps="wire"><b>VM</b><span>fake: real agent in-process, vsock as pipes</span></div>
+<div class="node k-fake" tabindex="0" id="n-net" data-deps=""><b>Internet</b><span>fake GitHub, Entra, ARM, AKS, DO, Linode</span></div>
+<div class="node k-fake" tabindex="0" id="n-rel" data-deps="manifest"><b>Releases</b><span>local folder, and fake GitHub releases API</span></div>
+<div class="node k-fake" tabindex="0" id="n-src" data-deps=""><b>Tool sources</b><span>fake dl.k8s.io, RPM repo, PyPI, signed</span></div>
+</div></div>
+<div class="layer"><h4>3 · Core pieces, part 1</h4><div class="lnodes">
+<div class="node k-core" tabindex="0" id="n-audit" data-deps=""><b>Audit log</b><span>append-only, per vault</span></div>
+<div class="node k-core" tabindex="0" id="n-vaults" data-deps="seal bio audit"><b>Vaults</b><span>create, unlock windows, lock, destroy, recover</span></div>
+<div class="node k-core" tabindex="0" id="n-rules" data-deps="manifest bio audit"><b>Network rules</b><span>static, dynamic, variables, approvals</span></div>
+<div class="node k-core" tabindex="0" id="n-resolver" data-deps="manifest src"><b>Tool resolver</b><span>ranges and pins to locked SHA-256</span></div>
+<div class="node k-core" tabindex="0" id="n-installer" data-deps="rel resolver rules manifest"><b>Plugin installer</b><span>verify release, prompt, install, update, remove</span></div>
+<div class="node k-core" tabindex="0" id="n-wasm" data-deps="protocol manifest x-wasm"><b>WASM host</b><span>plugin.wasm sandbox, the cv function, limits</span></div>
+<div class="node k-core" tabindex="0" id="n-exports" data-deps="manifest audit"><b>Exports</b><span>namespaced files, {{vault}}, merge</span></div>
+</div></div>
+<div class="layer"><h4>4 · Core pieces, part 2</h4><div class="lnodes">
+<div class="node k-core" tabindex="0" id="n-egress" data-deps="rules net audit"><b>Egress proxy</b><span>allowlist, labelled per daemon</span></div>
+<div class="node k-core" tabindex="0" id="n-channels" data-deps="wire vm audit"><b>Channels</b><span>Mac ports, client certificates, raw pipes</span></div>
+<div class="node k-core" tabindex="0" id="n-control" data-deps="protocol wire vm"><b>Control router</b><span>plugin.wasm to daemons, JSON-RPC</span></div>
+<div class="node k-core" tabindex="0" id="n-guest" data-deps="wire protocol"><b>Vault agent</b><span>disk, runtimes, tools, supervisor</span></div>
+</div></div>
+<div class="layer"><h4>5 · Engine</h4><div class="lnodes">
+<div class="node k-core" tabindex="0" id="n-engine" data-deps="vaults installer wasm exports egress channels control guest"><b>Engine</b><span>wires it all: unlock, start and stop plugins</span></div>
+<div class="node k-core" tabindex="0" id="n-hello" data-deps="protocol manifest comps"><b>Hello plugin</b><span>development only, a channel and a daemon</span></div>
+</div></div>
+<div class="layer"><h4>6 · Plugins, MCP and UI bridge, in parallel</h4><div class="lnodes">
+<div class="node k-core" tabindex="0" id="n-plugin-kubernetes" data-deps="engine hello"><b>Kubernetes</b><span>kubed reverse proxy, cluster picker, kubeconfigs</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-azure-cli" data-deps="engine hello"><b>Azure CLI</b><span>device-code sign-in, subscriptions, kubelogin</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-github-cli" data-deps="engine hello"><b>GitHub CLI</b><span>device-code sign-in, accounts, token for Git</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-git" data-deps="engine hello"><b>Git</b><span>token proxy per host, push control, signing keys</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-digitalocean" data-deps="engine hello"><b>DigitalOcean</b><span>token prompt, account, DOKS clusters</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-linode" data-deps="engine hello"><b>Linode</b><span>token prompt, account, LKE clusters</span></div>
+<div class="node k-core" tabindex="0" id="n-mcp" data-deps="engine"><b>MCP server</b><span>pairing, list, describe, unlock</span></div>
+<div class="node k-core" tabindex="0" id="n-bridge" data-deps="engine"><b>UI bridge</b><span>commands and events for the UI, no HTTP</span></div>
+</div></div>
+<div class="layer"><h4>7 · Tests and UI</h4><div class="lnodes">
+<div class="node k-test" tabindex="0" id="n-itest" data-deps="engine mcp hello plugin-kubernetes plugin-azure-cli plugin-github-cli plugin-git plugin-digitalocean plugin-linode net rel bio"><b>Integration suite</b><span>the whole system on fakes, go test</span></div>
+<div class="node k-core" tabindex="0" id="n-ui" data-deps="bridge comps design x-webview"><b>Preact UI</b><span>tested against the engine on fakes</span></div>
+<div class="node k-test" tabindex="0" id="n-uitest" data-deps="ui bridge itest"><b>UI tests (Playwright)</b><span>headless WebKit and Chromium, fakes, screenshots vs approved screens</span></div>
+<div class="node k-test" tabindex="0" id="n-secaudit" data-deps="engine egress mcp bridge itest"><b>Security audit</b><span>Independent review of the parts that matter, with experiments</span></div>
+<div class="node k-test" tabindex="0" id="n-realtools" data-deps="engine"><b>Real tool sources</b><span>Every catalog tool fetched and run for real: per-tool assets, Azure Linux RPMs, Python runtimes</span></div>
+<div class="node k-test" tabindex="0" id="n-livetest" data-deps="itest"><b>Real-world tests</b><span>Live download tier and real-VM install tier for every catalog plugin</span></div>
+</div></div>
+<div class="layer"><h4>8 · Apps and real tests</h4><div class="lnodes">
+<div class="node k-os" tabindex="0" id="n-mac" data-deps="bridge ui mcp itest uitest x-webview"><b>macOS app</b><span>WKWebView, Touch ID, Secure Enclave, VZ</span></div>
+<div class="node k-test" tabindex="0" id="n-real" data-deps="mac"><b>Real test on a Mac</b><span>real Touch ID, VM, GitHub, AKS</span></div>
+<div class="node k-later k-spec" tabindex="0" id="n-sdk" data-deps="protocol hello"><b>SDK examples</b><span>a starter per language, its own repo</span></div>
+<div class="node k-later k-spec" tabindex="0" id="n-docs" data-deps="protocol hello"><b>Public docs site</b><span>its own repo, links to the SDK examples</span></div>
+</div></div>
+</div></div>
+
+</main>
+<aside class="panel" id="panel" hidden aria-labelledby="p-title" role="dialog">
+<header><div><h2 id="p-title"></h2><div class="meta" id="p-meta"></div></div><button id="p-close" aria-label="Close">Close</button></header>
+<p class="now" id="p-now"></p>
+<h3 style="font-size:15px;margin:10px 0 6px">Log</h3>
+<ol id="p-log"></ol>
+</aside>
+<script>
+{
+// Progress: the one list to update as work moves. state: todo, doing, done; pct: 0 to 100.
+const STATUS={
+  "x-wasm":{state:"todo",pct:0}, "x-comps":{state:"todo",pct:0}, "x-webview":{state:"todo",pct:0},
+  design:{state:"todo",pct:0}, manifest:{state:"todo",pct:0}, protocol:{state:"todo",pct:0}, wire:{state:"todo",pct:0}, comps:{state:"todo",pct:0},
+  bio:{state:"todo",pct:0}, seal:{state:"todo",pct:0}, vm:{state:"todo",pct:0}, net:{state:"todo",pct:0}, rel:{state:"todo",pct:0}, src:{state:"todo",pct:0},
+  audit:{state:"todo",pct:0}, vaults:{state:"todo",pct:0}, rules:{state:"todo",pct:0}, resolver:{state:"todo",pct:0}, installer:{state:"todo",pct:0}, wasm:{state:"todo",pct:0}, exports:{state:"todo",pct:0},
+  egress:{state:"todo",pct:0}, channels:{state:"todo",pct:0}, control:{state:"todo",pct:0}, guest:{state:"todo",pct:0},
+  engine:{state:"todo",pct:0}, bridge:{state:"todo",pct:0}, mcp:{state:"todo",pct:0}, hello:{state:"todo",pct:0}, "plugin-kubernetes":{state:"todo",pct:0}, "plugin-azure-cli":{state:"todo",pct:0}, "plugin-github-cli":{state:"todo",pct:0}, "plugin-git":{state:"todo",pct:0}, "plugin-digitalocean":{state:"todo",pct:0}, "plugin-linode":{state:"todo",pct:0},
+  itest:{state:"todo",pct:0}, ui:{state:"todo",pct:0}, uitest:{state:"todo",pct:0}, secaudit:{state:"todo",pct:0}, realtools:{state:"doing",pct:5}, livetest:{state:"doing",pct:5},
+  mac:{state:"todo",pct:0}, real:{state:"todo",pct:0}, sdk:{state:"todo",pct:0}, docs:{state:"todo",pct:0}
+};
+const LABEL={todo:"not started",doing:"in progress",done:"done"};
+let LIVE={};
+const g=document.getElementById('g'),svg=document.getElementById('edges');
+const nodes=[...g.querySelectorAll('.node')];
+const byId=Object.fromEntries(nodes.map(n=>[n.id.slice(2),n]));
+function render(){
+nodes.forEach(n=>{
+  n.querySelector('.prog')?.remove();
+  const k=n.id.slice(2);
+  const st=Object.assign({state:"todo",pct:0},STATUS[k]||{},LIVE[k]||{});
+  if(!LABEL[st.state])st.state="todo";
+  const pct=st.state==="done"?100:Math.max(0,Math.min(100,st.pct|0));
+  const el=document.createElement('div');
+  el.className='prog '+st.state;
+  el.innerHTML='<div class="bar"><i></i></div><span class="st"></span>';
+  el.querySelector('i').style.width=pct+'%';
+  el.querySelector('.st').textContent=st.state==="doing"?pct+'%':LABEL[st.state];
+  if(st.note)el.title=String(st.note);
+  n.appendChild(el);
+  n.querySelector('.phrase')?.remove();
+  if(st.note&&st.state!=="todo"){const ph=document.createElement('div');ph.className='phrase';ph.textContent=String(st.note);n.appendChild(ph);}
+});
+{
+  const all=nodes.map(n=>Object.assign({state:"todo",pct:0},STATUS[n.id.slice(2)]||{},LIVE[n.id.slice(2)]||{}));
+  const c=k=>all.filter(x=>x.state===k).length;
+  const avg=Math.round(all.reduce((a,x)=>a+(x.state==="done"?100:x.pct|0),0)/all.length);
+  document.getElementById('summary').innerHTML=[[avg+'%','overall'],[c('done'),'done'],[c('doing'),'in progress'],[c('todo'),'not started']].map(([v,t])=>`<span><b>${v}</b>${t}</span>`).join('')+`<div class="bar" aria-hidden="true"><i style="width:${avg}%"></i></div>`;
+}
+}
+render();
+// Click a box: its current phrase and its log (collection logs/<id>/lines, fields at, text).
+const panel=document.getElementById('panel');let openId=null,unsubLog=null,DB=null,lastFocus=null;
+function fillPanel(){
+  if(!openId)return;
+  const n=byId[openId];const st=Object.assign({state:"todo",pct:0},STATUS[openId]||{},LIVE[openId]||{});
+  document.getElementById('p-title').textContent=n.querySelector('b').textContent;
+  document.getElementById('p-meta').textContent=(st.state==="doing"?(st.pct|0)+'% · ':'')+LABEL[st.state];
+  document.getElementById('p-now').textContent=st.note?String(st.note):(st.state==="todo"?"Not started yet.":"No status line yet.");
+}
+function showLog(lines){
+  const ol=document.getElementById('p-log');ol.textContent='';
+  if(!lines.length){const e=document.createElement('li');e.className='empty';e.textContent=DB?'No log lines yet.':'Logs appear when this page is opened on claude.ai.';ol.appendChild(e);return}
+  lines.slice().reverse().forEach(l=>{const li=document.createElement('li');const t=document.createElement('time');t.textContent=l.at?new Date(l.at).toLocaleString():'';li.appendChild(t);li.appendChild(document.createTextNode(l.text));ol.appendChild(li)});
+}
+function openPanel(id){
+  openId=id;lastFocus=document.activeElement;panel.hidden=false;fillPanel();showLog([]);
+  if(unsubLog){unsubLog();unsubLog=null}
+  if(DB){try{unsubLog=DB.collection('logs/'+id+'/lines').onSnapshot(snap=>{
+    const lines=snap.docs.map(d=>{const v=d.data()||{};return{at:v.at?String(v.at):'',text:String(v.text||'')}}).sort((a,b)=>a.at<b.at?-1:a.at>b.at?1:0);
+    if(openId===id)showLog(lines);
+  },()=>{})}catch(e){}}
+  document.getElementById('p-close').focus();
+}
+function closePanel(){panel.hidden=true;openId=null;if(unsubLog){unsubLog();unsubLog=null}lastFocus?.focus?.()}
+document.getElementById('p-close').addEventListener('click',closePanel);
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden)closePanel()});
+nodes.forEach(n=>{const k=n.id.slice(2);n.addEventListener('click',()=>openPanel(k));n.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openPanel(k)}});n.setAttribute('role','button')});
+// Live progress: rows in the page's database, collection "status", one doc per box id.
+(async()=>{
+  try{
+    const db=await window.claude?.use?.("db");
+    if(!db)return;
+    DB=db;if(openId)openPanel(openId);
+    db.collection("status").onSnapshot(snap=>{
+      const next={};
+      snap.docs.forEach(d=>{const v=d.data()||{};next[d.id]={state:String(v.state||"todo"),pct:Number(v.pct)||0,note:v.note?String(v.note):""}});
+      LIVE=next;render();fillPanel();requestAnimationFrame(draw);
+      const t=document.getElementById('updated');if(t)t.textContent='Live · last change seen '+new Date().toLocaleTimeString();
+    },()=>{});
+  }catch(e){}
+})();
+const edges=[];
+nodes.forEach(n=>(n.dataset.deps||'').split(' ').filter(Boolean).forEach(d=>byId[d]&&edges.push([d,n.id.slice(2)])));
+function draw(){
+  const box=g.getBoundingClientRect();
+  svg.setAttribute('viewBox',`0 0 ${box.width} ${box.height}`);
+  svg.innerHTML=edges.map(([a,b])=>{
+    const ra=byId[a].getBoundingClientRect(),rb=byId[b].getBoundingClientRect();
+    const x1=ra.left+ra.width/2-box.left,y1=ra.bottom-box.top,x2=rb.left+rb.width/2-box.left,y2=rb.top-box.top;
+    const my=(y1+y2)/2;
+    return `<path data-a="${a}" data-b="${b}" d="M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}"/>`;
+  }).join('');
+}
+const up=id=>{const s=new Set([id]);const walk=x=>edges.forEach(([a,b])=>{if(b===x&&!s.has(a)){s.add(a);walk(a)}});walk(id);return s};
+const down=id=>{const s=new Set([id]);const walk=x=>edges.forEach(([a,b])=>{if(a===x&&!s.has(b)){s.add(b);walk(b)}});walk(id);return s};
+function focus(id){
+  const set=new Set([...up(id),...down(id)]);
+  g.classList.add('focus');
+  nodes.forEach(n=>{const k=n.id.slice(2);n.classList.toggle('hi',set.has(k));n.classList.toggle('me',k===id)});
+  svg.querySelectorAll('path').forEach(p=>p.classList.toggle('hi',set.has(p.dataset.a)&&set.has(p.dataset.b)));
+}
+function clear(){g.classList.remove('focus');nodes.forEach(n=>n.classList.remove('hi','me'));svg.querySelectorAll('path').forEach(p=>p.classList.remove('hi'))}
+nodes.forEach(n=>{const k=n.id.slice(2);n.addEventListener('mouseenter',()=>focus(k));n.addEventListener('mouseleave',clear);n.addEventListener('focus',()=>focus(k));n.addEventListener('blur',clear)});
+const ro=new ResizeObserver(draw);ro.observe(g);
+document.fonts&&document.fonts.ready.then(draw);
+draw();
+}
+</script>
+</body>
+</html>

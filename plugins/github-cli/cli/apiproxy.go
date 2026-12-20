@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The api channel lets gh on the Mac use this vault's GitHub sign-in. gh is
+// pointed at the channel's socket with its http_unix_socket setting, so it
+// sends plain HTTP over the socket with the real host in Host and a
+// placeholder token from the exported hosts.yml. This proxy drops that
+// placeholder (and any cookie), adds the vault's token, and forwards the
+// request to GitHub over HTTPS through the vault's egress. The token never
+// leaves the vault.
+
+// apiHosts are the hosts gh talks to. Anything else is refused.
+var apiHosts = map[string]bool{
+	"api.github.com":     true,
+	"github.com":         true,
+	"uploads.github.com": true,
+}
+
+// apiTokenTTL is how long the token read from gh is reused; sign-in,
+// sign-out and switch clear it sooner.
+const apiTokenTTL = time.Minute
+
+type apiToken struct {
+	mu   sync.Mutex
+	tok  string
+	when time.Time
+}
+
+func (t *apiToken) forget() {
+	t.mu.Lock()
+	t.tok = ""
+	t.mu.Unlock()
+}
+
+func (d *daemon) apiTokenFor(ctx context.Context) (string, error) {
+	d.apiTok.mu.Lock()
+	if d.apiTok.tok != "" && time.Since(d.apiTok.when) < apiTokenTTL {
+		tok := d.apiTok.tok
+		d.apiTok.mu.Unlock()
+		return tok, nil
+	}
+	d.apiTok.mu.Unlock()
+	tok, err := readToken(ctx, d.cfg, "github.com")
+	if err != nil {
+		return "", err
+	}
+	d.apiTok.mu.Lock()
+	d.apiTok.tok, d.apiTok.when = tok, time.Now()
+	d.apiTok.mu.Unlock()
+	return tok, nil
+}
+
+func apiError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"message": msg})
+}
+
+// apiHandler is the proxy behind the api channel.
+func (d *daemon) apiHandler() http.Handler {
+	transport := http.DefaultTransport
+	if d.cfg.HTTP != nil && d.cfg.HTTP.Transport != nil {
+		transport = d.cfg.HTTP.Transport
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := strings.ToLower(r.Host)
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !apiHosts[host] {
+			apiError(w, http.StatusForbidden, "credential-vault: "+host+" is not a GitHub host this vault serves")
+			return
+		}
+		tok, err := d.apiTokenFor(r.Context())
+		if err != nil || tok == "" {
+			apiError(w, http.StatusUnauthorized, "credential-vault: not signed in to GitHub in vault "+d.cfg.Vault+". Sign in from its GitHub CLI tab.")
+			return
+		}
+		rp := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.Out.URL.Scheme = "https"
+				pr.Out.URL.Host = host
+				pr.Out.Host = host
+				for _, h := range []string{"Authorization", "Cookie", "Proxy-Authorization", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
+					pr.Out.Header.Del(h)
+				}
+				pr.Out.Header.Set("Authorization", "token "+tok)
+			},
+			Transport:     transport,
+			FlushInterval: -1,
+			ModifyResponse: func(resp *http.Response) error {
+				resp.Header.Del("Set-Cookie")
+				return nil
+			},
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				apiError(w, http.StatusBadGateway, "credential-vault: GitHub could not be reached from vault "+d.cfg.Vault+": "+redact(err.Error()))
+			},
+		}
+		rp.ServeHTTP(w, r)
+	})
+}
+
+// serveAPI serves the proxy on ln until ctx ends.
+func serveAPI(ctx context.Context, ln net.Listener, d *daemon) error {
+	srv := &http.Server{Handler: d.apiHandler(), ReadHeaderTimeout: 30 * time.Second}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+		return err
+	}
+	return nil
+}

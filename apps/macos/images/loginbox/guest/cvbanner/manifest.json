@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Sign-in helper",
+  "version": "1.1",
+  "description": "Pins the sign-in code, or a token field, on top of every page of the throwaway login box.",
+  "background": { "service_worker": "bg.js" },
+  "host_permissions": ["http://127.0.0.1:7777/*"],
+  "content_scripts": [{
+    "matches": ["<all_urls>"],
+    "js": ["config.js", "banner.js"],
+    "run_at": "document_idle",
+    "all_frames": false
+  }]
+}

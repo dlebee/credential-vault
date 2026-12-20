@@ -1,0 +1,12 @@
+package sealer
+
+// Native result codes from sealer.swift. Keep in sync.
+const (
+	codeOK          int32 = 0
+	codeError       int32 = 1
+	codeUnknownKey  int32 = 2
+	codeNotApproved int32 = 3
+	codeInvalidated int32 = 4
+	codeWithdrawn   int32 = 5
+	codeUnavailable int32 = 6
+)

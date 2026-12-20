@@ -1,0 +1,832 @@
+//go:build fakes
+
+package bridge_test
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/toolsrc"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/bridge"
+	"github.com/dlebee/credential-vault/core/egress"
+	"github.com/dlebee/credential-vault/core/engine"
+	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
+	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
+	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
+	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
+	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
+	"github.com/dlebee/credential-vault/core/mcp"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/vaults"
+	"github.com/dlebee/credential-vault/guest/agent"
+	"github.com/dlebee/credential-vault/guest/supervisor"
+)
+
+type sealBridge struct{ a biometric.Approver }
+
+func (b sealBridge) Approve(ctx context.Context, req sealer.Request) (sealer.Result, error) {
+	res, err := b.a.Approve(ctx, biometric.Request{Vault: req.Vault, Reason: req.Reason})
+	if err != nil {
+		return sealer.Result{}, err
+	}
+	switch res {
+	case biometric.Approved:
+		return sealer.Result{Decision: sealer.Approved}, nil
+	case biometric.TimedOut:
+		return sealer.Result{Decision: sealer.TimedOut}, nil
+	default:
+		return sealer.Result{Decision: sealer.Cancelled}, nil
+	}
+}
+
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	timers []*fakeTimer
+}
+
+type fakeTimer struct {
+	c    *fakeClock
+	when time.Time
+	fn   func()
+	done bool
+}
+
+func newFakeClock(now time.Time) *fakeClock {
+	return &fakeClock{now: now.UTC()}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) AfterFunc(d time.Duration, fn func()) vaults.Timer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := &fakeTimer{c: c, when: c.now.Add(d), fn: fn}
+	c.timers = append(c.timers, t)
+	return t
+}
+
+func (t *fakeTimer) Stop() bool {
+	t.c.mu.Lock()
+	defer t.c.mu.Unlock()
+	if t.done {
+		return false
+	}
+	t.done = true
+	return true
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	var due []*fakeTimer
+	for _, t := range c.timers {
+		if !t.done && !t.when.After(c.now) {
+			t.done = true
+			due = append(due, t)
+		}
+	}
+	c.mu.Unlock()
+	for _, t := range due {
+		t.fn()
+	}
+}
+
+type pubDNS struct{}
+
+func (pubDNS) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
+	return []net.IPAddr{{IP: net.ParseIP("1.2.3.4")}}, nil
+}
+
+type nopUnlock struct{}
+
+func (nopUnlock) Unlock(context.Context, []byte) error { return nil }
+
+type harness struct {
+	t       *testing.T
+	root    string
+	eng     *engine.Engine
+	bio     *biofake.Approver
+	hyper   *vmfake.Hypervisor
+	inet    *inetfake.Internet
+	clock   *fakeClock
+	dist    string
+	hellod  string
+	bridge  *bridge.Bridge
+	mem     *bridge.Memory
+	set     *bridge.MemorySettings
+	prompt  *promptfake.Prompter
+	claude  *fakeClaude
+	desktop *fakeDesktop
+}
+
+// fakeDesktop records Claude Desktop installs.
+type fakeDesktop struct {
+	mu        sync.Mutex
+	installs  int
+	installed bool
+}
+
+func (f *fakeDesktop) Install(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.installs++
+	f.installed = true
+	return nil
+}
+
+func (f *fakeDesktop) Installed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.installed
+}
+
+// fakeClaude records which code file Add to Claude Code was given.
+type fakeClaude struct {
+	mu    sync.Mutex
+	files []string
+}
+
+func (f *fakeClaude) Installed(tokenFile string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, x := range f.files {
+		if x == tokenFile {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeClaude) Add(_ context.Context, tokenFile string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files = append(f.files, tokenFile)
+	return nil
+}
+
+var (
+	helloOnce sync.Once
+	helloDist string
+	helloErr  error
+	hellodBin string
+)
+
+func requireHello(t *testing.T) (dist, daemon string) {
+	t.Helper()
+	helloOnce.Do(func() {
+		out, err := exec.Command("go", "tool", "dist", "list").Output()
+		if err != nil {
+			helloErr = fmt.Errorf("GOOS=wasip1 GOARCH=wasm builds are unavailable: go tool dist list: %v", err)
+			return
+		}
+		if !strings.Contains(string(out), "wasip1/wasm") {
+			helloErr = fmt.Errorf("GOOS=wasip1 GOARCH=wasm builds are unavailable")
+			return
+		}
+		root := repoRoot(t)
+		helloDist = filepath.Join(root, "plugins", "hello", "dist")
+		cmd := exec.Command("make", "dist")
+		cmd.Dir = filepath.Join(root, "plugins", "hello")
+		if b, err := cmd.CombinedOutput(); err != nil {
+			helloErr = fmt.Errorf("make dist: %v\n%s", err, b)
+			return
+		}
+		dir, err := os.MkdirTemp("", "cv-hellod")
+		if err != nil {
+			helloErr = err
+			return
+		}
+		hellodBin = filepath.Join(dir, "hellod")
+		build := exec.Command("go", "build", "-tags", "fakes", "-o", hellodBin, "./hellod")
+		build.Dir = filepath.Join(root, "plugins", "hello")
+		if b, err := build.CombinedOutput(); err != nil {
+			helloErr = fmt.Errorf("build hellod: %v\n%s", err, b)
+		}
+	})
+	if helloErr != nil {
+		t.Skip(helloErr.Error())
+	}
+	return helloDist, hellodBin
+}
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(1)
+	if !ok {
+		t.Fatal("runtime.Caller")
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	dist, daemon := requireHello(t)
+	root, err := os.MkdirTemp("/tmp", "cvb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	bio := biofake.New()
+	pr := promptfake.New()
+	enc := sealfake.New(sealBridge{a: bio})
+	hyper := vmfake.New()
+	inet, err := inetfake.Start(inetfake.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inet.Close() })
+	caFile := filepath.Join(root, "fake-ca.pem")
+	if err := os.WriteFile(caFile, inet.CACertPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", caFile)
+	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
+	h := &harness{t: t, root: root, bio: bio, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
+	if err := hyper.SetGuest(h.guest); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.New(engine.Config{
+		Root:        root,
+		Approver:    bio,
+		Sealer:      enc,
+		Hypervisor:  hyper,
+		Prompt:      pr,
+		DialContext: h.dial,
+		Resolver:    pubDNS{},
+		// Not the public sites: nothing here may download a runtime.
+		Sources: &toolsrc.Resolver{KubeBase: "http://127.0.0.1:1"},
+		Clock:   clock,
+		Arch:    runtime.GOARCH,
+		DaemonFile: func(plugin, daemonName, installed string) (string, error) {
+			if plugin == "hello" && daemonName == "hellod" {
+				return daemon, nil
+			}
+			return installed, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Close() })
+	h.eng = eng
+	set := bridge.NewMemorySettings()
+	st, _ := set.Get()
+	st.Catalog.DeveloperFolder = true
+	if err := set.Put(st); err != nil {
+		t.Fatal(err)
+	}
+	h.set = set
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: root, Approver: bio, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.claude = &fakeClaude{}
+	h.desktop = &fakeDesktop{}
+	b, err := bridge.New(bridge.Config{Core: eng, Settings: set, ActivityEvery: -1, Clock: clock, Pairings: pairs, Prompt: pr,
+		ClaudeCode:    h.claude,
+		ClaudeDesktop: h.desktop,
+		ClaudeCodeCommand: func(f string) string {
+			return "claude mcp add --scope user credential-vault -- /Apps/cv mcp --token-file " + f
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	mem := bridge.NewMemory()
+	t.Cleanup(mem.Close)
+	if err := b.Attach(mem); err != nil {
+		t.Fatal(err)
+	}
+	h.bridge = b
+	h.mem = mem
+	return h
+}
+
+func (h *harness) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, ok := egress.DialHost(ctx)
+	if !ok {
+		return nil, fmt.Errorf("missing dial host for %s", address)
+	}
+	return h.inet.DialContext(ctx, network, net.JoinHostPort(host, "443"))
+}
+
+func (h *harness) guest(g vmfake.GuestEnv) {
+	dir, err := os.MkdirTemp("", "cvg")
+	if err != nil {
+		return
+	}
+	defer os.RemoveAll(dir)
+	sup, err := supervisor.New(supervisor.Config{
+		Vault:      g.Vault(),
+		Dir:        filepath.Join(dir, "run"),
+		KillWait:   200 * time.Millisecond,
+		ListenWait: 3 * time.Second,
+	})
+	if err != nil {
+		return
+	}
+	ag, err := agent.New(agent.Config{
+		Vault:      g.Vault(),
+		ToolsDir:   filepath.Join(dir, "tools"),
+		DaemonsDir: filepath.Join(dir, "daemons"),
+		Supervisor: sup,
+		Unlocker:   nopUnlock{},
+		DialHost:   func() (net.Conn, error) { return g.DialHost(3128) },
+	})
+	if err != nil {
+		return
+	}
+	ln, err := g.ListenVsock(agent.DefaultVsockPort)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = ag.Serve(ctx, ln) }()
+	<-g.Stopping()
+	cancel()
+	_ = ln.Close()
+	shut, done := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = sup.Shutdown(shut)
+	done()
+}
+
+func (h *harness) approve(n int) {
+	h.t.Helper()
+	seq := make([]biometric.Result, n)
+	for i := range seq {
+		seq[i] = biometric.Approved
+	}
+	if err := h.bio.Script(seq...); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) call(id, cmd, args string) map[string]any {
+	h.t.Helper()
+	return callWait(h.t, h.mem, id, cmd, args, 30*time.Second)
+}
+
+func waitEvent(t *testing.T, mem *bridge.Memory, name string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, raw := range mem.Sent() {
+			if strings.Contains(string(raw), `"event":"`+name+`"`) {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("event %s missing", name)
+}
+
+func TestEngineListCreateUnlock(t *testing.T) {
+	h := newHarness(t)
+	got := h.call("l1", "vault.list", "{}")
+	if got["ok"] != true {
+		t.Fatalf("%v", got)
+	}
+	got = h.call("c0", "vault.create", `{"name":"prod","unlockFor":"15m"}`)
+	if got["ok"] != false || got["error"] != "Finish setup first" {
+		t.Fatalf("create before setup: %v", got)
+	}
+	h.approve(1)
+	got = h.call("s1", "setup.start", "{}")
+	if got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	if got["result"].(map[string]any)["done"] != true {
+		t.Fatalf("setup result %v", got["result"])
+	}
+	codes := h.prompt.ShownCodes()
+	if len(codes) == 0 {
+		t.Fatal("recovery code was not shown")
+	}
+	for _, raw := range h.mem.Sent() {
+		if strings.Contains(string(raw), string(codes[0])) {
+			t.Fatalf("recovery code appeared in a bridge message: %s", raw)
+		}
+	}
+	h.approve(1)
+	got = h.call("c1", "vault.create", `{"name":"prod","unlockFor":"15m"}`)
+	if got["ok"] != true {
+		t.Fatalf("create %v", got)
+	}
+	res := got["result"].(map[string]any)
+	if _, ok := res["recoveryCode"]; ok {
+		t.Fatal("recovery code crossed the bridge")
+	}
+	list := h.call("l2", "vault.list", "{}")
+	vaults := list["result"].(map[string]any)["vaults"].([]any)
+	if len(vaults) != 1 || vaults[0].(map[string]any)["unlockFor"] != "15m" {
+		t.Fatalf("unlockFor %v", vaults)
+	}
+	if strings.Contains(fmt.Sprint(vaults[0]), "15m0s") {
+		t.Fatalf("duration used Go's long form: %v", vaults[0])
+	}
+	if got := h.prompt.ShownCodes(); len(got) != 1 {
+		t.Fatalf("create showed a recovery code: %q", got)
+	}
+
+	h.approve(1)
+	got = h.call("u1", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`)
+	if got["ok"] != true {
+		t.Fatalf("unlock %v", got)
+	}
+	waitEvent(t, h.mem, "vault.changed")
+
+	got = h.call("k1", "vault.lock", `{"vault":"prod"}`)
+	if got["ok"] != true {
+		t.Fatalf("lock %v", got)
+	}
+
+	if err := h.bio.Script(biometric.Cancelled); err != nil {
+		t.Fatal(err)
+	}
+	got = h.call("u2", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`)
+	if got["ok"] != false {
+		t.Fatalf("cancelled unlock succeeded: %v", got)
+	}
+	if got["error"] != "Touch ID was not approved" {
+		t.Fatalf("cancel error %v", got["error"])
+	}
+}
+
+func TestEngineHelloViewEventBlockActivity(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup %v", got)
+	}
+	h.approve(1)
+	if got := h.call("c1", "vault.create", `{"name":"prod","unlockFor":"15m"}`); got["ok"] != true {
+		t.Fatalf("create %v", got)
+	}
+	h.approve(1)
+	if got := h.call("u1", "vault.unlock", `{"vault":"prod"}`); got["ok"] != true {
+		t.Fatalf("unlock %v", got)
+	}
+
+	args := fmt.Sprintf(`{"vault":"prod","owner":"dlebee","repo":"credential-vault","path":"plugins/hello","folder":%q}`, h.dist)
+	got := h.call("p1", "plugin.plan", args)
+	if got["ok"] != true {
+		t.Fatalf("plan %v", got)
+	}
+	planID := got["result"].(map[string]any)["planId"].(string)
+	h.approve(1)
+	got = h.call("i1", "plugin.install", fmt.Sprintf(`{"planId":%q,"reason":"Add Hello to vault prod."}`, planID))
+	if got["ok"] != true {
+		t.Fatalf("install %v", got)
+	}
+
+	got = h.call("v1", "plugin.view", `{"vault":"prod","plugin":"hello"}`)
+	if got["ok"] != true {
+		t.Fatalf("view %v", got)
+	}
+	view := fmt.Sprint(got["result"])
+	if !strings.Contains(view, "ready") && !strings.Contains(view, "pong") {
+		t.Fatalf("view %v", got["result"])
+	}
+
+	got = h.call("e1", "plugin.event", `{"vault":"prod","plugin":"hello","event":{"kind":"click","id":"check"}}`)
+	if got["ok"] != true {
+		t.Fatalf("event %v", got)
+	}
+	waitEvent(t, h.mem, "plugin.view")
+
+	got = h.call("f1", "plugin.event", `{"vault":"prod","plugin":"hello","event":{"kind":"click","id":"fetch"}}`)
+	if got["ok"] != true {
+		t.Fatalf("fetch %v", got)
+	}
+
+	got = h.call("r1", "rules.list", `{"vault":"prod"}`)
+	if got["ok"] != true {
+		t.Fatalf("rules %v", got)
+	}
+	got = h.call("b1", "rules.block", `{"vault":"prod","host":"api.github.com:443"}`)
+	if got["ok"] != true {
+		t.Fatalf("block %v", got)
+	}
+	h.approve(1)
+	got = h.call("ub1", "rules.unblock", `{"vault":"prod","host":"api.github.com:443"}`)
+	if got["ok"] != true {
+		t.Fatalf("unblock %v", got)
+	}
+
+	got = h.call("n1", "activity.network", `{"vault":"prod"}`)
+	if got["ok"] != true {
+		t.Fatalf("network %v", got)
+	}
+	got = h.call("a1", "activity.audit", `{"vault":"prod","kind":"vault.created"}`)
+	if got["ok"] != true {
+		t.Fatalf("audit %v", got)
+	}
+	entries := got["result"].(map[string]any)["entries"].([]any)
+	if len(entries) == 0 {
+		t.Fatal("audit empty")
+	}
+}
+
+func TestEngineReminderEvent(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup %v", got)
+	}
+	h.approve(1)
+	if got := h.call("c1", "vault.create", `{"name":"prod","unlockFor":"15m"}`); got["ok"] != true {
+		t.Fatalf("create %v", got)
+	}
+	h.approve(1)
+	if got := h.call("u1", "vault.unlock", `{"vault":"prod"}`); got["ok"] != true {
+		t.Fatalf("unlock %v", got)
+	}
+	h.clock.Advance(13 * time.Minute)
+	waitEvent(t, h.mem, "vault.reminder")
+}
+
+func TestEngineConfigureMCPAndSettings(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup %v", got)
+	}
+	h.approve(1)
+	if got := h.call("c1", "vault.create", `{"name":"prod","unlockFor":"15m"}`); got["ok"] != true {
+		t.Fatalf("create %v", got)
+	}
+
+	got := h.call("cfg1", "vault.configure", `{"vault":"prod","memoryMB":4096,"cpus":4}`)
+	if got["ok"] != true {
+		t.Fatalf("configure resources %v", got)
+	}
+	list := h.call("l1", "vault.list", "{}")
+	vaults := list["result"].(map[string]any)["vaults"].([]any)
+	v := vaults[0].(map[string]any)
+	if v["memoryMB"] != float64(4096) || v["cpus"] != float64(4) {
+		t.Fatalf("resources %+v", v)
+	}
+
+	h.approve(1)
+	got = h.call("cfg2", "vault.configure", `{"vault":"prod","unlockFor":"1h"}`)
+	if got["ok"] != true {
+		t.Fatalf("configure window %v", got)
+	}
+
+	got = h.call("g1", "settings.general", `{"lockOnSleep":true,"maxUnlock":"1h","startAtLogin":true,"appearance":"dark","menuBar":true}`)
+	if got["ok"] != true {
+		t.Fatalf("settings.general %v", got)
+	}
+
+	h.approve(1)
+	got = h.call("m1", "mcp.setEnabled", `{"enabled":true}`)
+	if got["ok"] != true {
+		t.Fatalf("mcp.setEnabled %v", got)
+	}
+	h.approve(1)
+	got = h.call("m2", "mcp.pair", `{"name":"Cursor"}`)
+	if got["ok"] != true {
+		t.Fatalf("mcp.pair %v", got)
+	}
+	res := got["result"].(map[string]any)
+	if res["shown"] != true {
+		t.Fatalf("pair result %v", res)
+	}
+	raw, _ := json.Marshal(got)
+	codes := h.prompt.ShownPairingCodes()
+	if len(codes) != 1 || len(codes[0]) == 0 {
+		t.Fatal("pairing code was not shown")
+	}
+	if strings.Contains(string(raw), string(codes[0])) {
+		t.Fatalf("pairing code crossed the bridge: %s", raw)
+	}
+	if _, ok := res["code"]; ok {
+		t.Fatal("mcp.pair returned the code")
+	}
+
+	got = h.call("m3", "mcp.state", "{}")
+	if got["ok"] != true {
+		t.Fatalf("mcp.state %v", got)
+	}
+	st := got["result"].(map[string]any)
+	if st["enabled"] != true {
+		t.Fatalf("state %v", st)
+	}
+	apps := st["apps"].([]any)
+	if len(apps) != 1 || apps[0].(map[string]any)["name"] != "Cursor" {
+		t.Fatalf("apps %v", apps)
+	}
+	cmd, _ := apps[0].(map[string]any)["command"].(string)
+	if !strings.Contains(cmd, "--token-file ") || !strings.HasSuffix(cmd, "cursor.token") || strings.Contains(cmd, string(codes[0])) {
+		t.Fatalf("Claude Code command %q", cmd)
+	}
+
+	// Add to Claude Code hands over the code file, never the code.
+	got = h.call("m3c", "mcp.addClaudeCode", `{"name":"cursor"}`)
+	if got["ok"] != true {
+		t.Fatalf("mcp.addClaudeCode %v", got)
+	}
+	if len(h.claude.files) != 1 || !strings.HasSuffix(h.claude.files[0], "/mcp/cursor.token") {
+		t.Fatalf("Claude Code got %v", h.claude.files)
+	}
+	raw, _ = json.Marshal(got)
+	if strings.Contains(string(raw), string(codes[0])) {
+		t.Fatalf("code in addClaudeCode answer: %s", raw)
+	}
+	if apps[0].(map[string]any)["claudeCode"] != false {
+		t.Fatal("installed before the click")
+	}
+	st = h.call("m3s", "mcp.state", "{}")["result"].(map[string]any)
+	if st["apps"].([]any)[0].(map[string]any)["claudeCode"] != true {
+		t.Fatalf("not shown as installed: %v", st)
+	}
+
+	// Reveal gives the same code to the MCP tab, after Touch ID.
+	h.approve(1)
+	got = h.call("m3r", "mcp.reveal", `{"name":"Cursor"}`)
+	if got["ok"] != true {
+		t.Fatalf("mcp.reveal %v", got)
+	}
+	if code, _ := got["result"].(map[string]any)["code"].(string); code != string(codes[0]) {
+		t.Fatal("reveal returned another code")
+	}
+	if err := h.bio.Script(biometric.Cancelled); err != nil {
+		t.Fatal(err)
+	}
+	if got = h.call("m3d", "mcp.reveal", `{"name":"Cursor"}`); got["ok"] == true {
+		t.Fatalf("reveal without Touch ID %v", got)
+	}
+	if got["result"] != nil {
+		t.Fatalf("code returned without Touch ID: %v", got)
+	}
+
+	// Install Claude Desktop extension: makes the Claude Desktop pairing
+	// with Touch ID the first time, then hands the extension to Claude.
+	h.approve(1)
+	got = h.call("m3e", "mcp.installClaudeDesktop", "{}")
+	if got["ok"] != true || h.desktop.installs != 1 {
+		t.Fatalf("installClaudeDesktop %v", got)
+	}
+	st = h.call("m3f", "mcp.state", "{}")["result"].(map[string]any)
+	if st["claudeDesktop"] != true {
+		t.Fatalf("not installed: %v", st)
+	}
+	desk := false
+	for _, a := range st["apps"].([]any) {
+		if a.(map[string]any)["name"] == "Claude Desktop" && a.(map[string]any)["desktop"] == true {
+			desk = true
+		}
+	}
+	if !desk {
+		t.Fatalf("no Claude Desktop pairing: %v", st["apps"])
+	}
+	// Reinstalling reuses the pairing: no Touch ID.
+	got = h.call("m3g", "mcp.installClaudeDesktop", "{}")
+	if got["ok"] != true || h.desktop.installs != 2 {
+		t.Fatalf("reinstall %v", got)
+	}
+	if got = h.call("m3h", "mcp.unpair", `{"name":"Claude Desktop"}`); got["ok"] != true {
+		t.Fatalf("unpair desktop %v", got)
+	}
+
+	got = h.call("m4", "mcp.setShowVaultNames", `{"show":false}`)
+	if got["ok"] != true {
+		t.Fatalf("show names %v", got)
+	}
+	got = h.call("m5", "mcp.unpair", `{"name":"Cursor"}`)
+	if got["ok"] != true {
+		t.Fatalf("unpair %v", got)
+	}
+	got = h.call("m6", "mcp.state", "{}")
+	apps = got["result"].(map[string]any)["apps"].([]any)
+	if len(apps) != 0 {
+		t.Fatalf("apps after unpair %v", apps)
+	}
+
+	h.eng.ApprovalPending("prod", "Cursor", "unlock vault prod")
+	waitEvent(t, h.mem, "approval.pending")
+	h.eng.ApprovalDone("prod")
+	waitEvent(t, h.mem, "approval.done")
+}
+
+// vault.create takes a display name, vault.list returns it beside the key,
+// and vault.configure changes it without Touch ID.
+func TestEngineVaultLabel(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup %v", got)
+	}
+	h.approve(1)
+	if got := h.call("c1", "vault.create", `{"name":"prod","label":"Production","unlockFor":"15m"}`); got["ok"] != true {
+		t.Fatalf("create %v", got)
+	}
+	n := 0
+	label := func() string {
+		n++
+		got := h.call(fmt.Sprintf("l%d", n), "vault.list", "{}")
+		list := got["result"].(map[string]any)["vaults"].([]any)
+		v := list[0].(map[string]any)
+		if v["name"] != "prod" {
+			t.Fatalf("key changed: %v", v)
+		}
+		s, _ := v["label"].(string)
+		return s
+	}
+	if got := label(); got != "Production" {
+		t.Fatalf("label %q", got)
+	}
+	if got := h.call("g1", "vault.configure", `{"vault":"prod","label":"Work vault"}`); got["ok"] != true {
+		t.Fatalf("configure %v", got)
+	}
+	if got := label(); got != "Work vault" {
+		t.Fatalf("label after configure %q", got)
+	}
+	if got := h.call("g2", "vault.configure", `{"vault":"prod","label":" bad"}`); got["ok"] != false {
+		t.Fatalf("bad label accepted %v", got)
+	}
+}
+
+// Shells over the bridge: refused while off, on after Touch ID, output
+// pushed as shell.output, exit as shell.exit, and the switch in vault.list.
+func TestEngineShells(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup %v", got)
+	}
+	h.approve(1)
+	if got := h.call("c1", "vault.create", `{"name":"prod","unlockFor":"15m"}`); got["ok"] != true {
+		t.Fatalf("create %v", got)
+	}
+	h.approve(1)
+	if got := h.call("u1", "vault.unlock", `{"vault":"prod"}`); got["ok"] != true {
+		t.Fatalf("unlock %v", got)
+	}
+	got := h.call("o0", "shell.open", `{"vault":"prod","cols":80,"rows":24}`)
+	if got["ok"] != false || !strings.Contains(got["error"].(string), "Shells are turned off") {
+		t.Fatalf("open while off: %v", got)
+	}
+	h.approve(1)
+	if got := h.call("e1", "vault.setShells", `{"vault":"prod","allow":true}`); got["ok"] != true {
+		t.Fatalf("setShells %v", got)
+	}
+	list := h.call("l1", "vault.list", "{}")
+	v := list["result"].(map[string]any)["vaults"].([]any)[0].(map[string]any)
+	if v["shells"] != true {
+		t.Fatalf("vault.list shells %+v", v)
+	}
+	got = h.call("o1", "shell.open", `{"vault":"prod","cols":80,"rows":24}`)
+	if got["ok"] != true {
+		t.Fatalf("open %v", got)
+	}
+	id := got["result"].(map[string]any)["id"].(string)
+	waitEvent(t, h.mem, "shell.output")
+	in := base64.StdEncoding.EncodeToString([]byte("whoami\r"))
+	if got := h.call("i1", "shell.input", `{"vault":"prod","id":"`+id+`","data":"`+in+`"}`); got["ok"] != true {
+		t.Fatalf("input %v", got)
+	}
+	want := base64.StdEncoding.EncodeToString([]byte("\r\nwhoami\r\n"))
+	deadline := time.Now().Add(5 * time.Second)
+	seen := false
+	for !seen && time.Now().Before(deadline) {
+		for _, raw := range h.mem.Sent() {
+			if strings.Contains(string(raw), want) {
+				seen = true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !seen {
+		t.Fatal("echoed line never arrived as shell.output")
+	}
+	if got := h.call("r1", "shell.resize", `{"vault":"prod","id":"`+id+`","cols":0,"rows":10}`); got["ok"] != false {
+		t.Fatalf("bad resize accepted: %v", got)
+	}
+	if got := h.call("x1", "shell.close", `{"vault":"prod","id":"`+id+`"}`); got["ok"] != true {
+		t.Fatalf("close %v", got)
+	}
+	waitEvent(t, h.mem, "shell.exit")
+	if got := h.call("i2", "shell.input", `{"vault":"prod","id":"`+id+`","data":"`+in+`"}`); got["ok"] != false {
+		t.Fatalf("input to an ended shell: %v", got)
+	}
+}

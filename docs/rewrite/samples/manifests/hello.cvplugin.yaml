@@ -1,0 +1,18 @@
+manifest: 1
+id: hello
+name: Hello
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: Acme
+repository: github.com/acme/cv-hello
+
+daemons:
+  hellod:
+    channels:
+      api:              # a raw pipe from your Mac to hellod
+        type: tcp
+        tls: true
+
+assets:
+  plugin.wasm: "sha256:…"
+  hellod-linux-arm64: "sha256:…"

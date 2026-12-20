@@ -1,0 +1,583 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/exports"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/wasmhost"
+	"github.com/dlebee/credential-vault/spec/manifest"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+// Plan passes through to the installer.
+func (e *Engine) Plan(ctx context.Context, src installer.Source, vault string, vars map[string][]string) (installer.InstallPlan, error) {
+	if e == nil {
+		return installer.InstallPlan{}, errors.New("engine: nil engine")
+	}
+	return e.installer.Plan(ctx, src, vault, vars)
+}
+
+// Install applies a plan. On an open vault the plugin is started live.
+// An update (plan.Replaces set) stops the running plugin first so the
+// supervisor can start the new daemons.
+func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choices installer.Choices, reason string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if plan.Replaces != "" && e.isOpen(plan.Vault) {
+		_ = e.stopPlugin(plan.Vault, plan.ID)
+		if sess := e.session(plan.Vault); sess != nil {
+			_ = e.agentStop(ctx, sess.machine, plan.ID)
+		}
+	}
+	// Everything comes down to this Mac and is checked first. Touch ID is
+	// asked only after that, and the files then go into the vault.
+	defer e.installProgress(plan, "done", "", 0, 0)
+	if m, lock := plan.Locked(); m != nil {
+		if err := e.prefetch(ctx, m, lock); err != nil {
+			return fmt.Errorf("engine: download: %w", err)
+		}
+	}
+	e.installProgress(plan, "approve", "", 0, 0)
+	if err := e.installer.Apply(ctx, plan, choices, reason); err != nil {
+		return err
+	}
+	e.installProgress(plan, "transfer", "", 0, 0)
+	e.bump(plan.Vault)
+	_ = e.egress.Recheck(plan.Vault)
+	if e.isOpen(plan.Vault) {
+		recs, err := e.installer.Installed(plan.Vault)
+		if err != nil {
+			return err
+		}
+		for _, rec := range recs {
+			if rec.ID != plan.ID {
+				continue
+			}
+			sess := e.session(plan.Vault)
+			if sess == nil {
+				return nil
+			}
+			if _, err := e.pushPluginFiles(ctx, plan.Vault, sess.machine, rec); err != nil {
+				return err
+			}
+			start, err := e.daemonSpecs(plan.Vault, rec)
+			if err != nil {
+				return err
+			}
+			if err := e.agentStart(ctx, sess.machine, start); err != nil {
+				return err
+			}
+			if err := e.startPlugin(ctx, plan.Vault, rec); err != nil {
+				e.auditStartFailure(plan.Vault, rec.ID, err)
+				return err
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+// Update passes through to the installer.
+func (e *Engine) Update(ctx context.Context, vault, id string) (installer.Update, error) {
+	if e == nil {
+		return installer.Update{}, errors.New("engine: nil engine")
+	}
+	return e.installer.Update(ctx, vault, id)
+}
+
+// Remove uninstalls a plugin. On an open vault the plugin is stopped live.
+func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	m := e.installedManifest(vault, id)
+	// Touch ID first. The plugin is stopped only once removal is approved.
+	defer e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "done"})
+	stop := func() {
+		// Approved: the UI swaps "Waiting for Touch ID" for "Removing…".
+		e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "removing"})
+		e.uninstallHook(ctx, vault, id, m)
+		if e.isOpen(vault) {
+			_ = e.stopPlugin(vault, id)
+			if sess := e.session(vault); sess != nil {
+				_ = e.agentStop(ctx, sess.machine, id)
+			}
+		}
+	}
+	if err := e.installer.RemoveAfter(ctx, vault, id, reason, stop); err != nil {
+		return err
+	}
+	if m != nil {
+		if err := e.dropExports(vault, m, false); err != nil {
+			return fmt.Errorf("engine: remove %s exports: %w", id, err)
+		}
+	}
+	e.bump(vault)
+	_ = e.egress.Recheck(vault)
+	return nil
+}
+
+// Installed lists plugins in a vault.
+func (e *Engine) Installed(vault string) ([]installer.Record, error) {
+	if e == nil {
+		return nil, errors.New("engine: nil engine")
+	}
+	return e.installer.Installed(vault)
+}
+
+func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Record) error {
+	sess := e.session(vault)
+	if sess == nil {
+		return fmt.Errorf("engine: vault %s is locked", vault)
+	}
+	m, err := e.loadManifest(vault, rec.ID, rec.Version)
+	if err != nil {
+		return err
+	}
+	wasmBytes, err := os.ReadFile(filepath.Join(e.pluginDir(vault, rec.ID, rec.Version), "plugin.wasm"))
+	if err != nil {
+		return err
+	}
+	chans, err := e.channels.Start(vault, m)
+	if err != nil {
+		return err
+	}
+	host := e.hostHandler(vault, rec.ID, m)
+	p, err := wasmhost.Load(ctx, wasmBytes, wasmhost.Limits{Host: host})
+	if err != nil {
+		_ = e.channels.Stop(vault, rec.ID)
+		return err
+	}
+	run := &pluginRun{wasm: p, manifest: m, record: rec}
+	e.mu.Lock()
+	if sess.plugins == nil {
+		sess.plugins = map[string]*pluginRun{}
+	}
+	sess.plugins[rec.ID] = run
+	e.mu.Unlock()
+	daemons := make([]string, 0, len(m.Daemons))
+	for name := range m.Daemons {
+		daemons = append(daemons, name)
+	}
+	notify := func(_ string, note protocol.Notification) {
+		go e.onDaemonNote(vault, rec.ID, note)
+	}
+	if err := sess.control.Allow(rec.ID, daemons, notify); err != nil {
+		e.dropPlugin(vault, rec.ID)
+		_ = p.Close()
+		_ = e.channels.Stop(vault, rec.ID)
+		return err
+	}
+	if err := sess.control.Connect(ctx, rec.ID); err != nil {
+		e.dropPlugin(vault, rec.ID)
+		_ = p.Close()
+		_ = e.channels.Stop(vault, rec.ID)
+		return err
+	}
+	params, err := json.Marshal(protocol.StartParams{
+		Vault:     vault,
+		Channels:  chans,
+		Variables: startVariables(rec.Variables),
+		Helper:    e.helper,
+		Exports:   filepath.Join(e.root, "exports", rec.ID),
+	})
+	if err != nil {
+		e.dropPlugin(vault, rec.ID)
+		_ = p.Close()
+		return err
+	}
+	if rec.Variables == nil {
+		params, _ = json.Marshal(protocol.StartParams{Vault: vault, Channels: chans, Variables: map[string][]string{}, Helper: e.helper, Exports: filepath.Join(e.root, "exports", rec.ID)})
+	}
+	if _, err := e.callPlugin(ctx, vault, rec.ID, run, protocol.MethodStart, params); err != nil {
+		e.dropPlugin(vault, rec.ID)
+		_ = p.Close()
+		_ = e.channels.Stop(vault, rec.ID)
+		_ = sess.control.Remove(rec.ID)
+		return fmt.Errorf("engine: start %s: %w", rec.ID, err)
+	}
+	e.emit(Event{Kind: EventView, Vault: vault, Plugin: rec.ID})
+	return nil
+}
+
+func (e *Engine) dropPlugin(vault, id string) {
+	e.mu.Lock()
+	if sess := e.open[vault]; sess != nil {
+		delete(sess.plugins, id)
+	}
+	e.mu.Unlock()
+}
+
+// callPlugin runs one wasm method, then delivers queued daemon notifications
+// and rebuilds shared exports recorded during the call.
+func (e *Engine) callPlugin(ctx context.Context, vault, plugin string, run *pluginRun, method string, params []byte) ([]byte, error) {
+	if run == nil || run.wasm == nil {
+		return nil, errors.New("plugin is not running")
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	raw, err := run.wasm.Call(ctx, method, params)
+	e.flushPlugin(vault, plugin, run)
+	return raw, err
+}
+
+func (e *Engine) flushPlugin(vault, plugin string, run *pluginRun) {
+	if run == nil {
+		return
+	}
+	pending := run.pending
+	run.pending = nil
+	notes := run.notes
+	run.notes = nil
+	for _, exp := range pending {
+		if err := e.mergeExport(vault, plugin, run, exp); err != nil {
+			e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "shared export: " + err.Error()})
+		}
+	}
+	for _, note := range notes {
+		e.deliverNotify(vault, plugin, run, note)
+	}
+}
+
+func (e *Engine) onDaemonNote(vault, plugin string, note protocol.Notification) {
+	if note.Method == "integration.called" {
+		// The supervisor relayed a call between two plugins: audit it,
+		// never pass it to plugin.wasm.
+		var p struct {
+			To   string `json:"to"`
+			Call string `json:"call"`
+			OK   bool   `json:"ok"`
+		}
+		_ = json.Unmarshal(note.Params, &p)
+		if log, err := e.logFor(vault); err == nil {
+			ok := "true"
+			if !p.OK {
+				ok = "false"
+			}
+			_, _ = log.Append(audit.Entry{Vault: vault, Plugin: plugin, Kind: "integration.call",
+				Fields: map[string]string{"to": p.To, "call": p.Call, "ok": ok}})
+		}
+		return
+	}
+	run := e.plugin(vault, plugin)
+	if run == nil || run.wasm == nil {
+		return
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	e.deliverNotify(vault, plugin, run, note)
+	e.flushPlugin(vault, plugin, run)
+}
+
+func (e *Engine) deliverNotify(vault, plugin string, run *pluginRun, note protocol.Notification) {
+	if run == nil || run.wasm == nil {
+		return
+	}
+	params := note.Params
+	if len(params) == 0 {
+		params = []byte(`{}`)
+	}
+	raw, err := json.Marshal(protocol.UIParams{
+		Kind:   protocol.UINotify,
+		Name:   note.Method,
+		Params: params,
+	})
+	if err != nil {
+		return
+	}
+	if _, err := run.wasm.Call(context.Background(), protocol.MethodUI, raw); err != nil {
+		e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "notify: " + err.Error()})
+		return
+	}
+	e.emit(Event{Kind: EventView, Vault: vault, Plugin: plugin})
+}
+
+func (e *Engine) stopPlugin(vault, id string) error {
+	e.mu.Lock()
+	sess := e.open[vault]
+	var run *pluginRun
+	if sess != nil {
+		run = sess.plugins[id]
+		delete(sess.plugins, id)
+	}
+	e.mu.Unlock()
+	if run != nil && run.wasm != nil {
+		run.mu.Lock()
+		_, _ = run.wasm.Call(context.Background(), protocol.MethodStop, []byte(`{}`))
+		_ = run.wasm.Close()
+		run.mu.Unlock()
+	}
+	_ = e.channels.Stop(vault, id)
+	if sess != nil {
+		_ = sess.control.Remove(id)
+	}
+	return nil
+}
+
+func (e *Engine) daemonSpecs(vault string, rec installer.Record) ([]map[string]any, error) {
+	m, err := e.loadManifest(vault, rec.ID, rec.Version)
+	if err != nil {
+		return nil, err
+	}
+	var start []map[string]any
+	for name, daemon := range m.Daemons {
+		chans := make([]string, 0, len(daemon.Channels))
+		for ch := range daemon.Channels {
+			chans = append(chans, ch)
+		}
+		spec := map[string]any{"plugin": rec.ID, "name": name, "channels": chans}
+		if in := integrationSpec(m); in != nil {
+			spec["integration"] = in
+		}
+		start = append(start, spec)
+	}
+	return start, nil
+}
+
+func (e *Engine) isOpen(vault string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.open[vault]
+	return ok
+}
+
+func (e *Engine) session(vault string) *session {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.open[vault]
+}
+
+// installedManifest returns the manifest of an installed plugin, or nil when
+// it is not installed or cannot be read.
+func (e *Engine) installedManifest(vault, id string) *manifest.Manifest {
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return nil
+	}
+	for _, r := range recs {
+		if r.ID == id {
+			m, err := e.loadManifest(vault, r.ID, r.Version)
+			if err != nil {
+				return nil
+			}
+			return m
+		}
+	}
+	return nil
+}
+
+// vaultsWith lists the vaults other than skip that have plugin id installed.
+func (e *Engine) vaultsWith(id, skip string) []exports.Vault {
+	list, err := e.vaults.List()
+	if err != nil {
+		return nil
+	}
+	var out []exports.Vault
+	for _, v := range list {
+		if v.Name == skip {
+			continue
+		}
+		recs, err := e.installer.Installed(v.Name)
+		if err != nil {
+			continue
+		}
+		for _, r := range recs {
+			if r.ID == id {
+				out = append(out, exports.Vault{Name: v.Name})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// dropExports removes vault's exported files for plugin m. When no other
+// vault has the plugin, the plugin's whole export folder goes. Otherwise the
+// shared files are rebuilt from the other vaults with a running instance's
+// merge; when none of them is open, the shared files are removed and come
+// back the next time the plugin exports from one of them. destroyed says the
+// vault and its audit log are already gone: its removals are not audited.
+func (e *Engine) dropExports(vault string, m *manifest.Manifest, destroyed bool) error {
+	if destroyed {
+		if err := e.exports.SetAuditor(vault, discardAudit{}); err != nil {
+			return err
+		}
+	} else if err := e.ensureExportAuditor(vault); err != nil {
+		return err
+	}
+	others := e.vaultsWith(m.ID, vault)
+	for _, v := range others {
+		if err := e.ensureExportAuditor(v.Name); err != nil {
+			return err
+		}
+	}
+	if len(others) == 0 {
+		all, err := e.exportVaults()
+		if err != nil {
+			return err
+		}
+		for _, v := range all {
+			if err := e.ensureExportAuditor(v.Name); err != nil {
+				return err
+			}
+		}
+		if destroyed {
+			// The store records every removed file against some vault; with
+			// the destroyed vault gone from the list there may be none left.
+			all = append(all, exports.Vault{Name: vault})
+		}
+		return e.exports.RemovePlugin(m, all)
+	}
+	for _, v := range others {
+		run := e.plugin(v.Name, m.ID)
+		if run == nil || run.wasm == nil {
+			continue
+		}
+		run.mu.Lock()
+		err := e.exports.RemoveVault(m, exports.Vault{Name: vault}, others, exports.MergerFunc(func(name string, files map[string][]byte) ([]byte, error) {
+			out, err := e.pluginMergeLocked(run, name, files)
+			if err != nil {
+				return nil, err
+			}
+			if err := e.filterExport(v.Name, m.ID, m, name, out); err != nil {
+				e.auditExportRefuse(v.Name, m.ID, name, len(out), err)
+				return nil, err
+			}
+			return out, nil
+		}))
+		run.mu.Unlock()
+		if err == nil {
+			return nil
+		}
+		break
+	}
+	return e.exports.RemoveVault(m, exports.Vault{Name: vault}, nil, nil)
+}
+
+// ensureExportAuditor gives the exports store the audit log of an existing
+// vault. Auditors are otherwise set only when a vault is created or unlocked.
+func (e *Engine) ensureExportAuditor(vault string) error {
+	log, err := e.logFor(vault)
+	if err != nil {
+		return fmt.Errorf("engine: audit log for %s: %w", vault, err)
+	}
+	return e.exports.SetAuditor(vault, log)
+}
+
+// discardAudit stands in for the audit log of a destroyed vault.
+type discardAudit struct{}
+
+func (discardAudit) Append(en audit.Entry) (audit.Entry, error) { return en, nil }
+
+// auditStartFailure records that a plugin could not start. The error text is
+// cut to 300 bytes: it may quote what the plugin returned.
+func (e *Engine) auditStartFailure(vault, id string, err error) {
+	log, lerr := e.logFor(vault)
+	if lerr != nil {
+		return
+	}
+	msg := err.Error()
+	if len(msg) > 300 {
+		msg = msg[:300]
+	}
+	_, _ = log.Append(audit.Entry{
+		Vault:  vault,
+		Plugin: id,
+		Kind:   "plugin.start.failed",
+		Fields: map[string]string{"error": msg},
+	})
+}
+
+// uninstallHook sends "uninstall" to each of the plugin's daemons before
+// they are stopped, so a plugin can sign out (Azure CLI runs az logout).
+// A daemon without the method, or one that does not answer within 20
+// seconds, does not hold the removal up.
+func (e *Engine) uninstallHook(ctx context.Context, vault, id string, m *manifest.Manifest) {
+	sess := e.session(vault)
+	if sess == nil || m == nil {
+		return
+	}
+	for name := range m.Daemons {
+		req, err := protocol.NewRequest(protocol.NumberID(1), "uninstall", nil)
+		if err != nil {
+			return
+		}
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_, err = sess.control.Call(cctx, id, name, req)
+		cancel()
+		if err != nil {
+			e.appendLog(LogLine{Vault: vault, Plugin: id, Level: "info", Message: "uninstall " + name + ": " + err.Error()})
+		}
+	}
+}
+
+// RefreshRules re-applies the network rules of every installed plugin in
+// every vault from the manifest now on disk, keeping approved hosts,
+// blocks and values. The dev build calls it at start, after it replaced
+// installed plugins with the bundled build, so a manifest that dropped or
+// moved hosts takes effect without removing the plugin.
+func (e *Engine) RefreshRules() {
+	if e == nil {
+		return
+	}
+	list, err := e.vaults.List()
+	if err != nil {
+		return
+	}
+	for _, v := range list {
+		recs, err := e.installer.Installed(v.Name)
+		if err != nil {
+			continue
+		}
+		for _, r := range recs {
+			m, err := e.loadManifest(v.Name, r.ID, r.Version)
+			if err != nil {
+				continue
+			}
+			_ = e.rules.Refresh(v.Name, m)
+		}
+	}
+}
+
+// integrationSpec is what the supervisor needs from a manifest to relay
+// integration calls, or nil when the plugin has none.
+func integrationSpec(m *manifest.Manifest) map[string]any {
+	if m == nil || m.Integrations == nil {
+		return nil
+	}
+	in := map[string]any{"namespace": m.Namespace(), "title": m.Name}
+	if len(m.Integrations.Accepts) > 0 {
+		in["accepts"] = m.Integrations.Accepts
+	}
+	if len(m.Integrations.Provides) > 0 {
+		prov := map[string]any{}
+		for target, p := range m.Integrations.Provides {
+			prov[target] = map[string]any{"name": p.Name, "calls": p.Calls}
+		}
+		in["provides"] = prov
+	}
+	return in
+}
+
+// startVariables gives every variable a list, never null. Records saved
+// before empty lists were kept could hold null for a list nothing was
+// picked in, which StartParams refuses.
+func startVariables(in map[string][]string) map[string][]string {
+	out := make(map[string][]string, len(in))
+	for k, v := range in {
+		if v == nil {
+			v = []string{}
+		}
+		out[k] = v
+	}
+	return out
+}

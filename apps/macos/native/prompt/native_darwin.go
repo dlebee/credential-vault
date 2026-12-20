@@ -1,0 +1,208 @@
+//go:build darwin && cgo
+
+package prompt
+
+/*
+#cgo LDFLAGS: -L${SRCDIR} -lcvprompt -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -framework Foundation -framework AppKit -framework Carbon
+#include <stdint.h>
+#include <stdlib.h>
+int cv_prompt_ask_secret(const char *vault, const char *plugin, const char *reason, const char *label, int64_t token, uint8_t **out, long *outLen, char **err);
+int cv_prompt_show_recovery(const char *code, int64_t token, char **err);
+int cv_prompt_ask_recovery(int64_t token, uint8_t **out, long *outLen, char **err);
+int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
+int cv_prompt_show_pairing(const char *name, const char *code, int64_t token, char **err);
+void cv_prompt_cancel(int64_t token);
+void cv_prompt_main_init(void);
+void cv_prompt_main_run(void);
+void cv_prompt_main_stop(void);
+*/
+import "C"
+
+import (
+	"context"
+	"fmt"
+	"sync/atomic"
+	"unsafe"
+
+	port "github.com/dlebee/credential-vault/core/ports/prompt"
+)
+
+type nativeUI struct{}
+
+var nextToken atomic.Int64
+
+func (nativeUI) askSecret(ctx context.Context, req port.Request) ([]byte, error) {
+	cvault := C.CString(req.Vault)
+	cplugin := C.CString(req.Plugin)
+	creason := C.CString(req.Reason)
+	clabel := C.CString(req.Label)
+	defer C.free(unsafe.Pointer(cvault))
+	defer C.free(unsafe.Pointer(cplugin))
+	defer C.free(unsafe.Pointer(creason))
+	defer C.free(unsafe.Pointer(clabel))
+
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var out *C.uint8_t
+	var outLen C.long
+	var cerr *C.char
+	rc := C.cv_prompt_ask_secret(cvault, cplugin, creason, clabel, C.int64_t(token), &out, &outLen, &cerr)
+	stop()
+	detail := takeErr(cerr)
+	return finishBytes(ctx, rc, out, outLen, detail)
+}
+
+func (nativeUI) showRecovery(ctx context.Context, code []byte) error {
+	ccode := C.CString(string(code))
+	defer C.free(unsafe.Pointer(ccode))
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var cerr *C.char
+	rc := C.cv_prompt_show_recovery(ccode, C.int64_t(token), &cerr)
+	stop()
+	detail := takeErr(cerr)
+	return finishStatus(ctx, rc, detail)
+}
+
+func (nativeUI) askRecovery(ctx context.Context) ([]byte, error) {
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var out *C.uint8_t
+	var outLen C.long
+	var cerr *C.char
+	rc := C.cv_prompt_ask_recovery(C.int64_t(token), &out, &outLen, &cerr)
+	stop()
+	detail := takeErr(cerr)
+	return finishBytes(ctx, rc, out, outLen, detail)
+}
+
+func (nativeUI) checkRecovery(ctx context.Context, groupA, groupB int) ([]byte, []byte, error) {
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var outA, outB *C.uint8_t
+	var lenA, lenB C.long
+	var cerr *C.char
+	rc := C.cv_prompt_check_recovery(C.int32_t(groupA), C.int32_t(groupB), C.int64_t(token), &outA, &lenA, &outB, &lenB, &cerr)
+	stop()
+	detail := takeErr(cerr)
+	a, err := finishBytes(ctx, rc, outA, lenA, detail)
+	if err != nil {
+		freeBuf(outB, lenB)
+		return nil, nil, err
+	}
+	b, err := finishBytes(ctx, C.int(codeOK), outB, lenB, "")
+	if err != nil {
+		wipe(a)
+		return nil, nil, err
+	}
+	return a, b, nil
+}
+
+func (nativeUI) showPairing(ctx context.Context, name string, code []byte) error {
+	cname := C.CString(name)
+	ccode := C.CString(string(code))
+	defer C.free(unsafe.Pointer(cname))
+	defer C.free(unsafe.Pointer(ccode))
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var cerr *C.char
+	rc := C.cv_prompt_show_pairing(cname, ccode, C.int64_t(token), &cerr)
+	stop()
+	detail := takeErr(cerr)
+	return finishStatus(ctx, rc, detail)
+}
+
+func finishBytes(ctx context.Context, rc C.int, out *C.uint8_t, outLen C.long, detail string) ([]byte, error) {
+	if ctx.Err() != nil {
+		freeBuf(out, outLen)
+		return nil, ctx.Err()
+	}
+	switch int32(rc) {
+	case codeOK:
+		var b []byte
+		if out != nil && outLen > 0 {
+			b = C.GoBytes(unsafe.Pointer(out), C.int(outLen))
+		} else {
+			b = []byte{}
+		}
+		freeBuf(out, outLen)
+		return b, nil
+	case codeCancelled, codeWithdrawn:
+		freeBuf(out, outLen)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, port.ErrCancelled
+	default:
+		freeBuf(out, outLen)
+		if detail == "" {
+			detail = "prompt failed"
+		}
+		return nil, fmt.Errorf("%s", detail)
+	}
+}
+
+func finishStatus(ctx context.Context, rc C.int, detail string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	switch int32(rc) {
+	case codeOK:
+		return nil
+	case codeCancelled, codeWithdrawn:
+		return port.ErrCancelled
+	default:
+		if detail == "" {
+			detail = "prompt failed"
+		}
+		return fmt.Errorf("%s", detail)
+	}
+}
+
+func freeBuf(out *C.uint8_t, n C.long) {
+	if out == nil {
+		return
+	}
+	if n > 0 {
+		p := unsafe.Slice((*byte)(unsafe.Pointer(out)), int(n))
+		wipe(p)
+	}
+	C.free(unsafe.Pointer(out))
+}
+
+func withdrawOnDone(ctx context.Context, token int64) func() {
+	if ctx.Done() == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			C.cv_prompt_cancel(C.int64_t(token))
+		case <-done:
+		}
+	}()
+	return func() { close(done) }
+}
+
+func takeErr(p *C.char) string {
+	if p == nil {
+		return ""
+	}
+	s := C.GoString(p)
+	C.free(unsafe.Pointer(p))
+	return s
+}
+
+// startMainLoop is used by manual tests so AppKit has a run loop.
+func startMainLoop() {
+	C.cv_prompt_main_init()
+}
+
+func runMainLoop() {
+	C.cv_prompt_main_run()
+}
+
+func stopMainLoop() {
+	C.cv_prompt_main_stop()
+}

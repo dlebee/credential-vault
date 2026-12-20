@@ -1,0 +1,34 @@
+manifest: 1
+id: kubernetes
+name: Kubernetes
+version: "0.2.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/kubernetes
+
+tools:
+  kubectl: ">=1.36 <1.40"
+
+daemons:
+  kubed:                       # reverse proxy to your clusters, adds the real token
+    channels:
+      kubectl:
+        type: tcp
+        tls: true
+
+exports:
+  - kube/config                # shared: every vault's clusters
+  - kube/{{vault}}.config        # one per vault
+
+networkRules:
+  static:                      # finding clusters: kubed runs az, doctl and linode-cli
+    - login.microsoftonline.com:443  # Azure sign-in refresh, kubelogin
+    - management.azure.com:443       # az aks list, az aks get-credentials
+    - api.digitalocean.com:443       # doctl kubernetes cluster list and kubeconfig
+    - api.linode.com:443             # linode-cli lke clusters-list and kubeconfig-view
+  dynamic: true                # each cluster's address, Touch ID per cluster
+
+assets:
+  plugin.wasm: "sha256:…"
+  kubed-linux-arm64: "sha256:…"

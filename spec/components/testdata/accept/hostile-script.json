@@ -1,0 +1,23 @@
+{
+  "stack": [
+    { "text": { "value": "<script>alert(1)</script>" } },
+    { "heading": { "value": "<script>alert(1)</script>" } },
+    { "status": { "level": "error", "text": "<script>alert(1)</script>" } },
+    { "badge": { "text": "<script>alert(1)</script>" } },
+    { "code": { "value": "<script>alert(1)</script>" } },
+    { "copyLine": { "value": "<script>alert(1)</script>" } },
+    { "log": { "lines": ["<script>alert(1)</script>"] } },
+    {
+      "table": {
+        "id": "hostile-table",
+        "columns": [{ "id": "c", "label": "<script>alert(1)</script>" }],
+        "rows": [{ "id": "r1", "cells": { "c": "<script>alert(1)</script>" } }],
+        "select": "none",
+        "sortable": false,
+        "searchable": false
+      }
+    },
+    { "keyValue": { "items": [{ "key": "<script>alert(1)</script>", "value": "<script>alert(1)</script>" }] } },
+    { "list": { "items": [{ "id": "i1", "label": "<script>alert(1)</script>", "detail": "<script>alert(1)</script>" }] } }
+  ]
+}

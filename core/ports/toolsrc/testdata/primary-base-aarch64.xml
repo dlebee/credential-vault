@@ -1,0 +1,1219 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<metadata xmlns="http://linux.duke.edu/metadata/common" xmlns:rpm="http://linux.duke.edu/metadata/rpm" packages="16">
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>ca-certificates</ns0:name>
+  <ns0:arch>noarch</ns0:arch>
+  <ns0:version epoch="1" ver="3.0.0" rel="15.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">1e47f7a6cdbd25af945d7adab48ae1b5fe3ef464c30da9a63eea6a35d9220e0b</ns0:checksum>
+  <ns0:summary>Certificate Authority certificates</ns0:summary>
+  <ns0:description>The Public Key Inrastructure is used for many security issues in
+a Linux system. In order for a certificate to be trusted, it must be
+signed by a trusted agent called a Certificate Authority (CA).
+The certificates loaded by this section are from the list of CAs trusted
+through the Microsoft Trusted Root Program and formats it into a form
+used by OpenSSL-1.0.1e. The certificates can also be used by other
+applications either directly of indirectly through OpenSSL.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://docs.microsoft.com/en-us/security/trusted-root/program-requirements</ns0:url>
+  <ns0:time file="1786577056" build="1786315306" />
+  <ns0:size package="553657" installed="1414052" archive="1414352" />
+  <ns0:location href="Packages/c/ca-certificates-3.0.0-15.azl3.noarch.rpm" />
+  <ns0:format>
+    <ns1:license>MPLv2.0</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Security</ns1:group>
+    <ns1:buildhost>d0560f98c000000</ns1:buildhost>
+    <ns1:sourcerpm>ca-certificates-3.0.0-15.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="29545" />
+    <ns1:provides>
+      <ns1:entry name="ca-certificates-mozilla" flags="EQ" epoch="0" ver="3.0.0" rel="15.azl3" />
+      <ns1:entry name="ca-certificates-microsoft" flags="EQ" epoch="0" ver="3.0.0" rel="15.azl3" />
+      <ns1:entry name="ca-certificates" flags="EQ" epoch="1" ver="3.0.0" rel="15.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="coreutils" pre="1" />
+      <ns1:entry name="ca-certificates-tools" flags="EQ" epoch="1" ver="3.0.0" rel="15.azl3" />
+      <ns1:entry name="ca-certificates-tools" flags="EQ" epoch="1" ver="3.0.0" rel="15.azl3" pre="1" />
+      <ns1:entry name="ca-certificates-shared" flags="EQ" epoch="1" ver="3.0.0" rel="15.azl3" />
+      <ns1:entry name="/bin/sh" />
+      <ns1:entry name="/bin/sh" pre="1" />
+    </ns1:requires>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>ca-certificates</ns0:name>
+  <ns0:arch>noarch</ns0:arch>
+  <ns0:version epoch="1" ver="3.0.0" rel="16.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">c154f452b664c9511f414e3d9c61e2c041a0b14fc6ea09ec6f6a53e59d9f6cb1</ns0:checksum>
+  <ns0:summary>Certificate Authority certificates</ns0:summary>
+  <ns0:description>The Public Key Inrastructure is used for many security issues in
+a Linux system. In order for a certificate to be trusted, it must be
+signed by a trusted agent called a Certificate Authority (CA).
+The certificates loaded by this section are from the list of CAs trusted
+through the Microsoft Trusted Root Program and formats it into a form
+used by OpenSSL-1.0.1e. The certificates can also be used by other
+applications either directly of indirectly through OpenSSL.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://docs.microsoft.com/en-us/security/trusted-root/program-requirements</ns0:url>
+  <ns0:time file="1789171588" build="1788918971" />
+  <ns0:size package="586646" installed="1502328" archive="1502628" />
+  <ns0:location href="Packages/c/ca-certificates-3.0.0-16.azl3.noarch.rpm" />
+  <ns0:format>
+    <ns1:license>MPLv2.0</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Security</ns1:group>
+    <ns1:buildhost>b9ede2bfc000000</ns1:buildhost>
+    <ns1:sourcerpm>ca-certificates-3.0.0-16.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="29657" />
+    <ns1:provides>
+      <ns1:entry name="ca-certificates-mozilla" flags="EQ" epoch="0" ver="3.0.0" rel="16.azl3" />
+      <ns1:entry name="ca-certificates-microsoft" flags="EQ" epoch="0" ver="3.0.0" rel="16.azl3" />
+      <ns1:entry name="ca-certificates" flags="EQ" epoch="1" ver="3.0.0" rel="16.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="coreutils" pre="1" />
+      <ns1:entry name="ca-certificates-tools" flags="EQ" epoch="1" ver="3.0.0" rel="16.azl3" />
+      <ns1:entry name="ca-certificates-tools" flags="EQ" epoch="1" ver="3.0.0" rel="16.azl3" pre="1" />
+      <ns1:entry name="ca-certificates-shared" flags="EQ" epoch="1" ver="3.0.0" rel="16.azl3" />
+      <ns1:entry name="/bin/sh" />
+      <ns1:entry name="/bin/sh" pre="1" />
+    </ns1:requires>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>ca-certificates</ns0:name>
+  <ns0:arch>noarch</ns0:arch>
+  <ns0:version epoch="1" ver="3.0.0" rel="19.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">41037fcfc3b366295304ee2f886b0a1d15271f55a878920706a1b3f7e1ccc7ee</ns0:checksum>
+  <ns0:summary>Certificate Authority certificates</ns0:summary>
+  <ns0:description>The Public Key Inrastructure is used for many security issues in
+a Linux system. In order for a certificate to be trusted, it must be
+signed by a trusted agent called a Certificate Authority (CA).
+The certificates loaded by this section are from the list of CAs trusted
+through the Microsoft Trusted Root Program and formats it into a form
+used by OpenSSL-1.0.1e. The certificates can also be used by other
+applications either directly of indirectly through OpenSSL.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://docs.microsoft.com/en-us/security/trusted-root/program-requirements</ns0:url>
+  <ns0:time file="1792675080" build="1792653599" />
+  <ns0:size package="582957" installed="1487572" archive="1487872" />
+  <ns0:location href="Packages/c/ca-certificates-3.0.0-19.azl3.noarch.rpm" />
+  <ns0:format>
+    <ns1:license>MPLv2.0</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Security</ns1:group>
+    <ns1:buildhost>d79f555fc000000</ns1:buildhost>
+    <ns1:sourcerpm>ca-certificates-3.0.0-19.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="29989" />
+    <ns1:provides>
+      <ns1:entry name="ca-certificates-mozilla" flags="EQ" epoch="0" ver="3.0.0" rel="19.azl3" />
+      <ns1:entry name="ca-certificates-microsoft" flags="EQ" epoch="0" ver="3.0.0" rel="19.azl3" />
+      <ns1:entry name="ca-certificates" flags="EQ" epoch="1" ver="3.0.0" rel="19.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="coreutils" pre="1" />
+      <ns1:entry name="ca-certificates-tools" flags="EQ" epoch="1" ver="3.0.0" rel="19.azl3" />
+      <ns1:entry name="ca-certificates-tools" flags="EQ" epoch="1" ver="3.0.0" rel="19.azl3" pre="1" />
+      <ns1:entry name="ca-certificates-shared" flags="EQ" epoch="1" ver="3.0.0" rel="19.azl3" />
+      <ns1:entry name="/bin/sh" />
+      <ns1:entry name="/bin/sh" pre="1" />
+    </ns1:requires>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>ca-certificates</ns0:name>
+  <ns0:arch>noarch</ns0:arch>
+  <ns0:version epoch="1" ver="3.0.0" rel="20.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">241efc21f1ad5969fcfed329abfdf8a67e097ed401a02e735ef60b332b706d6d</ns0:checksum>
+  <ns0:summary>Certificate Authority certificates</ns0:summary>
+  <ns0:description>The Public Key Inrastructure is used for many security issues in
+a Linux system. In order for a certificate to be trusted, it must be
+signed by a trusted agent called a Certificate Authority (CA).
+The certificates loaded by this section are from the list of CAs trusted
+through the Microsoft Trusted Root Program and formats it into a form
+used by OpenSSL-1.0.1e. The certificates can also be used by other
+applications either directly of indirectly through OpenSSL.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://docs.microsoft.com/en-us/security/trusted-root/program-requirements</ns0:url>
+  <ns0:time file="1794879396" build="1794841402" />
+  <ns0:size package="575503" installed="1465750" archive="1466052" />
+  <ns0:location href="Packages/c/ca-certificates-3.0.0-20.azl3.noarch.rpm" />
+  <ns0:format>
+    <ns1:license>MPLv2.0</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Security</ns1:group>
+    <ns1:buildhost>1e6e73c5c000000</ns1:buildhost>
+    <ns1:sourcerpm>ca-certificates-3.0.0-20.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="30101" />
+    <ns1:provides>
+      <ns1:entry name="ca-certificates-mozilla" flags="EQ" epoch="0" ver="3.0.0" rel="20.azl3" />
+      <ns1:entry name="ca-certificates-microsoft" flags="EQ" epoch="0" ver="3.0.0" rel="20.azl3" />
+      <ns1:entry name="ca-certificates" flags="EQ" epoch="1" ver="3.0.0" rel="20.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="coreutils" pre="1" />
+      <ns1:entry name="ca-certificates-tools" flags="EQ" epoch="1" ver="3.0.0" rel="20.azl3" />
+      <ns1:entry name="ca-certificates-tools" flags="EQ" epoch="1" ver="3.0.0" rel="20.azl3" pre="1" />
+      <ns1:entry name="ca-certificates-shared" flags="EQ" epoch="1" ver="3.0.0" rel="20.azl3" />
+      <ns1:entry name="/bin/sh" />
+      <ns1:entry name="/bin/sh" pre="1" />
+    </ns1:requires>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>git</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="2.45.3" rel="2.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">b7db917fc1c8eb34c33dbeafeb2dfd3e78277b9562148bf7e2bf0e950b4db122</ns0:checksum>
+  <ns0:summary>Fast distributed version control system</ns0:summary>
+  <ns0:description>Git is a free and open source, distributed version control system
+designed to handle everything from small to very large projects with
+speed and efficiency. Every Git clone is a full-fledged repository
+with complete history and full revision tracking capabilities, not
+dependent on network access or a central server. Branching and
+merging are fast and easy to do. Git is used for version control of
+files, much like tools such as Mercurial, Bazaar,
+Subversion-1.7.8, CVS-1.11.23, Perforce, and Team Foundation Server.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://git-scm.com/</ns0:url>
+  <ns0:time file="1748371490" build="1747866509" />
+  <ns0:size package="13380371" installed="29343673" archive="29394312" />
+  <ns0:location href="Packages/g/git-2.45.3-2.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>GPLv2</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Programming</ns1:group>
+    <ns1:buildhost>34969d4bc000000</ns1:buildhost>
+    <ns1:sourcerpm>git-2.45.3-2.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="66585" />
+    <ns1:provides>
+      <ns1:entry name="git-core" flags="EQ" epoch="0" ver="2.45.3" rel="2.azl3" />
+      <ns1:entry name="git(aarch-64)" flags="EQ" epoch="0" ver="2.45.3" rel="2.azl3" />
+      <ns1:entry name="git" flags="EQ" epoch="0" ver="2.45.3" rel="2.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="python3" />
+      <ns1:entry name="perl-interpreter" />
+      <ns1:entry name="perl-YAML" />
+      <ns1:entry name="perl-DBI" />
+      <ns1:entry name="perl-CGI" />
+      <ns1:entry name="openssl" />
+      <ns1:entry name="openssh-clients" />
+      <ns1:entry name="libz.so.1(ZLIB_1.2.2)(64bit)" />
+      <ns1:entry name="libz.so.1(ZLIB_1.2.0)(64bit)" />
+      <ns1:entry name="libz.so.1()(64bit)" />
+      <ns1:entry name="libssl.so.3(OPENSSL_3.0.0)(64bit)" />
+      <ns1:entry name="libssl.so.3()(64bit)" />
+      <ns1:entry name="libexpat.so.1()(64bit)" />
+      <ns1:entry name="libcurl.so.4()(64bit)" />
+      <ns1:entry name="libcrypto.so.3(OPENSSL_3.0.0)(64bit)" />
+      <ns1:entry name="libcrypto.so.3()(64bit)" />
+      <ns1:entry name="less" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1()(64bit)" />
+      <ns1:entry name="expat" />
+      <ns1:entry name="curl" />
+      <ns1:entry name="/usr/bin/python3" />
+      <ns1:entry name="/usr/bin/perl" />
+      <ns1:entry name="/bin/sh" />
+      <ns1:entry name="/bin/sh" pre="1" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/scalar</ns0:file>
+    <ns0:file>/usr/bin/gitk</ns0:file>
+    <ns0:file>/usr/bin/git-upload-pack</ns0:file>
+    <ns0:file>/usr/bin/git-upload-archive</ns0:file>
+    <ns0:file>/usr/bin/git-shell</ns0:file>
+    <ns0:file>/usr/bin/git-receive-pack</ns0:file>
+    <ns0:file>/usr/bin/git-cvsserver</ns0:file>
+    <ns0:file>/usr/bin/git</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>git</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="2.45.4" rel="1.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">b0134cec3b07f7fe7afce4d47a860593ccf421e12734f9915aa285f157b97054</ns0:checksum>
+  <ns0:summary>Fast distributed version control system</ns0:summary>
+  <ns0:description>Git is a free and open source, distributed version control system
+designed to handle everything from small to very large projects with
+speed and efficiency. Every Git clone is a full-fledged repository
+with complete history and full revision tracking capabilities, not
+dependent on network access or a central server. Branching and
+merging are fast and easy to do. Git is used for version control of
+files, much like tools such as Mercurial, Bazaar,
+Subversion-1.7.8, CVS-1.11.23, Perforce, and Team Foundation Server.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://git-scm.com/</ns0:url>
+  <ns0:time file="1752778100" build="1752618022" />
+  <ns0:size package="13379297" installed="29346749" archive="29397400" />
+  <ns0:location href="Packages/g/git-2.45.4-1.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>GPLv2</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Programming</ns1:group>
+    <ns1:buildhost>86911faac000000</ns1:buildhost>
+    <ns1:sourcerpm>git-2.45.4-1.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="66733" />
+    <ns1:provides>
+      <ns1:entry name="git-core" flags="EQ" epoch="0" ver="2.45.4" rel="1.azl3" />
+      <ns1:entry name="git(aarch-64)" flags="EQ" epoch="0" ver="2.45.4" rel="1.azl3" />
+      <ns1:entry name="git" flags="EQ" epoch="0" ver="2.45.4" rel="1.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="python3" />
+      <ns1:entry name="perl-interpreter" />
+      <ns1:entry name="perl-YAML" />
+      <ns1:entry name="perl-DBI" />
+      <ns1:entry name="perl-CGI" />
+      <ns1:entry name="openssl" />
+      <ns1:entry name="openssh-clients" />
+      <ns1:entry name="libz.so.1(ZLIB_1.2.2)(64bit)" />
+      <ns1:entry name="libz.so.1(ZLIB_1.2.0)(64bit)" />
+      <ns1:entry name="libz.so.1()(64bit)" />
+      <ns1:entry name="libssl.so.3(OPENSSL_3.0.0)(64bit)" />
+      <ns1:entry name="libssl.so.3()(64bit)" />
+      <ns1:entry name="libexpat.so.1()(64bit)" />
+      <ns1:entry name="libcurl.so.4()(64bit)" />
+      <ns1:entry name="libcrypto.so.3(OPENSSL_3.0.0)(64bit)" />
+      <ns1:entry name="libcrypto.so.3()(64bit)" />
+      <ns1:entry name="less" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1()(64bit)" />
+      <ns1:entry name="expat" />
+      <ns1:entry name="curl" />
+      <ns1:entry name="/usr/bin/python3" />
+      <ns1:entry name="/usr/bin/perl" />
+      <ns1:entry name="/bin/sh" />
+      <ns1:entry name="/bin/sh" pre="1" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/scalar</ns0:file>
+    <ns0:file>/usr/bin/gitk</ns0:file>
+    <ns0:file>/usr/bin/git-upload-pack</ns0:file>
+    <ns0:file>/usr/bin/git-upload-archive</ns0:file>
+    <ns0:file>/usr/bin/git-shell</ns0:file>
+    <ns0:file>/usr/bin/git-receive-pack</ns0:file>
+    <ns0:file>/usr/bin/git-cvsserver</ns0:file>
+    <ns0:file>/usr/bin/git</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>git</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="2.45.4" rel="3.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">ed1fa81d73ab4ba705f2f28ce43b0243094362646681cec62d1b247450ecaeb0</ns0:checksum>
+  <ns0:summary>Fast distributed version control system</ns0:summary>
+  <ns0:description>Git is a free and open source, distributed version control system
+designed to handle everything from small to very large projects with
+speed and efficiency. Every Git clone is a full-fledged repository
+with complete history and full revision tracking capabilities, not
+dependent on network access or a central server. Branching and
+merging are fast and easy to do. Git is used for version control of
+files, much like tools such as Mercurial, Bazaar,
+Subversion-1.7.8, CVS-1.11.23, Perforce, and Team Foundation Server.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://git-scm.com/</ns0:url>
+  <ns0:time file="1754508277" build="1753753665" />
+  <ns0:size package="13382469" installed="29372932" archive="29423732" />
+  <ns0:location href="Packages/g/git-2.45.4-3.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>GPLv2</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Programming</ns1:group>
+    <ns1:buildhost>8b8f1ec8c000000</ns1:buildhost>
+    <ns1:sourcerpm>git-2.45.4-3.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="67069" />
+    <ns1:provides>
+      <ns1:entry name="git-core" flags="EQ" epoch="0" ver="2.45.4" rel="3.azl3" />
+      <ns1:entry name="git(aarch-64)" flags="EQ" epoch="0" ver="2.45.4" rel="3.azl3" />
+      <ns1:entry name="git" flags="EQ" epoch="0" ver="2.45.4" rel="3.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="python3" />
+      <ns1:entry name="perl-interpreter" />
+      <ns1:entry name="perl-YAML" />
+      <ns1:entry name="perl-DBI" />
+      <ns1:entry name="perl-CGI" />
+      <ns1:entry name="openssl" />
+      <ns1:entry name="openssh-clients" />
+      <ns1:entry name="libz.so.1(ZLIB_1.2.2)(64bit)" />
+      <ns1:entry name="libz.so.1(ZLIB_1.2.0)(64bit)" />
+      <ns1:entry name="libz.so.1()(64bit)" />
+      <ns1:entry name="libssl.so.3(OPENSSL_3.0.0)(64bit)" />
+      <ns1:entry name="libssl.so.3()(64bit)" />
+      <ns1:entry name="libexpat.so.1()(64bit)" />
+      <ns1:entry name="libcurl.so.4()(64bit)" />
+      <ns1:entry name="libcrypto.so.3(OPENSSL_3.0.0)(64bit)" />
+      <ns1:entry name="libcrypto.so.3()(64bit)" />
+      <ns1:entry name="less" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1()(64bit)" />
+      <ns1:entry name="expat" />
+      <ns1:entry name="curl" />
+      <ns1:entry name="/usr/bin/python3" />
+      <ns1:entry name="/usr/bin/perl" />
+      <ns1:entry name="/bin/sh" />
+      <ns1:entry name="/bin/sh" pre="1" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/scalar</ns0:file>
+    <ns0:file>/usr/bin/gitk</ns0:file>
+    <ns0:file>/usr/bin/git-upload-pack</ns0:file>
+    <ns0:file>/usr/bin/git-upload-archive</ns0:file>
+    <ns0:file>/usr/bin/git-shell</ns0:file>
+    <ns0:file>/usr/bin/git-receive-pack</ns0:file>
+    <ns0:file>/usr/bin/git-cvsserver</ns0:file>
+    <ns0:file>/usr/bin/git</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>git</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="2.45.4" rel="4.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">01605972dc9698789fb628ee10b08c39447e334d5a6b438d2f9ec929b3a63b0a</ns0:checksum>
+  <ns0:summary>Fast distributed version control system</ns0:summary>
+  <ns0:description>Git is a free and open source, distributed version control system
+designed to handle everything from small to very large projects with
+speed and efficiency. Every Git clone is a full-fledged repository
+with complete history and full revision tracking capabilities, not
+dependent on network access or a central server. Branching and
+merging are fast and easy to do. Git is used for version control of
+files, much like tools such as Mercurial, Bazaar,
+Subversion-1.7.8, CVS-1.11.23, Perforce, and Team Foundation Server.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://git-scm.com/</ns0:url>
+  <ns0:time file="1795882845" build="1795800429" />
+  <ns0:size package="13385451" installed="29373268" archive="29424068" />
+  <ns0:location href="Packages/g/git-2.45.4-4.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>GPLv2</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Programming</ns1:group>
+    <ns1:buildhost>d576505cc000000</ns1:buildhost>
+    <ns1:sourcerpm>git-2.45.4-4.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="67221" />
+    <ns1:provides>
+      <ns1:entry name="git-core" flags="EQ" epoch="0" ver="2.45.4" rel="4.azl3" />
+      <ns1:entry name="git(aarch-64)" flags="EQ" epoch="0" ver="2.45.4" rel="4.azl3" />
+      <ns1:entry name="git" flags="EQ" epoch="0" ver="2.45.4" rel="4.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="python3" />
+      <ns1:entry name="perl-interpreter" />
+      <ns1:entry name="perl-YAML" />
+      <ns1:entry name="perl-DBI" />
+      <ns1:entry name="perl-CGI" />
+      <ns1:entry name="openssl" />
+      <ns1:entry name="openssh-clients" />
+      <ns1:entry name="libz.so.1(ZLIB_1.2.2)(64bit)" />
+      <ns1:entry name="libz.so.1(ZLIB_1.2.0)(64bit)" />
+      <ns1:entry name="libz.so.1()(64bit)" />
+      <ns1:entry name="libssl.so.3(OPENSSL_3.0.0)(64bit)" />
+      <ns1:entry name="libssl.so.3()(64bit)" />
+      <ns1:entry name="libexpat.so.1()(64bit)" />
+      <ns1:entry name="libcurl.so.4()(64bit)" />
+      <ns1:entry name="libcrypto.so.3(OPENSSL_3.0.0)(64bit)" />
+      <ns1:entry name="libcrypto.so.3()(64bit)" />
+      <ns1:entry name="less" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1()(64bit)" />
+      <ns1:entry name="expat" />
+      <ns1:entry name="curl" />
+      <ns1:entry name="/usr/bin/python3" />
+      <ns1:entry name="/usr/bin/perl" />
+      <ns1:entry name="/bin/sh" />
+      <ns1:entry name="/bin/sh" pre="1" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/scalar</ns0:file>
+    <ns0:file>/usr/bin/gitk</ns0:file>
+    <ns0:file>/usr/bin/git-upload-pack</ns0:file>
+    <ns0:file>/usr/bin/git-upload-archive</ns0:file>
+    <ns0:file>/usr/bin/git-shell</ns0:file>
+    <ns0:file>/usr/bin/git-receive-pack</ns0:file>
+    <ns0:file>/usr/bin/git-cvsserver</ns0:file>
+    <ns0:file>/usr/bin/git</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>glibc</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="2.38" rel="18.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">34bc0261066b08229d09d7a0a9cd927fdc43ef712fcca23715efec8a25dd36c7</ns0:checksum>
+  <ns0:summary>Main C library</ns0:summary>
+  <ns0:description>This library provides the basic routines for allocating memory,
+searching directories, opening and closing files, reading and
+writing files, string handling, pattern matching, arithmetic,
+and so on.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://www.gnu.org/software/libc</ns0:url>
+  <ns0:time file="1770680375" build="1770175917" />
+  <ns0:size package="3283462" installed="10042253" archive="10055868" />
+  <ns0:location href="Packages/g/glibc-2.38-18.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>BSD AND GPLv2+ AND Inner-Net AND ISC AND LGPLv2+ AND MIT</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>Applications/System</ns1:group>
+    <ns1:buildhost>36f6b7a6c000000</ns1:buildhost>
+    <ns1:sourcerpm>glibc-2.38-18.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="39833" />
+    <ns1:provides>
+      <ns1:entry name="rtld(GNU_HASH)" />
+      <ns1:entry name="nss_db" flags="EQ" epoch="0" ver="2.38" rel="18.azl3" />
+      <ns1:entry name="libutil.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libutil.so.1()(64bit)" />
+      <ns1:entry name="libthread_db.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libthread_db.so.1()(64bit)" />
+      <ns1:entry name="librt.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="librt.so.1()(64bit)" />
+      <ns1:entry name="libresolv.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libresolv.so.2(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libresolv.so.2()(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.30)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libpthread.so.0()(64bit)" />
+      <ns1:entry name="libpcprofile.so()(64bit)" />
+      <ns1:entry name="libnss_hesiod.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_hesiod.so.2()(64bit)" />
+      <ns1:entry name="libnss_files.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_files.so.2()(64bit)" />
+      <ns1:entry name="libnss_dns.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_dns.so.2()(64bit)" />
+      <ns1:entry name="libnss_db.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_db.so.2()(64bit)" />
+      <ns1:entry name="libnss_compat.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_compat.so.2()(64bit)" />
+      <ns1:entry name="libnsl.so.1(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnsl.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libnsl.so.1()(64bit)" />
+      <ns1:entry name="libmvec.so.1(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libmvec.so.1()(64bit)" />
+      <ns1:entry name="libmemusage.so()(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.32)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.29)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.27)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.25)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.24)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.23)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libm.so.6()(64bit)" />
+      <ns1:entry name="libdl.so.2(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libdl.so.2()(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0(GLIBC_2.33)(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0()(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_ABI_DT_RELR)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.36)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.33)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.32)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.30)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.29)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.27)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.26)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.25)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.24)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.23)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.22)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libc.so.6()(64bit)" />
+      <ns1:entry name="libanl.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libanl.so.1()(64bit)" />
+      <ns1:entry name="libBrokenLocale.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libBrokenLocale.so.1()(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1()(64bit)" />
+      <ns1:entry name="glibc-common" flags="EQ" epoch="0" ver="2.38" rel="18.azl3" />
+      <ns1:entry name="glibc(aarch-64)" flags="EQ" epoch="0" ver="2.38" rel="18.azl3" />
+      <ns1:entry name="glibc" flags="EQ" epoch="0" ver="2.38" rel="18.azl3" />
+      <ns1:entry name="config(glibc)" flags="EQ" epoch="0" ver="2.38" rel="18.azl3" />
+      <ns1:entry name="/sbin/ldconfig" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="filesystem" />
+    </ns1:requires>
+    <ns0:file>/usr/sbin/zic</ns0:file>
+    <ns0:file>/usr/sbin/locale-gen.sh</ns0:file>
+    <ns0:file>/usr/sbin/ldconfig</ns0:file>
+    <ns0:file>/usr/sbin/iconvconfig</ns0:file>
+    <ns0:file>/usr/bin/zdump</ns0:file>
+    <ns0:file>/usr/bin/tzselect</ns0:file>
+    <ns0:file>/usr/bin/sprof</ns0:file>
+    <ns0:file>/usr/bin/sotruss</ns0:file>
+    <ns0:file>/usr/bin/pldd</ns0:file>
+    <ns0:file>/usr/bin/makedb</ns0:file>
+    <ns0:file>/usr/bin/localedef</ns0:file>
+    <ns0:file>/usr/bin/locale</ns0:file>
+    <ns0:file>/usr/bin/ldd</ns0:file>
+    <ns0:file>/usr/bin/ld.so</ns0:file>
+    <ns0:file>/usr/bin/iconv</ns0:file>
+    <ns0:file>/usr/bin/getent</ns0:file>
+    <ns0:file>/usr/bin/getconf</ns0:file>
+    <ns0:file>/usr/bin/gencat</ns0:file>
+    <ns0:file>/etc/rpc</ns0:file>
+    <ns0:file>/etc/nsswitch.conf</ns0:file>
+    <ns0:file>/etc/locale-gen.conf</ns0:file>
+    <ns0:file type="dir">/etc/ld.so.conf.d</ns0:file>
+    <ns0:file>/etc/ld.so.conf</ns0:file>
+    <ns0:file>/etc/ld.so.cache</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>glibc</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="2.38" rel="19.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">50e3a06349a45d2d0f90e29c0cd7b4f89d49f2dace5d361a6ffc7e4201be4ecf</ns0:checksum>
+  <ns0:summary>Main C library</ns0:summary>
+  <ns0:description>This library provides the basic routines for allocating memory,
+searching directories, opening and closing files, reading and
+writing files, string handling, pattern matching, arithmetic,
+and so on.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://www.gnu.org/software/libc</ns0:url>
+  <ns0:time file="1775519258" build="1775013050" />
+  <ns0:size package="3283827" installed="10042301" archive="10055916" />
+  <ns0:location href="Packages/g/glibc-2.38-19.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>BSD AND GPLv2+ AND Inner-Net AND ISC AND LGPLv2+ AND MIT</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>Applications/System</ns1:group>
+    <ns1:buildhost>6695ab84c000000</ns1:buildhost>
+    <ns1:sourcerpm>glibc-2.38-19.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="39929" />
+    <ns1:provides>
+      <ns1:entry name="rtld(GNU_HASH)" />
+      <ns1:entry name="nss_db" flags="EQ" epoch="0" ver="2.38" rel="19.azl3" />
+      <ns1:entry name="libutil.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libutil.so.1()(64bit)" />
+      <ns1:entry name="libthread_db.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libthread_db.so.1()(64bit)" />
+      <ns1:entry name="librt.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="librt.so.1()(64bit)" />
+      <ns1:entry name="libresolv.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libresolv.so.2(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libresolv.so.2()(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.30)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libpthread.so.0()(64bit)" />
+      <ns1:entry name="libpcprofile.so()(64bit)" />
+      <ns1:entry name="libnss_hesiod.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_hesiod.so.2()(64bit)" />
+      <ns1:entry name="libnss_files.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_files.so.2()(64bit)" />
+      <ns1:entry name="libnss_dns.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_dns.so.2()(64bit)" />
+      <ns1:entry name="libnss_db.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_db.so.2()(64bit)" />
+      <ns1:entry name="libnss_compat.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_compat.so.2()(64bit)" />
+      <ns1:entry name="libnsl.so.1(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnsl.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libnsl.so.1()(64bit)" />
+      <ns1:entry name="libmvec.so.1(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libmvec.so.1()(64bit)" />
+      <ns1:entry name="libmemusage.so()(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.32)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.29)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.27)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.25)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.24)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.23)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libm.so.6()(64bit)" />
+      <ns1:entry name="libdl.so.2(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libdl.so.2()(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0(GLIBC_2.33)(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0()(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_ABI_DT_RELR)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.36)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.33)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.32)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.30)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.29)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.27)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.26)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.25)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.24)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.23)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.22)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libc.so.6()(64bit)" />
+      <ns1:entry name="libanl.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libanl.so.1()(64bit)" />
+      <ns1:entry name="libBrokenLocale.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libBrokenLocale.so.1()(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1()(64bit)" />
+      <ns1:entry name="glibc-common" flags="EQ" epoch="0" ver="2.38" rel="19.azl3" />
+      <ns1:entry name="glibc(aarch-64)" flags="EQ" epoch="0" ver="2.38" rel="19.azl3" />
+      <ns1:entry name="glibc" flags="EQ" epoch="0" ver="2.38" rel="19.azl3" />
+      <ns1:entry name="config(glibc)" flags="EQ" epoch="0" ver="2.38" rel="19.azl3" />
+      <ns1:entry name="/sbin/ldconfig" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="filesystem" />
+    </ns1:requires>
+    <ns0:file>/usr/sbin/zic</ns0:file>
+    <ns0:file>/usr/sbin/locale-gen.sh</ns0:file>
+    <ns0:file>/usr/sbin/ldconfig</ns0:file>
+    <ns0:file>/usr/sbin/iconvconfig</ns0:file>
+    <ns0:file>/usr/bin/zdump</ns0:file>
+    <ns0:file>/usr/bin/tzselect</ns0:file>
+    <ns0:file>/usr/bin/sprof</ns0:file>
+    <ns0:file>/usr/bin/sotruss</ns0:file>
+    <ns0:file>/usr/bin/pldd</ns0:file>
+    <ns0:file>/usr/bin/makedb</ns0:file>
+    <ns0:file>/usr/bin/localedef</ns0:file>
+    <ns0:file>/usr/bin/locale</ns0:file>
+    <ns0:file>/usr/bin/ldd</ns0:file>
+    <ns0:file>/usr/bin/ld.so</ns0:file>
+    <ns0:file>/usr/bin/iconv</ns0:file>
+    <ns0:file>/usr/bin/getent</ns0:file>
+    <ns0:file>/usr/bin/getconf</ns0:file>
+    <ns0:file>/usr/bin/gencat</ns0:file>
+    <ns0:file>/etc/rpc</ns0:file>
+    <ns0:file>/etc/nsswitch.conf</ns0:file>
+    <ns0:file>/etc/locale-gen.conf</ns0:file>
+    <ns0:file type="dir">/etc/ld.so.conf.d</ns0:file>
+    <ns0:file>/etc/ld.so.conf</ns0:file>
+    <ns0:file>/etc/ld.so.cache</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>glibc</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="2.38" rel="20.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">501cd014e317e0f204ebbbd1cfc7f60141955391ec6601fbe0a30518bfb98a69</ns0:checksum>
+  <ns0:summary>Main C library</ns0:summary>
+  <ns0:description>This library provides the basic routines for allocating memory,
+searching directories, opening and closing files, reading and
+writing files, string handling, pattern matching, arithmetic,
+and so on.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://www.gnu.org/software/libc</ns0:url>
+  <ns0:time file="1779318973" build="1779207024" />
+  <ns0:size package="3281464" installed="10042373" archive="10055988" />
+  <ns0:location href="Packages/g/glibc-2.38-20.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>BSD AND GPLv2+ AND Inner-Net AND ISC AND LGPLv2+ AND MIT</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>Applications/System</ns1:group>
+    <ns1:buildhost>9fd8f0eec000000</ns1:buildhost>
+    <ns1:sourcerpm>glibc-2.38-20.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="40009" />
+    <ns1:provides>
+      <ns1:entry name="rtld(GNU_HASH)" />
+      <ns1:entry name="nss_db" flags="EQ" epoch="0" ver="2.38" rel="20.azl3" />
+      <ns1:entry name="libutil.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libutil.so.1()(64bit)" />
+      <ns1:entry name="libthread_db.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libthread_db.so.1()(64bit)" />
+      <ns1:entry name="librt.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="librt.so.1()(64bit)" />
+      <ns1:entry name="libresolv.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libresolv.so.2(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libresolv.so.2()(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.30)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libpthread.so.0()(64bit)" />
+      <ns1:entry name="libpcprofile.so()(64bit)" />
+      <ns1:entry name="libnss_hesiod.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_hesiod.so.2()(64bit)" />
+      <ns1:entry name="libnss_files.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_files.so.2()(64bit)" />
+      <ns1:entry name="libnss_dns.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_dns.so.2()(64bit)" />
+      <ns1:entry name="libnss_db.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_db.so.2()(64bit)" />
+      <ns1:entry name="libnss_compat.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_compat.so.2()(64bit)" />
+      <ns1:entry name="libnsl.so.1(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnsl.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libnsl.so.1()(64bit)" />
+      <ns1:entry name="libmvec.so.1(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libmvec.so.1()(64bit)" />
+      <ns1:entry name="libmemusage.so()(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.32)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.29)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.27)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.25)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.24)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.23)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libm.so.6()(64bit)" />
+      <ns1:entry name="libdl.so.2(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libdl.so.2()(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0(GLIBC_2.33)(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0()(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_ABI_DT_RELR)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.36)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.33)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.32)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.30)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.29)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.27)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.26)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.25)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.24)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.23)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.22)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libc.so.6()(64bit)" />
+      <ns1:entry name="libanl.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libanl.so.1()(64bit)" />
+      <ns1:entry name="libBrokenLocale.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libBrokenLocale.so.1()(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1()(64bit)" />
+      <ns1:entry name="glibc-common" flags="EQ" epoch="0" ver="2.38" rel="20.azl3" />
+      <ns1:entry name="glibc(aarch-64)" flags="EQ" epoch="0" ver="2.38" rel="20.azl3" />
+      <ns1:entry name="glibc" flags="EQ" epoch="0" ver="2.38" rel="20.azl3" />
+      <ns1:entry name="config(glibc)" flags="EQ" epoch="0" ver="2.38" rel="20.azl3" />
+      <ns1:entry name="/sbin/ldconfig" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="filesystem" />
+    </ns1:requires>
+    <ns0:file>/usr/sbin/zic</ns0:file>
+    <ns0:file>/usr/sbin/locale-gen.sh</ns0:file>
+    <ns0:file>/usr/sbin/ldconfig</ns0:file>
+    <ns0:file>/usr/sbin/iconvconfig</ns0:file>
+    <ns0:file>/usr/bin/zdump</ns0:file>
+    <ns0:file>/usr/bin/tzselect</ns0:file>
+    <ns0:file>/usr/bin/sprof</ns0:file>
+    <ns0:file>/usr/bin/sotruss</ns0:file>
+    <ns0:file>/usr/bin/pldd</ns0:file>
+    <ns0:file>/usr/bin/makedb</ns0:file>
+    <ns0:file>/usr/bin/localedef</ns0:file>
+    <ns0:file>/usr/bin/locale</ns0:file>
+    <ns0:file>/usr/bin/ldd</ns0:file>
+    <ns0:file>/usr/bin/ld.so</ns0:file>
+    <ns0:file>/usr/bin/iconv</ns0:file>
+    <ns0:file>/usr/bin/getent</ns0:file>
+    <ns0:file>/usr/bin/getconf</ns0:file>
+    <ns0:file>/usr/bin/gencat</ns0:file>
+    <ns0:file>/etc/rpc</ns0:file>
+    <ns0:file>/etc/nsswitch.conf</ns0:file>
+    <ns0:file>/etc/locale-gen.conf</ns0:file>
+    <ns0:file type="dir">/etc/ld.so.conf.d</ns0:file>
+    <ns0:file>/etc/ld.so.conf</ns0:file>
+    <ns0:file>/etc/ld.so.cache</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>glibc</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="2.38" rel="21.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">9b1fcd1f22d28dbc6682f58fe2123ac9527f3be8b7a6c94e9382d581cb714d59</ns0:checksum>
+  <ns0:summary>Main C library</ns0:summary>
+  <ns0:description>This library provides the basic routines for allocating memory,
+searching directories, opening and closing files, reading and
+writing files, string handling, pattern matching, arithmetic,
+and so on.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://www.gnu.org/software/libc</ns0:url>
+  <ns0:time file="1789171588" build="1788918112" />
+  <ns0:size package="3284821" installed="10042061" archive="10055676" />
+  <ns0:location href="Packages/g/glibc-2.38-21.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>BSD AND GPLv2+ AND Inner-Net AND ISC AND LGPLv2+ AND MIT</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>Applications/System</ns1:group>
+    <ns1:buildhost>b9ede2bfc000000</ns1:buildhost>
+    <ns1:sourcerpm>glibc-2.38-21.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="40349" />
+    <ns1:provides>
+      <ns1:entry name="rtld(GNU_HASH)" />
+      <ns1:entry name="nss_db" flags="EQ" epoch="0" ver="2.38" rel="21.azl3" />
+      <ns1:entry name="libutil.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libutil.so.1()(64bit)" />
+      <ns1:entry name="libthread_db.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libthread_db.so.1()(64bit)" />
+      <ns1:entry name="librt.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="librt.so.1()(64bit)" />
+      <ns1:entry name="libresolv.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libresolv.so.2(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libresolv.so.2()(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.30)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libpthread.so.0()(64bit)" />
+      <ns1:entry name="libpcprofile.so()(64bit)" />
+      <ns1:entry name="libnss_hesiod.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_hesiod.so.2()(64bit)" />
+      <ns1:entry name="libnss_files.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_files.so.2()(64bit)" />
+      <ns1:entry name="libnss_dns.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_dns.so.2()(64bit)" />
+      <ns1:entry name="libnss_db.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_db.so.2()(64bit)" />
+      <ns1:entry name="libnss_compat.so.2(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnss_compat.so.2()(64bit)" />
+      <ns1:entry name="libnsl.so.1(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libnsl.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libnsl.so.1()(64bit)" />
+      <ns1:entry name="libmvec.so.1(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libmvec.so.1()(64bit)" />
+      <ns1:entry name="libmemusage.so()(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.32)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.29)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.27)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.25)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.24)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.23)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libm.so.6(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libm.so.6()(64bit)" />
+      <ns1:entry name="libdl.so.2(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libdl.so.2()(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0(GLIBC_2.33)(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libc_malloc_debug.so.0()(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_ABI_DT_RELR)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.38)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.36)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.33)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.32)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.31)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.30)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.29)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.28)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.27)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.26)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.25)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.24)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.23)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.22)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.18)(64bit)" />
+      <ns1:entry name="libc.so.6(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libc.so.6()(64bit)" />
+      <ns1:entry name="libanl.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libanl.so.1()(64bit)" />
+      <ns1:entry name="libBrokenLocale.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="libBrokenLocale.so.1()(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_PRIVATE)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.35)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1(GLIBC_2.17)(64bit)" />
+      <ns1:entry name="ld-linux-aarch64.so.1()(64bit)" />
+      <ns1:entry name="glibc-common" flags="EQ" epoch="0" ver="2.38" rel="21.azl3" />
+      <ns1:entry name="glibc(aarch-64)" flags="EQ" epoch="0" ver="2.38" rel="21.azl3" />
+      <ns1:entry name="glibc" flags="EQ" epoch="0" ver="2.38" rel="21.azl3" />
+      <ns1:entry name="config(glibc)" flags="EQ" epoch="0" ver="2.38" rel="21.azl3" />
+      <ns1:entry name="/sbin/ldconfig" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="filesystem" />
+    </ns1:requires>
+    <ns0:file>/usr/sbin/zic</ns0:file>
+    <ns0:file>/usr/sbin/locale-gen.sh</ns0:file>
+    <ns0:file>/usr/sbin/ldconfig</ns0:file>
+    <ns0:file>/usr/sbin/iconvconfig</ns0:file>
+    <ns0:file>/usr/bin/zdump</ns0:file>
+    <ns0:file>/usr/bin/tzselect</ns0:file>
+    <ns0:file>/usr/bin/sprof</ns0:file>
+    <ns0:file>/usr/bin/sotruss</ns0:file>
+    <ns0:file>/usr/bin/pldd</ns0:file>
+    <ns0:file>/usr/bin/makedb</ns0:file>
+    <ns0:file>/usr/bin/localedef</ns0:file>
+    <ns0:file>/usr/bin/locale</ns0:file>
+    <ns0:file>/usr/bin/ldd</ns0:file>
+    <ns0:file>/usr/bin/ld.so</ns0:file>
+    <ns0:file>/usr/bin/iconv</ns0:file>
+    <ns0:file>/usr/bin/getent</ns0:file>
+    <ns0:file>/usr/bin/getconf</ns0:file>
+    <ns0:file>/usr/bin/gencat</ns0:file>
+    <ns0:file>/etc/rpc</ns0:file>
+    <ns0:file>/etc/nsswitch.conf</ns0:file>
+    <ns0:file>/etc/locale-gen.conf</ns0:file>
+    <ns0:file type="dir">/etc/ld.so.conf.d</ns0:file>
+    <ns0:file>/etc/ld.so.conf</ns0:file>
+    <ns0:file>/etc/ld.so.cache</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>python3</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="3.12.15" rel="1.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">4bd9746ea66be6a91e49e9394bb6fcc7fc5df07189bc8ba744f0d9771b09173a</ns0:checksum>
+  <ns0:summary>A high-level scripting language</ns0:summary>
+  <ns0:description>The Python 3 package contains a new version of Python development environment.
+Python 3 brings more efficient ways of handling dictionaries, better unicode
+strings support, easier and more intuitive syntax, and removes the deprecated
+code. It is incompatible with Python 2.x releases.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://www.python.org/</ns0:url>
+  <ns0:time file="1791313356" build="1791217386" />
+  <ns0:size package="41159" installed="98862" archive="100660" />
+  <ns0:location href="Packages/p/python3-3.12.15-1.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>PSF</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Programming</ns1:group>
+    <ns1:buildhost>c776f83bc000000</ns1:buildhost>
+    <ns1:sourcerpm>python3-3.12.15-1.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="21737" />
+    <ns1:provides>
+      <ns1:entry name="python312" flags="EQ" epoch="0" ver="3.12.15" rel="1.azl3" />
+      <ns1:entry name="python3.12" flags="EQ" epoch="0" ver="3.12.15" rel="1.azl3" />
+      <ns1:entry name="python3-docs" flags="EQ" epoch="0" ver="3.12.15" rel="1.azl3" />
+      <ns1:entry name="python3(aarch-64)" flags="EQ" epoch="0" ver="3.12.15" rel="1.azl3" />
+      <ns1:entry name="python3" flags="EQ" epoch="0" ver="3.12.15" rel="1.azl3" />
+      <ns1:entry name="python-sqlite" />
+      <ns1:entry name="python(abi)" flags="EQ" epoch="0" ver="3.12" />
+      <ns1:entry name="python(abi)" />
+      <ns1:entry name="python" />
+      <ns1:entry name="/usr/bin/python" />
+      <ns1:entry name="/bin/python3" />
+      <ns1:entry name="/bin/python" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="xz" />
+      <ns1:entry name="readline" />
+      <ns1:entry name="python3-libs" flags="EQ" epoch="0" ver="3.12.15" rel="1.azl3" />
+      <ns1:entry name="openssl" />
+      <ns1:entry name="ncurses" />
+      <ns1:entry name="libpython3.12.so.1.0()(64bit)" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/python3.12</ns0:file>
+    <ns0:file>/usr/bin/python3</ns0:file>
+    <ns0:file>/usr/bin/pydoc3.12</ns0:file>
+    <ns0:file>/usr/bin/pydoc3</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>python3</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="3.12.15" rel="3.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">adb4202876be9257e6ddad5e0c6bc13ff6ad5827c6d5de7b71ea8728bb7b41b4</ns0:checksum>
+  <ns0:summary>A high-level scripting language</ns0:summary>
+  <ns0:description>The Python 3 package contains a new version of Python development environment.
+Python 3 brings more efficient ways of handling dictionaries, better unicode
+strings support, easier and more intuitive syntax, and removes the deprecated
+code. It is incompatible with Python 2.x releases.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://www.python.org/</ns0:url>
+  <ns0:time file="1793044350" build="1792972203" />
+  <ns0:size package="41515" installed="98862" archive="100660" />
+  <ns0:location href="Packages/p/python3-3.12.15-3.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>PSF</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Programming</ns1:group>
+    <ns1:buildhost>501edad2c000000</ns1:buildhost>
+    <ns1:sourcerpm>python3-3.12.15-3.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="22089" />
+    <ns1:provides>
+      <ns1:entry name="python312" flags="EQ" epoch="0" ver="3.12.15" rel="3.azl3" />
+      <ns1:entry name="python3.12" flags="EQ" epoch="0" ver="3.12.15" rel="3.azl3" />
+      <ns1:entry name="python3-docs" flags="EQ" epoch="0" ver="3.12.15" rel="3.azl3" />
+      <ns1:entry name="python3(aarch-64)" flags="EQ" epoch="0" ver="3.12.15" rel="3.azl3" />
+      <ns1:entry name="python3" flags="EQ" epoch="0" ver="3.12.15" rel="3.azl3" />
+      <ns1:entry name="python-sqlite" />
+      <ns1:entry name="python(abi)" flags="EQ" epoch="0" ver="3.12" />
+      <ns1:entry name="python(abi)" />
+      <ns1:entry name="python" />
+      <ns1:entry name="/usr/bin/python" />
+      <ns1:entry name="/bin/python3" />
+      <ns1:entry name="/bin/python" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="xz" />
+      <ns1:entry name="readline" />
+      <ns1:entry name="python3-libs" flags="EQ" epoch="0" ver="3.12.15" rel="3.azl3" />
+      <ns1:entry name="openssl" />
+      <ns1:entry name="ncurses" />
+      <ns1:entry name="libpython3.12.so.1.0()(64bit)" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/python3.12</ns0:file>
+    <ns0:file>/usr/bin/python3</ns0:file>
+    <ns0:file>/usr/bin/pydoc3.12</ns0:file>
+    <ns0:file>/usr/bin/pydoc3</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>python3</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="3.12.16" rel="1.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">d2343ee572c3a2e66370a71dd4315664f71459ca955033518bbc4128ecbc8e61</ns0:checksum>
+  <ns0:summary>A high-level scripting language</ns0:summary>
+  <ns0:description>The Python 3 package contains a new version of Python development environment.
+Python 3 brings more efficient ways of handling dictionaries, better unicode
+strings support, easier and more intuitive syntax, and removes the deprecated
+code. It is incompatible with Python 2.x releases.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://www.python.org/</ns0:url>
+  <ns0:time file="1793282549" build="1793156611" />
+  <ns0:size package="41642" installed="98862" archive="100660" />
+  <ns0:location href="Packages/p/python3-3.12.16-1.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>PSF</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Programming</ns1:group>
+    <ns1:buildhost>8d82f143c000000</ns1:buildhost>
+    <ns1:sourcerpm>python3-3.12.16-1.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="22217" />
+    <ns1:provides>
+      <ns1:entry name="python312" flags="EQ" epoch="0" ver="3.12.16" rel="1.azl3" />
+      <ns1:entry name="python3.12" flags="EQ" epoch="0" ver="3.12.16" rel="1.azl3" />
+      <ns1:entry name="python3-docs" flags="EQ" epoch="0" ver="3.12.16" rel="1.azl3" />
+      <ns1:entry name="python3(aarch-64)" flags="EQ" epoch="0" ver="3.12.16" rel="1.azl3" />
+      <ns1:entry name="python3" flags="EQ" epoch="0" ver="3.12.16" rel="1.azl3" />
+      <ns1:entry name="python-sqlite" />
+      <ns1:entry name="python(abi)" flags="EQ" epoch="0" ver="3.12" />
+      <ns1:entry name="python(abi)" />
+      <ns1:entry name="python" />
+      <ns1:entry name="/usr/bin/python" />
+      <ns1:entry name="/bin/python3" />
+      <ns1:entry name="/bin/python" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="xz" />
+      <ns1:entry name="readline" />
+      <ns1:entry name="python3-libs" flags="EQ" epoch="0" ver="3.12.16" rel="1.azl3" />
+      <ns1:entry name="openssl" />
+      <ns1:entry name="ncurses" />
+      <ns1:entry name="libpython3.12.so.1.0()(64bit)" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/python3.12</ns0:file>
+    <ns0:file>/usr/bin/python3</ns0:file>
+    <ns0:file>/usr/bin/pydoc3.12</ns0:file>
+    <ns0:file>/usr/bin/pydoc3</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>python3</ns0:name>
+  <ns0:arch>aarch64</ns0:arch>
+  <ns0:version epoch="0" ver="3.12.16" rel="2.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">fa22b3550adfa1cbbae877b825ff6005d5360fd4ef7803d2f9ee5e9264645abd</ns0:checksum>
+  <ns0:summary>A high-level scripting language</ns0:summary>
+  <ns0:description>The Python 3 package contains a new version of Python development environment.
+Python 3 brings more efficient ways of handling dictionaries, better unicode
+strings support, easier and more intuitive syntax, and removes the deprecated
+code. It is incompatible with Python 2.x releases.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://www.python.org/</ns0:url>
+  <ns0:time file="1794879396" build="1794841147" />
+  <ns0:size package="41781" installed="98862" archive="100660" />
+  <ns0:location href="Packages/p/python3-3.12.16-2.azl3.aarch64.rpm" />
+  <ns0:format>
+    <ns1:license>PSF</ns1:license>
+    <ns1:vendor>Microsoft Corporation</ns1:vendor>
+    <ns1:group>System Environment/Programming</ns1:group>
+    <ns1:buildhost>1e6e73c5c000000</ns1:buildhost>
+    <ns1:sourcerpm>python3-3.12.16-2.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="22357" />
+    <ns1:provides>
+      <ns1:entry name="python312" flags="EQ" epoch="0" ver="3.12.16" rel="2.azl3" />
+      <ns1:entry name="python3.12" flags="EQ" epoch="0" ver="3.12.16" rel="2.azl3" />
+      <ns1:entry name="python3-docs" flags="EQ" epoch="0" ver="3.12.16" rel="2.azl3" />
+      <ns1:entry name="python3(aarch-64)" flags="EQ" epoch="0" ver="3.12.16" rel="2.azl3" />
+      <ns1:entry name="python3" flags="EQ" epoch="0" ver="3.12.16" rel="2.azl3" />
+      <ns1:entry name="python-sqlite" />
+      <ns1:entry name="python(abi)" flags="EQ" epoch="0" ver="3.12" />
+      <ns1:entry name="python(abi)" />
+      <ns1:entry name="python" />
+      <ns1:entry name="/usr/bin/python" />
+      <ns1:entry name="/bin/python3" />
+      <ns1:entry name="/bin/python" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="xz" />
+      <ns1:entry name="readline" />
+      <ns1:entry name="python3-libs" flags="EQ" epoch="0" ver="3.12.16" rel="2.azl3" />
+      <ns1:entry name="openssl" />
+      <ns1:entry name="ncurses" />
+      <ns1:entry name="libpython3.12.so.1.0()(64bit)" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/python3.12</ns0:file>
+    <ns0:file>/usr/bin/python3</ns0:file>
+    <ns0:file>/usr/bin/pydoc3.12</ns0:file>
+    <ns0:file>/usr/bin/pydoc3</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+</metadata>

@@ -1,0 +1,15 @@
+{
+  "stack": [
+    {
+      "table": {
+        "id": "t",
+        "columns": [{ "id": "c", "label": "C" }],
+        "rows": [],
+        "select": "none",
+        "sortable": false,
+        "searchable": false
+      }
+    },
+    { "button": { "id": "go", "label": "Go", "needs": "t" } }
+  ]
+}

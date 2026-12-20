@@ -1,0 +1,48 @@
+manifest: 1
+id: git
+name: Git
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/git
+
+tools:
+  git: ">=2.45 <3"              # the git command in the vault; the Shell sees it too
+
+variables:
+  hosts:
+    description: Git hosts this vault serves
+    type: host                 # a host name, or *.domain; never a bare *
+    list: true
+    choices:
+      - github.com
+      - gitlab.com
+      - bitbucket.org
+      - dev.azure.com
+      - "*.visualstudio.com"
+    custom: true               # you may add your own, such as git.example.com
+
+daemons:
+  proxy:                       # adds the token for matching hosts only
+    channels:
+      git:
+        type: tcp              # git won't trust our certificate, so no TLS
+  agent:                       # signs with SSH keys made in the vault
+    channels:
+      ssh:
+        type: unix
+
+exports:
+  - config                     # shared include for ~/.gitconfig: ~/.cv/exports/git/config
+  - "{{vault}}.gitconfig"      # one per vault: ~/.cv/exports/git/<vault>.gitconfig
+
+networkRules:
+  static:
+    - "{{hosts}}:443"            # one rule per host you picked
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  proxy-linux-arm64: "sha256:…"
+  agent-linux-arm64: "sha256:…"

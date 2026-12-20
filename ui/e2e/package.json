@@ -1,0 +1,13 @@
+{
+  "name": "cv-ui-e2e",
+  "private": true,
+  "description": "Playwright UI tests for credential-vault, headless WebKit and Chromium",
+  "scripts": {
+    "test": "playwright test",
+    "list": "playwright test --list",
+    "compare": "node scripts/compare.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

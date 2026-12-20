@@ -1,0 +1,1377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plugin manifest cleanup</title>
+<meta name="claude:search" content="A design proposal for a credential-vault plugin format. It shows the manifest field by field: named channels on daemons (tcp or unix, optional TLS), network rules with a static host list and a dynamic switch, several daemons per plugin, JSON-RPC 2.0 control messages kept apart from raw channel traffic, a language-neutral plugin.wasm, GitHub-release hosting and version ranges for tools. Tabs show every plugin (Kubernetes, Azure CLI, GitHub CLI, Git, DigitalOcean, Linode, Shell) as a YAML manifest, a section explains user-set variables in rules, and tabs show a small plugin written in Rust, Go and TypeScript with its daemon in Go and Python. A technical spec page with code blocks, tables and a hardening checklist.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500&family=Inter:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--soft:light-dark(#4a4f57,#a9bdb1);--green:#00a862;--mist:light-dark(#eafaf2,#0d2419);--line:light-dark(#dfe5e1,#1d3a2b);--code:light-dark(#f5f7f6,#0a1c13);--cut:light-dark(#b4232a,#ff8a8f);--merge:light-dark(#8a5a00,#f2c46b);--keep:light-dark(#00703f,#5be3a1);--new:light-dark(#1546a8,#8fb2ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;line-height:1.1;margin:0 0 .5em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(24px,3vw,32px)}h3{font-size:19px;margin-top:1.4em}
+p{max-width:70ch;margin:.5em 0 1em}
+a{color:inherit}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--green);color:#03180d}
+.hero .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(20px,4vw,48px);align-items:start}
+.hero p{font-size:17px}
+.hero pre{background:#03180d;color:#d7f7e6;border:0}
+.hero .tag{display:inline-block;background:#03180d;color:#d7f7e6;padding:2px 10px;border-radius:99px;font-size:13px;margin-bottom:14px}
+.hero ul{padding-left:1.1em;margin:.4em 0 0}.hero li{margin:.3em 0}
+nav{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);z-index:5}
+nav .scroll{display:flex;gap:4px;padding:8px max(5vw,16px);white-space:nowrap}
+nav a{flex:none;text-decoration:none;padding:8px 12px;border-radius:8px;font-size:14px;color:var(--soft)}
+nav a:hover,nav a:focus-visible{background:var(--mist);color:var(--ink)}
+@media(max-width:900px){nav{position:static}}
+pre,.scroll{overflow-x:auto}
+pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:16px;font:13.5px/1.55 "JetBrains Mono",ui-monospace,Menlo,monospace;margin:0;font-variant-ligatures:none;tab-size:4}
+code{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:.9em;overflow-wrap:anywhere}
+.codebox{margin:12px 0 20px}
+.codebox .bar{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--soft);margin-bottom:6px;gap:12px}
+.hero .codebox .bar{color:#03180d}
+button{font:500 14px Inter,sans-serif;min-height:36px;padding:6px 14px;border-radius:8px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:500;color:var(--soft);font-size:13px}
+.v{display:inline-block;font-size:13px;font-weight:500;padding:1px 9px;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.v.keep{color:var(--keep)}.v.cut{color:var(--cut)}.v.merge{color:var(--merge)}.v.new{color:var(--new)}
+.tally{display:flex;flex-wrap:wrap;gap:10px 28px;margin:6px 0 18px}
+.tally div{font-size:14px;color:var(--soft)}.tally b{display:block;font:500 34px "Space Grotesk",sans-serif;color:var(--ink)}
+.alt{background:var(--mist)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px}
+.steps{list-style:none;padding:0;margin:16px 0;display:grid;gap:10px;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:36px minmax(0,1fr);gap:12px;align-items:start}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--green);color:#03180d;font-weight:500}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;margin:18px 0}
+.flow div{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--bg)}
+.flow b{display:block;font-weight:500}.flow span{font-size:14px;color:var(--soft)}
+.flow .who{font-size:12.5px;color:var(--green);font-weight:500}
+.mock{border:1px solid var(--line);border-radius:14px;background:var(--bg);overflow:hidden;max-width:520px}
+.mock .top{display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:14px;flex-wrap:wrap}
+.mock .top span{padding:4px 10px;border-radius:7px;color:var(--soft)}.mock .top .on{background:var(--mist);color:var(--ink)}
+.mock .body{padding:16px}
+.mock .status{display:flex;gap:8px;align-items:center;font-size:14px;margin-bottom:12px}
+.mock .dot{width:9px;height:9px;border-radius:50%;background:var(--green)}
+.mock .row{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid var(--line);font-size:14.5px}
+.mock .row small{color:var(--soft)}
+.mock .btns{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
+.prompt{border:1px solid var(--line);border-radius:14px;padding:18px;max-width:520px;background:var(--bg)}
+.prompt ul{padding-left:1.1em}.prompt .fine{font-size:13.5px;color:var(--soft)}
+.note{border-left:4px solid var(--green);border-radius:0;padding:4px 0 4px 14px;margin:14px 0;max-width:72ch}
+.q{display:grid;gap:12px;padding:0;list-style:none}
+.q li{border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.q b{font-weight:500}
+.todo li{margin:.45em 0}
+.ptabs{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 4px}
+.ptabs button{min-height:44px}
+.ptabs button[aria-selected=true]{background:var(--green);border-color:var(--green);color:#03180d}
+.pnote{color:var(--soft);margin-top:-6px}
+@media(max-width:860px){.hero .grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap grid">
+<div>
+<span class="tag">credential-vault · proposal · not decided</span>
+<h1>A plugin is a GitHub release with one small manifest</h1>
+<p>Every manifest field must either be something our app needs to run the plugin, or something it opens that you approve. Everything else is automatic, derived, or cut.</p>
+<ul>
+<li>Adding a plugin means trusting it with that vault, like installing any program. Plugins in one vault aren't separated from each other; separate vaults keep them apart.</li>
+<li>A plugin is a <code>plugin.wasm</code> that runs sandboxed in our app, plus one or more daemons our supervisor runs in the vault.</li>
+<li>What's open is short and explicit: named <code>channels</code> on a daemon (a local port or socket on your Mac for a tool), <code>networkRules</code> for where the vault may connect (a <code>static</code> list, and <code>dynamic</code> if it may ask you for more later), and <code>exports</code>, a list of files for other programs whose names can use <code>{{vault}}</code>.</li>
+<li>Control messages are JSON-RPC 2.0, the same format as MCP. Channels are raw pipes that never carry messages. Any language that builds WebAssembly works.</li>
+<li>Tools like kubectl are a version range. The Mac resolves it on Install or Update and locks the exact file in the vault.</li>
+<li>A plugin's identity is its GitHub repository. The manifest names it, and the app checks that it matches where the release came from.</li>
+</ul>
+<p>Decide the open questions below, then do the hardening pass at the end.</p>
+</div>
+<div class="codebox">
+<div class="bar"><span>The Kubernetes plugin, cvplugin.yaml</span><button data-copy="m-k8s">Copy</button></div>
+<pre id="m-k8s">manifest: 1
+id: kubernetes
+name: Kubernetes
+version: "0.2.0"
+protocol: cv.plugin.v1
+
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/kubernetes
+description: kubectl and your clusters, credentials kept in the vault
+license: Apache-2.0
+
+tools:
+  kubectl: "&gt;=1.36 &lt;1.40"
+
+daemons:
+  kubed:
+    channels:
+      kubectl:
+        type: tcp
+        tls: true
+
+exports:
+  - kube/config              # shared: every vault's clusters
+  - kube/{{vault}}.config    # one per vault
+
+networkRules:
+  static: []
+  dynamic: true
+
+assets:
+  plugin.wasm: "sha256:…"
+  kubed-linux-arm64: "sha256:…"</pre>
+</div>
+</div>
+</header>
+
+<nav aria-label="Sections"><div class="scroll">
+<a href="#rule">The rule</a><a href="#all">All plugins</a><a href="#variables">Variables</a><a href="#fields">Every field</a><a href="#contract">How it talks</a><a href="#wasm">What the WASM does</a><a href="#samples">Samples</a><a href="#ux">What you see</a><a href="#github">GitHub releases</a><a href="#ranges">Version ranges</a><a href="#questions">Decided and open</a><a href="#hardening">Hardening (next)</a>
+</div></nav>
+
+<section class="band" id="rule"><div class="wrap">
+<h2>The rule: a field earns its place or it goes</h2>
+<p>The app can't know what a plugin does, so the manifest shouldn't describe intent. It answers only two questions.</p>
+<div class="two">
+<div class="note"><b>What does our app need to run it?</b><br>Who it is, which protocol it speaks, its files, its daemons and the tools it wants.</div>
+<div class="note"><b>What is open?</b><br><code>channels</code>: local ports or sockets on your Mac. <code>networkRules</code>: where the vault may connect. <code>exports</code>: files for other programs. These, plus the repository it comes from, are the whole install prompt.</div>
+</div>
+<p>Everything inside the vault needs no field and no approval, including talking to other plugins in the same vault. A plugin you add can read everything in that vault, so the question at install is "do I trust this author with this vault?", not a list of permissions.</p>
+<h3>The simplest manifest</h3>
+<p>The manifest is a YAML file, <code>cvplugin.yaml</code>: easier to read, and authors can write comments. Only our app reads it, so plugins never need a YAML library. Our app accepts a strict subset (no anchors, tags or merge keys, one document) and expects values like versions and ranges in quotes, because YAML would read <code>1.10</code> as a number and a leading <code>&gt;</code> as something else. Control messages stay JSON-RPC.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Field</th><th>Required</th><th>What it says</th></tr></thead>
+<tbody>
+<tr><td><code>manifest</code></td><td>yes</td><td>The manifest format version, <code>1</code>.</td></tr>
+<tr><td><code>id</code></td><td>yes</td><td>Short name inside a vault: <code>kubernetes</code>.</td></tr>
+<tr><td><code>name</code></td><td>yes</td><td>What the tab and prompts call it.</td></tr>
+<tr><td><code>version</code></td><td>yes</td><td>Must match the release tag: <code>v0.2.0</code>, or <code>&lt;path&gt;/v0.2.0</code> when <code>path</code> is set.</td></tr>
+<tr><td><code>protocol</code></td><td>yes</td><td>Which protocol file it speaks: <code>cv.plugin.v1</code>.</td></tr>
+<tr><td><code>author</code></td><td>yes</td><td>Who made it, as shown in the prompt and the tab. The author's own words: display only.</td></tr>
+<tr><td><code>repository</code></td><td>yes</td><td>Where it lives: <code>github.com/owner/repo</code>. The app refuses the plugin if this doesn't match where it was downloaded from, so a copy can't pass itself off as the original. Updates come from here.</td></tr>
+<tr><td><code>path</code></td><td>no</td><td>The plugin's folder when several plugins share a repository, such as <code>plugins/kubernetes</code>. Its releases are then tagged <code>plugins/kubernetes/v0.2.0</code>. Left out for a plugin with a repository of its own.</td></tr>
+<tr><td><code>description</code></td><td>no</td><td>One line for the catalog and the prompt.</td></tr>
+<tr><td><code>license</code></td><td>no</td><td>An SPDX name such as <code>Apache-2.0</code>, shown in the catalog.</td></tr>
+<tr><td><code>assets</code></td><td>yes</td><td>SHA-256 of every other release file.</td></tr>
+<tr><td><code>tools</code></td><td>no</td><td>Tools to install in the vault, each a version range. A tool can be <code>optional</code>: you add it from the tab. Tools in a vault are shared, so another plugin's tool (like Git's git, in the Shell) is there while that plugin is installed.</td></tr>
+<tr><td><code>daemons</code></td><td>no</td><td>The plugin's programs in the vault, by name. Each one's file is the asset <code>&lt;name&gt;-linux-{arch}</code>. Our supervisor starts and restarts each one, and every daemon gets a control link from our app automatically.</td></tr>
+<tr><td><code>daemons.&lt;name&gt;.channels</code></td><td>no, open</td><td>Named channels into this daemon, each a local port or socket on your Mac that our app pipes straight to the daemon: <code>kubectl: {type: tcp, tls: true}</code>. The name is just a label, shown in the prompt and the audit log.</td></tr>
+<tr><td><code>networkRules.static</code></td><td>no, open</td><td>The exact internet hosts the vault may reach (outbound), approved at install: <code>[github.com:443]</code>. You see every one before you accept, and they appear in the vault's Network → Rules.</td></tr>
+<tr><td><code>networkRules.dynamic</code></td><td>no, open</td><td><code>true</code>: the plugin may ask you for more hosts later, one at a time with Touch ID (Kubernetes, for each cluster's address from the kubeconfig). They appear in Network → Rules the same way. Default <code>false</code>.</td></tr>
+<tr><td><code>exports</code></td><td>no, open</td><td>The files the plugin writes for other programs on your Mac, listed so you see them at install. A name can use Handlebars-style placeholders: <code>kube/{{vault}}.config</code> is one file per vault; a name without <code>{{vault}}</code>, like <code>kube/config</code>, is one shared file for all vaults. The content can change; the names can't.</td></tr>
+</tbody></table></div>
+<h3>A channel, from your tool to a daemon</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Setting</th><th>Values</th><th>What our app opens</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td><code>type</code></td><td><code>tcp</code></td><td>a TCP port on 127.0.0.1</td><td>kubectl, git, a database client</td></tr>
+<tr><td><code>type</code></td><td><code>unix</code></td><td>a socket file under <code>~/.cv/</code></td><td>an ssh-agent</td></tr>
+<tr><td><code>tls</code></td><td><code>true</code> · <code>false</code> (default)</td><td>wraps a <code>tcp</code> channel in TLS with our app's certificate; not used with <code>unix</code></td><td>kubectl: <code>true</code>; git: <code>false</code></td></tr>
+</tbody></table></div>
+<p>UDP isn't offered: the vsock link into the vault carries streams only, so UDP would need extra framing. It can be added if a plugin needs it.</p>
+<p>Our app does the rest the same way for every channel: a port number (or socket path) that stays the same per vault, a check of who is calling (a client certificate our app issues for <code>tls</code> channels, your user's file permissions for <code>unix</code>, and the daemon's own check for plain <code>tcp</code>), the bytes piped straight to the daemon without being read, refused while the vault is locked or off, and one audit line per connection (who, bytes, time, never the content). Because our app never reads the bytes, it can't answer "vault is locked" in your tool's protocol: the tool just sees the connection refused. Egress is labelled per daemon, so the proxy knows who is calling. The Samples section walks through a channel end to end.</p>
+<h3>Where exported files go</h3>
+<p>Our app forces a namespace: every export lands in <code>~/.cv/exports/&lt;plugin&gt;/</code>. The manifest only gives relative names; our app refuses <code>..</code>, absolute paths and symlinks, so no plugin can overwrite another plugin's files. Our app clears the folder on Remove and never reads what's inside.</p>
+<div class="codebox">
+<div class="bar"><span>Kubernetes, with vaults prod and dev</span><button data-copy="tree">Copy</button></div>
+<pre id="tree">~/.cv/exports/kubernetes/kube/
+├── config          ← kube/config: shared, every vault's clusters
+├── prod.config     ← kube/{{vault}}.config, written by the plugin in vault prod
+└── dev.config      ← kube/{{vault}}.config, written by the plugin in vault dev</pre>
+</div>
+<h3>Placeholders</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Placeholder</th><th>Filled by</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td><code>{{vault}}</code></td><td>our app: the vault's name</td><td><code>kube/{{vault}}.config</code> → <code>kube/prod.config</code></td></tr>
+<tr><td><code>{{plugin}}</code></td><td>our app: the plugin's id</td><td><code>{{plugin}}.log</code> → <code>kubernetes.log</code></td></tr>
+<tr><td><code>{{yourName}}</code></td><td>you, through a variable the plugin declares</td><td><code>"{{hosts}}:443"</code> → <code>gitlab.com:443</code></td></tr>
+</tbody></table></div>
+<p>Our app fills placeholders itself (yours from the values you set), so every name is known exactly before you approve it. Vault names are already one path segment of letters, digits and dashes, so a filled name can't escape the folder.</p>
+<h3>Per vault, and shared</h3>
+<ul>
+<li><b>A name with <code>{{vault}}</code></b> is written by each vault's copy of the plugin, for its own vault only. Different vaults get different names, so they never overwrite each other.</li>
+<li><b>A name without <code>{{vault}}</code></b> is shared by all vaults. No single vault's copy can write it. When a per-vault file changes, our app calls plugin.wasm with <code>merge</code> and hands it the plugin's own per-vault files (already on your disk, no secrets in them). The plugin returns the shared file, and our app writes it. Our app moves files; the plugin knows how to merge a kubeconfig.</li>
+<li>A locked vault's file stays in the merge; its contexts are refused until the vault is unlocked.</li>
+</ul>
+<div class="codebox">
+<div class="bar"><span>One line in ~/.zshrc, as today</span><button data-copy="kcfg">Copy</button></div>
+<pre id="kcfg">export KUBECONFIG=~/.kube/config:~/.cv/exports/kubernetes/kube/config</pre>
+</div>
+<p class="note">Network rules keep <b>static</b> and <b>dynamic</b>: hosts can be added later, each with Touch ID, because a host is where data can leave the vault. Exports don't need that: every name is in the manifest, with placeholders our app fills.</p>
+<h3>Conventions instead of fields</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Instead of a field</th><th>The convention</th></tr></thead>
+<tbody>
+<tr><td>The plugin's WASM</td><td>The release asset named <code>plugin.wasm</code>.</td></tr>
+<tr><td>Sign-in folders (<code>state</code>)</td><td>Each plugin gets <code>/root/.cv/plugins/&lt;id&gt;/</code>; Remove deletes it. Tools are pointed there with their own variables (<code>KUBECONFIG</code>, <code>AZURE_CONFIG_DIR</code>).</td></tr>
+<tr><td>Runtimes</td><td>The manifest lists them: <code>runtimes: [python, certs]</code>. Layers are pinned Azure Linux 3 RPMs installed next to the tools.</td></tr>
+<tr><td>Where a tool comes from</td><td>Known tools by name (<code>kubectl</code> → dl.k8s.io). Anything else uses the long form, with <code>from</code>, and when needed <code>asset</code>, <code>checksum</code>, <code>kind</code>, <code>member</code>, <code>tagPrefix</code>, <code>entry</code>, <code>check</code>, and <code>launcher</code>.</td></tr>
+<tr><td>Port numbers</td><td>Our app picks them and keeps them stable per vault and path, so exported files don't change.</td></tr>
+<tr><td>Tab name and icon</td><td><code>name</code>, and an optional <code>icon.png</code> asset.</td></tr>
+<tr><td>Resource limits</td><td>Set by the engine. A plugin doesn't pick its own.</td></tr>
+<tr><td>Signing key</td><td>None in the manifest: proving the release came from <code>repository</code> is hardening.</td></tr>
+<tr><td>Plugin to plugin</td><td>Nothing. Plugins in one vault can call each other's daemons directly.</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="all"><div class="wrap">
+<h2>Every plugin we have, as a manifest</h2>
+<p>The seven plugins built so far, written in the new format, for review. Kubernetes matches the rest of this page; versions and daemon names for the others are a sketch.</p>
+<div class="ptabs" role="tablist" aria-label="Plugins"><button role="tab" id="t-kubernetes" aria-controls="p-kubernetes" aria-selected="true">Kubernetes</button><button role="tab" id="t-azure" aria-controls="p-azure" aria-selected="false">Azure CLI</button><button role="tab" id="t-github" aria-controls="p-github" aria-selected="false">GitHub CLI</button><button role="tab" id="t-git" aria-controls="p-git" aria-selected="false">Git</button><button role="tab" id="t-digitalocean" aria-controls="p-digitalocean" aria-selected="false">DigitalOcean</button><button role="tab" id="t-linode" aria-controls="p-linode" aria-selected="false">Linode</button><button role="tab" id="t-shell" aria-controls="p-shell" aria-selected="false">Shell</button></div>
+<div class="ppanel" id="p-kubernetes" role="tabpanel" aria-labelledby="t-kubernetes">
+<div class="codebox"><div class="bar"><span>Kubernetes · cvplugin.yaml</span><button data-copy="y-kubernetes">Copy</button></div>
+<pre id="y-kubernetes">manifest: 1
+id: kubernetes
+name: Kubernetes
+version: "0.2.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/kubernetes
+
+runtimes:
+  - certs
+
+tools:
+  kubectl:
+    version: "&gt;=1.36 &lt;1.40"
+    kind: binary
+    check: ["kubectl", "version", "--client"]
+
+daemons:
+  kubed:                       # reverse proxy to your clusters, adds the real token
+    channels:
+      kubectl:
+        type: tcp
+        tls: true
+
+exports:
+  - kube/config                # shared: every vault's clusters
+  - kube/{{vault}}.config        # one per vault
+
+networkRules:
+  static: []
+  dynamic: true                # each cluster's address, Touch ID per cluster
+
+assets:
+  plugin.wasm: "sha256:…"
+  kubed-linux-arm64: "sha256:…"</pre></div>
+<p class="pnote">Channel for kubectl, both kubeconfigs, and a Touch ID per cluster address.</p>
+</div><div class="ppanel" id="p-azure" role="tabpanel" aria-labelledby="t-azure">
+<div class="codebox"><div class="bar"><span>Azure CLI · cvplugin.yaml</span><button data-copy="y-azure">Copy</button></div>
+<pre id="y-azure">manifest: 1
+id: azure-cli
+name: Azure CLI
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/azure-cli
+
+runtimes:
+  - libc
+  - python
+  - certs
+
+tools:
+  az:
+    version: "&gt;=2.94 &lt;3"
+    from: "azl3:azure-cli"
+    kind: rpm
+    member: "usr/bin/az"
+    check: ["az", "version", "-o", "none"]
+    launcher:
+      env:
+        - "PYTHONPATH=$ROOT/usr/lib/az/lib/python3.12/site-packages"
+        - "AZ_INSTALLER=RPM"
+      exec: [python3.12, "-sm", azure.cli]
+  kubelogin:
+    version: "&gt;=0.2.22 &lt;0.3"
+    from: "github:Azure/kubelogin"
+    asset: "kubelogin-linux-{arch}.zip"
+    checksum: "kubelogin-linux-{arch}.zip.sha256"
+    kind: zip
+    member: "bin/linux_{arch}/kubelogin"
+    optional: true             # added from the tab, never by itself
+    description: Lets kubectl sign in to AKS clusters with your az login
+    suggest: kubernetes        # offered first when Kubernetes is in this vault
+    check: ["kubelogin", "--version"]
+
+daemons:
+  cli: {}                      # runs az for the tab: sign-in, accounts, AKS list
+
+networkRules:
+  static:
+    - login.microsoftonline.com:443
+    - management.azure.com:443
+    - graph.microsoft.com:443
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"</pre></div>
+<p class="pnote">No channel and no exports: you use it from its tab or the vault's shell. Three fixed hosts.</p>
+</div><div class="ppanel" id="p-github" role="tabpanel" aria-labelledby="t-github">
+<div class="codebox"><div class="bar"><span>GitHub CLI · cvplugin.yaml</span><button data-copy="y-github">Copy</button></div>
+<pre id="y-github">manifest: 1
+id: github-cli
+name: GitHub CLI
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/github-cli
+
+runtimes:
+  - certs
+
+tools:
+  gh:
+    version: "&gt;=2.108 &lt;3"
+    from: "github:cli/cli"
+    asset: "gh_{version}_linux_{arch}.tar.gz"
+    checksum: "gh_{version}_checksums.txt"
+    kind: tar.gz
+    member: "gh_{version}_linux_{arch}/bin/gh"
+    check: ["gh", "--version"]
+
+daemons:
+  cli: {}                      # runs gh for the tab: device-code sign-in, account
+
+networkRules:
+  static:
+    - github.com:443
+    - api.github.com:443
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"</pre></div>
+<p class="pnote">Two fixed hosts. Its sign-in is also where the Git plugin gets its GitHub token, inside the vault.</p>
+</div><div class="ppanel" id="p-git" role="tabpanel" aria-labelledby="t-git">
+<div class="codebox"><div class="bar"><span>Git · cvplugin.yaml</span><button data-copy="y-git">Copy</button></div>
+<pre id="y-git">manifest: 1
+id: git
+name: Git
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/git
+
+runtimes:
+  - libc
+  - shell
+  - git
+  - certs
+
+tools:
+  git:
+    version: "&gt;=2.45 &lt;3"
+    from: "azl3:git"
+    kind: rpm
+    member: "usr/bin/git"
+    check: ["git", "--version"]
+
+variables:
+  hosts:
+    description: Git hosts this vault serves
+    type: host                 # a host name, or *.domain; never a bare *
+    list: true
+    choices:
+      - github.com
+      - gitlab.com
+      - bitbucket.org
+      - dev.azure.com
+      - "*.visualstudio.com"
+    custom: true               # you may add your own, such as git.example.com
+
+daemons:
+  proxy:                       # adds the token for matching hosts only
+    channels:
+      git:
+        type: tcp              # git won't trust our certificate, so no TLS
+  agent:                       # signs with SSH keys made in the vault
+    channels:
+      ssh:
+        type: unix
+
+exports:
+  - config                     # shared include for ~/.gitconfig: ~/.cv/exports/git/config
+  - "{{vault}}.gitconfig"      # one per vault: ~/.cv/exports/git/&lt;vault&gt;.gitconfig
+
+networkRules:
+  static:
+    - "{{hosts}}:443"            # one rule per host you picked
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  proxy-linux-arm64: "sha256:…"
+  agent-linux-arm64: "sha256:…"</pre></div>
+<p class="pnote">Brings the git command into the vault; tools in a vault are shared, so the Shell has git while this plugin is installed. Its hosts come from a variable you set, so its rules stay fixed: no dynamic needed.</p>
+</div><div class="ppanel" id="p-digitalocean" role="tabpanel" aria-labelledby="t-digitalocean">
+<div class="codebox"><div class="bar"><span>DigitalOcean · cvplugin.yaml</span><button data-copy="y-digitalocean">Copy</button></div>
+<pre id="y-digitalocean">manifest: 1
+id: digitalocean
+name: DigitalOcean
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/digitalocean
+
+runtimes:
+  - certs
+
+tools:
+  doctl:
+    version: "&gt;=2.19 &lt;3"
+    from: github:digitalocean/doctl
+    asset: "doctl-{version}-linux-{arch}.tar.gz"
+    checksum: "doctl-{version}-checksums.sha256"
+    kind: tar.gz
+    member: doctl
+    check: ["doctl", "version"]
+
+daemons:
+  cli: {}                      # runs doctl for the tab: account, DOKS list
+
+networkRules:
+  static:
+    - api.digitalocean.com:443
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"</pre></div>
+<p class="pnote">One fixed host. Sign-in is doctl auth init in the vault's shell.</p>
+</div><div class="ppanel" id="p-linode" role="tabpanel" aria-labelledby="t-linode">
+<div class="codebox"><div class="bar"><span>Linode · cvplugin.yaml</span><button data-copy="y-linode">Copy</button></div>
+<pre id="y-linode">manifest: 1
+id: linode
+name: Linode
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/linode
+
+runtimes:
+  - libc
+  - python
+  - certs
+
+tools:
+  linode-cli:
+    version: "&gt;=5.71 &lt;6"
+    from: "pypi:linode-cli"
+    kind: wheel
+    entry: linodecli
+    check: ["linode-cli", "--version"]
+
+daemons:
+  cli: {}                      # runs linode-cli for the tab: account, LKE list
+
+networkRules:
+  static:
+    - api.linode.com:443
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"</pre></div>
+<p class="pnote">One fixed host. LKE cluster addresses are asked for by the Kubernetes plugin, not this one.</p>
+</div><div class="ppanel" id="p-shell" role="tabpanel" aria-labelledby="t-shell">
+<div class="codebox"><div class="bar"><span>Shell · cvplugin.yaml</span><button data-copy="y-shell">Copy</button></div>
+<pre id="y-shell">manifest: 1
+id: shell
+name: Shell
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/shell
+
+tools:
+  bash: "&gt;=5.2 &lt;6"             # with coreutils, ps, which, tar, less, vi, jq
+
+daemons:
+  term:
+    channels:
+      terminal:                # the Shell tab, and cv shell in your terminal
+        type: unix
+
+assets:
+  plugin.wasm: "sha256:…"
+  term-linux-arm64: "sha256:…"</pre></div>
+<p class="pnote">No network rules at all. The terminal is a unix socket channel.</p>
+</div>
+</div></section>
+
+<section class="band alt" id="variables"><div class="wrap">
+<h2>Variables: fixed rules you fill in</h2>
+<p>A plugin can declare its own <code>{{variables}}</code>. <b>You</b> set their values, in a settings form our app draws in the plugin's tab; the plugin can read them but never set them. Any rule or export name can use them, and our app expands them. So a rule like <code>"{{hosts}}:443"</code> stays fixed: you see every resulting host before you approve, and nothing is added behind your back.</p>
+<div class="two">
+<div class="codebox"><div class="bar"><span>Declaring a variable (Git)</span><button data-copy="var1">Copy</button></div>
+<pre id="var1">variables:
+  hosts:
+    description: Git hosts this vault serves
+    type: host            # host · text · number
+    list: true            # one rule per value
+    choices:
+      - github.com
+      - gitlab.com
+    custom: true          # you may type your own
+    # pattern: "^[a-z0-9.-]+$"   (optional, for text)
+
+networkRules:
+  static:
+    - "{{hosts}}:443"</pre></div>
+<div class="codebox"><div class="bar"><span>You pick github.com and git.example.com</span><button data-copy="var2">Copy</button></div>
+<pre id="var2"># what our app shows before Touch ID,
+# and what lands in Network → Rules:
+github.com:443
+git.example.com:443</pre></div>
+</div>
+<h3>Rules our app enforces</h3>
+<ul>
+<li>Only you change a value. Each change shows the exact rules it adds or removes, and needs Touch ID.</li>
+<li>A value is checked against its <code>type</code>: <code>host</code> is a host name or <code>*.domain</code>, never a bare <code>*</code> or a whole top-level domain; <code>text</code> and <code>number</code> can have a <code>pattern</code>. A value is one path segment in export names, never <code>/</code> or <code>..</code>.</li>
+<li>A <code>list</code> variable expands to one rule (or file) per value.</li>
+<li>Built-in variables our app fills itself: <code>{{vault}}</code> and <code>{{plugin}}</code>.</li>
+</ul>
+<h3>Which to use</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Form</th><th>Who decides the hosts</th><th>When you approve</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td><code>static</code>, plain</td><td>the plugin author, in the release</td><td>at install</td><td>GitHub CLI: github.com, api.github.com</td></tr>
+<tr><td><code>static</code> with a variable</td><td>you, from choices or typed</td><td>at install, and on each change of the value</td><td>Git: the hosts you pick</td></tr>
+<tr><td><code>dynamic: true</code></td><td>the plugin, while it runs</td><td>each new host, with Touch ID</td><td>Kubernetes: each cluster's address</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band alt" id="fields"><div class="wrap">
+<h2>Every field, why it exists, and what happens to it</h2>
+<p>Starting point: the lab e15 manifest. The table is the proposal; change a verdict by telling me which row.</p>
+<div class="tally" id="tally"></div>
+<div class="scroll"><table class="stack" id="ftable">
+<thead><tr><th>Field today</th><th>Why it existed</th><th>Verdict</th><th>Becomes</th></tr></thead>
+<tbody></tbody>
+</table></div>
+</div></section>
+
+<section class="band" id="contract"><div class="wrap">
+<h2>How a plugin talks: channels and control, kept apart</h2>
+<p>Two kinds of traffic, never mixed. <b>Channels</b> are raw pipes for your tools' traffic: our app copies the bytes and never reads the content. <b>Control</b> is small JSON-RPC 2.0 messages, always through our app, so they can be checked and logged.</p>
+<div class="flow">
+<div><span class="who">Channel in</span><b>kubectl → our app's port → daemon</b><span>Named in <code>channels</code>. One connection per pipe.</span></div>
+<div><span class="who">Egress out</span><b>daemon → our egress proxy → internet</b><span>Only <code>networkRules.static</code>, plus ones you approve if <code>dynamic</code>. Labelled per daemon.</span></div>
+<div><span class="who">Control</span><b>our app ↔ plugin.wasm</b><span>One function call delivers one JSON-RPC message; the return value is the reply.</span></div>
+<div><span class="who">Control</span><b>plugin.wasm → our app → supervisor → daemon(s)</b><span>One connection per plugin; the supervisor routes each message to the named daemon.</span></div>
+</div>
+<h3>Who talks to whom</h3>
+<ul>
+<li><b>Our app ↔ plugin: 1 to 1.</b> Our app hosts many plugins, each with its own plugin.wasm.</li>
+<li><b>Plugin ↔ daemons: 1 to many.</b> Each daemon is named in <code>daemons</code> and run by our supervisor.</li>
+<li><b>Our app ↔ our agent</b> is our own protocol (unlock, install tools, start and stop daemons). Plugins never see it.</li>
+</ul>
+<h3>Messages our app and plugin.wasm exchange</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Method</th><th>Direction</th><th>When</th><th>Kubernetes example</th></tr></thead>
+<tbody>
+<tr><td><code>start</code> / <code>stop</code></td><td>app → plugin</td><td>vault unlocked / locked. <code>start</code> carries the vault, its channels, the variables and <code>helper</code>: the absolute path of the app’s command-line helper on the Mac, for exports that need a Mac program to reach the vault</td><td>refresh the exported kubeconfig; Git sets <code>gpg.ssh.program</code> to the bare helper path; git runs it with ssh-keygen’s own arguments (<code>-Y sign … -f &lt;key&gt;</code>), and the helper finds the open vault whose agent holds that key</td></tr>
+<tr><td><code>ui</code></td><td>app → plugin</td><td>tab opened, button, form, or a daemon notification</td><td>return the View with the cluster list</td></tr>
+<tr><td><code>daemon</code></td><td>plugin → app</td><td>talk to one of its daemons</td><td><code>listContexts</code> on kubed</td></tr>
+<tr><td><code>export</code></td><td>plugin → app</td><td>it has a per-vault file for you (a name from <code>exports</code> with <code>{{vault}}</code>)</td><td>write kube/prod.config</td></tr>
+<tr><td><code>merge</code></td><td>app → plugin</td><td>a per-vault file changed and a shared export exists</td><td>build kube/config from every vault's file</td></tr>
+<tr><td><code>askHost</code></td><td>plugin → app</td><td>it needs a new internet host (only with <code>networkRules.dynamic</code>)</td><td>allow aks-prod's address, with Touch ID</td></tr>
+<tr><td><code>addTool</code></td><td>plugin → app</td><td>the tab asks to add one of the plugin's optional tools</td><td>install kubelogin, with Touch ID</td></tr>
+<tr><td><code>askSecret</code></td><td>plugin → app</td><td>it needs a secret typed by you, such as an API token. Our app draws a native secure prompt (not the web view) naming the plugin, the vault and why, then writes what you typed into a new pipe to the named daemon and channel inside the vault. plugin.wasm gets back only <code>delivered</code> or <code>cancelled</code>, never the value. An optional <code>url</code> (https) names the page where the secret is made. With <code>"box": true</code> the app skips the prompt and opens that page in the throwaway login box instead, and answers <code>opened</code> (or <code>unavailable</code> when the box is not installed; ask first with the <code>loginBox</code> request, which answers <code>{"available": true|false}</code>). The token pasted in the box is sealed to a one-use key of the vault's agent and opened only inside the vault, which writes it to the named channel; the daemon goes on from there.</td><td>Linode asks for an API token; it goes to the <code>cli</code> daemon, which runs <code>linode-cli configure</code></td></tr>
+<tr><td><code>store</code></td><td>plugin → app</td><td>remember small things</td><td>its settings</td></tr>
+<tr><td><code>audit</code>, <code>log</code></td><td>plugin → app</td><td>notifications, no reply</td><td>"added cluster aks-prod"</td></tr>
+</tbody></table></div>
+<div class="two">
+<div class="codebox">
+<div class="bar"><span>plugin.wasm asks its daemon, through our app</span><button data-copy="rpc1">Copy</button></div>
+<pre id="rpc1">→ {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "daemon",
+    "params": {
+      "daemon": "kubed",
+      "call": {
+        "method": "listContexts"
+      }
+    }
+  }
+
+← {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "contexts": [
+        "aks-prod",
+        "aks-staging"
+      ]
+    }
+  }</pre>
+</div>
+<div class="codebox">
+<div class="bar"><span>What the supervisor and kubed see</span><button data-copy="rpc2">Copy</button></div>
+<pre id="rpc2">// On the wire each message is one line (newline-delimited JSON).
+// one control connection per plugin, opened by our app:
+{"plugin":"kubernetes"}
+// each line after that, wrapped by our app:
+{"daemon":"kubed","msg":{"jsonrpc":"2.0","id":3,"method":"listContexts"}}
+// kubed answers; progress comes as notifications (no id):
+{"jsonrpc":"2.0","method":"progress","params":{"text":"Reading kubeconfig"}}
+{"jsonrpc":"2.0","id":3,"result":{"contexts":["aks-prod","aks-staging"]}}</pre>
+</div>
+</div>
+<p class="note">Our app writes the plugin name on the connection and the daemon wrapper on each message, never the plugin itself, so a plugin can only reach its own daemons. The JSON-RPC inside is plain: <code>id</code> is only the question number. A daemon's own methods (<code>listContexts</code>, <code>addCluster</code>) are the plugin author's to define.</p>
+<p>A plugin screen cannot wait on slow work: <code>ui</code> is one synchronous call. The plugin returns its busy view at once, starts the work in its daemon, and the daemon notifies when done (JSON-RPC without an id). Our app delivers each daemon notification to plugin.wasm as <code>ui</code> with <code>kind: "notify"</code>, <code>name</code> set to the daemon method, and <code>values</code> set to the notification params, then tells the UI to reload the plugin view.</p>
+<div class="codebox">
+<div class="bar"><span>Daemon done: our app redraws the tab</span><button data-copy="rpc-notify">Copy</button></div>
+<pre id="rpc-notify">// daemon notification (no id):
+{"jsonrpc":"2.0","method":"checkDone","params":{"text":"hellod is up"}}
+
+// our app then calls plugin.wasm:
+{"jsonrpc":"2.0","id":9,"method":"ui","params":{"kind":"notify","name":"checkDone","values":{"text":"hellod is up"}}}</pre>
+</div>
+<p><code>addTool</code> params are <code>{"tool":"kubelogin"}</code>. Our app checks that the name is an optional tool of that plugin, asks Touch ID, resolves the tool, pushes it into the open vault, and records it in the installer. The result is <code>{}</code>, or a clear error.</p>
+<h3>Versions</h3>
+<ul>
+<li><code>manifest: 1</code> is the manifest's format.</li>
+<li><code>protocol: cv.plugin.v1</code> is the set of methods above. A new optional field or method keeps v1; a breaking change is v2, and our app can speak both for a while. A plugin whose protocol our app doesn't speak is refused, with that reason on screen.</li>
+<li>Our app parses strictly: it refuses a message it can't fully understand rather than guessing.</li>
+</ul>
+</div></section>
+
+<section class="band alt" id="wasm"><div class="wrap">
+<h2>What plugin.wasm has to do, in any language</h2>
+<p>WebAssembly can only pass numbers between our app and a module, so every message is JSON text written into the module's memory and passed as a pointer and a length. That's the same pattern as Polkadot's host functions, with JSON instead of SCALE. Nothing assumes Go: Rust, Zig, C, TinyGo, JavaScript, Python and Go can all do it. The lab measured a Rust plugin at 18 KB and about 1 MB of memory, against 6 MB and about 40 MB for Go.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Symbol</th><th>Direction</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>memory</code></td><td>plugin exports</td><td>Its memory, where messages are written and read.</td></tr>
+<tr><td><code>cv_alloc(size) → ptr</code></td><td>plugin exports</td><td>Gives our app a buffer for a message. Used both for requests and for replies to the plugin's own calls.</td></tr>
+<tr><td><code>cv_call(ptr, len) → ptr,len</code></td><td>plugin exports</td><td>Our app delivers one JSON-RPC message (<code>start</code>, <code>stop</code>, <code>ui</code>); the plugin returns its reply.</td></tr>
+<tr><td><code>cv.host(ptr, len) → ptr,len</code></td><td>our app provides</td><td>The plugin sends one JSON-RPC message (<code>daemon</code>, <code>export</code>, <code>askHost</code>…); our app checks it and writes the reply into a buffer from <code>cv_alloc</code>.</td></tr>
+</tbody></table></div>
+<p>The plugin gets no files, no network and no sockets, a memory cap and a time limit per call, all set by our app. <b>Extism</b>, a plugin framework whose Go host runs on wazero (the engine lab e15 used), already does this pattern with ready-made kits for many languages. Proposed lab e20: port the Kubernetes plugin.wasm to Extism, compare it with e15, and build one plugin in a second language.</p>
+<div class="codebox">
+<div class="bar"><span>The smallest possible plugin.wasm, Rust (sketch)</span><button data-copy="rust">Copy</button></div>
+<pre id="rust">// A plugin that only shows a tab.
+#[no_mangle]
+pub extern "C" fn cv_call(ptr: *const u8, len: u32) -> u64 {
+    let req: Request = read_json(ptr, len);        // {"jsonrpc":"2.0","id":1,"method":"ui",…}
+    let result = match req.method.as_str() {
+        "ui" => json!({
+            "title": "Hello",
+            "status": { "ready": true, "text": "Ready" },
+            "blocks": [ { "text": { "text": "Hello from a plugin" } } ]
+        }),
+        _ => return reply_error(req.id, -32601, "method not found"),
+    };
+    reply(json!({ "jsonrpc": "2.0", "id": req.id, "result": result }))   // (ptr << 32) | len
+}</pre>
+</div>
+</div></section>
+
+<section class="band" id="samples"><div class="wrap">
+<h2>Writing a plugin: the same small plugin in a few languages</h2>
+<p>A plugin called Hello, with both kinds of traffic. <b>Control:</b> its tab has a button, <b>Check the daemon</b>, that makes plugin.wasm ask its daemon <code>hellod</code> for its status through our app. <b>Channel:</b> <code>hellod</code> also serves a small HTTP API on a channel called <code>api</code>, which you can call from your Mac with curl. The tab shows that curl line.</p>
+<div class="codebox"><div class="bar"><span>cvplugin.yaml</span><button data-copy="hello-yaml">Copy</button></div>
+<pre id="hello-yaml">manifest: 1
+id: hello
+name: Hello
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: Acme
+repository: github.com/acme/cv-hello
+
+daemons:
+  hellod:
+    channels:
+      api:              # a raw pipe from your Mac to hellod
+        type: tcp
+        tls: true
+
+assets:
+  plugin.wasm: "sha256:…"
+  hellod-linux-arm64: "sha256:…"</pre></div>
+<h3>How the channel is set up</h3>
+<ol class="steps">
+<li><div><b>The vault unlocks.</b> Our supervisor starts <code>hellod</code> with a socket path per channel (<code>CV_CHANNEL_API_SOCKET</code>), one for control (<code>CV_CONTROL_SOCKET</code>), and a data directory (<code>CV_DATA_DIR</code>). <code>hellod</code> listens on both sockets, inside the VM, and keeps its state in <code>CV_DATA_DIR</code>.</div></li>
+<li><div><b>Our app opens the Mac side.</b> Because the channel is <code>tcp</code> with <code>tls: true</code>, our app listens on <code>127.0.0.1:41020</code> (stable per vault, plugin and channel) with its own certificate, and writes a client certificate for you under <code>~/.cv/channels/&lt;vault&gt;/&lt;plugin&gt;/&lt;channel&gt;/</code>.</div></li>
+<li><div><b>plugin.wasm is told where it is.</b> Our app's <code>start</code> message carries the address and those file paths, so the plugin can show them or write them into an export, like a kubeconfig.</div></li>
+<li><div><b>You connect.</b> Our app checks your client certificate in the TLS handshake (wrong or missing: refused; vault locked: refused), opens a vsock connection to the supervisor with <code>{"plugin":"hello","daemon":"hellod","channel":"api"}</code>, and the supervisor connects it to <code>api.sock</code>.</div></li>
+<li><div><b>Raw pipe.</b> From then on our app copies bytes both ways without reading them, and writes one audit line when either side closes. Whatever <code>hellod</code> speaks on the socket (HTTP here, the Kubernetes API for kubed) is between it and your tool.</div></li>
+</ol>
+<div class="codebox"><div class="bar"><span>What each side is given</span><button data-copy="hello-env">Copy</button></div>
+<pre id="hello-env"># What our supervisor sets for hellod in the vault:
+CV_VAULT=prod
+CV_CONTROL_SOCKET=/run/cv/hello/hellod/control.sock     # JSON-RPC from plugin.wasm
+CV_DATA_DIR=/var/lib/cv/data/hello/hellod               # daemon state, kept across restarts and unlocks
+CV_CHANNEL_API_SOCKET=/run/cv/hello/hellod/api.sock     # channel "api": raw bytes from your Mac
+HTTPS_PROXY=http://127.0.0.1:3128                       # the only way out, checked against Network → Rules
+
+# What our app sends plugin.wasm in "start":
+{
+  "vault": "prod",
+  "channels": {
+    "api": {
+      "address": "https://127.0.0.1:41020",
+      "ca":   "~/.cv/channels/prod/hello/api/ca.pem",
+      "cert": "~/.cv/channels/prod/hello/api/client.pem",
+      "key":  "~/.cv/channels/prod/hello/api/client.key"
+    }
+  }
+}</pre></div>
+<h3>plugin.wasm, sandboxed in our app</h3>
+<p>Written with Extism's kits. Each method our app calls (<code>start</code>, <code>stop</code>, <code>ui</code>, <code>merge</code>) is an exported function: its input is the message's <code>params</code>, its output the <code>result</code>. To reach our app, the plugin calls one function, <code>cv</code>, with a JSON-RPC request. The plugin never touches the channel: it only learns its address.</p>
+<div class="ptabs" role="tablist" aria-label="plugin.wasm language"><button role="tab" id="t-lang-rust" aria-controls="p-lang-rust" aria-selected="true">Rust</button><button role="tab" id="t-lang-go" aria-controls="p-lang-go" aria-selected="false">Go</button><button role="tab" id="t-lang-ts" aria-controls="p-lang-ts" aria-selected="false">TypeScript</button></div>
+<div class="ppanel" id="p-lang-rust" role="tabpanel" aria-labelledby="t-lang-rust"><div class="codebox"><div class="bar"><span>plugin.wasm · Rust</span><button data-copy="c-lang-rust">Copy</button></div>
+<pre id="c-lang-rust">// plugin.wasm in Rust, with Extism's Rust kit (extism-pdk).
+// Build: cargo build --target wasm32-unknown-unknown --release
+use std::collections::HashMap;
+
+use extism_pdk::*;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+// The one function our app gives every plugin: send it a JSON-RPC request.
+#[host_fn]
+extern "ExtismHost" {
+    fn cv(req: Json&lt;Value&gt;) -&gt; Json&lt;Value&gt;;
+}
+
+// What our app sends when the vault unlocks.
+#[derive(Deserialize)]
+struct Start {
+    vault: String,
+    channels: HashMap&lt;String, Channel&gt;,
+}
+
+// Where our app opened a channel on your Mac, and the files to reach it.
+#[derive(Deserialize)]
+struct Channel {
+    address: String, // https://127.0.0.1:41020
+    ca: String,      // our app's certificate, to trust the port
+    cert: String,    // your client certificate for this channel
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct UiEvent {
+    kind: String,       // "open", "click", "submit"
+    id: Option&lt;String&gt;, // which button
+}
+
+// Vault unlocked: remember how to reach the channel.
+#[plugin_fn]
+pub fn start(Json(s): Json&lt;Start&gt;) -&gt; FnResult&lt;()&gt; {
+    let api = &amp;s.channels["api"];
+    let curl = format!(
+        "curl --cacert {} --cert {} --key {} {}/",
+        api.ca, api.cert, api.key, api.address
+    );
+    var::set("curl", curl)?; // kept between calls
+    var::set("vault", s.vault)?;
+    Ok(())
+}
+
+// Tab opened or button pressed.
+#[plugin_fn]
+pub fn ui(Json(ev): Json&lt;UiEvent&gt;) -&gt; FnResult&lt;Json&lt;Value&gt;&gt; {
+    let mut status = String::from("Press Check");
+
+    if ev.kind == "click" &amp;&amp; ev.id.as_deref() == Some("check") {
+        // Control: ask the daemon through our app.
+        let reply = unsafe {
+            cv(Json(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "daemon",
+                "params": { "daemon": "hellod", "call": { "method": "status" } }
+            })))?
+        };
+        status = reply.0["result"]["text"]
+            .as_str()
+            .unwrap_or("no answer")
+            .to_string();
+    }
+
+    let curl: String = var::get("curl")?.unwrap_or_default();
+    Ok(Json(json!({
+        "title": "Hello",
+        "status": { "ready": true, "text": status },
+        "blocks": [
+            { "button": { "id": "check", "label": "Check the daemon" } },
+            { "text": { "text": "Call the channel from your terminal:" } },
+            { "copyLine": { "text": curl } }
+        ]
+    })))
+}</pre></div></div><div class="ppanel" id="p-lang-go" role="tabpanel" aria-labelledby="t-lang-go"><div class="codebox"><div class="bar"><span>plugin.wasm · Go</span><button data-copy="c-lang-go">Copy</button></div>
+<pre id="c-lang-go">// plugin.wasm in Go, with Extism's Go kit (go-pdk).
+// Build: GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o plugin.wasm
+//    or: tinygo build -target wasip1 -buildmode=c-shared -o plugin.wasm .
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/extism/go-pdk"
+)
+
+// The one function our app gives every plugin: send it a JSON-RPC request.
+//go:wasmimport extism:host/user cv
+func cvHost(offset uint64) uint64
+
+func cv(req any) (map[string]any, error) {
+	b, _ := json.Marshal(req)
+	in := pdk.AllocateBytes(b)
+	out := pdk.FindMemory(cvHost(in.Offset()))
+	var reply map[string]any
+	err := json.Unmarshal(out.ReadBytes(), &amp;reply)
+	return reply, err
+}
+
+// What our app sends when the vault unlocks.
+type start struct {
+	Vault    string             `json:"vault"`
+	Channels map[string]channel `json:"channels"`
+}
+
+// Where our app opened a channel on your Mac, and the files to reach it.
+type channel struct {
+	Address string `json:"address"` // https://127.0.0.1:41020
+	CA      string `json:"ca"`      // our app's certificate, to trust the port
+	Cert    string `json:"cert"`    // your client certificate for this channel
+	Key     string `json:"key"`
+}
+
+type uiEvent struct {
+	Kind string `json:"kind"` // "open", "click", "submit"
+	ID   string `json:"id"`   // which button
+}
+
+// Vault unlocked: remember how to reach the channel.
+//go:wasmexport start
+func onStart() int32 {
+	var s start
+	if err := pdk.InputJSON(&amp;s); err != nil {
+		pdk.SetError(err)
+		return 1
+	}
+	api := s.Channels["api"]
+	curl := fmt.Sprintf("curl --cacert %s --cert %s --key %s %s/", api.CA, api.Cert, api.Key, api.Address)
+	pdk.SetVar("curl", []byte(curl)) // kept between calls
+	return 0
+}
+
+// Tab opened or button pressed.
+//go:wasmexport ui
+func ui() int32 {
+	var ev uiEvent
+	if err := pdk.InputJSON(&amp;ev); err != nil {
+		pdk.SetError(err)
+		return 1
+	}
+
+	status := "Press Check"
+	if ev.Kind == "click" &amp;&amp; ev.ID == "check" {
+		// Control: ask the daemon through our app.
+		reply, err := cv(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "daemon",
+			"params": map[string]any{
+				"daemon": "hellod",
+				"call":   map[string]any{"method": "status"},
+			},
+		})
+		if err == nil {
+			if r, ok := reply["result"].(map[string]any); ok {
+				status, _ = r["text"].(string)
+			}
+		}
+	}
+
+	pdk.OutputJSON(map[string]any{
+		"title":  "Hello",
+		"status": map[string]any{"ready": true, "text": status},
+		"blocks": []any{
+			map[string]any{"button": map[string]any{"id": "check", "label": "Check the daemon"}},
+			map[string]any{"text": map[string]any{"text": "Call the channel from your terminal:"}},
+			map[string]any{"copyLine": map[string]any{"text": string(pdk.GetVar("curl"))}},
+		},
+	})
+	return 0
+}
+
+func main() {}</pre></div></div><div class="ppanel" id="p-lang-ts" role="tabpanel" aria-labelledby="t-lang-ts"><div class="codebox"><div class="bar"><span>plugin.wasm · TypeScript</span><button data-copy="c-lang-ts">Copy</button></div>
+<pre id="c-lang-ts">// plugin.wasm in TypeScript, with Extism's JS kit (js-pdk).
+// Build: esbuild src/index.ts --bundle --format=cjs --outfile=dist/index.js
+//        extism-js dist/index.js -i src/index.d.ts -o plugin.wasm
+
+// src/index.d.ts tells the compiler what our app provides and what we export:
+//   declare module "extism:host" { interface user { cv(ptr: I64): I64; } }
+//   declare module "main" { export function start(): I32; export function ui(): I32; }
+
+// The one function our app gives every plugin: send it a JSON-RPC request.
+const { cv } = Host.getFunctions();
+
+function callApp(req: object): any {
+  const mem = Memory.fromString(JSON.stringify(req));
+  const offset = cv(mem.offset);
+  return JSON.parse(Memory.find(offset).readString());
+}
+
+// Vault unlocked: remember how to reach the channel.
+// Input: { vault, channels: { api: { address, ca, cert, key } } }
+export function start(): number {
+  const s = JSON.parse(Host.inputString());
+  const api = s.channels.api;
+  Var.set("curl", `curl --cacert ${api.ca} --cert ${api.cert} --key ${api.key} ${api.address}/`);
+  return 0;
+}
+
+// Tab opened or button pressed.
+export function ui(): number {
+  const ev = JSON.parse(Host.inputString()); // { kind, id }
+  let status = "Press Check";
+
+  if (ev.kind === "click" &amp;&amp; ev.id === "check") {
+    // Control: ask the daemon through our app.
+    const reply = callApp({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "daemon",
+      params: { daemon: "hellod", call: { method: "status" } },
+    });
+    status = reply.result?.text ?? "no answer";
+  }
+
+  Host.outputString(JSON.stringify({
+    title: "Hello",
+    status: { ready: true, text: status },
+    blocks: [
+      { button: { id: "check", label: "Check the daemon" } },
+      { text: { text: "Call the channel from your terminal:" } },
+      { copyLine: { text: Var.getString("curl") ?? "" } },
+    ],
+  }));
+  return 0;
+}</pre></div></div>
+<h3>The daemon, in the vault</h3>
+<p>Any Linux program. It accepts connections on its channel socket and speaks its own protocol there, and answers JSON-RPC on the control socket.</p>
+<div class="ptabs" role="tablist" aria-label="Daemon language"><button role="tab" id="t-dmn-go" aria-controls="p-dmn-go" aria-selected="true">Go</button><button role="tab" id="t-dmn-py" aria-controls="p-dmn-py" aria-selected="false">Python</button></div>
+<div class="ppanel" id="p-dmn-go" role="tabpanel" aria-labelledby="t-dmn-go"><div class="codebox"><div class="bar"><span>hellod · Go</span><button data-copy="c-dmn-go">Copy</button></div>
+<pre id="c-dmn-go">// The daemon, in Go: an ordinary Linux program our supervisor runs in the vault.
+// Build: GOOS=linux GOARCH=arm64 go build -o hellod-linux-arm64
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+)
+
+func main() {
+	// Channel "api": our app pipes your Mac's connections to this socket.
+	// The bytes are whatever your tool sends; here, plain HTTP.
+	api, err := net.Listen("unix", os.Getenv("CV_CHANNEL_API_SOCKET"))
+	if err != nil {
+		panic(err)
+	}
+	go http.Serve(api, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "hello from vault %s, you asked for %s\n", os.Getenv("CV_VAULT"), r.URL.Path)
+	}))
+
+	// Control: JSON-RPC from plugin.wasm, through our app.
+	control, err := net.Listen("unix", os.Getenv("CV_CONTROL_SOCKET"))
+	if err != nil {
+		panic(err)
+	}
+	for {
+		conn, err := control.Accept()
+		if err != nil {
+			continue
+		}
+		go serveControl(conn)
+	}
+}
+
+type request struct {
+	ID     any    `json:"id"`
+	Method string `json:"method"`
+}
+
+// One JSON-RPC message per line, answered the same way.
+func serveControl(conn net.Conn) {
+	defer conn.Close()
+	in := bufio.NewScanner(conn)
+	out := json.NewEncoder(conn)
+	for in.Scan() {
+		var req request
+		if json.Unmarshal(in.Bytes(), &amp;req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "status":
+			out.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"text": "hellod is up"}})
+		default:
+			out.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID,
+				"error": map[string]any{"code": -32601, "message": "method not found"}})
+		}
+	}
+}</pre></div></div><div class="ppanel" id="p-dmn-py" role="tabpanel" aria-labelledby="t-dmn-py"><div class="codebox"><div class="bar"><span>hellod · Python</span><button data-copy="c-dmn-py">Copy</button></div>
+<pre id="c-dmn-py"># The daemon, in Python: needs python in the vault, so the manifest adds
+#   tools:
+#     python: "&gt;=3.12 &lt;4"
+import json
+import os
+import socket
+import socketserver
+import threading
+from http.server import BaseHTTPRequestHandler
+
+
+# Channel "api": our app pipes your Mac's connections to this socket.
+# The bytes are whatever your tool sends; here, plain HTTP.
+class Api(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = f"hello from vault {os.environ.get('CV_VAULT')}, you asked for {self.path}\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def address_string(self):  # unix sockets have no client address
+        return "channel"
+
+
+class UnixHTTP(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+api = UnixHTTP(os.environ["CV_CHANNEL_API_SOCKET"], Api)
+threading.Thread(target=api.serve_forever, daemon=True).start()
+
+
+# Control: JSON-RPC from plugin.wasm, through our app. One message per line.
+def serve_control(conn):
+    with conn, conn.makefile("rwb") as f:
+        for line in f:
+            req = json.loads(line)
+            if req.get("method") == "status":
+                reply = {"jsonrpc": "2.0", "id": req.get("id"),
+                         "result": {"text": "hellod is up"}}
+            else:
+                reply = {"jsonrpc": "2.0", "id": req.get("id"),
+                         "error": {"code": -32601, "message": "method not found"}}
+            f.write((json.dumps(reply) + "\n").encode())
+            f.flush()
+
+
+control = socket.socket(socket.AF_UNIX)
+control.bind(os.environ["CV_CONTROL_SOCKET"])
+control.listen()
+while True:
+    conn, _ = control.accept()
+    threading.Thread(target=serve_control, args=(conn,), daemon=True).start()</pre></div></div>
+<h3>Using the channel from your Mac</h3>
+<div class="codebox"><div class="bar"><span>Terminal on your Mac</span><button data-copy="hello-mac">Copy</button></div>
+<pre id="hello-mac"># The tab's copy line, run in your terminal on the Mac:
+$ curl --cacert ~/.cv/channels/prod/hello/api/ca.pem \
+       --cert   ~/.cv/channels/prod/hello/api/client.pem \
+       --key    ~/.cv/channels/prod/hello/api/client.key \
+       https://127.0.0.1:41020/ping
+hello from vault prod, you asked for /ping
+
+# Without the client certificate, our app refuses in the TLS handshake:
+$ curl --cacert ~/.cv/channels/prod/hello/api/ca.pem https://127.0.0.1:41020/
+curl: (56) … certificate required
+
+# Vault locked: our app refuses the connection (it never reads the bytes,
+# so it can't answer in HTTP):
+$ curl … https://127.0.0.1:41020/
+curl: (7) Failed to connect to 127.0.0.1 port 41020 … Connection refused</pre></div>
+<p class="note">Who checks the caller depends on the channel: <code>tcp</code> with <code>tls: true</code>, our app checks a client certificate it issued; <code>unix</code>, the socket file is readable only by your user; plain <code>tcp</code> (git), our app can't check anything, so the daemon must (the git proxy checks its header). Sketches against Extism's published kits, not built yet; lab e20 compiles and runs them. Environment variable names and paths are a proposal.</p>
+</div></section>
+
+<section class="band" id="ux"><div class="wrap">
+<h2>What you see: install, then one tab per plugin</h2>
+<div class="two">
+<div>
+<h3>Adding a plugin</h3>
+<ol class="steps">
+<li><div>In a vault, press <b>+</b>. Pick from the catalog, or paste a repository or folder such as <code>github.com/dlebee/credential-vault/plugins/kubernetes</code>.</div></li>
+<li><div>The app reads the release's manifest and shows only the crossings, in plain words.</div></li>
+<li><div>Touch ID. The Mac downloads every file, checks it, resolves tool ranges, and pushes everything into the vault.</div></li>
+<li><div>A tab appears with a status line: <i>Ready</i>, or what's wrong and a <b>Fix</b> button.</div></li>
+</ol>
+</div>
+<div class="prompt" aria-label="Install prompt example">
+<b>Add Kubernetes 0.2.0 to vault “prod”?</b>
+<p class="fine">By David Lebee · github.com/dlebee/credential-vault, path plugins/kubernetes · release plugins/kubernetes/v0.2.0 · Apache-2.0</p>
+<ul>
+<li>Channel: a local TLS port on this Mac for kubectl</li>
+<li>Writes kube/config (all vaults) and kube/prod.config (this vault)</li>
+<li>Fixed hosts: none</li>
+<li>May ask you, with Touch ID, to reach each cluster you add</li>
+<li>Installs kubectl 1.39.2 (range ≥1.36 &lt;1.40)</li>
+</ul>
+<p class="fine">Only add plugins you trust: a plugin can read everything in this vault. Use a separate vault to keep plugins apart.</p>
+<div class="btns" style="display:flex;gap:8px"><button>Cancel</button><button>Add with Touch ID</button></div>
+</div>
+</div>
+
+<h3>A plugin's tab is drawn by the app from the plugin's View</h3>
+<p>The plugin answers each <code>ui</code> message with a View; our app draws it with native controls. A plugin can't ship UI code, so every tab looks and behaves the same: title, status line, rows, buttons. Each click goes back to the plugin as another <code>ui</code> message, and the answer is the next View.</p>
+<div class="two">
+<div class="mock" aria-label="Plugin tab example">
+<div class="top"><span>Azure CLI</span><span class="on">Kubernetes</span><span>Git</span><span>+</span></div>
+<div class="body">
+<div class="status"><span class="dot"></span>Ready · kubectl 1.39.2</div>
+<div class="row"><span>aks-prod</span><small>Subscription A · 1.38</small></div>
+<div class="row"><span>aks-staging</span><small>Subscription A · 1.39</small></div>
+<div class="row"><span>doks-lab</span><small>DigitalOcean · 1.37</small></div>
+<div class="btns"><button>Add clusters…</button><button>Import kubeconfig…</button></div>
+</div>
+</div>
+<div class="codebox" style="margin:0">
+<div class="bar"><span>The View behind it, shown as JSON</span><button data-copy="view">Copy</button></div>
+<pre id="view">{
+  "title": "Kubernetes",
+  "status": {
+    "ready": true,
+    "text": "kubectl 1.39.2"
+  },
+  "blocks": [
+    {
+      "pick": {
+        "id": "clusters",
+        "items": [
+          {
+            "id": "aks-prod",
+            "label": "aks-prod",
+            "detail": "Subscription A · 1.38"
+          }
+        ]
+      }
+    },
+    {
+      "button": {
+        "id": "add",
+        "label": "Add clusters…"
+      }
+    },
+    {
+      "button": {
+        "id": "import",
+        "label": "Import kubeconfig…",
+        "pickFile": true
+      }
+    }
+  ]
+}</pre>
+</div>
+</div>
+<p class="note">Sample cluster names. Update and Remove are the app's own buttons on every tab, not the plugin's.</p>
+</div></section>
+
+<section class="band alt" id="github"><div class="wrap">
+<h2>Hosting: a GitHub release is the package</h2>
+<p>No zip file and no store of our own. A plugin repository publishes a normal GitHub release; its assets are the package. The manifest's <code>assets</code> map pins every other file by SHA-256, so verifying the manifest verifies the whole release.</p>
+<div class="flow">
+<div><span class="who">Release v0.2.0 assets</span><b>cvplugin.yaml</b><span>The manifest. Its fixed name is how the app finds it.</span></div>
+<div><span class="who">&nbsp;</span><b>plugin.wasm</b><span>Runs sandboxed in our app.</span></div>
+<div><span class="who">&nbsp;</span><b>kubed-linux-arm64</b><span>Each daemon, one file per CPU type.</span></div>
+<div><span class="who">&nbsp;</span><b>icon.png</b><span>Optional, by convention.</span></div>
+</div>
+<ol class="steps">
+<li><div><b>Identity is the repository.</b> The manifest's <code>repository</code> must match where the app downloaded it from; <code>author</code> is only a display name.</div></li>
+<li><div><b>Install reads one release.</b> The Mac downloads <code>cvplugin.yaml</code> from the chosen tag, then each asset it lists, and refuses any asset whose hash doesn't match or that isn't listed.</div></li>
+<li><div><b>Update compares releases.</b> The app checks the latest release. Same crossings: one Touch ID to update. More crossings: the prompt shows only what's new.</div></li>
+<li><div><b>Several plugins in one repository.</b> A plugin can live in a folder. Ours are in <code>plugins/&lt;id&gt;/</code> at the top of the main repository (decided), such as <code>credential-vault/plugins/kubernetes</code>. Its releases are tagged with the folder in front, <code>plugins/kubernetes/v0.2.0</code>, the way the repo already tags <code>mac/v0.6.0</code>. The app finds a plugin's newest release by that tag prefix, not GitHub's single "latest".</div></li>
+<li><div><b>First-party is built exactly like third-party.</b> Our plugins live in folders of the main repository, but each has its own manifest, <code>plugin.wasm</code> and daemons, built and released by its own tag as release assets, and installed through the same download, check and Touch ID path. Nothing is compiled into the engine, nothing skips a step, and the engine has no plugin-specific code. If something is hard for us to build as a plugin, the plugin format is what gets fixed.</div></li>
+<li><div><b>An official list in our app.</b> Our app's code lists the plugins we support (repository, path, and the oldest version it accepts), the same way it pins the Claude Desktop extension today. It's a shortcut to find them, not a bundle: each is downloaded from its own release and checked like any other. Any other repository can still be pasted in.</div></li>
+<li><div><b>Downloads stay on the Mac.</b> The vault never gets github.com as a host. Files are pushed in over the vsock link, as today.</div></li>
+</ol>
+</div></section>
+
+<section class="band" id="ranges"><div class="wrap">
+<h2>Tools are a version range, locked per vault</h2>
+<p>Pinning one kubectl per plugin release means a new plugin release for every kubectl patch. A range lets the plugin say what works and the Mac pick the newest file that fits.</p>
+<div class="codebox">
+<div class="bar"><span>A tool entry, and where its versions come from</span><button data-copy="tool">Copy</button></div>
+<pre id="tool">tools:
+  kubectl: "&gt;=1.36 &lt;1.40"     # a range: a tool credential-vault knows how to check
+  mytool:                   # a range from a source we can check
+    version: "^2.1"
+    from: "github:acme/mytool"
+    asset: "mytool-{version}-linux-{arch}.tar.gz"
+    checksum: "mytool-{version}-checksums.txt"
+    kind: tar.gz
+    member: "mytool-{version}-linux-{arch}/bin/mytool"
+    check: ["mytool", "--version"]
+  oldtool:                  # an exact pin: the author vouches for these bytes
+    version: "3.4.1"        # also the only way to use a GitHub release with no checksum file
+    url: "https://example.com/oldtool-3.4.1-linux-arm64.tar.gz"
+    sha256: "9f2c…"
+
+# Sources credential-vault knows how to check:
+#   kubectl     versions from dl.k8s.io, file …/v{version}/bin/linux/{arch}/kubectl,
+#               checked against its .sha256
+#   github:…    a repository's releases, an asset pattern, its checksums file
+#   azl3:…      a package from Azure Linux 3 on packages.microsoft.com
+#   pypi:…      a package and its hashed dependencies
+# A GitHub release with no checksum file is allowed only as a pin (url + sha256).
+# None of the official catalog tools need that pin.</pre>
+</div>
+<ol class="steps">
+<li><div><b>Resolve on the Mac, only on Install or Update.</b> Never in the background, never silently.</div></li>
+<li><div><b>Lock it in the vault.</b> The exact version, its SHA-256 and how it was checked go in the vault's lock file. The tab shows it: <i>kubectl 1.39.2, checked against dl.k8s.io</i>.</div></li>
+<li><div><b>Update moves the lock.</b> Pressing Update picks the newest version still in range and shows the change before Touch ID.</div></li>
+</ol>
+<h3>Optional tools</h3>
+<p>A plugin can list tools you add yourself, from its tab, instead of always installing them. Azure CLI's kubelogin is the example: it only matters if you use AKS clusters from kubectl.</p>
+<div class="two">
+<div class="codebox"><div class="bar"><span>Azure CLI · tools</span><button data-copy="opt1">Copy</button></div>
+<pre id="opt1">tools:
+  az:
+    version: "&gt;=2.94 &lt;3"         # always installed
+    from: "azl3:azure-cli"
+    check: ["az", "version", "-o", "none"]
+  kubelogin:
+    version: "&gt;=0.2.22 &lt;0.3"
+    from: "github:Azure/kubelogin"
+    optional: true
+    description: Lets kubectl sign in to AKS clusters with your az login
+    suggest: kubernetes         # offered first when Kubernetes is in this vault
+    check: ["kubelogin", "--version"]</pre></div>
+<div class="mock" aria-label="Azure CLI tab with an optional tool">
+<div class="top"><span class="on">Azure CLI</span><span>Kubernetes</span><span>+</span></div>
+<div class="body">
+<div class="status"><span class="dot"></span>Ready · signed in</div>
+<div class="row"><span>az</span><small>2.94.1 · installed</small></div>
+<div class="row"><span>kubelogin</span><small>Lets kubectl sign in to AKS clusters</small></div>
+<p class="fine" style="margin:6px 0 0;font-size:13.5px;color:var(--soft)">Kubernetes is in this vault: AKS clusters need this.</p>
+<div class="btns"><button>Add kubelogin</button></div>
+</div>
+</div>
+</div>
+<ul>
+<li><b>Only you add it.</b> An optional tool is installed when you press Add, never by itself. Add follows the update path: download on the Mac, check, Touch ID, push into the vault. Then the row shows its version and a Remove button.</li>
+<li><b><code>suggest</code> only changes the hint.</b> It names another plugin; when that plugin is in the vault, the tab puts the tool first with a short reason. It never installs anything.</li>
+<li><b>No new network.</b> Optional tools bring no rules of their own; any hosts they'd need are already in the plugin's <code>networkRules</code>, shown at install. Adding a tool never opens anything.</li>
+<li><b>Update moves every installed tool</b>, optional or not, within its range.</li>
+<li><b>The install prompt</b> lists them apart: <i>Installs az 2.94.1 · Optional, add later from its tab: kubelogin.</i></li>
+</ul>
+<p class="note"><b>A tool belongs to the plugin it's about.</b> git is the Git plugin's tool, not the Shell's. Because tools in a vault are shared, the Shell has git whenever the Git plugin is installed, which is what you decided earlier ("enabling Git puts git in the shell"), with no extra field.</p>
+<h3>Kubernetes can go further: follow your clusters</h3>
+<p>kubectl is supported within one minor version of the cluster's API server. The plugin already knows each cluster's version, so it could narrow the range to fit them: clusters on 1.38 and 1.39 give kubectl 1.39, which works with 1.38 to 1.40. If clusters are three or more minors apart, no single kubectl fits, and the tab says so.</p>
+<p class="note"><b>Both forms are allowed.</b> Use a range where the upstream signs its files; use an exact pin (<code>version</code>, <code>url</code>, <code>sha256</code>) otherwise. The catch with ranges: with an exact pin, the plugin author vouches for the exact bytes. With a range, trust moves to the upstream project's checksum and signature at the moment we resolve. A checksum file on the same server proves the download wasn't damaged, not who made it. That's first on the hardening list.</p>
+</div></section>
+
+<section class="band alt" id="questions"><div class="wrap">
+<h2>Decided, and still open</h2>
+<h3>Decided</h3>
+<ul class="q">
+<li><b>UDP channels:</b> not offered, since vsock carries streams only. Added with framing only if a real plugin needs it.</li>
+<li><b>Tools, ranges and pins:</b> both are allowed. A range where the upstream publishes checksums and signatures we check (kubectl, gh, RPMs); an exact pin with its SHA-256 in the manifest otherwise. Either way the vault locks the exact version and SHA-256.</li>
+<li><b>Catalog:</b> any repository can be pasted in, and our app keeps an official list in its code of the plugins we support. Each of ours is still released on its own (<code>plugins/&lt;id&gt;/v&lt;version&gt;</code>) and installed like any other; the list only says where to find them.</li>
+</ul>
+<h3>Still open (lab work)</h3>
+<ul class="q">
+<li><b>Extism or our own host?</b> Checked 18 Dec 2026: the core is active (v1.42.0 on 5 Dec 2026, about 5,900 stars, BSD-3), but the Go host library's last release is v1.7.1 from March 2025, and the Rust and Go plugin kits last released in 2025. Plan: use Extism's message format so authors get its kits, and either its Go library or a small host of our own over wazero. Lab e20 decides.</li>
+<li><b>Per-plugin folders with shared sign-ins.</b> Kubernetes needs Azure CLI's sign-in for AKS; kubelogin is pointed at Azure's folder (<code>AZURE_CONFIG_DIR</code>). Test the same for every cloud, such as doctl finding DigitalOcean's folder.</li>
+</ul>
+</div></section>
+
+<section class="band" id="hardening"><div class="wrap">
+<h2>Hardening (next)</h2>
+<p>To do once the fields above are agreed. A bad plugin can take what's in its vault; the hardening protects what it can't: your Mac, your other vaults, where data can go, and who can change the plugin. Each item needs a lab test with dated evidence before it's called done.</p>
+<ul class="todo">
+<li><b>No way out of the vault.</b> Prove the WASM has no files or network and the daemon has no route but the vsock link, against a deliberately hostile plugin.</li>
+<li><b>Egress labelled per daemon.</b> Prove the proxy can tell which daemon is calling, then decide whether each daemon may reach only its own plugin's hosts (today a bad plugin could use a host another plugin opened, such as github.com through gh's sign-in).</li>
+<li><b>Release authenticity.</b> GitHub artifact attestations (Sigstore, tied to the repository and its workflow) versus a key of our own in the manifest. What the app checks, and what it shows.</li>
+<li><b>Repository match.</b> The manifest's <code>repository</code> must equal the repository the release was downloaded from, compared by GitHub's numeric ID so a rename or a look-alike name can't pass. With <code>path</code> set, the release tag must start with that path, so one plugin in a shared repository can't publish as another.</li>
+<li><b>Immutable releases.</b> Require the repository's immutable-release setting so assets can't be swapped under the same tag.</li>
+<li><b>Repository renamed, transferred or deleted.</b> Pin the repository's numeric ID, not only its name; refuse updates when the owner changes.</li>
+<li><b>Range resolution.</b> Which upstream signatures we verify per source (Kubernetes, GitHub, RPM, PyPI), and what happens when one is missing.</li>
+<li><b>Update rules.</b> What counts as a new crossing, what the diff prompt shows, downgrade refusal, rollback to the locked version.</li>
+<li><b>Size and shape limits.</b> Caps per asset and per release, allowed CPU types, a WASM memory and time budget the plugin can't raise.</li>
+<li><b>Protocol enforcement.</b> <code>export</code>, <code>askHost</code> and <code>daemon</code> checked at call time (only names from <code>exports</code>, only its own folder, only its own daemons; shared names only from <code>merge</code>), with a refusal reason in the audit log.</li>
+<li><b>Revocation.</b> How a known-bad plugin version gets flagged and disabled.</li>
+</ul>
+</div></section>
+
+<script>
+{
+const F=[
+["schema","Lets the engine refuse a format it doesn't understand.","keep","manifest: 1"],
+["id","The plugin's name inside a vault; folders and tabs hang off it.","keep","id"],
+["name","What the tab and prompts call it.","keep","name"],
+["version","Which release this is; updates compare it.","keep","version (must equal the release tag)"],
+["publisher.name","Who made it.","keep","author (display only)"],
+["publisher.key","The key that signed it.","cut","proving the release came from repository is hardening"],
+["(new) repository / path","Where it lives and updates from.","new","repository: github.com/owner/repo, must match the download; path when the repository holds several plugins"],
+["(new) description / license","Catalog basics.","new","description, license (optional)"],
+["files","Pins every package file by SHA-256 so one checked file covers all.","merge","assets (pins release assets)"],
+["host.wasm","Which file is the host part.","cut","convention: the asset named plugin.wasm"],
+["host.memoryMB / host.pool","Resource limits for the WASM.","cut","set by the engine; a plugin doesn't pick its own limits"],
+["guest.binaries","Pinned tools to download (exact URL and hash).","merge","tools: name and version range; optional: true if you add it from the tab"],
+["guest.downloadHosts","Hosts the vault opened while installing.","cut","downloads happen on the Mac; the vault never gets them"],
+["guest.daemons","Programs the vault's supervisor runs.","keep","daemons: name → asset; several allowed; left out means one daemon-linux-<cpu>"],
+["guest.state","Folders Remove deletes, with the sign-ins.","cut","convention: /root/.cv/plugins/<id>/, deleted on Remove"],
+["listeners (kind, tls, portHint, purpose, name, daemon, route)","How the engine opens a local port and where traffic goes.","merge","daemons.<name>.channels: name → {type: tcp | unix, tls}; our app does the rest"],
+["hosts / permissions hosts:dynamic","Internet hosts the vault may reach, fixed or asked later.","merge","networkRules: { static: exact list, dynamic: true | false }"],
+["permissions","Which engine functions the WASM may call.","cut","nothing: within a vault plugins are trusted; what is open is channels, networkRules and exports"],
+["contributes / consume","Plugins answering and asking each other.","cut","nothing: plugins in a vault call each other directly"],
+["exports","Files written for other programs on the Mac.","keep","exports: a list of names with {{vault}} placeholders, in ~/.cv/exports/<plugin>/; shared files built by merge"],
+["ui.tab / ui.icon","The tab's name and icon.","cut","tab uses name; optional icon.png asset"],
+["(new) variables","Values you set that rules and export names can use.","new","variables: name → {description, type, list, choices, custom, pattern}"],
+["(new) protocol","Which set of JSON-RPC methods the plugin speaks.","new","protocol: \"cv.plugin.v1\""],
+["runtimes (shipped pins)","Shared libraries its tools need (libc, python, certs).","cut","known per tool by the engine"]
+];
+const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const label={keep:"Keep",cut:"Cut",merge:"Merge",new:"New"};
+document.querySelector('#ftable tbody').innerHTML=F.map(([f,w,v,b])=>`<tr><td><code>${esc(f)}</code></td><td>${esc(w)}</td><td><span class="v ${v}">${label[v]}</span></td><td>${esc(b)}</td></tr>`).join('');
+const n=k=>F.filter(r=>r[2]===k).length;
+document.getElementById('tally').innerHTML=[["keep","kept"],["merge","merged"],["cut","cut"],["new","new"]].map(([k,t])=>`<div><b>${n(k)}</b>${t}</div>`).join('');
+document.querySelectorAll('.ptabs').forEach(list=>{
+  const tabs=[...list.querySelectorAll('[role=tab]')];
+  const show=t=>{tabs.forEach(b=>{const on=b===t;b.setAttribute('aria-selected',on);document.getElementById(b.getAttribute('aria-controls')).hidden=!on;});};
+  tabs.forEach((b,i)=>{b.addEventListener('click',()=>show(b));b.addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const n=tabs[(i+(e.key==='ArrowRight'?1:tabs.length-1))%tabs.length];show(n);n.focus();}});});
+  if(tabs.length)show(tabs[0]);
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-copy]');if(!b)return;
+  const t=document.getElementById(b.dataset.copy).textContent;
+  navigator.clipboard.writeText(t).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1500)},()=>{b.textContent='Select and copy';});
+});
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+//go:build !(darwin && cgo)
+
+package prompt
+
+import (
+	"context"
+	"errors"
+
+	port "github.com/dlebee/credential-vault/core/ports/prompt"
+)
+
+type nativeUI struct{}
+
+func (nativeUI) askSecret(context.Context, port.Request) ([]byte, error) {
+	return nil, errors.New("prompt: native windows require darwin with cgo")
+}
+
+func (nativeUI) showRecovery(context.Context, []byte) error {
+	return errors.New("prompt: native windows require darwin with cgo")
+}
+
+func (nativeUI) askRecovery(context.Context) ([]byte, error) {
+	return nil, errors.New("prompt: native windows require darwin with cgo")
+}
+
+func (nativeUI) checkRecovery(context.Context, int, int) ([]byte, []byte, error) {
+	return nil, nil, errors.New("prompt: native windows require darwin with cgo")
+}
+
+func (nativeUI) showPairing(context.Context, string, []byte) error {
+	return errors.New("prompt: native windows require darwin with cgo")
+}

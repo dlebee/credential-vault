@@ -1,0 +1,149 @@
+{
+  "stack": [
+    {
+      "row": [
+        { "status": { "level": "warning", "text": "git config is missing the vault include line", "fixId": "git-fix" } },
+        { "button": { "id": "git-check", "label": "Check setup" } }
+      ]
+    },
+    {
+      "section": {
+        "title": "Hosts",
+        "children": [
+          {
+            "table": {
+              "id": "git-hosts",
+              "columns": [
+                { "id": "host", "label": "Host" },
+                { "id": "pattern", "label": "Pattern" },
+                { "id": "token", "label": "Token source" },
+                { "id": "push", "label": "Push" }
+              ],
+              "rows": [
+                { "id": "github", "cells": { "host": "GitHub", "pattern": "github.com", "token": "GitHub CLI's sign-in", "push": "denied" } },
+                { "id": "gitlab", "cells": { "host": "GitLab", "pattern": "gitlab.com", "token": "token set in the Shell", "push": "denied" } },
+                { "id": "bitbucket", "cells": { "host": "Bitbucket", "pattern": "bitbucket.org", "token": "token set in the Shell", "push": "allowed" } },
+                { "id": "azure-devops", "cells": { "host": "Azure DevOps", "pattern": "dev.azure.com, *.visualstudio.com", "token": "Azure CLI's sign-in", "push": "denied" } },
+                { "id": "custom", "cells": { "host": "Custom", "pattern": "*.lab.example.com", "token": "token set in the Shell", "push": "denied" } }
+              ],
+              "select": "single",
+              "sortable": true,
+              "searchable": true
+            }
+          },
+          { "text": { "value": "Select a host to change its token source or push.", "tone": "muted" } },
+          {
+            "form": {
+              "id": "edit-host",
+              "submitLabel": "Save host",
+              "children": [
+                {
+                  "select": {
+                    "id": "host-token",
+                    "label": "Token source",
+                    "value": "gh",
+                    "options": [
+                      { "value": "gh", "label": "GitHub CLI's sign-in" },
+                      { "value": "az", "label": "Azure CLI's sign-in" },
+                      { "value": "vault", "label": "token set in the Shell" }
+                    ]
+                  }
+                },
+                {
+                  "select": {
+                    "id": "host-push",
+                    "label": "Push",
+                    "value": "denied",
+                    "options": [
+                      { "value": "allowed", "label": "allowed" },
+                      { "value": "denied", "label": "denied" }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "section": {
+        "title": "Add host",
+        "children": [
+          {
+            "form": {
+              "id": "add-host",
+              "submitLabel": "Add host",
+              "children": [
+                {
+                  "pick": {
+                    "id": "host-preset",
+                    "label": "Host",
+                    "mode": "single",
+                    "value": "github",
+                    "options": [
+                      { "value": "github", "label": "GitHub" },
+                      { "value": "gitlab", "label": "GitLab" },
+                      { "value": "bitbucket", "label": "Bitbucket" },
+                      { "value": "azure-devops", "label": "Azure DevOps" },
+                      { "value": "custom", "label": "Custom pattern" }
+                    ]
+                  }
+                },
+                {
+                  "field": {
+                    "id": "custom-pattern",
+                    "kind": "text",
+                    "label": "Custom pattern",
+                    "placeholder": "git.example.com, *.example.com or **.example.com"
+                  }
+                },
+                {
+                  "select": {
+                    "id": "add-token",
+                    "label": "Token source",
+                    "value": "vault",
+                    "options": [
+                      { "value": "gh", "label": "GitHub CLI's sign-in" },
+                      { "value": "az", "label": "Azure CLI's sign-in" },
+                      { "value": "vault", "label": "token set in the Shell" }
+                    ]
+                  }
+                },
+                {
+                  "select": {
+                    "id": "add-push",
+                    "label": "Push",
+                    "value": "denied",
+                    "options": [
+                      { "value": "allowed", "label": "allowed" },
+                      { "value": "denied", "label": "denied" }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    { "divider": {} },
+    {
+      "section": {
+        "title": "SSH keys",
+        "children": [
+          {
+            "list": {
+              "id": "ssh-keys",
+              "items": [
+                { "id": "key-1", "label": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILabPublicKeyNotASecret lab@vault" }
+              ],
+              "empty": "no key yet"
+            }
+          },
+          { "button": { "id": "create-key", "label": "Create key" } }
+        ]
+      }
+    }
+  ]
+}

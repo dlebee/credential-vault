@@ -1,0 +1,23 @@
+{
+  "stack": [
+    { "text": { "value": "<img src=x onerror=alert(1)>" } },
+    { "heading": { "value": "<img src=x onerror=alert(1)>" } },
+    { "status": { "level": "error", "text": "<img src=x onerror=alert(1)>" } },
+    { "badge": { "text": "<img src=x onerror=alert(1)>" } },
+    { "code": { "value": "<img src=x onerror=alert(1)>" } },
+    { "copyLine": { "value": "<img src=x onerror=alert(1)>" } },
+    { "log": { "lines": ["<img src=x onerror=alert(1)>"] } },
+    {
+      "table": {
+        "id": "hostile-table",
+        "columns": [{ "id": "c", "label": "<img src=x onerror=alert(1)>" }],
+        "rows": [{ "id": "r1", "cells": { "c": "<img src=x onerror=alert(1)>" } }],
+        "select": "none",
+        "sortable": false,
+        "searchable": false
+      }
+    },
+    { "keyValue": { "items": [{ "key": "<img src=x onerror=alert(1)>", "value": "<img src=x onerror=alert(1)>" }] } },
+    { "list": { "items": [{ "id": "i1", "label": "<img src=x onerror=alert(1)>", "detail": "<img src=x onerror=alert(1)>" }] } }
+  ]
+}

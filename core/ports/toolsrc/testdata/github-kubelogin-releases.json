@@ -1,0 +1,367 @@
+[
+  {
+    "tag_name": "v0.2.23",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "kubelogin-darwin-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-darwin-amd64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-darwin-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-darwin-arm64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-linux-amd64.zip",
+        "size": 24577692,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-linux-amd64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-linux-arm64.zip",
+        "size": 22249376,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-linux-arm64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-linux-armv7.zip",
+        "size": 22833729,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-linux-armv7.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-win-amd64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin-win-arm64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.23/kubelogin.zip.sha256",
+        "size": 80,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v0.2.22",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "kubelogin-darwin-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-darwin-amd64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-darwin-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-darwin-arm64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-linux-amd64.zip",
+        "size": 24458748,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-linux-amd64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-linux-arm64.zip",
+        "size": 22143258,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-linux-arm64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-linux-armv7.zip",
+        "size": 22720172,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-linux-armv7.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-win-amd64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin-win-arm64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.22/kubelogin.zip.sha256",
+        "size": 80,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v0.2.21",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "kubelogin-darwin-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-darwin-amd64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-darwin-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-darwin-arm64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-linux-amd64.zip",
+        "size": 24453391,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-linux-amd64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-linux-arm64.zip",
+        "size": 22131895,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-linux-arm64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-linux-armv7.zip",
+        "size": 22706428,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-linux-armv7.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-win-amd64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin-win-arm64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.21/kubelogin.zip.sha256",
+        "size": 80,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v0.2.20",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "kubelogin-darwin-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-darwin-amd64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-darwin-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-darwin-arm64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-linux-amd64.zip",
+        "size": 24444116,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-linux-amd64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-linux-arm64.zip",
+        "size": 22123298,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-linux-arm64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-linux-armv7.zip",
+        "size": 22695874,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-linux-armv7.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-win-amd64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin-win-arm64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.20/kubelogin.zip.sha256",
+        "size": 80,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v0.2.19",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "kubelogin-darwin-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-darwin-amd64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-darwin-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-darwin-arm64.zip.sha256",
+        "size": 93,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-linux-amd64.zip",
+        "size": 24442328,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-linux-amd64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-linux-arm64.zip",
+        "size": 22119407,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-linux-arm64.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-linux-armv7.zip",
+        "size": 22694587,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-linux-armv7.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-linux-armv7.zip.sha256",
+        "size": 92,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-amd64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-win-amd64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin-win-arm64.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin-win-arm64.zip.sha256",
+        "size": 90,
+        "state": "uploaded"
+      },
+      {
+        "name": "kubelogin.zip.sha256",
+        "browser_download_url": "https://github.com/Azure/kubelogin/releases/download/v0.2.19/kubelogin.zip.sha256",
+        "size": 80,
+        "state": "uploaded"
+      }
+    ]
+  }
+]

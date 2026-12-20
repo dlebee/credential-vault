@@ -1,0 +1,360 @@
+// Package engine wires vaults, plugins, channels, egress, and the guest
+// agent into one process. The real app and the tests construct it the
+// same way; tests pass fakes for the ports.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/channels"
+	"github.com/dlebee/credential-vault/core/control"
+	"github.com/dlebee/credential-vault/core/egress"
+	"github.com/dlebee/credential-vault/core/exports"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/loginbox"
+	"github.com/dlebee/credential-vault/core/ports/prompt"
+	"github.com/dlebee/credential-vault/core/ports/releases"
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/ports/toolsrc"
+	"github.com/dlebee/credential-vault/core/ports/vm"
+	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/core/vaults"
+	"github.com/dlebee/credential-vault/core/wasmhost"
+	"github.com/dlebee/credential-vault/spec/manifest"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+const (
+	eventBuffer  = 64
+	logRing      = 256
+	storeFileCap = 256 << 10
+	// agentSafety is a failure guard only. waitAgent returns as soon as the
+	// guest agent answers; this bound stops a hung boot.
+	agentSafety = 30 * time.Second
+	secretMax   = 64 << 10
+)
+
+// DialContext opens an upstream connection. Same shape as net.Dialer.DialContext.
+type DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+
+// Config is everything New needs. Ports are required except Clock, Arch,
+// Releases, Sources, and DaemonFile.
+type Config struct {
+	// Root is the absolute data directory. The app uses ~/.cv.
+	Root string
+	// Approver is Touch ID for KeepOpen, Destroy, install, and rules.
+	Approver biometric.Approver
+	// Sealer unwraps the master key on Unlock.
+	Sealer sealer.Sealer
+	// Hypervisor creates vault VMs.
+	Hypervisor vm.Hypervisor
+	// Releases updates a plugin installed from a repository. Nil is allowed
+	// when every plugin comes from a folder.
+	Releases releases.Source
+	// Sources resolves tool ranges. Nil uses the public tool sites.
+	Sources *toolsrc.Resolver
+	// Prompt shows the native secure prompt for askSecret and the
+	// recovery-code sheet. The recovery code never crosses the UI bridge.
+	Prompt prompt.Prompter
+	// LoginBox is the throwaway login box. When it is installed, the
+	// secure prompt offers it for tokens a plugin says where to create.
+	// Nil never offers it.
+	LoginBox loginbox.Box
+	// DialContext is the egress dialer. Required. Tests pass the fake internet.
+	DialContext DialContext
+	// Resolver looks up CONNECT names. Required. Tests return a public IP.
+	Resolver egress.Resolver
+	// Clock is the vaults clock. Nil uses vaults.WallClock.
+	Clock vaults.Clock
+	// Arch is the vault CPU, "arm64" or "amd64". Empty uses runtime.GOARCH.
+	Arch string
+	// Helper is the absolute path of the app's command-line helper, passed to
+	// every plugin in start. Empty when there is none (tests, or before the
+	// macOS app exists).
+	Helper string
+	// DaemonFile, when set, replaces the daemon binary pushed into the vault.
+	// Tests pass a host-built daemon. The real app leaves this nil and pushes
+	// the linux asset the installer stored.
+	DaemonFile func(plugin, daemon, installedPath string) (string, error)
+	// MaxUnlock caps every vault window. Zero uses vaults.DefaultMaxUnlock.
+	MaxUnlock time.Duration
+	// ReminderLead is how long before lock the reminder fires. Zero uses
+	// vaults.DefaultReminderLead. A later SetUnlockLimits call may turn it off.
+	ReminderLead time.Duration
+}
+
+// Engine is the running app core. Do not copy it.
+type Engine struct {
+	root       string
+	arch       string
+	approver   biometric.Approver
+	hyper      vm.Hypervisor
+	prompt     prompt.Prompter
+	box        loginbox.Box
+	daemonFile func(plugin, daemon, installedPath string) (string, error)
+	helper     string
+	clock      vaults.Clock
+	sources    *toolsrc.Resolver
+
+	vaults    *vaults.Manager
+	rules     *rules.Store
+	installer *installer.Installer
+	exports   *exports.Store
+	channels  *channels.Service
+	egress    *egress.Proxy
+
+	mu   sync.Mutex
+	open map[string]*session
+	// starting holds vaults whose unlock is under way (Touch ID or VM
+	// boot). A second unlock of the same vault returns at once.
+	starting map[string]bool
+	// shells holds each vault's open shells by id.
+	shells   map[string]map[string]*Shell
+	shellSeq int
+	events   chan Event
+	logs     []LogLine
+	closed   bool
+	cancel   context.CancelFunc
+	gen      map[string]uint64
+}
+
+type session struct {
+	machine vm.Machine
+	control *control.Router
+	plugins map[string]*pluginRun
+	cancel  context.CancelFunc
+	ln      net.Listener
+}
+
+type pluginRun struct {
+	mu       sync.Mutex
+	wasm     *wasmhost.Plugin
+	manifest *manifest.Manifest
+	record   installer.Record
+	pending  []pendingExport
+	notes    []protocol.Notification
+}
+
+// pendingExport is a per-vault file written while plugin.wasm was inside a
+// host call. Shared merge runs after that call returns.
+type pendingExport struct {
+	name string
+	body []byte
+}
+
+// New wires the core packages under cfg.Root.
+func New(cfg Config) (*Engine, error) {
+	if cfg.Root == "" || !filepath.IsAbs(cfg.Root) {
+		return nil, errors.New("engine: root must be an absolute path")
+	}
+	if cfg.Approver == nil {
+		return nil, errors.New("engine: nil approver")
+	}
+	if cfg.Sealer == nil {
+		return nil, errors.New("engine: nil sealer")
+	}
+	if cfg.Hypervisor == nil {
+		return nil, errors.New("engine: nil hypervisor")
+	}
+	if cfg.Prompt == nil {
+		return nil, errors.New("engine: nil prompt")
+	}
+	if cfg.DialContext == nil {
+		return nil, errors.New("engine: nil dialer")
+	}
+	if cfg.Resolver == nil {
+		return nil, errors.New("engine: nil resolver")
+	}
+	arch := cfg.Arch
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	if arch != "arm64" && arch != "amd64" {
+		return nil, fmt.Errorf("engine: arch %q is not arm64 or amd64", arch)
+	}
+	clock := cfg.Clock
+	if clock == nil {
+		clock = vaults.WallClock
+	}
+	if err := os.MkdirAll(cfg.Root, 0o700); err != nil {
+		return nil, fmt.Errorf("engine: root: %w", err)
+	}
+
+	e := &Engine{
+		root:       cfg.Root,
+		arch:       arch,
+		approver:   cfg.Approver,
+		hyper:      cfg.Hypervisor,
+		prompt:     cfg.Prompt,
+		box:        cfg.LoginBox,
+		daemonFile: cfg.DaemonFile,
+		helper:     cfg.Helper,
+		clock:      clock,
+		sources:    cfg.Sources,
+		open:       map[string]*session{},
+		starting:   map[string]bool{},
+		events:     make(chan Event, eventBuffer),
+		gen:        map[string]uint64{},
+	}
+
+	// Against the public sites, tool downloads go through the engine's
+	// client: progress events and the download cache. A test resolver
+	// (base URLs or its own client set) is left as it is.
+	if e.liveInstall() {
+		src := toolsrc.Resolver{}
+		if cfg.Sources != nil {
+			src = *cfg.Sources
+		}
+		if src.Client == nil {
+			src.Client = e.httpClient()
+			e.sources = &src
+			cfg.Sources = &src
+		}
+	}
+
+	mgr, err := vaults.Open(vaults.Config{
+		Root:         cfg.Root,
+		Sealer:       cfg.Sealer,
+		Approver:     cfg.Approver,
+		Clock:        clock,
+		MaxUnlock:    cfg.MaxUnlock,
+		ReminderLead: cfg.ReminderLead,
+	})
+	if err != nil {
+		return nil, err
+	}
+	e.vaults = mgr
+
+	logFn := func(vault string) (*audit.Log, error) { return mgr.Log(vault) }
+
+	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), cfg.Approver, logFn, rules.WithClock(clock.Now))
+	if err != nil {
+		return nil, err
+	}
+	e.rules = rs
+
+	ins, err := installer.Open(installer.Config{
+		Root:     cfg.Root,
+		Approver: cfg.Approver,
+		Rules:    rs,
+		Logs:     logFn,
+		Arch:     arch,
+		Sources:  cfg.Sources,
+		Releases: cfg.Releases,
+		Clock:    clock.Now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	e.installer = ins
+
+	ex, err := exports.Open(filepath.Join(cfg.Root, "exports"))
+	if err != nil {
+		return nil, err
+	}
+	e.exports = ex
+
+	ch, err := channels.Open(cfg.Root)
+	if err != nil {
+		return nil, err
+	}
+	e.channels = ch
+
+	px, err := egress.New(rs, logFn,
+		egress.WithDialContext(egress.DialContext(cfg.DialContext)),
+		egress.WithResolver(cfg.Resolver),
+		egress.WithClock(clock.Now),
+		egress.WithAfterFunc(func(d time.Duration, f func()) func() bool {
+			t := clock.AfterFunc(d, f)
+			return t.Stop
+		}),
+		egress.WithGeneration(func(vault string) (uint64, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.gen[vault], nil
+		}),
+	)
+	if err != nil {
+		return nil, err
+	}
+	e.egress = px
+
+	ctx, cancel := context.WithCancel(context.Background())
+	e.cancel = cancel
+	go e.watchVaults(ctx)
+	return e, nil
+}
+
+// Close stops every open vault and the egress proxy.
+func (e *Engine) Close() error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return nil
+	}
+	e.closed = true
+	names := make([]string, 0, len(e.open))
+	for name := range e.open {
+		names = append(names, name)
+	}
+	e.mu.Unlock()
+	if e.cancel != nil {
+		e.cancel()
+	}
+	var first error
+	for _, name := range names {
+		if err := e.Lock(name); err != nil && first == nil {
+			first = err
+		}
+	}
+	if e.channels != nil {
+		if err := e.channels.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if e.egress != nil {
+		if err := e.egress.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (e *Engine) bump(vault string) {
+	e.mu.Lock()
+	e.gen[vault]++
+	e.mu.Unlock()
+}
+
+func (e *Engine) logFor(vault string) (*audit.Log, error) {
+	return e.vaults.Log(vault)
+}
+
+func (e *Engine) pluginDir(vault, id, version string) string {
+	return filepath.Join(e.root, "plugins", vault, id, version)
+}
+
+func (e *Engine) diskPath(vault string) string {
+	return filepath.Join(e.root, "vaults", vault, "disk.img")
+}
+
+func (e *Engine) loadManifest(vault, id, version string) (*manifest.Manifest, error) {
+	raw, err := os.ReadFile(filepath.Join(e.pluginDir(vault, id, version), "cvplugin.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	return manifest.Parse(raw)
+}

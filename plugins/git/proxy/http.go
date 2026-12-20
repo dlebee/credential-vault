@@ -1,0 +1,147 @@
+package main
+
+import (
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var gitPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/(info/refs|git-upload-pack|git-receive-pack|info/lfs/objects/batch|info/lfs/objects/[0-9a-f]{64}|info/lfs/locks(?:/[A-Za-z0-9/_-]*)?)$`)
+var pathHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+
+type decision struct {
+	Host   string
+	Entry  Host
+	Sub    string
+	Kind   string
+	Push   bool
+	Code   int
+	Reason string
+}
+
+func gitHandler(cfg *config) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveGit(w, r, cfg)
+	})
+}
+
+func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
+	if !localTokenOK(r.Header.Get("X-CV-Token"), cfg.store.local()) {
+		text(w, http.StatusForbidden, "credential-vault: missing or wrong access token")
+		return
+	}
+	hosts := effectiveHosts(r.Context(), cfg)
+	d := decide(r.Method, r.URL.Path, r.URL.Query().Get("service"), hosts)
+	if d.Code != 0 {
+		text(w, d.Code, d.Reason)
+		return
+	}
+	token, bearer, user, err := hostToken(r.Context(), cfg, d.Entry, d.Host)
+	if err != nil || token == "" {
+		msg := "no token for " + d.Host + ": sign in inside the vault"
+		if err != nil {
+			msg = err.Error()
+		}
+		text(w, http.StatusServiceUnavailable, "vault: "+msg)
+		return
+	}
+	target, err := url.Parse("https://" + d.Host)
+	if err != nil {
+		text(w, http.StatusServiceUnavailable, "vault: bad host "+d.Host)
+		return
+	}
+	kind := d.Kind
+	tr := http.DefaultTransport
+	if cfg.client != nil && cfg.client.Transport != nil {
+		tr = cfg.client.Transport
+	}
+	rp := &httputil.ReverseProxy{
+		Transport:     tr,
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.URL.Path = d.Sub
+			pr.Out.URL.RawPath = ""
+			pr.Out.Host = target.Host
+			for _, k := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Cv-Token", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
+				pr.Out.Header.Del(k)
+			}
+			if bearer {
+				pr.Out.Header.Set("Authorization", "Bearer "+token)
+			} else {
+				pr.Out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(user+":"+token)))
+			}
+			if kind == "info/lfs/objects/batch" {
+				pr.Out.Header.Del("Accept-Encoding")
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del("Set-Cookie")
+			if resp.StatusCode == http.StatusUnauthorized {
+				cfg.providers.forget(d.Host)
+				resp.Header.Del("WWW-Authenticate")
+				resp.Header.Del("Lfs-Authenticate")
+				resp.StatusCode, resp.Status = http.StatusForbidden, "403 Forbidden"
+				msg := "vault: " + d.Host + " rejected the vault's token (expired or revoked?): sign in again inside the vault\n"
+				_ = resp.Body.Close()
+				resp.Body = io.NopCloser(strings.NewReader(msg))
+				resp.ContentLength = int64(len(msg))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(msg)))
+				resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			text(w, http.StatusBadGateway, "vault: cannot reach "+d.Host+": "+err.Error())
+		},
+	}
+	rp.ServeHTTP(w, r)
+}
+
+func decide(method, path, service string, hosts []Host) decision {
+	rest, _ := strings.CutPrefix(path, "/")
+	key, sub, _ := strings.Cut(rest, "/")
+	d := decision{Host: strings.ToLower(key), Sub: "/" + sub}
+	if !pathHostRE.MatchString(d.Host) {
+		d.Code, d.Reason = http.StatusForbidden, "vault: "+key+" is not a git host in this vault"
+		return d
+	}
+	h, ok := lookupHost(hosts, d.Host)
+	if !ok {
+		d.Code, d.Reason = http.StatusForbidden, "vault: "+d.Host+" is not a git host in this vault"
+		return d
+	}
+	d.Entry = h
+	m := gitPathRE.FindStringSubmatch(d.Sub)
+	if m == nil || strings.Contains(d.Sub, "..") {
+		d.Code, d.Reason = http.StatusForbidden, "vault: only git smart-HTTP and LFS requests go through the vault"
+		return d
+	}
+	d.Kind = m[1]
+	switch {
+	case d.Kind == "info/refs" && service != "git-upload-pack" && service != "git-receive-pack":
+		d.Code, d.Reason = http.StatusForbidden, "vault: dumb HTTP is not supported"
+		return d
+	case (d.Kind == "info/refs" && method != http.MethodGet) || ((d.Kind == "git-upload-pack" || d.Kind == "git-receive-pack") && method != http.MethodPost):
+		d.Code, d.Reason = http.StatusMethodNotAllowed, "vault: method not allowed"
+		return d
+	}
+	d.Push = service == "git-receive-pack" || d.Kind == "git-receive-pack" ||
+		(strings.HasPrefix(d.Kind, "info/lfs/objects/") && d.Kind != "info/lfs/objects/batch" && method == http.MethodPut)
+	if d.Push && h.Push != pushAllow {
+		d.Code, d.Reason = http.StatusForbidden, "vault: pushing to "+d.Host+" is turned off in this vault"
+	}
+	return d
+}
+
+func text(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(code)
+	fmt.Fprintln(w, msg)
+}

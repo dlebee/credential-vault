@@ -1,0 +1,72 @@
+manifest: 1
+id: azure-cli
+name: Azure CLI
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/azure-cli
+description: Azure sign-in kept in the vault; az and optional kubelogin
+license: Apache-2.0
+
+runtimes:
+  - libc
+  - python
+  - certs
+
+tools:
+  az:
+    version: ">=2.94 <3"
+    from: "azl3:azure-cli"
+    kind: rpm
+    member: "usr/bin/az"
+    check: ["az", "version", "-o", "none"]
+    launcher:
+      env:
+        - "PYTHONPATH=$ROOT/usr/lib/az/lib/python3.12/site-packages"
+        - "AZ_INSTALLER=RPM"
+      exec:
+        - python3.12
+        - "-sm"
+        - azure.cli
+  kubelogin:
+    version: ">=0.2.22 <0.3"
+    from: "github:Azure/kubelogin"
+    asset: "kubelogin-linux-{arch}.zip"
+    checksum: "kubelogin-linux-{arch}.zip.sha256"
+    kind: zip
+    member: "bin/linux_{arch}/kubelogin"
+    optional: true             # added from the tab, never by itself
+    description: Lets kubectl sign in to AKS clusters with your az login
+    suggest: kubernetes        # offered first when Kubernetes is in this vault
+    check: ["kubelogin", "--version"]
+
+daemons:
+  cli: {}                      # runs az for the tab: sign-in, accounts, AKS list
+
+networkRules:
+  static:
+    - login.microsoftonline.com:443
+    - management.azure.com:443
+    - graph.microsoft.com:443
+    - dev.azure.com:443        # Azure DevOps git, which this plugin signs in to for Git
+    - "*.visualstudio.com:443"
+  dynamic: false
+
+integrations:
+  provides:
+    kubernetes:                # its clusters, for the Kubernetes plugin
+      name: cv/kubernetes
+      calls:
+        - v1/cluster-list
+        - v1/kubeconfig
+    git:                       # Azure DevOps git, with az's Entra token
+      name: cv/git
+      calls:
+        - v1/git-hosts
+        - v1/git-credential
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"
+  cli-linux-amd64: "sha256:…"

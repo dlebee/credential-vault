@@ -1,0 +1,392 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-19T01:17:30Z"
+  },
+  "title": "Credential Vault screens",
+  "launch": {
+    "view": "canvas",
+    "page": "plugins"
+  },
+  "pages": [
+    {
+      "id": "first",
+      "name": "First pass"
+    },
+    {
+      "id": "docker",
+      "name": "Docker style"
+    },
+    {
+      "id": "plugins",
+      "name": "Plugins"
+    }
+  ],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 860,
+      "title": "Vault: Kubernetes tab",
+      "expand": "fill",
+      "page": "first"
+    },
+    "Locked.dc.html": {
+      "x": 1360,
+      "y": 0,
+      "w": 1280,
+      "h": 860,
+      "title": "Vault: locked",
+      "expand": "fill",
+      "page": "first"
+    },
+    "TouchID.dc.html": {
+      "x": 2720,
+      "y": 0,
+      "w": 1280,
+      "h": 860,
+      "title": "Waiting for Touch ID",
+      "expand": "fill",
+      "page": "first"
+    },
+    "AddPlugin.dc.html": {
+      "x": 0,
+      "y": 980,
+      "w": 1280,
+      "h": 1000,
+      "title": "Add a plugin",
+      "expand": "fill",
+      "page": "first"
+    },
+    "Install.dc.html": {
+      "x": 1360,
+      "y": 980,
+      "w": 1280,
+      "h": 900,
+      "title": "Install prompt",
+      "expand": "fill",
+      "page": "first"
+    },
+    "Network.dc.html": {
+      "x": 2720,
+      "y": 980,
+      "w": 1280,
+      "h": 900,
+      "title": "Network rules and activity",
+      "expand": "fill",
+      "page": "first"
+    },
+    "Settings.dc.html": {
+      "x": 0,
+      "y": 2100,
+      "w": 1280,
+      "h": 1180,
+      "title": "Vault settings",
+      "expand": "fill",
+      "page": "first"
+    },
+    "Buddy.dc.html": {
+      "x": 1360,
+      "y": 2100,
+      "w": 1280,
+      "h": 690,
+      "title": "Vault buddy",
+      "expand": "fill",
+      "page": "first"
+    },
+    "Welcome.dc.html": {
+      "x": 2720,
+      "y": 2100,
+      "w": 1280,
+      "h": 750,
+      "title": "Welcome",
+      "expand": "fill",
+      "page": "first"
+    },
+    "DVaults.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 830,
+      "title": "All vaults",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DVault.dc.html": {
+      "x": 0,
+      "y": 1500,
+      "w": 1280,
+      "h": 960,
+      "title": "Kubernetes: clusters in prod",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DShells.dc.html": {
+      "x": 2720,
+      "y": 0,
+      "w": 1280,
+      "h": 900,
+      "title": "prod: Shells",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DActivity.dc.html": {
+      "x": 0,
+      "y": 1100,
+      "w": 1280,
+      "h": 1100,
+      "title": "prod: Activity \u203a Network",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DRules.dc.html": {
+      "x": 2720,
+      "y": 1100,
+      "w": 1280,
+      "h": 880,
+      "title": "prod: Rules",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DVaultSettings.dc.html": {
+      "x": 0,
+      "y": 2400,
+      "w": 1280,
+      "h": 860,
+      "title": "prod: Settings",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DSettings.dc.html": {
+      "x": 1360,
+      "y": 2400,
+      "w": 1280,
+      "h": 860,
+      "title": "Settings \u203a General",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DAudit.dc.html": {
+      "w": 1280,
+      "expand": "fill",
+      "page": "docker",
+      "x": 1360,
+      "y": 1100,
+      "h": 900,
+      "title": "prod: Activity \u203a Audit"
+    },
+    "DSetBuddy.dc.html": {
+      "x": 2720,
+      "y": 2400,
+      "w": 1280,
+      "h": 1180,
+      "title": "Settings \u203a Vault buddy",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DSetPaired.dc.html": {
+      "x": 0,
+      "y": 3500,
+      "w": 1280,
+      "h": 960,
+      "title": "Settings \u203a Paired apps",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DSetRecovery.dc.html": {
+      "x": 2720,
+      "y": 3500,
+      "w": 1280,
+      "h": 860,
+      "title": "Settings \u203a Recovery",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DSetAbout.dc.html": {
+      "x": 0,
+      "y": 4700,
+      "w": 1280,
+      "h": 760,
+      "title": "Settings \u203a About",
+      "expand": "fill",
+      "page": "docker"
+    },
+    "DCatalog.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 1100,
+      "title": "Plugin catalog",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DInstall.dc.html": {
+      "x": 1360,
+      "y": 0,
+      "w": 1280,
+      "h": 1240,
+      "title": "Add Git to a vault (from the catalog)",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DP_azure.dc.html": {
+      "x": 2720,
+      "y": 1500,
+      "w": 1280,
+      "h": 1000,
+      "title": "Azure CLI",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DP_gh.dc.html": {
+      "x": 4080,
+      "y": 1500,
+      "w": 1280,
+      "h": 960,
+      "title": "GitHub CLI",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DP_git.dc.html": {
+      "x": 0,
+      "y": 2850,
+      "w": 1280,
+      "h": 1120,
+      "title": "Git \u203a Hosts",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DP_git_keys.dc.html": {
+      "x": 1360,
+      "y": 2850,
+      "w": 1280,
+      "h": 820,
+      "title": "Git \u203a Signing keys",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DP_git_setup.dc.html": {
+      "x": 2720,
+      "y": 2850,
+      "w": 1280,
+      "h": 900,
+      "title": "Git \u203a Setup",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DP_do.dc.html": {
+      "x": 0,
+      "y": 4150,
+      "w": 1280,
+      "h": 1000,
+      "title": "DigitalOcean",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DP_linode.dc.html": {
+      "x": 1360,
+      "y": 4150,
+      "w": 1280,
+      "h": 760,
+      "title": "Linode (not signed in)",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DK8sAdd.dc.html": {
+      "x": 1360,
+      "y": 1500,
+      "w": 1280,
+      "h": 1100,
+      "title": "Kubernetes \u203a Add clusters (the picker)",
+      "expand": "fill",
+      "page": "plugins"
+    },
+    "DSecret.dc.html": {
+      "x": 2720,
+      "y": 4150,
+      "w": 1280,
+      "h": 760,
+      "title": "Linode \u203a token prompt (drawn by the app)",
+      "expand": "fill",
+      "page": "plugins"
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Locked.dc.html",
+    "TouchID.dc.html",
+    "AddPlugin.dc.html",
+    "Install.dc.html",
+    "Network.dc.html",
+    "Settings.dc.html",
+    "Buddy.dc.html",
+    "Welcome.dc.html",
+    "DVaults.dc.html",
+    "DVault.dc.html",
+    "DShells.dc.html",
+    "DActivity.dc.html",
+    "DRules.dc.html",
+    "DVaultSettings.dc.html",
+    "DSettings.dc.html",
+    "DAudit.dc.html",
+    "DSetBuddy.dc.html",
+    "DSetPaired.dc.html",
+    "DSetRecovery.dc.html",
+    "DSetAbout.dc.html",
+    "DCatalog.dc.html",
+    "DInstall.dc.html",
+    "DP_azure.dc.html",
+    "DP_gh.dc.html",
+    "DP_git.dc.html",
+    "DP_git_keys.dc.html",
+    "DP_git_setup.dc.html",
+    "DP_do.dc.html",
+    "DP_linode.dc.html",
+    "DK8sAdd.dc.html",
+    "DSecret.dc.html"
+  ],
+  "notes": {
+    "t1": {
+      "x": 0,
+      "y": -300,
+      "text": "Credential Vault, macOS, dark",
+      "kind": "title1",
+      "maxW": 4000,
+      "page": "first"
+    },
+    "t2": {
+      "x": 0,
+      "y": -300,
+      "text": "Docker Desktop style: vaults on the left, everything else is a tab inside a vault",
+      "kind": "title1",
+      "maxW": 4000,
+      "page": "docker"
+    },
+    "n_search": {
+      "x": 0,
+      "y": -160,
+      "text": "Search (\u2318K) in the top bar is drawn for later only. It is not part of the first version.",
+      "kind": "note",
+      "maxW": 900,
+      "page": "docker"
+    },
+    "t3": {
+      "x": 0,
+      "y": -300,
+      "text": "Plugins: the six we built, the catalog, and adding one to a vault",
+      "kind": "title1",
+      "maxW": 4000,
+      "page": "plugins"
+    }
+  },
+  "designSystems": [
+    {
+      "title": "Credential Vault",
+      "namespace": "cv",
+      "version": "1797642941-e07e",
+      "copiedAt": "2026-12-19T01:17:30Z"
+    }
+  ]
+}

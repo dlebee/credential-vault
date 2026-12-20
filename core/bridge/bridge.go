@@ -1,0 +1,477 @@
+package bridge
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/engine"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/mcp"
+	"github.com/dlebee/credential-vault/core/ports/loginbox"
+	"github.com/dlebee/credential-vault/core/ports/prompt"
+)
+
+// Clock is the time source for activity ticks. Nil uses the wall clock.
+type Clock interface {
+	Now() time.Time
+}
+
+type wallClock struct{}
+
+func (wallClock) Now() time.Time { return time.Now() }
+
+// Config is everything [New] needs.
+type Config struct {
+	// Core is the engine. Required.
+	Core Core
+	// Settings stores general, buddy, and catalog preferences.
+	// Nil uses an in-memory store with [DefaultSettings].
+	Settings SettingsStore
+	// Catalog lists official plugins. Nil uses [OfficialCatalog].
+	Catalog Catalog
+	// Clock stamps activity ticks. Nil uses the wall clock.
+	Clock Clock
+	// ActivityEvery is the activity-tick interval. Zero uses 1s.
+	// A negative value disables ticks.
+	ActivityEvery time.Duration
+	// Pairings is the MCP pairing store. Nil makes mcp.* commands fail.
+	Pairings *mcp.Pairings
+	// Prompt shows the pairing code. Required when Pairings is set.
+	Prompt prompt.Prompter
+	// CommandWait is how long a command that does not wait on the user
+	// may run. Zero uses 2 minutes. Tests may set a short value.
+	CommandWait time.Duration
+	// LoginBox is the throwaway login box. Nil makes loginbox.open fail
+	// and loginbox.state report it unavailable.
+	LoginBox loginbox.Box
+	// ClaudeCode adds a pairing to Claude Code. Nil makes
+	// mcp.addClaudeCode fail; mcp.state still lists the command.
+	ClaudeCode ClaudeCodeAdder
+	// ClaudeCodeCommand is the command a person pastes to add a pairing
+	// by hand. Nil leaves it out of mcp.state.
+	ClaudeCodeCommand func(tokenFile string) string
+	// ClaudeDesktop installs the Claude Desktop extension. Nil makes
+	// mcp.installClaudeDesktop fail.
+	ClaudeDesktop ClaudeDesktopInstaller
+}
+
+// ClaudeDesktopInstaller hands the app's extension to Claude Desktop.
+type ClaudeDesktopInstaller interface {
+	Install(ctx context.Context) error
+	// Installed reports whether Claude Desktop has this app's extension.
+	Installed() bool
+}
+
+// ClaudeCodeAdder adds the app's MCP server to Claude Code for one
+// pairing's code file.
+type ClaudeCodeAdder interface {
+	Add(ctx context.Context, tokenFile string) error
+	// Installed reports whether Claude Code's credential-vault server
+	// already uses this pairing's code file.
+	Installed(tokenFile string) bool
+}
+
+// Bridge dispatches cv.ui.v1 commands onto a [Core] and pushes events.
+type Bridge struct {
+	core      Core
+	settings  SettingsStore
+	catalog   Catalog
+	clock     Clock
+	every     time.Duration
+	pairs     *mcp.Pairings
+	prompt    prompt.Prompter
+	wait      time.Duration
+	box       loginbox.Box
+	claude    ClaudeCodeAdder
+	claudeCmd func(string) string
+	desktop   ClaudeDesktopInstaller
+
+	mu     sync.Mutex
+	tr     Transport
+	plans  map[string]installer.InstallPlan
+	shells map[string]*engine.Shell
+	closed bool
+	cancel context.CancelFunc
+	// boxOpen is what the open login box is for; boxGen counts boxes.
+	boxOpen *boxState
+	boxGen  uint64
+	jobs    chan []byte
+}
+
+// New wires a bridge. Call [Bridge.Attach] to start receiving.
+func New(cfg Config) (*Bridge, error) {
+	if cfg.Core == nil {
+		return nil, errors.New("bridge: nil core")
+	}
+	settings := cfg.Settings
+	if settings == nil {
+		settings = NewMemorySettings()
+	}
+	catalog := cfg.Catalog
+	if catalog == nil {
+		catalog = OfficialCatalog{}
+	}
+	clock := cfg.Clock
+	if clock == nil {
+		clock = wallClock{}
+	}
+	every := cfg.ActivityEvery
+	if every == 0 {
+		every = time.Second
+	}
+	wait := cfg.CommandWait
+	if wait == 0 {
+		wait = commandWait
+	}
+	b := &Bridge{
+		core:      cfg.Core,
+		settings:  settings,
+		catalog:   catalog,
+		clock:     clock,
+		every:     every,
+		claude:    cfg.ClaudeCode,
+		desktop:   cfg.ClaudeDesktop,
+		claudeCmd: cfg.ClaudeCodeCommand,
+		pairs:     cfg.Pairings,
+		prompt:    cfg.Prompt,
+		wait:      wait,
+		box:       cfg.LoginBox,
+		plans:     map[string]installer.InstallPlan{},
+		jobs:      make(chan []byte, MaxQueued),
+	}
+	for i := 0; i < MaxInFlight; i++ {
+		go b.worker()
+	}
+	return b, nil
+}
+
+func (b *Bridge) worker() {
+	for msg := range b.jobs {
+		b.handle(msg)
+	}
+}
+
+// Attach binds t and starts the event pump. A second Attach replaces the transport.
+func (b *Bridge) Attach(t Transport) error {
+	if b == nil {
+		return errors.New("bridge: nil bridge")
+	}
+	if t == nil {
+		return errors.New("bridge: nil transport")
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return errors.New("bridge: closed")
+	}
+	if b.cancel != nil {
+		b.cancel()
+	}
+	b.tr = t
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	b.mu.Unlock()
+	t.SetReceive(b.Receive)
+	go b.pump(ctx)
+	return nil
+}
+
+// Receive handles one UI-to-app message. The transport calls this.
+func (b *Bridge) Receive(msg []byte) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.jobs == nil {
+		return
+	}
+	select {
+	case b.jobs <- append([]byte(nil), msg...):
+	default:
+		id := peekID(msg)
+		go b.send(Reply{ID: id, OK: false, Error: "too many commands"})
+	}
+}
+
+// Close stops the event pump. It does not close the engine.
+// Notify sends the page an event of the app's own, such as gh.changed.
+func (b *Bridge) Notify(event string, data any) {
+	if b == nil || event == "" {
+		return
+	}
+	b.send(Event{Event: event, Data: data})
+}
+
+func (b *Bridge) Close() error {
+	if b == nil {
+		return errors.New("bridge: nil bridge")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil
+	}
+	b.closed = true
+	if b.cancel != nil {
+		b.cancel()
+	}
+	if b.tr != nil {
+		b.tr.SetReceive(nil)
+	}
+	if b.jobs != nil {
+		close(b.jobs)
+	}
+	return nil
+}
+
+func (b *Bridge) handle(msg []byte) {
+	id, result, err := b.dispatch(msg)
+	reply := Reply{ID: id, OK: err == nil, Result: result}
+	if err != nil {
+		reply.OK = false
+		reply.Error = userError(err)
+		reply.Result = nil
+		if reply.ID == "" {
+			reply.ID = ""
+		}
+	}
+	b.send(reply)
+}
+
+func (b *Bridge) dispatch(msg []byte) (string, any, error) {
+	if len(msg) > MaxMessageBytes {
+		return peekID(msg), nil, errTooLarge
+	}
+	var req Request
+	if err := decodeStrict(msg, &req); err != nil {
+		return req.ID, nil, err
+	}
+	if err := checkMsgID(req.ID); err != nil {
+		return req.ID, nil, err
+	}
+	if err := checkCmd(req.Cmd); err != nil {
+		return req.ID, nil, err
+	}
+	if looksSecret(req.Cmd) {
+		return req.ID, nil, errf("unknown command")
+	}
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if !waitsOnUser(req.Cmd) {
+		ctx, cancel = context.WithTimeout(ctx, b.wait)
+		defer cancel()
+	}
+	result, err := b.run(ctx, req.Cmd, req.Args)
+	if err == nil && changesVaultList(req.Cmd) {
+		b.sendListChanged(req.Args)
+	}
+	return req.ID, result, err
+}
+
+// changesVaultList reports commands that add or remove vaults or the
+// sign-in. The engine sends no event for these, so every window (the main
+// window and the buddy) is told to reload its list.
+func changesVaultList(cmd string) bool {
+	switch cmd {
+	case "setup.start", "vault.create", "vault.destroy", "vault.destroyAll", "vault.recover":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *Bridge) sendListChanged(args json.RawMessage) {
+	var a struct {
+		Name  string `json:"name"`
+		Vault string `json:"vault"`
+	}
+	_ = json.Unmarshal(args, &a)
+	name := a.Vault
+	if name == "" {
+		name = a.Name
+	}
+	b.send(Event{Event: "vault.changed", Data: map[string]any{
+		"vault": name,
+		"state": "listed",
+		"time":  timeString(b.clock.Now()),
+	}})
+}
+
+func waitsOnUser(cmd string) bool {
+	switch cmd {
+	case "setup.start",
+		"vault.create", "vault.unlock", "vault.keepOpen",
+		"vault.destroy", "vault.destroyAll",
+		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
+		"plugin.install", "plugin.remove", "plugin.update",
+		"rules.unblock", "settings.catalog",
+		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop":
+		return true
+	default:
+		return false
+	}
+}
+
+func looksSecret(cmd string) bool {
+	switch cmd {
+	case "askSecret", "plugin.askSecret", "secret", "vault.diskKey":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *Bridge) send(v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	if len(raw) > MaxMessageBytes {
+		raw, _ = json.Marshal(Reply{OK: false, Error: "result too large"})
+	}
+	b.mu.Lock()
+	tr := b.tr
+	b.mu.Unlock()
+	if tr != nil {
+		_ = tr.Send(raw)
+	}
+}
+
+func (b *Bridge) pump(ctx context.Context) {
+	events := b.core.Events()
+	var tick *time.Ticker
+	var tickC <-chan time.Time
+	if b.every > 0 {
+		tick = time.NewTicker(b.every)
+		tickC = tick.C
+		defer tick.Stop()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			b.pushEngine(ev)
+		case <-tickC:
+			b.pushActivity()
+		}
+	}
+}
+
+func (b *Bridge) pushEngine(ev engine.Event) {
+	switch ev.Kind {
+	case engine.EventVault:
+		if ev.State != "open" && ev.State != "configured" {
+			if st := b.boxFor(ev.Vault, ""); st != nil {
+				b.closeBoxIf(st.gen)
+			}
+		}
+		b.send(Event{Event: "vault.changed", Data: map[string]any{
+			"vault": ev.Vault,
+			"state": ev.State,
+			"until": timeString(ev.Until),
+			"time":  timeString(ev.Time),
+		}})
+	case engine.EventInstall:
+		b.send(Event{Event: "install.progress", Data: map[string]any{
+			"vault":  ev.Vault,
+			"plugin": ev.Plugin,
+			"phase":  ev.State,
+			"item":   ev.Reason,
+			"done":   ev.Done,
+			"total":  ev.Total,
+		}})
+	case engine.EventReminder:
+		b.send(Event{Event: "vault.reminder", Data: map[string]any{
+			"vault": ev.Vault,
+			"until": timeString(ev.Until),
+			"time":  timeString(ev.Time),
+		}})
+	case engine.EventView:
+		if st := b.boxFor(ev.Vault, ev.Plugin); st != nil {
+			go b.checkLoginBox(st)
+		}
+		b.send(Event{Event: "plugin.view", Data: map[string]any{
+			"vault":  ev.Vault,
+			"plugin": ev.Plugin,
+			"time":   timeString(ev.Time),
+		}})
+	case engine.EventApprovalPending:
+		b.send(Event{Event: "approval.pending", Data: map[string]any{
+			"vault":  ev.Vault,
+			"app":    ev.App,
+			"reason": ev.Reason,
+		}})
+	case engine.EventApprovalDone:
+		b.send(Event{Event: "approval.done", Data: map[string]any{
+			"vault": ev.Vault,
+		}})
+	}
+}
+
+func (b *Bridge) pushActivity() {
+	list, err := b.core.ListVaults()
+	if err != nil {
+		return
+	}
+	now := timeString(b.clock.Now())
+	for _, v := range list {
+		if v.State != "open" {
+			continue
+		}
+		b.send(Event{Event: "activity.tick", Data: map[string]any{
+			"vault": v.Name,
+			"time":  now,
+		}})
+	}
+}
+
+func newPlanID() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+func (b *Bridge) storePlan(plan installer.InstallPlan) (string, error) {
+	id, err := newPlanID()
+	if err != nil {
+		return "", err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.plans) >= MaxPlans {
+		// Drop an arbitrary unused plan so a stuck UI cannot grow without bound.
+		for k := range b.plans {
+			delete(b.plans, k)
+			break
+		}
+	}
+	b.plans[id] = plan
+	return id, nil
+}
+
+func (b *Bridge) takePlan(id string) (installer.InstallPlan, error) {
+	if id == "" || len(id) > 64 {
+		return installer.InstallPlan{}, errf("unknown plan")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	plan, ok := b.plans[id]
+	if !ok {
+		return installer.InstallPlan{}, errf("unknown plan")
+	}
+	delete(b.plans, id)
+	return plan, nil
+}
