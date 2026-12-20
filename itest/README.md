@@ -75,6 +75,24 @@ Faked: Touch ID (`core/fakes/biometric`), Secure Enclave (`core/fakes/sealer`), 
 
 Daemons in `dist/` are linux binaries. The harness sets `engine.Config.DaemonFile` to host builds, the same hook `core/engine` tests use.
 
+## Release install
+
+`TestReleaseInstallGitHub` (tags `fakes,ghrelease`) installs each official plugin (kubernetes, azure-cli, github-cli, git, digitalocean, linode) from its published GitHub release instead of a local folder. Run it by hand from the Actions tab: workflow `test-release-install` (`workflow_dispatch`, `ubuntu-24.04`, amd64).
+
+```
+go test -tags fakes,ghrelease -count=1 -timeout 20m -run '^TestReleaseInstallGitHub$' -v ./itest/
+```
+
+- The release files are the ones under test. `cvplugin.yaml`, `plugin.wasm` and the daemons come from `https://github.com` through `releases.GitHub` and go through `Engine.Plan` then `Engine.Install`, with the installer's own SHA256SUMS, manifest-digest, tag, repository-id pin and immutable-release checks. With `ghrelease`, `TestMain` builds no plugin dist.
+- Touch ID is scripted (`h.Approve`). That is the only intended difference from a person installing in the release app.
+- On Linux amd64/arm64 the engine pushes the release's own `linux-<arch>` daemon (no `DaemonFile` substitution), and the test checks that file against the stored SHA256SUMS. Elsewhere (macOS) the linux daemons cannot run, so host-built daemons are substituted and the log says `FALLBACK`.
+- Each plugin must show its daemons running and its signed-out tab. A `plugin.wasm` with one flipped byte (a wrapped transport, following GitHub's redirect to its asset host) must be refused with a checksum error before anything is written.
+- Tool downloads (kubectl, az, gh, doctl, ...) stay on the harness fakes. This tier tests the plugin release path; `itest/live` covers the real tool sites.
+
+Environment: `CV_RELEASE_REPO` (`owner/name`, default `dlebee/credential-vault`), `CV_RELEASE_REPO_ID` (pin for another repository; looked up when unset), `CV_RELEASE_TAGS` (`id=tag,...`, default each plugin's latest `plugins/<id>/v<semver>`), `CV_RELEASE_REQUIRE=1` (a plugin with no release fails instead of skipping), `GITHUB_TOKEN` (sent to `api.github.com` only, for the rate limit). The official ids are reserved for `github.com/dlebee/credential-vault`, so the installer refuses them from any other repository (repository and publisher checks); the override mainly matters with `CV_RELEASE_TAGS`.
+
+`TestReleaseInstallFakeGitHub` runs the same code against `core/fakes/releases` serving this checkout's `make dist` folders. It is the offline check of the test itself and is not part of the workflow.
+
 ## Decisions
 
 - Plugin installs use `releases.LocalFolder`, matching the development catalog source.

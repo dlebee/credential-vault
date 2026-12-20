@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,6 +70,32 @@ type Harness struct {
 	mu          sync.Mutex
 	supervisors map[string]*supervisor.Supervisor
 	guestDirs   map[string]string
+
+	// releaseDaemons makes daemonFile push the daemon the installer
+	// stored instead of the host-built one. See UseReleaseDaemons.
+	releaseDaemons atomic.Bool
+	daemonPicks    []DaemonPick
+}
+
+// DaemonPick records which file daemonFile pushed for one daemon start.
+type DaemonPick struct {
+	Plugin, Daemon string
+	// Installed is the daemon the installer stored from the release.
+	Installed string
+	// Pushed is the file the engine pushed into the vault.
+	Pushed string
+}
+
+// UseReleaseDaemons makes later daemon starts push the release's own
+// daemon bytes (the linux asset the installer stored) instead of the
+// host-built daemon. Only a Linux host of the same arch can run them.
+func (h *Harness) UseReleaseDaemons(on bool) { h.releaseDaemons.Store(on) }
+
+// DaemonPicks returns every daemonFile decision so far, oldest first.
+func (h *Harness) DaemonPicks() []DaemonPick {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]DaemonPick(nil), h.daemonPicks...)
 }
 
 type sealBridge struct{ a biometric.Approver }
@@ -206,11 +233,14 @@ func engineRoot(t *testing.T) string {
 }
 
 func (h *Harness) daemonFile(plugin, daemon, installed string) (string, error) {
-	key := plugin + "/" + daemon
-	if p, ok := daemonBin[key]; ok {
-		return p, nil
+	pushed := installed
+	if p, ok := daemonBin[plugin+"/"+daemon]; ok && !h.releaseDaemons.Load() {
+		pushed = p
 	}
-	return installed, nil
+	h.mu.Lock()
+	h.daemonPicks = append(h.daemonPicks, DaemonPick{Plugin: plugin, Daemon: daemon, Installed: installed, Pushed: pushed})
+	h.mu.Unlock()
+	return pushed, nil
 }
 
 func (h *Harness) dial(ctx context.Context, network, address string) (net.Conn, error) {
