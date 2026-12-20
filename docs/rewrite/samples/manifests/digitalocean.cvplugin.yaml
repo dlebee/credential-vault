@@ -1,0 +1,23 @@
+manifest: 1
+id: digitalocean
+name: DigitalOcean
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/digitalocean
+
+tools:
+  doctl: ">=2.19 <3"
+
+daemons:
+  cli: {}                      # runs doctl for the tab: account, DOKS list
+
+networkRules:
+  static:
+    - api.digitalocean.com:443
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"

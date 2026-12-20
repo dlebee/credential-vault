@@ -1,0 +1,345 @@
+package vaults
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+)
+
+// Create adds a vault. Setup must already have saved the shared sign-in.
+// Create asks for approval, because wrapping the new disk key requires
+// the master key. The new vault is locked. Unlock opens it.
+func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created, error) {
+	if err := m.ready(ctx); err != nil {
+		return Created{}, err
+	}
+	if err := checkName(name); err != nil {
+		return Created{}, err
+	}
+	opt, err := normalizeOptions(opt, m.max)
+	if err != nil {
+		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
+	}
+
+	m.mu.Lock()
+	id, err := loadIdentity(m.root)
+	if err != nil {
+		m.mu.Unlock()
+		return Created{}, err
+	}
+	if _, err := loadVault(m.root, name); err == nil {
+		m.mu.Unlock()
+		return Created{}, fmt.Errorf("vaults: create %s: %w", name, ErrExists)
+	} else if !errors.Is(err, ErrNotFound) {
+		m.mu.Unlock()
+		return Created{}, err
+	}
+	if id == nil {
+		m.mu.Unlock()
+		return Created{}, fmt.Errorf("vaults: create %s: %w", name, ErrNoSetup)
+	}
+	saved := *id
+	m.mu.Unlock()
+
+	master, err := m.unwrapMaster(ctx, saved.Sealer, saved.Master, createReason(name))
+	if err != nil {
+		m.noteApproval(installLog, name, "create", err)
+		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
+	}
+	defer wipe(master)
+
+	sealed, err := newSealedDisk(master, name)
+	if err != nil {
+		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, err := loadIdentity(m.root)
+	if err != nil {
+		return Created{}, err
+	}
+	if cur == nil || cur.Sealer.ID != saved.Sealer.ID {
+		return Created{}, fmt.Errorf("vaults: create %s: installation changed during approval", name)
+	}
+	if _, err := loadVault(m.root, name); err == nil {
+		return Created{}, fmt.Errorf("vaults: create %s: %w", name, ErrExists)
+	} else if !errors.Is(err, ErrNotFound) {
+		return Created{}, err
+	}
+	if err := m.writeVault(name, opt, sealed); err != nil {
+		return Created{}, err
+	}
+	return Created{Name: name}, nil
+}
+
+func (m *Manager) writeVault(name string, opt Options, sealed []byte) error {
+	v := storedVault{
+		Name:      name,
+		Label:     opt.Label,
+		Created:   m.now(),
+		MemoryMB:  opt.MemoryMB,
+		CPUs:      opt.CPUs,
+		UnlockFor: opt.UnlockFor,
+		DiskKey:   sealed,
+	}
+	if err := storeVault(m.root, v); err != nil {
+		return err
+	}
+	if err := m.audit(name, name, AuditCreated, vaultFields(opt)); err != nil {
+		os.RemoveAll(vaultDir(m.root, name))
+		return err
+	}
+	return nil
+}
+
+func vaultFields(opt Options) map[string]string {
+	return map[string]string{
+		"memoryMB": fmt.Sprintf("%d", opt.MemoryMB),
+		"cpus":     fmt.Sprintf("%d", opt.CPUs),
+		"for":      opt.UnlockFor.String(),
+	}
+}
+
+func newSealedDisk(master []byte, name string) ([]byte, error) {
+	disk, err := randomKey()
+	if err != nil {
+		return nil, err
+	}
+	defer wipe(disk)
+	return sealAES(master, disk, diskAAD(name))
+}
+
+// Destroy removes one vault after a fresh approval. The shared sign-in key,
+// the master key, and the other vaults stay. reason is the Touch ID sentence.
+func (m *Manager) Destroy(ctx context.Context, name, reason string) error {
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	if err := checkName(name); err != nil {
+		return err
+	}
+	if err := checkReason(reason); err != nil {
+		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	}
+	m.mu.Lock()
+	if _, err := loadVault(m.root, name); err != nil {
+		m.mu.Unlock()
+		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	}
+	m.mu.Unlock()
+
+	if err := m.approve(ctx, name, reason); err != nil {
+		m.noteApproval(name, name, "destroy", err)
+		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := loadVault(m.root, name); err != nil {
+		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	}
+	if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy"}); err != nil {
+		return err
+	}
+	m.clearWindow(name)
+	if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
+		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	}
+	m.emit(Event{Kind: EventDestroyed, Name: name})
+	return nil
+}
+
+// DestroyAll removes every vault, the master key, the recovery wrap, and
+// the sealer key, after a fresh approval. Audit logs are kept.
+// reason is the Touch ID sentence. The dialog's vault field is empty,
+// because the action is not for one vault.
+func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	if err := checkReason(reason); err != nil {
+		return fmt.Errorf("vaults: destroy all: %w", err)
+	}
+	m.mu.Lock()
+	id, err := loadIdentity(m.root)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	names, err := listNames(m.root)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if id == nil && len(names) == 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("vaults: destroy all: %w", ErrNoInstallation)
+	}
+	m.mu.Unlock()
+
+	if err := m.approve(ctx, "", reason); err != nil {
+		m.noteApproval(installLog, "", "destroy-all", err)
+		return fmt.Errorf("vaults: destroy all: %w", err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, err = loadIdentity(m.root)
+	if err != nil {
+		return err
+	}
+	names, err = listNames(m.root)
+	if err != nil {
+		return err
+	}
+	if id != nil && id.Sealer.ID != "" {
+		ref := sealer.KeyRef{ID: id.Sealer.ID, Label: id.Sealer.Label}
+		if err := m.sealer.Delete(ctx, ref); err != nil && !errors.Is(err, sealer.ErrUnknownKey) {
+			return fmt.Errorf("vaults: destroy all: delete sign-in key: %w", err)
+		}
+	}
+	var joined error
+	for _, name := range names {
+		if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy-all"}); err != nil {
+			joined = errors.Join(joined, err)
+			continue
+		}
+		m.clearWindow(name)
+		if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
+			joined = errors.Join(joined, fmt.Errorf("vaults: destroy %s: %w", name, err))
+			continue
+		}
+		m.emit(Event{Kind: EventDestroyed, Name: name})
+	}
+	if err := os.Remove(identityPath(m.root)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		joined = errors.Join(joined, fmt.Errorf("vaults: destroy all: identity: %w", err))
+	}
+	if err := m.audit(installLog, "", AuditDestroyedAll, map[string]string{
+		"vaults": fmt.Sprintf("%d", len(names)),
+	}); err != nil {
+		joined = errors.Join(joined, err)
+	}
+	return joined
+}
+
+func configureWindowReason(name string, d time.Duration) string {
+	return "Change how long vault " + name + " stays open to " + human(d)
+}
+
+// Configure updates a vault's stored memory, CPUs, or unlock window.
+// Memory and CPUs apply at the next unlock. Changing the unlock window
+// asks Touch ID. A nil field is left unchanged.
+func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts) error {
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	if err := checkName(name); err != nil {
+		return err
+	}
+	if opt.Label != nil {
+		if err := checkLabel(*opt.Label); err != nil {
+			return err
+		}
+	}
+
+	m.mu.Lock()
+	v, err := loadVault(m.root, name)
+	if err != nil {
+		m.mu.Unlock()
+		return fmt.Errorf("vaults: configure %s: %w", name, err)
+	}
+	next := Options{MemoryMB: v.MemoryMB, CPUs: v.CPUs, UnlockFor: v.UnlockFor}
+	if opt.MemoryMB != nil {
+		next.MemoryMB = *opt.MemoryMB
+	}
+	if opt.CPUs != nil {
+		next.CPUs = *opt.CPUs
+	}
+	if opt.UnlockFor != nil {
+		next.UnlockFor = *opt.UnlockFor
+	}
+	max := m.max
+	m.mu.Unlock()
+
+	if next.MemoryMB < MinMemoryMB || next.MemoryMB > MaxMemoryMB {
+		return fmt.Errorf("vaults: configure %s: memory %d MB is outside %d-%d: %w", name, next.MemoryMB, MinMemoryMB, MaxMemoryMB, ErrOptions)
+	}
+	if next.CPUs < MinCPUs || next.CPUs > MaxCPUs {
+		return fmt.Errorf("vaults: configure %s: cpus %d is outside %d-%d: %w", name, next.CPUs, MinCPUs, MaxCPUs, ErrOptions)
+	}
+	if _, err := resolveWindow(next.UnlockFor, max, false); err != nil {
+		return fmt.Errorf("vaults: configure %s: %w", name, err)
+	}
+
+	windowChanged := opt.UnlockFor != nil && next.UnlockFor != v.UnlockFor
+	if windowChanged {
+		if err := m.approve(ctx, name, configureWindowReason(name, next.UnlockFor)); err != nil {
+			m.noteApproval(name, name, "configure", err)
+			return fmt.Errorf("vaults: configure %s: %w", name, err)
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, err := loadVault(m.root, name)
+	if err != nil {
+		return fmt.Errorf("vaults: configure %s: %w", name, err)
+	}
+	cur.MemoryMB = next.MemoryMB
+	cur.CPUs = next.CPUs
+	cur.UnlockFor = next.UnlockFor
+	fields := vaultFields(next)
+	if opt.Label != nil && *opt.Label != cur.Label {
+		cur.Label = *opt.Label
+		fields["label"] = cur.Label
+	}
+	if err := storeVault(m.root, cur); err != nil {
+		return fmt.Errorf("vaults: configure %s: %w", name, err)
+	}
+	return m.audit(name, name, AuditConfigured, fields)
+}
+
+// SetMaxUnlock changes the app-wide cap. d must be 1h, 8h, or 24h.
+// Open windows keep their current end. The next Unlock uses the new cap.
+func (m *Manager) SetMaxUnlock(d time.Duration) error {
+	if m == nil {
+		return errors.New("vaults: nil manager")
+	}
+	if d == 0 {
+		d = DefaultMaxUnlock
+	}
+	if !allowedMax(d) {
+		return fmt.Errorf("vaults: max unlock %s: must be 1h, 8h, or 24h", d)
+	}
+	m.mu.Lock()
+	m.max = d
+	m.mu.Unlock()
+	return nil
+}
+
+// SetReminderLead changes how long before lock the Reminder event fires.
+// Zero turns the reminder off. Open windows are re-armed with the new lead.
+func (m *Manager) SetReminderLead(d time.Duration) error {
+	if m == nil {
+		return errors.New("vaults: nil manager")
+	}
+	if d < 0 || d > maxUnlockCap {
+		return fmt.Errorf("vaults: reminder lead %s is outside 0 to 24h", d)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lead = d
+	now := m.now()
+	for name, w := range m.windows {
+		if w == nil || !now.Before(w.until) {
+			continue
+		}
+		m.arm(name, w.until)
+	}
+	return nil
+}

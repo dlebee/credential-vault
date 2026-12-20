@@ -1,0 +1,857 @@
+package kubernetes_test
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/dlebee/credential-vault/core/wasmhost"
+	"github.com/dlebee/credential-vault/spec/components"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+func TestPluginWasm(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+
+	view := uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
+	mustTree(t, view, "home")
+	if !strings.Contains(string(view), "Add clusters") || !strings.Contains(string(view), "kubectl 1.39.2") {
+		t.Fatalf("home view %s", view)
+	}
+
+	view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+	mustTree(t, view, "busy")
+	if !strings.Contains(string(view), "Asking the plugins") || !strings.Contains(string(view), `"progress"`) {
+		t.Fatalf("busy view %s", view)
+	}
+	if !h.called("discover") {
+		t.Fatalf("discover not called: %v", h.methods())
+	}
+
+	view = uiCall(t, p, protocol.UIParams{
+		Kind:   protocol.UINotify,
+		Name:   "discoverDone",
+		Params: discoverNotify(),
+	})
+	mustTree(t, view, "add")
+	if !strings.Contains(string(view), "Azure · Subscription A") || !strings.Contains(string(view), "1 listed cluster already in prod") {
+		t.Fatalf("picker groups %s", view)
+	}
+
+	// One searchable table with checkboxes; long cluster ids stay out of it.
+	if !strings.Contains(string(view), `"add-table"`) || !strings.Contains(string(view), `"select":"many"`) || strings.Contains(string(view), "sub-a:rg-prod") {
+		t.Fatalf("picker table %s", view)
+	}
+
+	h.resetCalls()
+	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0"}})
+	_ = picked
+	view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+	mustTree(t, view, "busy add")
+	if !strings.Contains(string(view), "Adding 1 cluster") {
+		t.Fatalf("add busy %s", view)
+	}
+	if got := h.lastParams("addClusters"); !strings.Contains(got, "azure-cli|sub-a:rg-prod:aks-prod") {
+		t.Fatalf("addClusters params %s", got)
+	}
+
+	h.addCluster("aks-prod", "Azure · Subscription A · eastus", "1.29.7")
+	view = uiCall(t, p, protocol.UIParams{
+		Kind:   protocol.UINotify,
+		Name:   "addDone",
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+	})
+	mustTree(t, view, "after add")
+	if !strings.Contains(string(view), "aks-prod") {
+		t.Fatalf("cluster missing %s", view)
+	}
+	if h.askCount() != 1 {
+		t.Fatalf("askHost count %d", h.askCount())
+	}
+	if !h.called("exportConfig") || !h.exported("kube/prod.config") {
+		t.Fatalf("export after add calls=%v exports=%v", h.methods(), h.exportNames())
+	}
+
+	h.resetCalls()
+	fileBody := base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\n"))
+	view = uiCall(t, p, protocol.UIParams{
+		Kind:          protocol.UIFile,
+		ID:            "import-kubeconfig",
+		Name:          "lab.kubeconfig",
+		ContentBase64: &fileBody,
+	})
+	mustTree(t, view, "busy import")
+	if !strings.Contains(string(view), "Importing kubeconfig") {
+		t.Fatalf("import busy %s", view)
+	}
+	if !h.called("importKubeconfig") {
+		t.Fatalf("importKubeconfig not called: %v", h.methods())
+	}
+	h.addCluster("imported", "Imported", "")
+	view = uiCall(t, p, protocol.UIParams{
+		Kind:   protocol.UINotify,
+		Name:   "importDone",
+		Params: json.RawMessage(`{"kind":"import","result":{"added":[{"name":"imported","host":"imported.example.com"}]}}`),
+	})
+	mustTree(t, view, "after import")
+	if h.askCount() != 1 {
+		t.Fatalf("import askHost %d", h.askCount())
+	}
+	if !h.called("exportConfig") || !h.exported("kube/prod.config") {
+		t.Fatalf("export after import calls=%v exports=%v", h.methods(), h.exportNames())
+	}
+
+	h.resetCalls()
+	h.mu.Lock()
+	promptsBefore := h.prompts
+	h.mu.Unlock()
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "clusters", Rows: []string{"aks-prod"}})
+	view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "remove-clusters"})
+	mustTree(t, view, "remove")
+	if got := h.lastParams("removeClusters"); !strings.Contains(got, "aks-prod") {
+		t.Fatalf("removeClusters params %s calls %v", got, h.methods())
+	}
+	if !h.called("exportConfig") {
+		t.Fatalf("export after remove %v", h.methods())
+	}
+	// The removed cluster's address loses its rule, with no prompt.
+	h.mu.Lock()
+	dropped, prompts := strings.Join(h.dropped, ","), h.prompts
+	h.mu.Unlock()
+	if dropped != "aks-prod.example.com:443" {
+		t.Fatalf("dropHosts %q", dropped)
+	}
+	if prompts != promptsBefore {
+		t.Fatalf("removing asked Touch ID: %d prompts, was %d", prompts, promptsBefore)
+	}
+
+	view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "cancel-add"})
+	mustTree(t, view, "cancel")
+
+	merge, _ := json.Marshal(protocol.MergeParams{Files: map[string]string{
+		"prod": base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nclusters:\n- name: prod/aks-prod\n  cluster:\n    server: https://127.0.0.1:1/aks-prod\ncontexts:\n- name: prod/aks-prod\n  context:\n    cluster: prod/aks-prod\n    user: prod/aks-prod\nusers:\n- name: prod/aks-prod\n  user:\n    client-certificate: /tmp/c.pem\ncurrent-context: prod/aks-prod\n")),
+		"dev":  base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nclusters:\n- name: dev/doks-lab\n  cluster:\n    server: https://127.0.0.1:2/doks-lab\ncontexts:\n- name: dev/doks-lab\n  context:\n    cluster: dev/doks-lab\n    user: dev/doks-lab\nusers:\n- name: dev/doks-lab\n  user:\n    client-certificate: /tmp/c.pem\ncurrent-context: dev/doks-lab\n")),
+	}})
+	merged, err := p.Call(context.Background(), protocol.MethodMerge, merge)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	var mergeRes protocol.MergeResult
+	if err := json.Unmarshal(merged, &mergeRes); err != nil {
+		t.Fatal(err)
+	}
+	body, err := protocol.DecodeContent(mergeRes.ContentBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "prod/aks-prod") || !strings.Contains(string(body), "dev/doks-lab") {
+		t.Fatalf("merged %s", body)
+	}
+
+	if _, err := p.Call(context.Background(), protocol.MethodStop, json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+}
+
+func TestPluginWasmJobAppliedOnce(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
+	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0"}})
+	_ = picked
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+
+	h.addCluster("aks-prod", "Azure · Subscription A · eastus", "1.29.7")
+	h.setJobStatus(map[string]any{
+		"busy": false,
+		"kind": "add",
+		"result": map[string]any{
+			"added": []map[string]string{{"name": "aks-prod", "host": "aks-prod.example.com"}},
+		},
+	})
+	h.resetCalls()
+
+	view := uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
+	mustTree(t, view, "open finished add")
+	if h.askCount() != 1 {
+		t.Fatalf("askHost count after open: %d", h.askCount())
+	}
+
+	view = uiCall(t, p, protocol.UIParams{
+		Kind:   protocol.UINotify,
+		Name:   "addDone",
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+	})
+	mustTree(t, view, "notify after open")
+	if h.askCount() != 1 {
+		t.Fatalf("askHost count after open+notify: %d", h.askCount())
+	}
+	if h.called("removeClusters") {
+		t.Fatalf("removeClusters after open+notify: %v", h.methods())
+	}
+	if !strings.Contains(string(view), "aks-prod") {
+		t.Fatalf("cluster missing after open+notify %s", view)
+	}
+}
+
+func TestPluginWasmStrayAddDone(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
+	h.resetCalls()
+
+	view := uiCall(t, p, protocol.UIParams{
+		Kind:   protocol.UINotify,
+		Name:   "addDone",
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+	})
+	mustTree(t, view, "stray addDone")
+	if h.askCount() != 0 {
+		t.Fatalf("stray addDone askHost count %d", h.askCount())
+	}
+	if h.called("removeClusters") {
+		t.Fatalf("stray addDone removeClusters %v", h.methods())
+	}
+}
+
+func TestPluginWasmAskHostDeclined(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	h.declineAsk = true
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
+	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0"}})
+	_ = picked
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+	h.addCluster("aks-prod", "Azure", "1.29")
+	h.resetCalls()
+	view := uiCall(t, p, protocol.UIParams{
+		Kind:   protocol.UINotify,
+		Name:   "addDone",
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+	})
+	mustTree(t, view, "askHost declined")
+	if got := h.lastParams("removeClusters"); !strings.Contains(got, "aks-prod") {
+		t.Fatalf("declined remove %s calls %v", got, h.methods())
+	}
+	if !strings.Contains(string(view), "declined") && !strings.Contains(string(view), "askHost") {
+		t.Fatalf("declined error missing %s", view)
+	}
+}
+
+// Every new cluster address is approved with one Touch ID. Declining it
+// takes all the new clusters out again.
+func TestPluginWasmAskHostsOnePrompt(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	h.declineHosts = map[string]bool{"aks-prod.example.com": true}
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0", "c1"}})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+	if got := h.lastParams("addClusters"); !strings.Contains(got, "aks-staging") || !strings.Contains(got, "aks-prod") {
+		t.Fatalf("addClusters params %s", got)
+	}
+	h.addCluster("aks-prod", "Azure · Subscription A", "1.29")
+	h.addCluster("aks-staging", "Azure · Subscription B", "1.39")
+	h.resetCalls()
+
+	view := uiCall(t, p, protocol.UIParams{
+		Kind: protocol.UINotify,
+		Name: "addDone",
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[
+			{"name":"aks-prod","host":"aks-prod.example.com"},
+			{"name":"aks-staging","host":"aks-staging.example.com"}
+		]}}`),
+	})
+	mustTree(t, view, "one prompt declined")
+	h.mu.Lock()
+	prompts := h.prompts
+	h.mu.Unlock()
+	if prompts != 1 || h.askCount() != 2 {
+		t.Fatalf("prompts %d, hosts asked %v", prompts, h.askHosts())
+	}
+	got := strings.Join(h.allParams("removeClusters"), " ")
+	if !strings.Contains(got, "aks-prod") || !strings.Contains(got, "aks-staging") {
+		t.Fatalf("declined clusters not removed %s calls %v", got, h.methods())
+	}
+	if !strings.Contains(string(view), "dropped") {
+		t.Fatalf("decline not shown %s", view)
+	}
+}
+
+func TestPluginWasmStatusViews(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+
+	cases := []struct {
+		name   string
+		status map[string]any
+		err    error
+		want   string
+		click  string
+	}{
+		{
+			name:   "kubectl missing",
+			status: map[string]any{"text": "kubectl is not installed · 0 clusters in prod", "level": "error"},
+			want:   "kubectl is not installed",
+			click:  "fix-kubectl",
+		},
+		{
+			name:   "kubelogin missing",
+			status: map[string]any{"text": "kubectl 1.39.2 · kubelogin missing · 1 clusters in prod", "level": "warning"},
+			want:   "kubelogin missing",
+			click:  "fix-kubelogin",
+		},
+		{
+			name: "daemon error",
+			err:  errUnexpected("kubed", "status"),
+			want: "unexpected",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost()
+			h.status = tc.status
+			h.statusErr = tc.err
+			p := loadPlugin(t, wasm, h.handle)
+			startPlugin(t, p)
+			view := uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
+			mustTree(t, view, tc.name)
+			if !strings.Contains(string(view), tc.want) {
+				t.Fatalf("%s view %s", tc.name, view)
+			}
+			if tc.click != "" {
+				h.resetCalls()
+				view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: tc.click})
+				mustTree(t, view, tc.click)
+				if !h.called("status") {
+					t.Fatalf("%s did not refresh: %v", tc.click, h.methods())
+				}
+			}
+		})
+	}
+}
+
+type fakeHost struct {
+	mu           sync.Mutex
+	calls        []string
+	params       map[string][]string
+	exports      []string
+	asks         []string
+	prompts      int
+	clusters     []map[string]string
+	status       map[string]any
+	statusErr    error
+	declineAsk   bool
+	declineHosts map[string]bool
+	jobStatus    map[string]any
+	dropped      []string
+	mac          string // the macHookup state: on or off
+	dropPrompts  int
+}
+
+func newFakeHost() *fakeHost {
+	return &fakeHost{
+		params: map[string][]string{},
+		status: map[string]any{"text": "kubectl 1.39.2 · 0 clusters in prod", "level": "ready"},
+	}
+}
+
+func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessage, error) {
+	msg, err := protocol.Decode(req)
+	if err != nil {
+		return nil, err
+	}
+	switch msg.Kind() {
+	case protocol.KindNotification:
+		return nil, nil
+	case protocol.KindRequest:
+		got, err := msg.Request()
+		if err != nil {
+			return nil, err
+		}
+		switch got.Method {
+		case protocol.MethodDaemon:
+			params, err := got.DecodeDaemon()
+			if err != nil {
+				return nil, err
+			}
+			if params.Daemon != "kubed" {
+				return nil, errUnexpected("daemon", params.Daemon)
+			}
+			h.mu.Lock()
+			h.calls = append(h.calls, params.Call.Method)
+			h.params[params.Call.Method] = append(h.params[params.Call.Method], string(params.Call.Params))
+			h.mu.Unlock()
+			result, err := h.fakeKubed(params.Call.Method, params.Call.Params)
+			if err != nil {
+				resp, rerr := protocol.NewErrorResponse(got.ID, protocol.Error{Code: protocol.CodeInternalError, Message: err.Error()})
+				if rerr != nil {
+					return nil, rerr
+				}
+				return json.Marshal(resp)
+			}
+			resp, err := protocol.NewResult(got.ID, result)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case protocol.MethodStore:
+			resp, err := protocol.NewResult(got.ID, map[string]string{"value": ""})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case protocol.MethodExport:
+			params, err := got.DecodeExport()
+			if err != nil {
+				return nil, err
+			}
+			h.mu.Lock()
+			h.exports = append(h.exports, params.Name)
+			h.mu.Unlock()
+			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{}`))
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case "macHookup":
+			var params struct {
+				Op string `json:"op"`
+			}
+			_ = json.Unmarshal(got.Params, &params)
+			h.mu.Lock()
+			switch params.Op {
+			case "on", "off":
+				h.mac = params.Op
+			}
+			state := h.mac
+			if state == "" {
+				state = "off"
+			}
+			h.mu.Unlock()
+			resp, err := protocol.NewResult(got.ID, map[string]string{"state": state, "file": "~/.kube/config", "original": "~/.kube/config.credential-vault-original"})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case "dropHosts":
+			var params struct {
+				Hosts []string `json:"hosts"`
+			}
+			_ = json.Unmarshal(got.Params, &params)
+			h.mu.Lock()
+			h.dropped = append(h.dropped, params.Hosts...)
+			h.mu.Unlock()
+			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{"dropped":[]}`))
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case "askHosts":
+			var params struct {
+				Hosts []string `json:"hosts"`
+			}
+			_ = json.Unmarshal(got.Params, &params)
+			h.mu.Lock()
+			h.prompts++
+			decline := h.declineAsk
+			for _, host := range params.Hosts {
+				h.asks = append(h.asks, host)
+				if h.declineHosts[host] {
+					decline = true
+				}
+			}
+			h.mu.Unlock()
+			if decline {
+				resp, err := protocol.NewErrorResponse(got.ID, protocol.Error{Code: protocol.CodeInternalError, Message: "askHost declined"})
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(resp)
+			}
+			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{"added":[]}`))
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case protocol.MethodAskHost:
+			params, err := got.DecodeAskHost()
+			if err != nil {
+				return nil, err
+			}
+			h.mu.Lock()
+			h.asks = append(h.asks, params.Host)
+			decline := h.declineAsk || h.declineHosts[params.Host]
+			h.mu.Unlock()
+			if decline {
+				resp, err := protocol.NewErrorResponse(got.ID, protocol.Error{Code: protocol.CodeInternalError, Message: "askHost declined"})
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(resp)
+			}
+			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{}`))
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		default:
+			return nil, errUnexpected("request", got.Method)
+		}
+	default:
+		return nil, errUnexpected("message", string(msg.Kind()))
+	}
+}
+
+func (h *fakeHost) fakeKubed(method string, params json.RawMessage) (json.RawMessage, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch method {
+	case "status":
+		if h.statusErr != nil {
+			return nil, h.statusErr
+		}
+		return json.Marshal(h.status)
+	case "listClusters":
+		return json.Marshal(map[string]any{"clusters": h.clusters})
+	case "discover", "addClusters", "importKubeconfig":
+		return json.Marshal(map[string]any{"started": true})
+	case "jobStatus":
+		if h.jobStatus != nil {
+			return json.Marshal(h.jobStatus)
+		}
+		return json.Marshal(map[string]any{"busy": true, "kind": "discover"})
+	case "removeClusters":
+		var req struct {
+			Names []string `json:"names"`
+		}
+		_ = json.Unmarshal(params, &req)
+		drop := map[string]bool{}
+		for _, name := range req.Names {
+			drop[name] = true
+		}
+		kept := h.clusters[:0]
+		for _, c := range h.clusters {
+			if !drop[c["name"]] {
+				kept = append(kept, c)
+			}
+		}
+		h.clusters = kept
+		var unused []string
+		for name := range drop {
+			unused = append(unused, name+".example.com:443")
+		}
+		return json.Marshal(map[string]any{"removed": req.Names, "unusedHosts": unused})
+	case "exportConfig":
+		return json.Marshal(map[string]any{
+			"name":       "kube/prod.config",
+			"kubeconfig": "apiVersion: v1\nkind: Config\nclusters:\ncontexts:\nusers:\n",
+		})
+	default:
+		return nil, errUnexpected("kubed", method)
+	}
+}
+
+func (h *fakeHost) addCluster(name, where, version string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.clusters = append(h.clusters, map[string]string{"name": name, "where": where, "version": version})
+}
+
+func (h *fakeHost) setJobStatus(st map[string]any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.jobStatus = st
+}
+
+func (h *fakeHost) resetCalls() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = nil
+	h.params = map[string][]string{}
+	h.exports = nil
+	h.asks = nil
+}
+
+func (h *fakeHost) methods() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := append([]string(nil), h.calls...)
+	return out
+}
+
+func (h *fakeHost) called(method string) bool {
+	for _, c := range h.methods() {
+		if c == method {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *fakeHost) lastParams(method string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	list := h.params[method]
+	if len(list) == 0 {
+		return ""
+	}
+	return list[len(list)-1]
+}
+
+func (h *fakeHost) allParams(method string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.params[method]...)
+}
+
+func (h *fakeHost) askCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.asks)
+}
+
+func (h *fakeHost) askHosts() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.asks...)
+}
+
+func (h *fakeHost) exported(name string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, n := range h.exports {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *fakeHost) exportNames() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.exports...)
+}
+
+func discoverNotify() json.RawMessage {
+	return json.RawMessage(`{"kind":"discover","result":{"clusters":[{"id":"azure-cli|sub-a:rg-prod:aks-prod","name":"aks-prod","group":"Azure · Subscription A","where":"Azure · Subscription A · eastus","version":"1.29.7","region":"eastus","inVault":false},{"id":"azure-cli|sub-b:rg-staging:aks-staging","name":"aks-staging","group":"Azure · Subscription B","where":"Azure · Subscription B · eastus","version":"1.39.0","region":"eastus","inVault":false},{"id":"do:doks-lab","name":"doks-lab","group":"DigitalOcean · nyc1","where":"DigitalOcean · nyc1","version":"1.30.2","region":"nyc1","inVault":true}],"notes":["Linode isn't signed in, so its clusters can't be listed."]}}`)
+}
+
+func loadPlugin(t *testing.T, wasm []byte, host wasmhost.HostHandler) *wasmhost.Plugin {
+	t.Helper()
+	p, err := wasmhost.Load(context.Background(), wasm, wasmhost.Limits{Host: host})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	return p
+}
+
+func startPlugin(t *testing.T, p *wasmhost.Plugin) {
+	t.Helper()
+	start, err := json.Marshal(protocol.StartParams{
+		Vault: "prod",
+		Channels: map[string]protocol.Channel{
+			"kubectl": {
+				Address: "https://127.0.0.1:41020",
+				CA:      "/tmp/ca.pem",
+				Cert:    "/tmp/c.pem",
+				Key:     "/tmp/k.pem",
+			},
+		},
+		Exports: "/Users/someone/.cv-test/exports/kubernetes",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Call(context.Background(), protocol.MethodStart, start); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+}
+
+// The copy lines use the exports folder the app gives at start, not a
+// guessed ~/.cv path.
+func TestPluginWasmKubeconfigPath(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	view := uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
+	if !strings.Contains(string(view), "/Users/someone/.cv-test/exports/kubernetes/kube/prod.config") || strings.Contains(string(view), "~/.cv/exports") {
+		t.Fatalf("kubeconfig path not from start: %s", view)
+	}
+	// Use comes first with Add clusters and the count; the table is on
+	// the Clusters tab.
+	v := string(view)
+	// Each tab's children come before its label in the JSON.
+	add, useLabel := strings.Index(v, `"add-clusters"`), strings.Index(v, `"label":"Use"`)
+	remove, listLabel := strings.Index(v, `"remove-clusters"`), strings.Index(v, `"label":"Clusters (0)"`)
+	if !strings.Contains(v, "No clusters in prod's kubeconfig yet") || add < 0 || !(add < useLabel && useLabel < remove && remove < listLabel) {
+		t.Fatalf("buttons on the wrong tab: %s", v)
+	}
+}
+
+func uiCall(t *testing.T, p *wasmhost.Plugin, ev protocol.UIParams) []byte {
+	t.Helper()
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := p.Call(context.Background(), protocol.MethodUI, raw)
+	if err != nil {
+		t.Fatalf("ui %s %s: %v", ev.Kind, ev.ID+ev.Name, err)
+	}
+	return view
+}
+
+func mustTree(t *testing.T, view []byte, label string) {
+	t.Helper()
+	if err := components.Validate(view); err != nil {
+		t.Fatalf("%s tree: %v\n%s", label, err, view)
+	}
+}
+
+func requireWasip1(t *testing.T) {
+	t.Helper()
+	out, err := exec.Command("go", "tool", "dist", "list").Output()
+	if err != nil {
+		t.Skipf("GOOS=wasip1 GOARCH=wasm builds are unavailable: go tool dist list: %v", err)
+	}
+	if !strings.Contains(string(out), "wasip1/wasm") {
+		t.Skip("GOOS=wasip1 GOARCH=wasm builds are unavailable: this toolchain does not list wasip1/wasm")
+	}
+}
+
+func buildPluginWasm(t *testing.T) []byte {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "plugin.wasm")
+	cmd := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-buildmode=c-shared", "-o", out, ".")
+	cmd.Dir = filepath.Join(moduleRoot(t), "wasm")
+	cmd.Env = append(os.Environ(),
+		"GOOS=wasip1",
+		"GOARCH=wasm",
+		"CGO_ENABLED=0",
+	)
+	log, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("build plugin.wasm: %v\n%s", err, log)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) < 4 || string(b[:4]) != "\x00asm" {
+		t.Fatalf("plugin.wasm is not wasm (%d bytes)", len(b))
+	}
+	return b
+}
+
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(1)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	return filepath.Dir(file)
+}
+
+type unexpected string
+
+func (e unexpected) Error() string { return string(e) }
+
+func errUnexpected(kind, value string) error {
+	return unexpected("unexpected " + kind + " " + value)
+}
+
+// A failed add stays on screen: the refresh that follows a job note (an
+// open event) must not wipe it.
+func TestPluginWasmAddErrorSurvivesRefresh(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0", "c1"}})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+	_ = uiCall(t, p, protocol.UIParams{
+		Kind:   protocol.UINotify,
+		Name:   "addDone",
+		Params: json.RawMessage(`{"kind":"add","error":"no cluster was added: aks-prod: kubeconfig has no cluster server"}`),
+	})
+	view := uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
+	if !strings.Contains(string(view), "kubeconfig has no cluster server") {
+		t.Fatalf("add error gone after refresh: %s", view)
+	}
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+	view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
+	if strings.Contains(string(view), "kubeconfig has no cluster server") {
+		t.Fatalf("old error kept after a new action: %s", view)
+	}
+}
+
+// The "kubectl on this Mac" switch reads the app's hookup on open and
+// asks the app to turn it on and off; the plugin never touches the file.
+func TestPluginWasmKubectlOnMacSwitch(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
+	if !strings.Contains(view, `"id":"kube-on-mac"`) || !strings.Contains(view, "Off: kubectl uses your own ~/.kube/config.") {
+		t.Fatalf("no off switch: %s", view)
+	}
+	on, off := true, false
+	view = string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &on}))
+	if h.mac != "on" || !strings.Contains(view, "~/.kube/config.credential-vault-original") {
+		t.Fatalf("on: mac=%q %s", h.mac, view)
+	}
+	uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &off})
+	if h.mac != "off" {
+		t.Fatalf("off: mac=%q", h.mac)
+	}
+}

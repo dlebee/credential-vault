@@ -1,0 +1,21 @@
+manifest: 1
+id: shell
+name: Shell
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/shell
+
+tools:
+  bash: ">=5.2 <6"             # with coreutils, ps, which, tar, less, vi, jq
+
+daemons:
+  term:
+    channels:
+      terminal:                # the Shell tab, and cv shell in your terminal
+        type: unix
+
+assets:
+  plugin.wasm: "sha256:…"
+  term-linux-arm64: "sha256:…"

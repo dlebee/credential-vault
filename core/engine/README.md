@@ -1,0 +1,129 @@
+# engine
+
+Wires vaults, rules, the installer, exports, egress, channels, control, and wasmhost into one process. The real app and the tests call `New` the same way. Tests pass fakes.
+
+```bash
+go test -race -count=1 -tags fakes ./core/engine/...
+```
+
+## API
+
+```go
+e, err := engine.New(engine.Config{
+    Root:        root,
+    Approver:    approver,
+    Sealer:      sealer,
+    Hypervisor:  hypervisor,
+    Releases:    releases,
+    Sources:     toolsrc,
+    Prompt:      prompt,
+    DialContext: dial,
+    Resolver:    resolver,
+    Clock:        clock,
+    MaxUnlock:    8 * time.Hour, // 0 uses vaults.DefaultMaxUnlock
+    ReminderLead: 2 * time.Minute, // 0 uses vaults.DefaultReminderLead
+})
+
+err = e.Setup(ctx) // shows and checks the recovery code in native sheets
+created, err := e.CreateVault(ctx, "prod", vaults.Options{})
+err = e.Unlock(ctx, "prod", "unlock prod", 0)
+err = e.UnlockAfterApproval(ctx, "prod", reason, 0, afterApproval)
+err = e.KeepOpen(ctx, "prod", 15*time.Minute)
+err = e.Lock("prod")
+err = e.Configure(ctx, "prod", vaults.ConfigureOpts{UnlockFor: &window})
+err = e.SetUnlockLimits(time.Hour, 0) // reminderLead 0 turns reminders off
+n, err := e.Recover(ctx)             // vault count after recovery
+err = e.NewRecoveryCode(ctx, reason) // show and check, then commit
+
+plan, err := e.Plan(ctx, src, "prod", nil)
+err = e.Install(ctx, plan, installer.Choices{}, reason)
+up, err := e.Update(ctx, "prod", "hello")
+view, err := e.PluginView(ctx, "prod", "hello")
+view, err = e.PluginEvent(ctx, "prod", "hello", protocol.UIParams{Kind: protocol.UIClick, ID: "check"})
+rules, err := e.Rules("prod")
+err = e.Block("prod", "api.github.com:443")
+snap, err := e.Activity("prod", since)
+entries, err := e.Audit("prod", audit.Filter{})
+events := e.Events()
+e.ApprovalPending("prod", "Cursor", reason)
+e.ApprovalDone("prod")
+```
+
+`Unlock` asks vaults for the disk key (Touch ID), creates and starts the VM, waits until the guest agent answers, pushes installed tools and daemons, starts those daemons, then for each plugin opens channels, loads `plugin.wasm`, opens the control connection, and calls `start`. Egress is served on the VM proxy vsock port. The guest writes one identity line naming the daemon that owns the loopback proxy port before the CONNECT bytes. That label is accounting inside one vault, not a boundary between plugins.
+
+`UnlockAfterApproval` is the same unlock. `afterApproval` runs when Touch ID returns (approved, refused, or cancelled), before the VM starts. The MCP adapter emits `approval.pending` with the paired app name from the pairing record, then calls `UnlockAfterApproval` and emits `approval.done` from that callback, so the banner ends when the prompt ends rather than after VM boot.
+
+`Lock` calls `stop` on every plugin, closes channels (they refuse while locked), stops the VM, and audits. Expiry and the reminder come from vaults events. `KeepOpen` passes through.
+
+`Config.MaxUnlock` and `Config.ReminderLead` are passed to `vaults.Open`. The app reads them from general `maxUnlock` and buddy `remindBefore`. `SetUnlockLimits` re-applies both when those settings change. A zero `ReminderLead` at `New` uses the 2 minute default; `SetUnlockLimits(max, 0)` turns reminders off.
+
+`Install` of an update on an open vault stops the running plugin, then pushes and starts the new one. `Recover` returns how many vaults the installation holds. `NewRecoveryCode` shows and checks the new code in the same native sheets as setup; a cancel keeps the old code. `ApprovalPending` and `ApprovalDone` emit `approval.pending` and `approval.done` for an MCP unlock prompt.
+
+## Host calls
+
+| Call | What the engine does |
+|---|---|
+| `daemon` | `control.Call` for that plugin's own daemons |
+| `export` | The engine filters Kubernetes and Git bodies, then `exports.Put` writes the per-vault file. Shared merge runs after plugin.wasm returns from the outer call, serialized per plugin, and the merge result is filtered the same way. A refused body is not written. The vault audit log records `export.refuse`. |
+| `askHost` | `rules.Ask` (Touch ID), then `egress.Recheck`. The grant applies to the asking plugin as a whole, so every daemon of that plugin may use the host. |
+| `addTool` | optional tool of that plugin, Touch ID, resolve the lock, fetch into a private temp dir, guest push, then installer record and audit |
+| `askSecret` | native prompt; the typed bytes go to a new channel pipe; plugin.wasm only sees `delivered` or `cancelled`. Delivered and cancelled are audited. |
+| `store` | per-vault, per-plugin JSON file, size-capped |
+| `audit` / `log` | the vault audit log and a bounded log ring |
+
+`PluginView` validates the tree with `spec/components`. An invalid tree becomes an error view.
+
+## Wiring notes
+
+- `guest/agent` listens on vsock 1031, connects to a plugin's daemons as soon as the control connection opens, accepts `daemon` / `start` / `stop` admin ops (including `plugin` on those lines), drains a tool/daemon body before an early error reply, and relays `HTTPS_PROXY` to the host.
+- `guest/supervisor` gives each daemon its own `127.0.0.1` proxy port, can `Add` and `StopPlugin` after the first start, and copies `SSL_CERT_FILE` and `CV_HELLO_TEST_SECRET_OUT` when they are set. The agent listens on each port and labels egress from the port.
+- `core/control.Connect` opens the plugin control connection at start, before the first call.
+- `core/vaults.Log` returns the vault audit log so every package shares one writer. `Log` holds the manager lock while it opens that log.
+- `Config.DaemonFile` lets tests push a host-built daemon. The real app leaves it nil and pushes the linux asset.
+
+## Decisions
+
+- Setup saves the shared sign-in and recovery code. No vault is created
+  during setup. `CreateVault` before Setup returns `finish setup first`.
+  The recovery code is shown and checked only in native sheets.
+- A plugin that fails to start does not keep its vault locked: unlock records
+  `plugin.start.failed` (with the error, cut to 300 bytes) and starts the others.
+  Installing a plugin that fails to start records the same entry and returns the error.
+
+- Removing a plugin, or destroying a vault, removes that vault's exported
+  files. When other vaults still have the plugin, shared files are rebuilt
+  with the merge of one that is open; when none is open, shared files are
+  removed and come back the next time the plugin exports from one of them.
+
+- The engine reconstructs `<root>/plugins/<vault>/<id>/<version>/` from the installer record. The installer does not export that path.
+- askSecret params are `{daemon, channel, reason, label}`. `spec/protocol` has no type yet; a well-formed envelope is enough.
+- askSecret delivery: the engine writes a 4-byte big-endian length and then the secret bytes on the channel pipe. The daemon reads exactly those bytes, writes `ok\n`, and closes. The engine returns `delivered` only after that ack. The value buffer from the prompt is zeroed after the write.
+- askSecret audits `askSecret.delivered` and `askSecret.cancelled` with vault, plugin, daemon, channel, and label. The value and its length are not fields. Tests set `CV_HELLO_TEST_SECRET_OUT` so hellod writes the received bytes to a file the test reads; plugin.wasm only ever sees `delivered` or `cancelled`.
+- `waitAgent` retries until the guest answers. A 30s timeout is only a failure guard.
+- Tests build Hello with its Makefile and install from that folder. The fake VM runs the real agent and supervisor in-process. hellod is built for the host OS with `-tags fakes` so the secret sink exists only in tests.
+- Daemon notifications become `ui` `notify` and a plugin view event. Shared export merge waits until plugin.wasm returns, because wasmhost refuses re-entry.
+- `CreateVault`, `NewRecoveryCode`, and `Recover` show or ask for the recovery code through the prompt port. The code is not returned to the caller. `NewRecoveryCode` shows and checks the new code before committing it.
+- `Recover` returns the vault count so the UI can say how many vaults came back.
+- Test roots live under `/tmp` so unix channel sockets stay inside darwin's 104-byte `sun_path`.
+- Hello's `fetch` trusts `SSL_CERT_FILE` so a darwin test daemon can verify the fake internet CA.
+- Export format is recognised by plugin id, not a manifest field: `kubernetes` is a kubeconfig, `git` is a gitconfig. Other plugins write their files unchanged. The install plan already lists each export name so the screen can say the plugin writes files the user may feed to other tools.
+- A kubeconfig is refused when it contains `exec`, `auth-provider`, `command`, or `cmd`, when a cluster server is not this plugin's channel on `127.0.0.1`, or when a certificate or key path is not under the data root. The port list is every vault's channel for that plugin, because shared `kube/config` names every vault.
+- A per-vault gitconfig may only use the keys `plugins/git/gitconfig` writes: `url.*.insteadOf`, `http.*.proxy`, `http.*.extraHeader`, `user.signingkey`, `gpg.format`, `commit.gpgsign`, and `gpg.ssh.program` when it equals `Config.Helper`. Shared git `config` may only `[include] path = <vault>.gitconfig`.
+- While plugin.wasm is inside the export host call, shared merge cannot re-enter wasm. The first `Put` writes a placeholder shared file that already passes the filter. The real merge runs afterwards.
+- Removing a vault rebuilds shared files with the remaining vault's merge. That merge result is filtered the same way; a refused body is not written.
+
+## Open issues
+
+- The real guest image still has to start the agent, the supervisor, and `ServeProxy`. This package talks vsock; it does not boot Linux.
+- A vault name must also be a start-params slug (`[a-z]...`) because plugin `start` uses that grammar.
+- `PluginView` on a locked vault returns an error view rather than a Go error.
+- Tool fetch uses `resolver.Fetch`, which dials the URL in the lock. Hello has no tools. A plugin with tools needs the fake tool sources' URLs, or Fetch will try the public internet.
+- Runtime layers and archive unpack run only when tool sources are the public sites (`Sources` nil or a zero `Resolver`). Tests that point `KubeBase`, `GitHubAPI`, `PyPIBase`, or `AZL3Base` at a fake keep the previous stand-in install path.
+
+## Tools and runtimes
+
+On Install, Update, unlock, and `addTool`, the engine installs the plugin's `runtimes` (and their deps) from the pinned Azure Linux 3 RPMs in `runtimes.json`, then pushes each locked tool with `kind`, `member`, `entry`, and `launcher`. Layers are `certs`, `libc`, `shell`, `python`, and `git`. tzdata is omitted, matching the old app. The engine does not run `check` after install in this round; `core/toolcheck` does.
+
+## Shells
+
+A vault has an Allow shells switch (`SetShells`, off by default, Touch ID to turn on, audited as `vault.shells`). `OpenShell` refuses with `ErrShellsOff` while it is off and for a locked vault. The first shell installs the `shell` and `certs` runtime layers in the vault. A shell is one agent connection carrying `spec/wire` shell frames; `Shell.Write`, `Resize` and `Close` act on it and a `ShellSink` receives output and the exit code. Lock, destroy and turning the switch off close every shell of the vault. `shell.opened` and `shell.closed` are audited; content never is. At most `MaxShells` (8) per vault.

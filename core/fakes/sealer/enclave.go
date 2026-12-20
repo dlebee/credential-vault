@@ -1,0 +1,262 @@
+//go:build fakes
+
+// Package sealer is a software Secure Enclave for tests (build tag fakes).
+// Keys are P-256. The API returns a KeyRef and wrapped blobs only; private
+// key bytes stay inside Enclave.
+package sealer
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sync"
+
+	port "github.com/dlebee/credential-vault/core/ports/sealer"
+)
+
+// Enclave is an in-memory sealer. It must be constructed with New and must
+// not be copied.
+type Enclave struct {
+	mu       sync.Mutex
+	approver port.Approver
+	gen      uint64
+	keys     map[string]*record
+}
+
+type record struct {
+	label string
+	gen   uint64
+	priv  *ecdh.PrivateKey
+}
+
+// New returns a software enclave that asks approver before every successful
+// cryptographic unwrap. A nil approver makes Unwrap return an error.
+func New(approver port.Approver) *Enclave {
+	return &Enclave{
+		approver: approver,
+		keys:     make(map[string]*record),
+	}
+}
+
+var _ port.Sealer = (*Enclave)(nil)
+
+// CreateKey implements port.Sealer. label is stored on the reference and
+// sent as Request.Vault when the key is unwrapped.
+func (e *Enclave) CreateKey(ctx context.Context, label string) (port.KeyRef, error) {
+	if err := e.ready(ctx); err != nil {
+		return port.KeyRef{}, err
+	}
+	if label == "" {
+		return port.KeyRef{}, errors.New("sealer: empty key label")
+	}
+	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return port.KeyRef{}, fmt.Errorf("sealer: generate key: %w", err)
+	}
+	id, err := newID()
+	if err != nil {
+		return port.KeyRef{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return port.KeyRef{}, fmt.Errorf("sealer: %w", err)
+	}
+	if e.keys == nil {
+		e.keys = make(map[string]*record)
+	}
+	for {
+		if _, exists := e.keys[id]; !exists {
+			break
+		}
+		id, err = newID()
+		if err != nil {
+			return port.KeyRef{}, err
+		}
+	}
+	e.keys[id] = &record{label: label, gen: e.gen, priv: priv}
+	return port.KeyRef{ID: id, Label: label}, nil
+}
+
+// Wrap implements port.Sealer. It seals with the public key and does not
+// call the approver.
+func (e *Enclave) Wrap(ctx context.Context, key port.KeyRef, plaintext []byte) ([]byte, error) {
+	if err := e.ready(ctx); err != nil {
+		return nil, err
+	}
+	plaintext = bytes.Clone(plaintext)
+	e.mu.Lock()
+	rec, err := e.usable(key)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+	pubBytes := bytes.Clone(rec.priv.PublicKey().Bytes())
+	gen := rec.gen
+	e.mu.Unlock()
+
+	pub, err := ecdh.P256().NewPublicKey(pubBytes)
+	if err != nil {
+		return nil, fmt.Errorf("sealer: public key: %w", err)
+	}
+	blob, err := seal(pub, plaintext, aadFor(key.ID, key.Label))
+	if err != nil {
+		return nil, fmt.Errorf("sealer: wrap: %w", err)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rec, err = e.usable(key)
+	if err != nil {
+		return nil, err
+	}
+	if rec.gen != gen {
+		return nil, port.ErrKeyInvalidated
+	}
+	return blob, nil
+}
+
+// Unwrap implements port.Sealer. A structurally valid blob is opened only
+// after a fresh Approved result. Malformed blobs are refused before the prompt.
+func (e *Enclave) Unwrap(ctx context.Context, key port.KeyRef, wrapped []byte, reason string) ([]byte, error) {
+	if err := e.ready(ctx); err != nil {
+		return nil, err
+	}
+	if e.approver == nil {
+		return nil, errors.New("sealer: no biometric approver")
+	}
+	wrapped = bytes.Clone(wrapped)
+
+	e.mu.Lock()
+	rec, err := e.usable(key)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+	label := rec.label
+	e.mu.Unlock()
+
+	eph, nonce, ct, err := parse(wrapped)
+	if err != nil {
+		return nil, fmt.Errorf("sealer: unwrap: %w", err)
+	}
+
+	res, err := e.approver.Approve(ctx, port.Request{Vault: label, Reason: reason})
+	if err != nil {
+		return nil, fmt.Errorf("sealer: biometric approval: %w", err)
+	}
+	if res.Decision != port.Approved {
+		return nil, notApproved(res.Decision)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("sealer: %w", err)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rec, err = e.usable(key)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := open(rec.priv, eph, nonce, ct, aadFor(key.ID, label))
+	if err != nil {
+		return nil, fmt.Errorf("sealer: unwrap: %w", err)
+	}
+	return plain, nil
+}
+
+// Delete implements port.Sealer. An invalidated key can still be deleted.
+func (e *Enclave) Delete(ctx context.Context, key port.KeyRef) error {
+	if err := e.ready(ctx); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rec, err := e.get(key)
+	if err != nil {
+		return err
+	}
+	rec.priv = nil
+	delete(e.keys, key.ID)
+	return nil
+}
+
+// Keys returns how many keys the enclave currently holds, including
+// invalidated keys that have not been deleted.
+func (e *Enclave) Keys() int {
+	if e == nil {
+		return 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.keys)
+}
+
+// SimulateEnrollmentChange invalidates every existing key, as a change to
+// the enrolled biometrics does. Keys created after the call are usable.
+// Wrap and Unwrap of an invalidated key return ErrKeyInvalidated until Delete.
+func (e *Enclave) SimulateEnrollmentChange() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.gen++
+	for _, rec := range e.keys {
+		rec.priv = nil
+	}
+}
+
+func (e *Enclave) ready(ctx context.Context) error {
+	if e == nil {
+		return errors.New("sealer: nil sealer")
+	}
+	if ctx == nil {
+		return errors.New("sealer: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("sealer: %w", err)
+	}
+	return nil
+}
+
+func (e *Enclave) get(key port.KeyRef) (*record, error) {
+	if key.ID == "" {
+		return nil, port.ErrUnknownKey
+	}
+	rec := e.keys[key.ID]
+	if rec == nil || rec.label != key.Label {
+		return nil, port.ErrUnknownKey
+	}
+	return rec, nil
+}
+
+func (e *Enclave) usable(key port.KeyRef) (*record, error) {
+	rec, err := e.get(key)
+	if err != nil {
+		return nil, err
+	}
+	if rec.priv == nil || rec.gen != e.gen {
+		return nil, port.ErrKeyInvalidated
+	}
+	return rec, nil
+}
+
+func newID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("sealer: key id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func notApproved(d port.Decision) error {
+	if d == "" {
+		d = "unspecified"
+	}
+	return fmt.Errorf("%w (%s)", port.ErrNotApproved, d)
+}

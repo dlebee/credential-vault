@@ -1,0 +1,150 @@
+# Release the macOS app: push a tag like macos/v0.7.0.
+# One job on macOS (arm64):
+#   1. vault images: kernel and initramfs (apps/macos/images, pinned
+#      downloads, no Docker)
+#   2. the app: make -C apps/macos/packaging app VERSION=<version>. A
+#      release version bundles no plugins: the app installs the official
+#      plugins from their own releases (plugins/<id>/v<version>, see
+#      release-plugin.yml), so publish those first.
+#   3. re-sign with Developer ID (hardened runtime, timestamp,
+#      entitlements.release.plist), notarize, staple, DMG, GitHub Release
+# Same signing setup as dlebee/k8s-buddy (see docs/releasing.md):
+#   environment "release" secrets: MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD,
+#                                  AC_APPLE_ID, AC_APP_PASSWORD
+#   repository variables:          MACOS_SIGNING_IDENTITY, AC_TEAM_ID
+name: release-macos
+
+on:
+  push:
+    tags: ["macos/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  app:
+    runs-on: macos-26 # Swift 6.2: SwiftTerm needs swift-tools 6.2
+    environment: release # signing secrets live here, readable only by release jobs
+    permissions:
+      contents: write # create the release
+    env:
+      MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+      AC_TEAM_ID: ${{ vars.AC_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - name: Use the newest Xcode
+        run: |
+          set -euo pipefail
+          xc="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xc" ] && sudo xcode-select -s "$xc"
+          xcodebuild -version
+          swift --version
+
+      - name: Version from tag
+        id: v
+        run: echo "version=${GITHUB_REF_NAME#macos/v}" >> "$GITHUB_OUTPUT"
+
+      - name: Import Developer ID certificate into a temporary keychain
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # Only codesign may use the key without a prompt.
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MACOS_CERT_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          existing=()
+          while IFS= read -r kc; do existing+=("$(echo "$kc" | tr -d ' "')"); done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" ${existing[@]+"${existing[@]}"}
+          security find-identity -v -p codesigning "$KEYCHAIN"
+
+      - name: Build the app (vault images, UI, engine)
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          make -C apps/macos/packaging app VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER"
+          # A release build carries no bundled plugins and no test hooks.
+          test ! -e "apps/macos/packaging/out/Credential Vault.app/Contents/Resources/dev-plugins"
+          test -s "apps/macos/packaging/out/Credential Vault.app/Contents/Resources/images/Image"
+          mkdir -p build
+          rm -rf build/credential-vault.app
+          ditto "apps/macos/packaging/out/Credential Vault.app" build/credential-vault.app
+
+      - name: Sign with Developer ID (hardened runtime)
+        env:
+          SIGN_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          APP=build/credential-vault.app
+          ENT=apps/macos/packaging/entitlements.release.plist
+          codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$APP/Contents/MacOS/cv"
+          codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp --entitlements "$ENT" "$APP/Contents/MacOS/CredentialVault"
+          codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp --entitlements "$ENT" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          sh apps/macos/packaging/check-nofakes.sh "$APP/Contents/MacOS/CredentialVault" "$APP/Contents/MacOS/cv"
+          sh apps/macos/packaging/check-entitlements.sh "$APP/Contents/MacOS/CredentialVault" "$APP/Contents/MacOS/cv" "$APP"
+
+      - name: Notarize and staple
+        env:
+          AC_APPLE_ID: ${{ secrets.AC_APPLE_ID }}
+          AC_APP_PASSWORD: ${{ secrets.AC_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ditto -c -k --keepParent build/credential-vault.app "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$AC_APPLE_ID" \
+            --password "$AC_APP_PASSWORD" --team-id "$AC_TEAM_ID" --wait --timeout 60m
+          xcrun stapler staple build/credential-vault.app
+          spctl --assess --type execute --verbose build/credential-vault.app
+
+      - name: Build DMG and zip
+        id: pkg
+        run: |
+          set -euo pipefail
+          base="credential-vault-${{ steps.v.outputs.version }}-macos-arm64"
+          mkdir -p dist
+          packaging/macos/build-dmg.sh build/credential-vault.app "dist/$base.dmg"
+          ditto -c -k --keepParent build/credential-vault.app "dist/$base.zip"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Sign, notarize and staple the DMG
+        env:
+          AC_APPLE_ID: ${{ secrets.AC_APPLE_ID }}
+          AC_APP_PASSWORD: ${{ secrets.AC_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          DMG="dist/${{ steps.pkg.outputs.base }}.dmg"
+          codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$DMG"
+          xcrun notarytool submit "$DMG" --apple-id "$AC_APPLE_ID" --password "$AC_APP_PASSWORD" \
+            --team-id "$AC_TEAM_ID" --wait --timeout 60m
+          xcrun stapler staple "$DMG"
+          spctl --assess --type open --context context:primary-signature -vv "$DMG"
+          (cd dist && shasum -a 256 *.dmg *.zip > SHA256SUMS)
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="${{ steps.pkg.outputs.base }}"
+          gh release create "$GITHUB_REF_NAME" "dist/$base.dmg" "dist/$base.zip" dist/SHA256SUMS \
+            --title "credential-vault ${{ steps.v.outputs.version }} for macOS" \
+            --notes "Download the .dmg, open it and drag credential-vault to Applications. Signed with Developer ID and notarized by Apple. Apple Silicon, macOS 14 or later. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md."
+
+      - name: Remove temporary keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true

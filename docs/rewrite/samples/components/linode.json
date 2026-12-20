@@ -1,0 +1,13 @@
+{
+  "stack": [
+    { "status": { "level": "ready", "text": "Signed in as lab@example.com" } },
+    {
+      "keyValue": {
+        "items": [
+          { "key": "Account", "value": "lab@example.com" }
+        ]
+      }
+    },
+    { "button": { "id": "linode-refresh", "label": "Refresh" } }
+  ]
+}

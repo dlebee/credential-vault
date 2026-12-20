@@ -1,0 +1,70 @@
+# mcp
+
+The MCP server AI apps (Claude Code, Claude Desktop, Cursor) use to see vaults and ask to unlock one. It never returns credentials, tokens or command output.
+
+The released Claude Desktop extension is not rewritten. It still:
+
+- reads the helper path from `<root>/run/helper`
+- runs `mcp --token-file <root>/mcp/claude-desktop.token`
+- speaks JSON-RPC 2.0 over stdio, with the same protocol-version negotiation as the previous server
+- calls the same tools, with the same input schemas: `list_vaults`, `describe_vault`, `unlock_vault`, `lock_vault`, `whoami`, `get_vault_activity`
+
+```bash
+go vet ./core/mcp/...
+go test -race -count=1 -tags fakes ./core/mcp/...
+```
+
+## API
+
+```go
+pairs, err := mcp.OpenPairings(mcp.PairingsConfig{
+    Root:     root, // ~/.cv
+    Approver: approver,
+    Clock:    clock, // nil uses mcp.WallClock
+})
+
+err = pairs.SetEnabled(ctx, true)          // Touch ID
+paired, err := pairs.Pair(ctx, "Cursor")   // Touch ID; code shown once
+list, err := pairs.List()
+err = pairs.Unpair(paired.Pair.ID)
+err = pairs.UnpairName("Cursor")           // display name, case-insensitive
+err = pairs.SetEnabled(ctx, false)         // no Touch ID
+err = pairs.SetShowVaultNames(false)
+
+srv := mcp.NewServer(engine, pairs)
+code, err := mcp.ReadTokenFile(path)
+err = srv.Serve(ctx, stdin, stdout, code)
+```
+
+`Engine` is the slice of the vault engine the tools need: list vaults with state and what each reaches (account names, Kubernetes contexts, git hosts), describe, unlock with the paired app name and a reason, lock, and an activity summary. `core/engine` is expected to satisfy it. Unlock receives the paired app name from the pairing record the connection authenticated with, and the Touch ID sentence, which names that app and quotes its reason. The adapter must take the banner name from that paired name, never by parsing the reason.
+
+`WriteHelper` writes the helper path the extension reads. `DesktopTokenFile` is the Claude Desktop pairing file. `ParseTokenFile` reads `--token-file`.
+
+## Pairing and the switch
+
+MCP starts off. While it is off, every call is refused with a clear message and `Pair` refuses to create a pairing. Turning it on asks Touch ID through the approver. Turning it off does not.
+
+Pairing asks Touch ID, writes the code to `<root>/mcp/<slug>.token` (0600), and stores only the SHA-256 in `pairs.json` (0600). Lookup hashes the presented code and compares every stored hash with `subtle.ConstantTimeCompare`. Last used is updated at most once a minute.
+
+The setting "Let paired apps see vault names" defaults on. When it is off, `list_vaults` returns only `open` or `locked`, and tools that take a vault name are refused.
+
+## Decisions
+
+- Stdio is newline-delimited JSON-RPC 2.0, matching the previous helper. Protocol versions offered: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05. An unknown asked version answers 2025-06-18.
+- The pairing code is a `--token-file` argument, not an MCP message, so it never enters a model's transcript. The helper process is started by the app; this package reads the file and serves stdio.
+- Tool names, descriptions, annotations and input schemas are copied from `src/cmd/cv/mcp.go`. A test compares our list to that file.
+- Unlock builds `unlock vault “<name>” for <window> because <paired app> asked: “<reason>”` and passes that sentence to `Engine.Unlock`. The engine (or a test fake) shows it on the approver. The client's reason is cleaned and refused if it looks like prompt text.
+- Pairing asks Touch ID, matching the approved Paired apps screen. The previous app paired without a prompt.
+- HTTP on localhost is not in this package. The released Desktop extension uses stdio.
+- No socket between helper and app yet. The rewrite plan puts that in the macOS app; this package is the stdio server the helper speaks.
+- Reveal asks Touch ID and returns a pairing's code for the MCP tab to show on that app's row. A pairing code may reach the app's own page (the recovery code never does): it can only ask to unlock, and every unlock needs Touch ID naming the app.
+- `UnpairName` exists so the UI can unpair by the name `mcp.state` lists. Matching is case-insensitive. No Touch ID.
+- The pairing code is shown only in a native sheet. The bridge never returns it.
+
+## Open issues
+
+- `core/engine` does not yet implement `mcp.Engine`. ListVaults there has no reach fields; Activity is the egress snapshot, not the audit summary.
+- Vault unlock windows in `core/vaults` are 1, 2, 3, 4, 5, 7, 10, 15, 20, 25 and 30 minutes, 1h, 90m and 2h (`vaults.AllowedUnlock`). The `minutes` argument can still ask for any shorter value from 1 to 1440, as the old schema did. The engine adapter has to clamp or refuse a window vaults will not open.
+- The helper binary (`mcp --token-file`) is wired by the macOS app, which also writes `<root>/run/helper`.
+- One Touch ID prompt at a time, a pause after three denials, and `notifications/progress` while waiting are in the previous server and not here yet.
+- Audit of MCP calls is left to the engine adapter.

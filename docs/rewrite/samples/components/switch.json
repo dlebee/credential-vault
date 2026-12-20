@@ -1,0 +1,8 @@
+{
+  "stack": [
+    {"heading": {"value": "Integrations", "level": 3}},
+    {"switch": {"id": "gh-on-mac", "label": "gh on this Mac uses this vault's sign-in", "value": true, "hint": "export GH_CONFIG_DIR points gh at the vault"}},
+    {"switch": {"id": "git-github", "label": "Git uses GitHub CLI for github.com", "value": false}},
+    {"switch": {"id": "k8s-azure", "label": "Kubernetes lists clusters from Azure CLI", "value": true, "disabled": true, "hint": "Azure CLI is not signed in"}}
+  ]
+}

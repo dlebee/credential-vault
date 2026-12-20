@@ -1,19 +1,40 @@
-# Releasing the macOS app
+# Releasing
 
-Push a tag named `mac/v<version>`:
+A release is the official plugins first, then the app. A release build of the app bundles no plugins: it installs each official plugin from that plugin's own GitHub release in this repository and checks it against `SHA256SUMS` and the digests pinned in its `cvplugin.yaml`.
+
+## 1. The plugins
+
+For each official plugin whose code changed, set `version:` in `plugins/<id>/cvplugin.yaml`, merge, then push a tag `plugins/<id>/v<version>`:
 
 ```sh
-git tag mac/v0.3.0
-git push origin mac/v0.3.0
+git tag plugins/git/v0.1.0
+git push origin plugins/git/v0.1.0
 ```
 
-The `release-mac` workflow then:
+The `release-plugin` workflow checks that the tag's version matches the manifest, runs `make -C plugins/<id> dist` twice and fails unless both builds are byte-identical, checks `SHA256SUMS` (every file listed, nothing extra, no placeholder digest left), and publishes the files as the release's assets. Plugin releases are never marked Latest, so the repository's Latest release stays the app.
 
-1. builds the vault images on Linux (arm64), with no Docker: the kernel and the initramfs (the vault agent, mke2fs and the agent's TLS roots, extracted from the pinned `certs` runtime). There is no base image: plugins bring their runtimes when they're added;
-2. builds the app on macOS and signs it with the Developer ID, using the hardened runtime and a secure timestamp. The engine helper also gets the virtualization entitlement;
+The official plugins are kubernetes, azure-cli, github-cli, git, digitalocean and linode.
+
+## 2. The app
+
+Push a tag named `macos/v<version>`:
+
+```sh
+git tag macos/v0.7.0
+git push origin macos/v0.7.0
+```
+
+The `release-macos` workflow, on one macOS runner:
+
+1. builds the vault images (kernel and initramfs, pinned downloads, no Docker), the UI and the engine with `make -C apps/macos/packaging app VERSION=<version>`, and checks that no plugins and no test hooks are in the bundle;
+2. signs it with the Developer ID, using the hardened runtime, a secure timestamp and `entitlements.release.plist` (virtualization);
 3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
 4. packs it in a DMG (the app next to an Applications shortcut, window from `packaging/macos/dmg`), then signs, notarizes and staples the DMG too;
 5. publishes a GitHub Release with the `.dmg`, a `.zip`, and `SHA256SUMS`.
+
+## Checking the published plugins
+
+The manual `test-release-install` workflow (Actions → Run workflow) installs every official plugin from its GitHub release download, the way the app does, with emulated Touch ID. Run it after publishing plugins and before tagging the app.
 
 ## One-time setup (owner only)
 
@@ -53,6 +74,6 @@ Released on its own, from the same signing secrets:
 
 1. Push a tag `claude-desktop-extension/v<version>` (for example `claude-desktop-extension/v1.0.0`). The `release-desktop-extension` workflow builds `credential-vault.mcpb`, signs it with the Developer ID certificate (`mcpb sign`, with the Developer ID intermediate), fails unless `mcpb verify` says `Signature is valid` (trusted, not self-signed), and publishes it with `SHA256SUMS`.
 2. Copy the JSON from the job summary into `src/cmd/cv/manifest/desktop-extension.json`.
-3. Release the app (`mac/v*`). That app downloads and checks the pinned extension when you click **Add to Claude Desktop**.
+3. Release the app (`macos/v*`). That app downloads and checks the pinned extension when you click **Add to Claude Desktop**.
 
 See [mcp.md](mcp.md#claude-desktop-one-button).

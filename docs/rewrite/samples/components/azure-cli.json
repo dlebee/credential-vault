@@ -1,0 +1,60 @@
+{
+  "stack": [
+    { "status": { "level": "ready", "text": "Signed in to Azure" } },
+    {
+      "keyValue": {
+        "items": [
+          { "key": "Account", "value": "lab@example.com" },
+          { "key": "Tenant", "value": "Lab Tenant" }
+        ]
+      }
+    },
+    {
+      "section": {
+        "title": "Subscriptions",
+        "children": [
+          {
+            "list": {
+              "id": "subscriptions",
+              "items": [
+                { "id": "sub-a", "label": "Subscription A", "detail": "enabled" },
+                { "id": "sub-b", "label": "Subscription B", "detail": "enabled" }
+              ],
+              "empty": "No subscriptions"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "section": {
+        "title": "Tools",
+        "children": [
+          {
+            "table": {
+              "id": "azure-tools",
+              "columns": [
+                { "id": "tool", "label": "Tool" },
+                { "id": "version", "label": "Version" },
+                { "id": "state", "label": "State" }
+              ],
+              "rows": [
+                { "id": "az", "cells": { "tool": "az", "version": "2.94.1", "state": "installed" } },
+                { "id": "kubelogin", "cells": { "tool": "kubelogin", "version": "—", "state": "optional" } }
+              ],
+              "select": "none",
+              "sortable": false,
+              "searchable": false
+            }
+          },
+          {
+            "row": [
+              { "button": { "id": "add-kubelogin", "label": "Add" } },
+              { "text": { "value": "Kubernetes is in this vault: AKS clusters need this", "tone": "muted" } }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

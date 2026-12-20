@@ -1,0 +1,46 @@
+manifest: 1
+id: digitalocean
+name: DigitalOcean
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/digitalocean
+description: DigitalOcean account and Kubernetes clusters in this vault
+
+runtimes:
+  - certs
+
+tools:
+  doctl:
+    version: ">=2.19 <3"
+    from: github:digitalocean/doctl
+    asset: "doctl-{version}-linux-{arch}.tar.gz"
+    checksum: "doctl-{version}-checksums.sha256"
+    kind: tar.gz
+    member: doctl
+    check: ["doctl", "version"]
+
+daemons:
+  cli:
+    channels:
+      secret:
+        type: unix
+
+networkRules:
+  static:
+    - api.digitalocean.com:443
+  dynamic: false
+
+integrations:
+  provides:
+    kubernetes:                # its clusters, for the Kubernetes plugin
+      name: cv/kubernetes
+      calls:
+        - v1/cluster-list
+        - v1/kubeconfig
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"
+  cli-linux-amd64: "sha256:…"

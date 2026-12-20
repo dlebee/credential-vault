@@ -1,0 +1,153 @@
+package bridge_test
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/bridge"
+	"github.com/dlebee/credential-vault/core/egress"
+	"github.com/dlebee/credential-vault/core/engine"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/core/vaults"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+type stubCore struct {
+	mu          sync.Mutex
+	vaults      []engine.Vault
+	setup       bool
+	created     engine.Created
+	unlocks     int
+	events      chan engine.Event
+	approveErr  error
+	unlockHold  <-chan struct{}
+	recoverHold <-chan struct{}
+	planHold    bool
+	inUnlock    int
+	maxUnlock   int
+}
+
+func newStub() *stubCore {
+	return &stubCore{events: make(chan engine.Event, 8)}
+}
+
+func (s *stubCore) SetupDone() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setup || len(s.vaults) > 0, nil
+}
+
+func (s *stubCore) Setup(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setup = true
+	return nil
+}
+
+func (s *stubCore) ListVaults() ([]engine.Vault, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]engine.Vault(nil), s.vaults...), nil
+}
+
+func (s *stubCore) CreateVault(_ context.Context, name string, opt vaults.Options) (engine.Created, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.vaults = append(s.vaults, engine.Vault{Name: name, MemoryMB: opt.MemoryMB, CPUs: opt.CPUs, UnlockFor: opt.UnlockFor, State: "locked"})
+	s.created = engine.Created{Name: name, Shown: true}
+	return s.created, nil
+}
+
+func (s *stubCore) Unlock(context.Context, string, string, time.Duration) error {
+	s.mu.Lock()
+	s.unlocks++
+	s.inUnlock++
+	if s.inUnlock > s.maxUnlock {
+		s.maxUnlock = s.inUnlock
+	}
+	hold := s.unlockHold
+	s.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	s.mu.Lock()
+	s.inUnlock--
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *stubCore) KeepOpen(context.Context, string, time.Duration) error { return nil }
+func (s *stubCore) Lock(string) error                                     { return nil }
+func (s *stubCore) Destroy(context.Context, string, string) error         { return nil }
+func (s *stubCore) DestroyAll(context.Context, string) error              { return nil }
+func (s *stubCore) Recover(ctx context.Context) (int, error) {
+	s.mu.Lock()
+	hold := s.recoverHold
+	s.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-hold:
+		}
+	}
+	return 1, nil
+}
+func (s *stubCore) NewRecoveryCode(context.Context, string) error { return nil }
+func (s *stubCore) Configure(context.Context, string, vaults.ConfigureOpts) error {
+	return nil
+}
+func (s *stubCore) SetUnlockLimits(time.Duration, time.Duration) error { return nil }
+func (s *stubCore) Update(context.Context, string, string) (installer.Update, error) {
+	return installer.Update{}, nil
+}
+func (s *stubCore) Approve(context.Context, string, string) error {
+	return s.approveErr
+}
+func (s *stubCore) SetShells(context.Context, string, bool) error { return nil }
+func (s *stubCore) OpenShell(context.Context, string, int, int, engine.ShellSink) (*engine.Shell, error) {
+	return nil, engine.ErrShellsOff
+}
+func (s *stubCore) Installed(string) ([]installer.Record, error) { return nil, nil }
+func (s *stubCore) Plan(ctx context.Context, _ installer.Source, _ string, _ map[string][]string) (installer.InstallPlan, error) {
+	s.mu.Lock()
+	hold := s.planHold
+	s.mu.Unlock()
+	if hold {
+		<-ctx.Done()
+		return installer.InstallPlan{}, ctx.Err()
+	}
+	return installer.InstallPlan{}, nil
+}
+func (s *stubCore) Install(context.Context, installer.InstallPlan, installer.Choices, string) error {
+	return nil
+}
+func (s *stubCore) Remove(context.Context, string, string, string) error { return nil }
+func (s *stubCore) PluginView(context.Context, string, string) (json.RawMessage, error) {
+	return json.RawMessage(`{"status":{"level":"ready","text":"ok"}}`), nil
+}
+func (s *stubCore) PluginEvent(context.Context, string, string, protocol.UIParams) (json.RawMessage, error) {
+	return json.RawMessage(`{"status":{"level":"ready","text":"clicked"}}`), nil
+}
+func (s *stubCore) Rules(string) ([]rules.Rule, error) { return []rules.Rule{}, nil }
+func (s *stubCore) Block(string, string) error         { return nil }
+func (s *stubCore) Unblock(context.Context, string, string) error {
+	return nil
+}
+func (s *stubCore) Activity(string, time.Time) (egress.Snapshot, error) {
+	return egress.Snapshot{Vault: "prod"}, nil
+}
+func (s *stubCore) Audit(string, audit.Filter) ([]audit.Entry, error) {
+	return []audit.Entry{}, nil
+}
+func (s *stubCore) Events() <-chan engine.Event { return s.events }
+
+var _ bridge.Core = (*stubCore)(nil)
+
+func (s *stubCore) Processes(_ context.Context, vault string) (engine.ProcessList, error) {
+	return engine.ProcessList{Vault: vault, Processes: []engine.Process{}}, nil
+}

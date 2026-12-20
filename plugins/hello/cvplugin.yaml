@@ -1,0 +1,32 @@
+manifest: 1
+id: hello
+name: Hello
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/hello
+description: Development plugin for the plugin system; never shipped
+
+daemons:
+  hellod:
+    channels:
+      api:
+        type: tcp
+        tls: true
+      secret:
+        type: unix
+
+exports:
+  - hello/{{vault}}.txt
+  - hello/all.txt
+
+networkRules:
+  static:
+    - api.github.com:443
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  hellod-linux-arm64: "sha256:…"
+  hellod-linux-amd64: "sha256:…"

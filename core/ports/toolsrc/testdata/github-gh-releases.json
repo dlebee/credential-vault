@@ -1,0 +1,427 @@
+[
+  {
+    "tag_name": "v2.108.0",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "gh_2.108.0_checksums.txt",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_checksums.txt",
+        "size": 1971,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_386.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_386.deb",
+        "size": 14366756,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_386.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_386.rpm",
+        "size": 14879398,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_386.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_386.tar.gz",
+        "size": 14306809,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_amd64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.deb",
+        "size": 15327042,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_amd64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.rpm",
+        "size": 15902225,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_amd64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz",
+        "size": 15257291,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_arm64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.deb",
+        "size": 13929354,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_arm64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.rpm",
+        "size": 14408339,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_arm64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.tar.gz",
+        "size": 13866349,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_armv6.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_armv6.deb",
+        "size": 14491708,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_armv6.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_armv6.rpm",
+        "size": 15002609,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.108.0_linux_armv6.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_armv6.tar.gz",
+        "size": 14437557,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.107.0",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "gh_2.107.0_checksums.txt",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_checksums.txt",
+        "size": 1971,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_386.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_386.deb",
+        "size": 14333798,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_386.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_386.rpm",
+        "size": 14879020,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_386.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_386.tar.gz",
+        "size": 14271882,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_amd64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.deb",
+        "size": 15291238,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_amd64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.rpm",
+        "size": 15903378,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_amd64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz",
+        "size": 15217140,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_arm64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.deb",
+        "size": 13900884,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_arm64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.rpm",
+        "size": 14367360,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_arm64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.tar.gz",
+        "size": 13842874,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_armv6.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_armv6.deb",
+        "size": 14459626,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_armv6.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_armv6.rpm",
+        "size": 14965750,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.107.0_linux_armv6.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_armv6.tar.gz",
+        "size": 14406882,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.106.1",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "gh_2.106.1_checksums.txt",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_checksums.txt",
+        "size": 1971,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_386.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_386.deb",
+        "size": 14307208,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_386.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_386.rpm",
+        "size": 14824144,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_386.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_386.tar.gz",
+        "size": 14248568,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_amd64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.deb",
+        "size": 15262436,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_amd64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.rpm",
+        "size": 15821289,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_amd64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz",
+        "size": 15191210,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_arm64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_arm64.deb",
+        "size": 13876038,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_arm64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_arm64.rpm",
+        "size": 14357946,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_arm64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_arm64.tar.gz",
+        "size": 13813233,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_armv6.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_armv6.deb",
+        "size": 14431706,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_armv6.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_armv6.rpm",
+        "size": 14947857,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.1_linux_armv6.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_armv6.tar.gz",
+        "size": 14377026,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.106.0",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "gh_2.106.0_checksums.txt",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_checksums.txt",
+        "size": 1971,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_386.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_386.deb",
+        "size": 14216172,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_386.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_386.rpm",
+        "size": 14783800,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_386.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_386.tar.gz",
+        "size": 14160456,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_amd64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.deb",
+        "size": 15175598,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_amd64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.rpm",
+        "size": 15763976,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_amd64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz",
+        "size": 15101741,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_arm64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.deb",
+        "size": 13798804,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_arm64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.rpm",
+        "size": 14257318,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_arm64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz",
+        "size": 13734973,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_armv6.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_armv6.deb",
+        "size": 14343110,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_armv6.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_armv6.rpm",
+        "size": 14829710,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.106.0_linux_armv6.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_armv6.tar.gz",
+        "size": 14291432,
+        "state": "uploaded"
+      }
+    ]
+  },
+  {
+    "tag_name": "v2.105.0",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "gh_2.105.0_checksums.txt",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_checksums.txt",
+        "size": 1971,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_386.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_386.deb",
+        "size": 14167374,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_386.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_386.rpm",
+        "size": 14703486,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_386.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_386.tar.gz",
+        "size": 14111720,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_amd64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_amd64.deb",
+        "size": 15121824,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_amd64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_amd64.rpm",
+        "size": 15699072,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_amd64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_amd64.tar.gz",
+        "size": 15050573,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_arm64.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_arm64.deb",
+        "size": 13748300,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_arm64.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_arm64.rpm",
+        "size": 14181321,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_arm64.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_arm64.tar.gz",
+        "size": 13684308,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_armv6.deb",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_armv6.deb",
+        "size": 14293468,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_armv6.rpm",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_armv6.rpm",
+        "size": 14759836,
+        "state": "uploaded"
+      },
+      {
+        "name": "gh_2.105.0_linux_armv6.tar.gz",
+        "browser_download_url": "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_armv6.tar.gz",
+        "size": 14239496,
+        "state": "uploaded"
+      }
+    ]
+  }
+]

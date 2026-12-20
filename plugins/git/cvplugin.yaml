@@ -1,0 +1,60 @@
+manifest: 1
+id: git
+name: Git
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/git
+description: git on the Mac through the vault, tokens kept inside
+license: Apache-2.0
+
+runtimes:
+  - libc
+  - shell
+  - git
+  - certs
+
+tools:
+  git:
+    version: ">=2.45 <3"
+    from: "azl3:git"
+    kind: rpm
+    member: "usr/bin/git"
+    check: ["git", "--version"]
+
+daemons:
+  proxy:
+    channels:
+      git:
+        type: tcp
+      secret:
+        type: unix
+  agent:
+    channels:
+      ssh:
+        type: unix
+
+exports:
+  - config
+  - "{{vault}}.gitconfig"
+
+# No hosts of its own: the plugins that sign in to a git host (GitHub
+# CLI, Azure CLI, ...) declare that host, and the vault applies every
+# plugin's rules vault-wide. A host you add on the Hosts tab yourself is
+# asked with Touch ID.
+networkRules:
+  static: []
+  dynamic: true
+
+integrations:
+  accepts:                     # plugins that sign in to git hosts plug in here
+    - v1/git-hosts
+    - v1/git-credential
+
+assets:
+  plugin.wasm: "sha256:…"
+  proxy-linux-arm64: "sha256:…"
+  proxy-linux-amd64: "sha256:…"
+  agent-linux-arm64: "sha256:…"
+  agent-linux-amd64: "sha256:…"

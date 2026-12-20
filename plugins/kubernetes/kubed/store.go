@@ -1,0 +1,302 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const lastUsedSaveEvery = time.Minute
+
+// clusterMeta is the public record of one stored cluster. Credentials stay
+// in the kubeconfig file and never appear here.
+type clusterMeta struct {
+	Name     string `json:"name"`
+	Where    string `json:"where"`
+	Version  string `json:"version"`
+	Group    string `json:"group"`
+	Host     string `json:"host"`
+	Server   string `json:"server"`
+	AAD      bool   `json:"aad"`
+	SourceID string `json:"sourceId,omitempty"`
+	LastUsed string `json:"lastUsed,omitempty"`
+}
+
+type store struct {
+	mu        sync.Mutex
+	dir       string
+	now       func() time.Time
+	meta      []clusterMeta
+	lastUsed  map[string]time.Time
+	lastSave  time.Time
+	usedDirty bool
+	home      *homeKube
+}
+
+func openStore(dir string, now func() time.Time) (*store, error) {
+	if dir == "" {
+		return nil, fmt.Errorf("state directory is empty")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("state directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("state directory: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "kube"), 0o700); err != nil {
+		return nil, fmt.Errorf("state directory: %w", err)
+	}
+	if now == nil {
+		now = time.Now
+	}
+	s := &store{dir: dir, now: now, lastUsed: map[string]time.Time{}}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *store) load() error {
+	path := filepath.Join(s.dir, "clusters.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			s.meta = nil
+			return nil
+		}
+		return fmt.Errorf("read clusters: %w", err)
+	}
+	var doc struct {
+		Clusters []clusterMeta `json:"clusters"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("clusters.json: %w", err)
+	}
+	s.meta = doc.Clusters
+	for _, c := range s.meta {
+		if c.LastUsed == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, c.LastUsed); err == nil {
+			s.lastUsed[c.Name] = t
+		}
+	}
+	return nil
+}
+
+func (s *store) saveLocked() error {
+	s.applyLastUsedLocked()
+	doc := struct {
+		Clusters []clusterMeta `json:"clusters"`
+	}{Clusters: s.meta}
+	if doc.Clusters == nil {
+		doc.Clusters = []clusterMeta{}
+	}
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.dir, "clusters.json")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	s.lastSave = s.now()
+	s.usedDirty = false
+	return s.writeHomeKubeconfigLocked()
+}
+
+func (s *store) applyLastUsedLocked() {
+	for i, c := range s.meta {
+		if t, ok := s.lastUsed[c.Name]; ok {
+			s.meta[i].LastUsed = t.UTC().Format(time.RFC3339)
+		}
+	}
+}
+
+func (s *store) list() []clusterMeta {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.applyLastUsedLocked()
+	out := make([]clusterMeta, len(s.meta))
+	copy(out, s.meta)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (s *store) get(name string) (clusterMeta, kubeFile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	meta, ok := s.findLocked(name)
+	if !ok {
+		return clusterMeta{}, kubeFile{}, fmt.Errorf("unknown cluster %s", name)
+	}
+	raw, err := os.ReadFile(s.kubePath(name))
+	if err != nil {
+		return clusterMeta{}, kubeFile{}, fmt.Errorf("cluster %s credentials: %w", name, err)
+	}
+	parsed, err := parseKubeconfig(raw)
+	if err != nil {
+		return clusterMeta{}, kubeFile{}, fmt.Errorf("cluster %s kubeconfig: %w", name, err)
+	}
+	return meta, parsed, nil
+}
+
+func (s *store) put(meta clusterMeta, raw []byte) error {
+	name, err := checkClusterName(meta.Name)
+	if err != nil {
+		return err
+	}
+	meta.Name = name
+	if _, err := parseKubeconfig(raw); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.findLocked(meta.Name); exists {
+		return fmt.Errorf("cluster %s is already in this vault", meta.Name)
+	}
+	path := s.kubePath(meta.Name)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return fmt.Errorf("write credentials: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return err
+	}
+	s.meta = append(s.meta, meta)
+	return s.saveLocked()
+}
+
+func (s *store) remove(names []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	drop := map[string]bool{}
+	for _, n := range names {
+		drop[n] = true
+		_ = os.Remove(s.kubePath(n))
+		delete(s.lastUsed, n)
+	}
+	kept := s.meta[:0]
+	for _, c := range s.meta {
+		if !drop[c.Name] {
+			kept = append(kept, c)
+		}
+	}
+	s.meta = kept
+	return s.saveLocked()
+}
+
+func (s *store) touch(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	found := false
+	for _, c := range s.meta {
+		if c.Name == name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	s.lastUsed[name] = now
+	s.usedDirty = true
+	if s.lastSave.IsZero() || now.Sub(s.lastSave) >= lastUsedSaveEvery {
+		_ = s.saveLocked()
+	}
+}
+
+// flush writes LastUsed values that have not been saved yet.
+func (s *store) flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.usedDirty {
+		return nil
+	}
+	return s.saveLocked()
+}
+
+func (s *store) findLocked(name string) (clusterMeta, bool) {
+	for _, c := range s.meta {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return clusterMeta{}, false
+}
+
+func (s *store) kubePath(name string) string {
+	safe, err := checkClusterName(name)
+	if err != nil {
+		safe = sanitizeClusterName(name)
+	}
+	return filepath.Join(s.dir, "kube", safe+".kubeconfig")
+}
+
+func (s *store) names() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for _, c := range s.meta {
+		out[c.Name] = true
+	}
+	return out
+}
+
+func (s *store) sourceIDs() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for _, c := range s.meta {
+		if c.SourceID != "" {
+			out[c.SourceID] = true
+		}
+	}
+	return out
+}
+
+func (s *store) uniqueName(base string) (string, error) {
+	name, err := checkClusterName(base)
+	if err != nil {
+		return "", err
+	}
+	have := s.names()
+	if !have[name] {
+		return name, nil
+	}
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("%s-%d", name, i)
+		if len(cand) > 63 {
+			cand = cand[:63]
+		}
+		if !have[cand] {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("could not allocate a unique name for %s", name)
+}
+
+func (s *store) tempDir(prefix string) (string, error) {
+	dir, err := os.MkdirTemp(s.dir, prefix)
+	if err != nil {
+		return "", fmt.Errorf("temp dir: %w", err)
+	}
+	return dir, nil
+}
+
+func checkClusterName(name string) (string, error) {
+	safe := sanitizeClusterName(name)
+	if strings.TrimSpace(name) == "" || safe == "" {
+		return "", fmt.Errorf("cluster name is empty")
+	}
+	return safe, nil
+}

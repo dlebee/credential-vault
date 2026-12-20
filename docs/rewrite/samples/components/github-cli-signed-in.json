@@ -1,0 +1,14 @@
+{
+  "stack": [
+    { "status": { "level": "ready", "text": "Signed in to GitHub as lab-user" } },
+    {
+      "keyValue": {
+        "items": [
+          { "key": "Account", "value": "lab-user" }
+        ]
+      }
+    },
+    { "text": { "value": "Use gh in the vault's Shell tab.", "tone": "muted" } },
+    { "button": { "id": "github-refresh", "label": "Refresh" } }
+  ]
+}

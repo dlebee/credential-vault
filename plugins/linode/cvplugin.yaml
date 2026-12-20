@@ -1,0 +1,46 @@
+manifest: 1
+id: linode
+name: Linode
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/linode
+description: linode-cli and your LKE clusters, credentials kept in the vault
+
+runtimes:
+  - libc
+  - python
+  - certs
+
+tools:
+  linode-cli:
+    version: ">=5.71 <6"
+    from: "pypi:linode-cli"
+    kind: wheel
+    entry: linodecli
+    check: ["linode-cli", "--version"]
+
+daemons:
+  cli:
+    channels:
+      secret:
+        type: unix
+
+networkRules:
+  static:
+    - api.linode.com:443
+  dynamic: false
+
+integrations:
+  provides:
+    kubernetes:                # its clusters, for the Kubernetes plugin
+      name: cv/kubernetes
+      calls:
+        - v1/cluster-list
+        - v1/kubeconfig
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"
+  cli-linux-amd64: "sha256:…"

@@ -1,0 +1,23 @@
+{
+  "stack": [
+    { "text": { "value": "javascript:alert(1)" } },
+    { "heading": { "value": "javascript:alert(1)" } },
+    { "status": { "level": "error", "text": "javascript:alert(1)" } },
+    { "badge": { "text": "javascript:alert(1)" } },
+    { "code": { "value": "javascript:alert(1)" } },
+    { "copyLine": { "value": "javascript:alert(1)" } },
+    { "log": { "lines": ["javascript:alert(1)"] } },
+    {
+      "table": {
+        "id": "hostile-table",
+        "columns": [{ "id": "c", "label": "javascript:alert(1)" }],
+        "rows": [{ "id": "r1", "cells": { "c": "javascript:alert(1)" } }],
+        "select": "none",
+        "sortable": false,
+        "searchable": false
+      }
+    },
+    { "keyValue": { "items": [{ "key": "javascript:alert(1)", "value": "javascript:alert(1)" }] } },
+    { "list": { "items": [{ "id": "i1", "label": "javascript:alert(1)", "detail": "javascript:alert(1)" }] } }
+  ]
+}

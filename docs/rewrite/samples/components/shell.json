@@ -1,0 +1,12 @@
+{
+  "stack": [
+    { "heading": { "value": "Shell", "level": 2 } },
+    {
+      "text": {
+        "value": "bash in the vault. Each shell asks for Touch ID and every command is logged.",
+        "tone": "muted"
+      }
+    },
+    { "terminal": { "channel": "terminal" } }
+  ]
+}

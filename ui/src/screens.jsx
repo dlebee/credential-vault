@@ -1,0 +1,2086 @@
+import { SecretWait } from "./components/components.jsx";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { PluginScreen } from "./components/render.jsx";
+import {
+  asArray,
+  formatBytes,
+  formatClock,
+  formatMemory,
+  kindLabel,
+  pick,
+  pluginId,
+  pluginName,
+  vaultKey,
+  vaultLabel,
+  vaultName,
+  vaultState, vaultLockingSoon,
+  formatMSS,
+  remainingMs,
+  ringFraction,
+} from "./format.js";
+import { FINGERPRINT_ERROR, keepOpenLabel, normalizeDuration, withStoredOption } from "./errors.js";
+import { href } from "./routes.js";
+import {
+  CopyButton,
+  Empty,
+  ErrorBox,
+  Loading,
+  Ring,
+  SettingSelect,
+  SettingsTabs,
+  StatusDot,
+  TabPanel,
+  VaultHeader,
+  VaultTabs,
+  settingsTabId,
+  vaultTabId,
+} from "./ui.jsx";
+import { VERSION_LABEL } from "./version.js";
+import appIconUrl from "./assets/app-icon-96.png";
+
+function pluginStatus(view) {
+  try {
+    const stack = view && view.stack;
+    if (Array.isArray(stack)) {
+      for (const node of stack) {
+        if (node && node.status) return node.status;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function SetupShield() {
+  return (
+    <svg class="setup-icon" viewBox="0 0 48 48" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M24 4.5 8 10.2v11.3c0 10.4 6.7 19.9 16 22.5 9.3-2.6 16-12.1 16-22.5V10.2L24 4.5zm0 4.2 12 4.3v8.5c0 8.1-5 15.6-12 17.8-7-2.2-12-9.7-12-17.8v-8.5l12-4.3z"
+      />
+      <path
+        fill="currentColor"
+        d="M24 18.2a4.2 4.2 0 0 0-4.2 4.2v1.4h-1.3c-.9 0-1.6.7-1.6 1.6v7.1c0 .9.7 1.6 1.6 1.6h11c.9 0 1.6-.7 1.6-1.6v-7.1c0-.9-.7-1.6-1.6-1.6h-1.3v-1.4A4.2 4.2 0 0 0 24 18.2zm-2.1 4.2a2.1 2.1 0 1 1 4.2 0v1.4h-4.2v-1.4z"
+      />
+    </svg>
+  );
+}
+
+export function SetupScreen({ step, pending, error, onStart, onOpenVaults, onRecover, onDismissError }) {
+  const current = step;
+  return (
+    <main class="page setup-page">
+      <div class="setup-card">
+        <div class="setup-progress" role="progressbar" aria-valuemin="1" aria-valuemax="4" aria-valuenow={current + 1} aria-label="Setup progress">
+          {[0, 1, 2, 3].map((i) => (
+            <span key={i} class={"setup-seg" + (i < current ? " done" : i === current ? " on" : "")} />
+          ))}
+        </div>
+        {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+        {current === 0 ? (
+          <div class="setup-body">
+            <SetupShield />
+            <h1 class="h">Keep your CLI logins sealed</h1>
+            <p class="mut">A vault is a small encrypted space on this Mac for tools like the Azure CLI and kubectl. Their logins live inside it, and nothing can use them until you touch the sensor.</p>
+            <ul class="setup-points">
+              <li>Each unlock lasts a few minutes, then the vault locks again.</li>
+              <li>Everything that happens is written to an audit log.</li>
+              <li>Losing a vault never loses anything you can't get back: you'd sign in again.</li>
+            </ul>
+            <p class="mut small">Takes about two minutes</p>
+          </div>
+        ) : null}
+        {current === 1 || current === 2 ? (
+          <div class="setup-body">
+            <h1 class="h">{current === 1 ? "Write down your recovery code" : "Check your backup"}</h1>
+            <p role="status">Continue in the window that opened.</p>
+            <p class="mut">The recovery code is shown and typed only in that native window, never on this page.</p>
+          </div>
+        ) : null}
+        {current === 3 ? (
+          <div class="setup-body">
+            <h1 class="h">You're set up</h1>
+            <p class="mut">Create vaults whenever you need them.</p>
+          </div>
+        ) : null}
+        {current === 0 ? (
+          <div class="setup-actions">
+            <button type="button" class="btn p" onClick={onStart} disabled={pending}>
+              Get started
+            </button>
+            <button type="button" class="btn q" onClick={onRecover}>
+              Recover vaults…
+            </button>
+          </div>
+        ) : null}
+        {current === 3 ? (
+          <div class="setup-actions">
+            <button type="button" class="btn p" onClick={onOpenVaults}>
+              Open Vaults
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </main>
+  );
+}
+
+/** VaultsScreen is a launcher: every vault in one compact list. Unlocking
+ * a vault opens it; to work in another vault, come back here or pick it in
+ * the sidebar. */
+export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, onLock, onUnlock, now, onDismissError, unlocking }) {
+  return (
+    <main class="page">
+      <div class="page-head">
+        <h1 class="h">All vaults</h1>
+        {onNew ? (
+          <button type="button" class="btn p" onClick={onNew}>
+            + New vault
+          </button>
+        ) : null}
+      </div>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+      {loading ? <Loading /> : null}
+      {!loading && vaults.length === 0 ? (
+        <div class="empty-first">
+          <Empty text="No vaults yet. Create your first vault to keep credentials in a locked VM." />
+          {onNew ? (
+            <button type="button" class="btn p" onClick={onNew}>
+              Create your first vault
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {vaults.length > 0 ? (
+        <ul class="vlist" aria-label="Vaults">
+          {vaults.map((v) => {
+            const name = vaultName(v);
+            const open = vaultState(v) === "open";
+            const soon = open && vaultStatusSoon(v, now);
+            const plugs = asArray(pluginsByVault[name]);
+            const busy = unlocking === name;
+            return (
+              <li class="vrow" key={name}>
+                <Ring vault={v} size={24} now={now} />
+                <a class="vrow-name" href={href("DVault", name)} aria-label={vaultLabel(v)}>
+                  <span>{vaultLabel(v)}</span>
+                  <small class="mono" style={{ color: !open ? "var(--ink-muted)" : soon ? "var(--warning)" : "var(--accent)" }}>
+                    {!open ? "locked" : soon ? sidebarSoon(v, now) : openText(v, now)}
+                  </small>
+                </a>
+                <span class="vrow-plugins">
+                  {plugs.slice(0, 3).map((p) => (
+                    <span class="badge" key={pluginId(p)}>
+                      {pluginName(p)}
+                    </span>
+                  ))}
+                  {plugs.length > 3 ? <span class="badge">+{plugs.length - 3}</span> : null}
+                </span>
+                <span class="vrow-act">
+                  {open ? (
+                    <>
+                      <button type="button" class="btn q s" aria-label={"Lock " + vaultLabel(v)} onClick={() => onLock(name)}>
+                        Lock
+                      </button>
+                      <a class="btn s" href={href("DVault", name)}>
+                        Open
+                      </a>
+                    </>
+                  ) : (
+                    <button type="button" class="btn p s" aria-label="Unlock with Touch ID" disabled={!!unlocking} onClick={() => onUnlock(name)}>
+                      {busy ? "Waiting for Touch ID" : "Unlock"}
+                    </button>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </main>
+  );
+}
+
+function vaultStatusSoon(v, now) {
+  return vaultLockingSoon(v, now);
+}
+function sidebarSoon(v, now) {
+  const until = pick(v, "openUntil", "OpenUntil");
+  const left = Math.max(0, Date.parse(until) - now);
+  const s = Math.floor(left / 1000);
+  return "locks in " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+function openText(v, now) {
+  const until = pick(v, "openUntil", "OpenUntil");
+  const left = Math.max(0, Date.parse(until) - now);
+  const s = Math.floor(left / 1000);
+  return "open · " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + " left";
+}
+
+function FingerprintIcon() {
+  return (
+    <svg viewBox="0 0 48 48" width="46" height="46" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
+      <path d="M13 14.5C16 11.7 19.8 10 24 10s8 1.700 11 4.500" />
+      <path d="M9.500 24c0-2 .4-3.900 1.100-5.600M37.400 18.400c.700 1.700 1.100 3.600 1.100 5.600 0 4.200-.5 8-1.500 11.200" />
+      <path d="M15 31.500c.6-2.300 1-4.800 1-7.500a8 8 0 0 1 16 0c0 2.300-.1 4.500-.4 6.500" />
+      <path d="M17 38.500c1.700-4.200 2.500-9 2.500-14.500a4.500 4.500 0 0 1 9 0c0 6.200-.8 11.300-2.500 16" />
+      <path d="M24 24c0 6.500-1 11.800-3.200 16.500" />
+    </svg>
+  );
+}
+
+/** UnlockCard fills the tab area of a locked vault: one large round
+ * fingerprint button in the middle. */
+export function UnlockCard({ vault, pending, onUnlock }) {
+  const name = vaultName(vault);
+  return (
+    <div class={"unlock-card" + (pending ? " waiting" : "")}>
+      <button type="button" class="unlock-big" onClick={onUnlock} disabled={pending} aria-label="Unlock with Touch ID">
+        <span class="unlock-ring">
+          <FingerprintIcon />
+        </span>
+        <span class="unlock-label">Unlock with Touch ID</span>
+      </button>
+      <h2 class="h">{vaultLabel(vault)} is locked</h2>
+      {pending ? (
+        <p role="status">Waiting for Touch ID</p>
+      ) : (
+        <p class="mut">Its plugins, tools and rules are sealed until you unlock it.</p>
+      )}
+    </div>
+  );
+}
+
+export function PluginsScreen({
+  vault,
+  plugins,
+  pluginViews,
+  selected,
+  view,
+  viewError,
+  loading,
+  pending,
+  secretWait,
+  onEvent,
+  loginBox,
+  onRemove,
+  onUpdate,
+  now,
+  onKeep,
+  onLock,
+  screen,
+  onUnlock,
+  onDismissError,
+}) {
+  const name = vaultName(vault);
+  const rec = plugins.find((p) => pluginId(p) === selected) || plugins[0];
+  const views = pluginViews || {};
+  return (
+    <main class="page">
+      <VaultHeader vault={vault} now={now} onKeep={onKeep} onLock={onLock} pending={pending} />
+      <VaultTabs vault={name} screen={screen} />
+      <TabPanel labelledBy={vaultTabId(name, screen)}>
+        {vaultState(vault) !== "open" ? (
+          <UnlockCard vault={vault} pending={pending} onUnlock={onUnlock} />
+        ) : (
+          <>
+            <div class="plugin-tabs">
+              {plugins.length === 0 ? <Empty text="No plugins in this vault yet." /> : null}
+              {plugins.map((p) => {
+                const id = pluginId(p);
+                const st = pluginStatus(views[id] || (id === (rec && pluginId(rec)) ? view : null));
+                return (
+                  <a key={id} href={href("DVault", name, id)} class={"plugin-tab" + (id === (rec && pluginId(rec)) ? " on" : "")}>
+                    <StatusDot level={st ? st.level : "ready"} />
+                    <span class="meta">
+                      <span>{pluginName(p)}</span>
+                      {st && st.text ? <span>{st.text}</span> : null}
+                    </span>
+                  </a>
+                );
+              })}
+              <a href={href("DCatalog")} class="btn q s">
+                + Add plugin
+              </a>
+            </div>
+            {rec ? (
+              <section class="plugin-box">
+                <div class="plugin-head">
+                  <h2 class="h">{pluginName(rec)}</h2>
+                  <span class="mut" style={{ fontSize: "12px", display: "flex", alignItems: "center", gap: "4px" }}>
+                    {pick(rec, "version", "Version")} · {pick(rec, "repository", "Repository")}
+                    <button type="button" class="btn q s" onClick={() => onUpdate && onUpdate(pluginId(rec))}>
+                      Update
+                    </button>
+                    <button type="button" class="btn q s" onClick={() => onRemove(pluginId(rec))}>
+                      Remove
+                    </button>
+                  </span>
+                </div>
+                {loading ? <Loading text="Loading plugin…" /> : null}
+                {viewError ? <ErrorBox text={viewError} onDismiss={onDismissError} recovery={viewError === FINGERPRINT_ERROR} /> : null}
+                {secretWait ? <SecretWait /> : null}
+                {view ? <PluginScreen tree={view} onEvent={onEvent} loginBox={loginBox} /> : null}
+                <p class="mut" style={{ margin: 0, fontSize: "12px" }}>
+                  Everything inside the box is drawn by the plugin from the shared component set. The app draws the rest.
+                </p>
+              </section>
+            ) : null}
+          </>
+        )}
+      </TabPanel>
+    </main>
+  );
+}
+
+export function LockedPlugins(props) {
+  return (
+    <main class="page">
+      <VaultHeader vault={props.vault} now={props.now} onKeep={props.onKeep} onLock={props.onLock} pending={props.pending} />
+      <VaultTabs vault={vaultName(props.vault)} screen={props.screen} />
+      <TabPanel labelledBy={vaultTabId(vaultName(props.vault), props.screen)}>
+        {props.error ? <ErrorBox text={props.error} onDismiss={props.onDismissError} recovery={props.error === FINGERPRINT_ERROR} /> : null}
+        <UnlockCard vault={props.vault} pending={props.pending} onUnlock={props.onUnlock} />
+      </TabPanel>
+    </main>
+  );
+}
+
+export function ShellsScreen({ vault, now, onKeep, onLock, pending, locked, onUnlock, children }) {
+  const name = vaultName(vault);
+  return (
+    <main class="page">
+      <VaultHeader vault={vault} now={now} onKeep={onKeep} onLock={onLock} pending={pending} />
+      <VaultTabs vault={name} screen="DShells" />
+      <TabPanel labelledBy={vaultTabId(name, "DShells")}>
+        {locked ? (
+          <UnlockCard vault={vault} pending={pending} onUnlock={onUnlock} />
+        ) : (
+          <>
+            <p class="mut" style={{ margin: 0, fontSize: "14px" }}>
+              Terminals inside {name}. Tools from {name}'s plugins are on the path. Shells close when {name} locks.
+            </p>
+            {children}
+          </>
+        )}
+      </TabPanel>
+    </main>
+  );
+}
+
+export function ActivityScreen({ vault, snap, entries, loading, error, now, onKeep, onLock, pending, locked, onUnlock, audit, onDismissError }) {
+  const name = vaultName(vault);
+  const rules = asArray(pick(snap, "rules", "Rules"));
+  const refused = asArray(pick(snap, "refused", "Refused"));
+  let bytesIn = 0;
+  let bytesOut = 0;
+  let connections = 0;
+  for (const r of rules) {
+    bytesIn += Number(pick(r, "bytesIn", "BytesIn") || 0);
+    bytesOut += Number(pick(r, "bytesOut", "BytesOut") || 0);
+    connections += Number(pick(r, "connections", "Connections") || 0);
+  }
+  return (
+    <main class="page">
+      <VaultHeader vault={vault} now={now} onKeep={onKeep} onLock={onLock} pending={pending} />
+      <VaultTabs vault={name} screen={audit ? "DAudit" : "DActivity"} />
+      <TabPanel labelledBy={vaultTabId(name, audit ? "DAudit" : "DActivity")}>
+      {locked ? (
+        <UnlockCard vault={vault} pending={pending} onUnlock={onUnlock} />
+      ) : (
+        <>
+          <div role="tablist" aria-label="Activity" style={{ display: "flex", gap: "4px" }}>
+            <a id="activity-tab-network" href={href("DActivity", name)} role="tab" class={"tab" + (!audit ? " on" : "")} aria-selected={!audit ? "true" : "false"}>
+              Network
+            </a>
+            <a id="activity-tab-audit" href={href("DAudit", name)} role="tab" class={"tab" + (audit ? " on" : "")} aria-selected={audit ? "true" : "false"}>
+              Audit
+            </a>
+          </div>
+          <TabPanel labelledBy={audit ? "activity-tab-audit" : "activity-tab-network"}>
+          {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+          {loading ? <Loading /> : null}
+          {!audit ? (
+            <>
+              <div class="stat-strip" role="group" aria-label="Network totals">
+                <span><b>{formatBytes(bytesIn)}</b> in</span>
+                <span><b>{formatBytes(bytesOut)}</b> out</span>
+                <span><b>{connections}</b> connections</span>
+                <span><b>{rules.length}</b> rules used</span>
+                <span class={refused.length ? "warn" : undefined}><b>{refused.length}</b> refused</span>
+              </div>
+              <div class="page-head tight">
+                <h2 class="h sub">Traffic by rule</h2>
+                <a href={href("DRules", name)} class="btn q s">
+                  Edit rules
+                </a>
+              </div>
+              {rules.length === 0 && !loading ? <Empty text="No network activity yet." /> : null}
+              {rules.length > 0 ? (
+                <div class="tw compact">
+                  <table class="tb compact">
+                    <thead>
+                      <tr>
+                        <th>Rule</th>
+                        <th class="num">Conn.</th>
+                        <th class="num">In</th>
+                        <th class="num">Out</th>
+                        <th class="num">Last</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rules.map((r) => (
+                        <tr key={pick(r, "rule", "Rule")}>
+                          <td class="mono clip" title={pick(r, "rule", "Rule")}>{pick(r, "rule", "Rule")}</td>
+                          <td class="num">{pick(r, "connections", "Connections")}</td>
+                          <td class="num">{formatBytes(pick(r, "bytesIn", "BytesIn"))}</td>
+                          <td class="num">{formatBytes(pick(r, "bytesOut", "BytesOut"))}</td>
+                          <td class="num mono mut">{formatClock(pick(r, "lastUsed", "LastUsed"))}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+              <h2 class="h sub">Refused</h2>
+              {refused.length === 0 && !loading ? <Empty text="No refused connections." /> : null}
+              {refused.length > 0 ? (
+                <div class="tw compact">
+                  <table class="tb compact">
+                    <thead>
+                      <tr>
+                        <th class="t">Time</th>
+                        <th>Host</th>
+                        <th>Tried by</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {refused.map((r, i) => (
+                        <tr key={i}>
+                          <td class="mono mut t">{formatClock(pick(r, "time", "Time"))}</td>
+                          <td class="mono clip" title={pick(r, "host", "Host")}>{pick(r, "host", "Host")}</td>
+                          <td class="mut">
+                            {pick(r, "plugin", "Plugin")} · {pick(r, "daemon", "Daemon")}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <AuditTable entries={entries} loading={loading} />
+          )}
+          </TabPanel>
+        </>
+      )}
+      </TabPanel>
+    </main>
+  );
+}
+
+/** auditDetail turns an entry's fields into one short line: the sentence
+ * the engine wrote when there is one, otherwise "key value" pairs. */
+export function auditDetail(fields) {
+  const f = fields && typeof fields === "object" ? fields : {};
+  const text = f.what || f.reason;
+  const skip = new Set(["what", "reason", "through"]);
+  const rest = Object.keys(f)
+    .filter((k) => !skip.has(k) && f[k] !== "" && f[k] != null)
+    .map((k) => k + " " + f[k]);
+  const parts = [];
+  if (text) parts.push(String(text));
+  if (rest.length) parts.push(rest.join(" · "));
+  if (f.through) parts.push("through " + f.through);
+  return parts.join(" · ");
+}
+
+// auditKey keeps a row's key when newer entries are added above it, so
+// a refresh adds rows instead of redrawing every one.
+function auditKey(e, fromEnd) {
+  return [pick(e, "time", "Time"), pick(e, "kind", "Kind"), pick(e, "plugin", "Plugin"), fromEnd].join("|");
+}
+
+function AuditTable({ entries, loading }) {
+  const rows = asArray(entries);
+  return (
+    <>
+      {rows.length === 0 && !loading ? <Empty text="No audit entries yet." /> : null}
+      {rows.length > 0 ? (
+        <div class="tw compact tall">
+          <table class="tb compact">
+            <thead>
+              <tr>
+                <th class="t">Time</th>
+                <th class="who">Who</th>
+                <th class="kind">Kind</th>
+                <th>What happened</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((e, i) => {
+                const detail = auditDetail(pick(e, "fields", "Fields"));
+                return (
+                  <tr key={auditKey(e, rows.length - i)}>
+                    <td class="mono mut t">{formatClock(pick(e, "time", "Time"))}</td>
+                    <td class="who">{pick(e, "plugin", "Plugin") || "You"}</td>
+                    <td class="mono kind">{pick(e, "kind", "Kind")}</td>
+                    <td class="clip mut" title={detail}>
+                      {detail}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      <p class="mut small">The audit log is kept on this Mac, outside the vault, and plugins can only add to it.</p>
+    </>
+  );
+}
+
+const RULE_KIND_ORDER = { fixed: 0, "your value": 1, asked: 2, blocked: 3 };
+
+/** sortRules orders the Rules table by one column, host breaking ties. */
+export function sortRules(rules, { col, dir }) {
+  const val = (r) => {
+    const host = pick(r, "host", "Host") || "";
+    if (col === "kind") return RULE_KIND_ORDER[kindLabel(pick(r, "kind", "Kind"), !!pick(r, "blocked", "Blocked"))] ?? 9;
+    if (col === "for") return asArray(pick(r, "plugins", "Plugins")).join(", ");
+    if (col === "via") return asArray(pick(r, "via", "Via")).join(", ");
+    if (col === "how") return pick(r, "how", "How") || "";
+    return host;
+  };
+  return [...rules].sort((a, b) => {
+    const x = val(a), y = val(b);
+    const c = typeof x === "number" ? x - y : String(x).localeCompare(String(y));
+    if (c !== 0) return c * dir;
+    return String(pick(a, "host", "Host")).localeCompare(String(pick(b, "host", "Host")));
+  });
+}
+
+export function RulesScreen({ vault, rules, loading, error, pendingHost, now, onKeep, onLock, pending, locked, onUnlock, onBlock, onUnblock, onDismissError }) {
+  const name = vaultName(vault);
+  // Sorted by kind first (fixed, your value, asked, blocked), then host.
+  // Any header sorts by that column; clicking it again reverses.
+  const [sort, setSort] = useState({ col: "kind", dir: 1 });
+  const list = sortRules(asArray(rules), sort);
+  const head = (col, label, cls) => {
+    const on = sort.col === col;
+    return (
+      <th class={cls} aria-sort={on ? (sort.dir > 0 ? "ascending" : "descending") : "none"}>
+        <button type="button" class={"th-sort" + (on ? " on" : "")} onClick={() => setSort(on ? { col, dir: -sort.dir } : { col, dir: 1 })}>
+          {label}
+          <span class="th-arrow" aria-hidden="true">{on ? (sort.dir > 0 ? "▲" : "▼") : ""}</span>
+        </button>
+      </th>
+    );
+  };
+  return (
+    <main class="page">
+      <VaultHeader vault={vault} now={now} onKeep={onKeep} onLock={onLock} pending={pending} />
+      <VaultTabs vault={name} screen="DRules" />
+      <TabPanel labelledBy={vaultTabId(name, "DRules")}>
+      {locked ? (
+        <UnlockCard vault={vault} pending={pending} onUnlock={onUnlock} />
+      ) : (
+        <>
+          <p class="mut rules-intro">
+            The only internet hosts {name} may reach; their traffic is on the Activity tab. A rule can't be removed, only blocked.
+          </p>
+          <div class="rules-legend mut">
+            <span title="Listed by the plugin and approved when you added it">
+              <span class="badge r">fixed</span> plugin's own
+            </span>
+            <span title="Comes from a value you set, such as your git hosts">
+              <span class="badge">your value</span> from your settings
+            </span>
+            <span title="Approved one at a time with Touch ID">
+              <span class="badge w">asked</span> approved with Touch ID
+            </span>
+            <span title="Refused and never asked about again. Unblocking asks for Touch ID.">
+              <span class="badge e">blocked</span> refused
+            </span>
+          </div>
+          {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+          {loading ? <Loading /> : null}
+          {list.length === 0 && !loading ? <Empty text="No rules yet." /> : null}
+          {list.length > 0 ? (
+            <div class="tw compact rules-table">
+              <table class="tb compact">
+                <thead>
+                  <tr>
+                    {head("host", "Host")}
+                    {head("for", "Added by", "r-for")}
+                    {head("via", "Provided by", "r-via")}
+                    {head("kind", "Kind", "r-kind")}
+                    {head("how", "Added", "r-how")}
+                    <th class="r-act"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.map((r) => {
+                    const host = pick(r, "host", "Host");
+                    const blocked = !!pick(r, "blocked", "Blocked");
+                    const kind = kindLabel(pick(r, "kind", "Kind"), blocked);
+                    // via: the plugin whose integration provided the host,
+                    // such as azure-cli for a cluster Kubernetes added, or
+                    // for Azure DevOps that Git added.
+                    const via = asArray(pick(r, "via", "Via")).join(", ");
+                    const plugins = asArray(pick(r, "plugins", "Plugins")).join(", ");
+                    return (
+                      <tr key={host}>
+                        <td class="mono clip" title={host} style={blocked ? { textDecoration: "line-through" } : undefined}>
+                          {host}
+                        </td>
+                        <td class="mut clip" title={plugins}>
+                          {plugins}
+                        </td>
+                        <td class="mut clip" title={via || "the plugin's own"}>
+                          {via || "—"}
+                        </td>
+                        <td>
+                          <span class={"badge " + (kind === "fixed" ? "r" : kind === "asked" ? "w" : kind === "blocked" ? "e" : "")}>{kind}</span>
+                        </td>
+                        <td class="mut clip" title={pick(r, "how", "How")}>
+                          {pick(r, "how", "How")}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          {blocked ? (
+                            pendingHost === host ? (
+                              <span role="status">waiting for Touch ID</span>
+                            ) : (
+                              <button type="button" class="btn q s" onClick={() => onUnblock(host)}>
+                                Unblock…
+                              </button>
+                            )
+                          ) : kind === "your value" ? (
+                            <a href={href("DVaultSettings", name)} class="btn q s">
+                              Edit value
+                            </a>
+                          ) : (
+                            <button type="button" class="btn s d" onClick={() => onBlock(host)}>
+                              Block
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </>
+      )}
+      </TabPanel>
+    </main>
+  );
+}
+
+/** NameSetting edits a vault's display name. The key beside it is fixed:
+ * files, exports and commands use it. Saving asks no Touch ID. */
+function NameSetting({ vault, onConfigure }) {
+  const key = vaultName(vault);
+  const stored = String(pick(vault, "label", "Label") || "");
+  const [draft, setDraft] = useState(stored);
+  const [seen, setSeen] = useState(stored);
+  if (stored !== seen) {
+    setSeen(stored);
+    setDraft(stored);
+  }
+  const clean = draft.trim();
+  const changed = clean !== stored;
+  const save = () => {
+    if (changed && onConfigure) onConfigure({ label: clean });
+  };
+  return (
+    <section>
+      <h2 class="h" style={{ fontSize: "16px", marginBottom: "4px" }}>
+        Name
+      </h2>
+      <div class="name-setting">
+        <label>
+          <span class="lbl">Display name</span>
+          <input
+            class="inp"
+            value={draft}
+            maxLength={64}
+            placeholder={key}
+            aria-describedby="vault-name-hint"
+            onInput={(e) => setDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") save();
+              if (e.key === "Escape") setDraft(stored);
+            }}
+          />
+        </label>
+        <button type="button" class="btn s" disabled={!changed} onClick={save}>
+          Save
+        </button>
+      </div>
+      <p id="vault-name-hint" class="mut small">
+        What the app shows. Empty shows the key. Key <code>{key}</code> never changes: files, exports and <code>cv</code> commands use it.
+      </p>
+    </section>
+  );
+}
+
+export function VaultSettingsScreen({ vault, now, onKeep, onLock, pending, onDestroy, onConfigure, onShells, error, onDismissError }) {
+  const name = vaultName(vault);
+  return (
+    <main class="page">
+      <VaultHeader vault={vault} now={now} onKeep={onKeep} onLock={onLock} pending={pending} />
+      <VaultTabs vault={name} screen="DVaultSettings" />
+      <TabPanel labelledBy={vaultTabId(name, "DVaultSettings")}>
+      <p class="mut">For {vaultLabel(vault)} only. Settings for the whole app are behind the gear at the top right.</p>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+      <NameSetting vault={vault} onConfigure={onConfigure} />
+      <section>
+        <h2 class="h" style={{ fontSize: "16px", marginBottom: "4px" }}>
+          Unlocking
+        </h2>
+        <SettingSelect
+          id="unlock-for"
+          label="Unlock for"
+          hint={"How long " + name + " stays open after Touch ID. Changing this asks for Touch ID."}
+          value={normalizeDuration(pick(vault, "unlockFor", "UnlockFor") || "15m")}
+          options={withStoredOption(
+            UNLOCK_FOR_OPTIONS,
+            normalizeDuration(pick(vault, "unlockFor", "UnlockFor") || "15m"),
+            normalizeDuration(pick(vault, "unlockFor", "UnlockFor") || "15m")
+          )}
+          onChange={(v) => onConfigure && onConfigure({ unlockFor: v })}
+        />
+      </section>
+      <section>
+        <h2 class="h" style={{ fontSize: "16px", marginBottom: "4px" }}>
+          Resources
+        </h2>
+        <SettingSelect
+          id="memory"
+          label="Memory"
+          hint={"For " + name + "'s VM. Takes effect the next time it unlocks."}
+          value={String(pick(vault, "memoryMB", "MemoryMB") || 2048)}
+          options={withStoredOption(
+            [
+              { value: "2048", label: "2 GB" },
+              { value: "1024", label: "1 GB" },
+              { value: "4096", label: "4 GB" },
+            ],
+            String(pick(vault, "memoryMB", "MemoryMB") || 2048),
+            formatMemory(pick(vault, "memoryMB", "MemoryMB") || 2048)
+          )}
+          onChange={(v) => onConfigure && onConfigure({ memoryMB: Number(v) })}
+        />
+        <SettingSelect
+          id="cpus"
+          label="CPUs"
+          hint="Takes effect the next time it unlocks."
+          value={String(pick(vault, "cpus", "CPUs") || 2)}
+          options={withStoredOption(
+            [
+              { value: "2", label: "2" },
+              { value: "1", label: "1" },
+              { value: "4", label: "4" },
+            ],
+            String(pick(vault, "cpus", "CPUs") || 2)
+          )}
+          onChange={(v) => onConfigure && onConfigure({ cpus: Number(v) })}
+        />
+      </section>
+      <section>
+        <h2 class="h" style={{ fontSize: "16px", marginBottom: "4px" }}>
+          Shells
+        </h2>
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">{pick(vault, "shells", "Shells") ? "Shells are allowed" : "Shells are off"}</div>
+            <div class="mut small">
+              A shell is a terminal inside {name} with every plugin's tools and sign-ins. Turning this on asks for Touch ID. Turning it off closes any open shell.
+            </div>
+          </div>
+          <button
+            type="button"
+            class="switch"
+            role="switch"
+            aria-label="Allow shells"
+            aria-checked={pick(vault, "shells", "Shells") ? "true" : "false"}
+            onClick={() => onShells && onShells(!pick(vault, "shells", "Shells"))}
+          />
+        </div>
+      </section>
+      <section class="careful">
+        <h2 class="h" style={{ fontSize: "16px", margin: "12px 0 4px" }}>
+          Careful
+        </h2>
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">Destroy {vaultLabel(vault)}</div>
+            <div class="mut small">Deletes the vault, its disk and every sign-in in it. Cannot be undone.</div>
+          </div>
+          <button type="button" class="btn s d" onClick={onDestroy}>
+            Destroy…
+          </button>
+        </div>
+      </section>
+      </TabPanel>
+    </main>
+  );
+}
+
+export function CatalogScreen({ plugins, installed, settings, loading, error, onCatalogSettings, onDismissError }) {
+  const list = asArray(plugins);
+  const cat = (settings && settings.catalog) || {};
+  return (
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Plugin catalog</h1>
+          <p>Plugins from the sources below. Add one to a vault here or from the vault’s Plugins tab.</p>
+        </div>
+      </div>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+      {loading ? <Loading /> : null}
+      <div class="seg">
+        <span class="on">All {list.length}</span>
+      </div>
+      {list.length === 0 && !loading ? <Empty text="No plugins in the catalog." /> : null}
+      <div class="catalog-grid">
+        {list.map((p) => {
+          const id = pluginId(p);
+          const where = Object.keys(installed)
+            .filter((v) => asArray(installed[v]).some((r) => pluginId(r) === id))
+            .join(", ");
+          return (
+            <div class="catalog-card" key={id} role="article" aria-label={pluginName(p)}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span class="h" style={{ fontSize: "15px" }}>
+                  {pluginName(p)}
+                </span>
+                {pick(p, "official", "Official") ? <span class="badge r">Official</span> : null}
+              </div>
+              <p class="mut" style={{ margin: 0, fontSize: "13px", flex: 1 }}>
+                {pick(p, "description", "Description")}
+              </p>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span class="mut" style={{ fontSize: "12px" }}>
+                  {where ? "In " + where : "Not added"}
+                </span>
+                <a href={href("DInstall", id)} class="btn s">
+                  Add to a vault…
+                </a>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <section>
+        <h2 class="h" style={{ fontSize: "16px" }}>
+          Sources
+        </h2>
+        <p class="mut">Every plugin is a GitHub release checked against its SHA256SUMS.</p>
+        <div class="tw">
+          <table class="tb">
+            <thead>
+              <tr>
+                <th>Source</th>
+                <th>Repository</th>
+                <th>Plugins</th>
+                <th>Added</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Official</td>
+                <td class="mono">github.com/dlebee/credential-vault</td>
+                <td class="mut">{list.length} plugins</td>
+                <td class="mut">built in</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section>
+        <h2 class="h" style={{ fontSize: "16px" }}>
+          Updates and development
+        </h2>
+        <SettingSelect
+          id="check-updates"
+          label="Check for plugin updates"
+          value={cat.checkUpdates || "daily"}
+          options={[
+            { value: "daily", label: "Daily" },
+            { value: "weekly", label: "Weekly" },
+            { value: "never", label: "Never" },
+          ]}
+          onChange={(v) => onCatalogSettings({ ...cat, checkUpdates: v })}
+        />
+        <SettingSelect
+          id="install-updates"
+          label="Install updates"
+          hint="An update that asks for new hosts or tools always waits for you."
+          value={cat.installUpdates || "ask"}
+          options={[
+            { value: "ask", label: "Ask me" },
+            { value: "auto", label: "Automatically, if nothing new is asked" },
+          ]}
+          onChange={(v) => onCatalogSettings({ ...cat, installUpdates: v })}
+        />
+        <SettingSelect
+          id="dev-folder"
+          label="Load plugins from a folder"
+          hint="For building your own plugin. Shows a Developer badge on the vault that uses it."
+          value={cat.developerFolder ? "on" : "off"}
+          options={[
+            { value: "off", label: "Off" },
+            { value: "on", label: "On" },
+          ]}
+          onChange={(v) => onCatalogSettings({ ...cat, developerFolder: v === "on" })}
+        />
+      </section>
+    </main>
+  );
+}
+
+function megabytes(n) {
+  return (Number(n || 0) / (1 << 20)).toFixed(1) + " MB";
+}
+
+/** InstallProgress says what an install is doing right now: a download
+ * with a real bar, the Touch ID wait, or the copy into the vault. */
+export function InstallProgress({ progress, fallback }) {
+  const p = progress || {};
+  if (p.phase === "download") {
+    const total = Number(p.total || 0);
+    const done = Math.min(Number(p.done || 0), total || Infinity);
+    return (
+      <div class="install-progress" role="status">
+        <div>
+          Downloading {p.item || "tools"} · {megabytes(done)}
+          {total ? " of " + megabytes(total) : ""}
+        </div>
+        <progress max={total || 1} value={total ? done : 0} aria-label={"Downloading " + (p.item || "tools")} />
+      </div>
+    );
+  }
+  if (p.phase === "approve") {
+    return (
+      <div class="install-progress" role="status">
+        Downloads done and checked. Waiting for Touch ID
+      </div>
+    );
+  }
+  if (p.phase === "transfer") {
+    return (
+      <div class="install-progress" role="status">
+        <div>Installing in the vault…</div>
+        <progress aria-label="Installing in the vault" />
+      </div>
+    );
+  }
+  return (
+    <div class="install-progress" role="status">
+      {fallback}
+    </div>
+  );
+}
+
+export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, setSelectedVault, variables, setVariables, customHost, setCustomHost, pending, error, onAdd, onCancel, onDismissError, progress }) {
+  if (!plan) {
+    return (
+      <main class="page">
+        {progress && progress.phase === "download" ? (
+          <InstallProgress progress={progress} />
+        ) : (
+          <Loading text="Reading the plugin and checking its tools…" />
+        )}
+        {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+      </main>
+    );
+  }
+  const vars = asArray(pick(plan, "variables", "Variables"));
+  const hosts = asArray(pick(plan, "hosts", "Hosts"));
+  // A host that comes from a value picked above (such as git's hosts) is
+  // "you picked it"; every other host is the plugin's own.
+  const pickedValues = new Set(
+    Object.values(variables || {})
+      .flat()
+      .map((v) => String(v).toLowerCase())
+  );
+  const pickedHost = (h) => pickedValues.has(String(h).toLowerCase().replace(/:\d+$/, ""));
+  const tools = asArray(pick(plan, "tools", "Tools"));
+  const optional = asArray(pick(plan, "optional", "Optional"));
+  const daemons = asArray(pick(plan, "daemons", "Daemons"));
+  const exports = asArray(pick(plan, "exports", "Exports"));
+  const vault = selectedVault;
+  return (
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Add {pick(plan, "name", "Name")}</h1>
+          <p>
+            Official · {pick(plan, "repository", "Repository")}
+            {pick(plan, "path", "Path") ? " · " + pick(plan, "path", "Path") : ""}
+          </p>
+        </div>
+      </div>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+      <div class="st r">
+        <span class="g r" />
+        <b>Download checked</b>
+        <span>
+          {pick(plan, "tag", "Tag")} matches its SHA256SUMS
+        </span>
+      </div>
+      <section>
+        <h3 class="h">Which vault</h3>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+          {vaults.map((v) => {
+            const n = vaultName(v);
+            const has = asArray(pluginsByVault[n]).some((p) => pluginId(p) === pick(plan, "id", "ID"));
+            return (
+              <button
+                type="button"
+                key={n}
+                class={"vault-pick" + (vault === n ? " on" : "")}
+                disabled={has}
+                onClick={() => setSelectedVault(n)}
+              >
+                <span class={"dot" + (vault === n ? " on" : "")} />
+                <span>
+                  <b>{vaultLabel(v)}</b>
+                  <div class="mut small">{has ? "already has " + pick(plan, "name", "Name") : vaultState(v) !== "open" ? "locked · Touch ID unlocks it to add" : "open"}</div>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+      {vars.map((vr) => {
+        const vname = pick(vr, "name", "Name");
+        const choices = asArray(pick(vr, "choices", "Choices"));
+        const selected = asArray(variables[vname]);
+        return (
+          <section key={vname}>
+            <h3 class="h">{pick(vr, "description", "Description") || vname}</h3>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+              {choices.map((c) => {
+                const on = selected.includes(c);
+                return (
+                  <button
+                    type="button"
+                    key={c}
+                    class={"choice" + (on ? " on" : "")}
+                    aria-pressed={on}
+                    onClick={() => {
+                      const next = on ? selected.filter((x) => x !== c) : selected.concat(c);
+                      setVariables({ ...variables, [vname]: next });
+                    }}
+                  >
+                    <span class={"dot" + (on ? " on" : "")} />
+                    <span class="mono">{c}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {pick(vr, "custom", "Custom") ? (
+              <div style={{ display: "flex", gap: "8px", alignItems: "flex-end", marginTop: "8px" }}>
+                <label style={{ flex: 1 }}>
+                  <span class="lbl">Your own host</span>
+                  <input class="inp" value={customHost} placeholder="git.example.com" onInput={(e) => setCustomHost(e.currentTarget.value)} />
+                  <span class="mut small">A host name or *.domain, never a bare *.</span>
+                </label>
+                <button
+                  type="button"
+                  class="btn s"
+                  onClick={() => {
+                    if (!customHost) return;
+                    setVariables({ ...variables, [vname]: selected.concat(customHost) });
+                    setCustomHost("");
+                  }}
+                >
+                  Add
+                </button>
+              </div>
+            ) : null}
+          </section>
+        );
+      })}
+      <section>
+        <h3 class="h">Internet it may reach</h3>
+        {hosts.length === 0 ? <Empty text="No fixed hosts." /> : null}
+        {hosts.length > 0 ? (
+          <div class="tw">
+            <table class="tb">
+              <thead>
+                <tr>
+                  <th>Host</th>
+                  <th>Why</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hosts.map((h) => (
+                  <tr key={h}>
+                    <td class="mono">{h}</td>
+                    <td>{pickedHost(h) ? "you picked it above" : "the plugin needs it"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+        <p class="mut small">{pick(plan, "dynamic", "Dynamic") ? "May ask you, with Touch ID, to reach more hosts later." : "It never asks for other hosts."}</p>
+      </section>
+      <section>
+        <h3 class="h">What it brings</h3>
+        <div class="tw">
+          <table class="tb">
+            <thead>
+              <tr>
+                <th>Part</th>
+                <th>What it does</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tools.map((t) => (
+                <tr key={pick(t, "name", "Name")}>
+                  <td>
+                    <b>{pick(t, "name", "Name")}</b> <span class="mono">{pick(t, "range", "Range") || pick(t, "version", "Version")}</span>
+                  </td>
+                  <td>{pick(t, "source", "Source") || "tool"}</td>
+                </tr>
+              ))}
+              {optional.map((t) => (
+                <tr key={pick(t, "name", "Name")}>
+                  <td>
+                    <b>{pick(t, "name", "Name")}</b> <span class="mut">optional</span>
+                  </td>
+                  <td>{pick(t, "description", "Description")}</td>
+                </tr>
+              ))}
+              {daemons.map((d) => (
+                <tr key={pick(d, "name", "Name")}>
+                  <td>
+                    <b>{pick(d, "name", "Name")}</b> <span class="mut">(daemon)</span>
+                  </td>
+                  <td>runs in the vault</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section>
+        <h3 class="h">Files it makes on your Mac</h3>
+        {exports.length === 0 ? <Empty text="No files." /> : null}
+        {exports.map((f) => (
+          <div class="copyline" key={f}>
+            <code>{"~/.cv/exports/" + pick(plan, "id", "ID") + "/" + f}</code>
+            <CopyButton value={"~/.cv/exports/" + pick(plan, "id", "ID") + "/" + f} />
+          </div>
+        ))}
+      </section>
+      <div class="row-actions install-bar">
+        <button type="button" class="btn q" onClick={onCancel}>
+          Cancel
+        </button>
+        {pending ? (
+          <InstallProgress progress={progress} fallback="Preparing the install…" />
+        ) : (
+          <button type="button" class="btn p" onClick={onAdd} disabled={!vault}>
+            {vault && vaults.find((v) => vaultName(v) === vault && vaultState(v) !== "open")
+              ? "Unlock " + vault + " and add with Touch ID"
+              : "Add with Touch ID"}
+          </button>
+        )}
+      </div>
+    </main>
+  );
+}
+
+export function SettingsGeneral({ settings, onSave, error, onDismissError, children }) {
+  const g = (settings && settings.general) || {};
+  const yn = [
+    { value: "yes", label: "Yes" },
+    { value: "no", label: "No" },
+  ];
+  return (
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Settings</h1>
+          <p>For the whole app and every vault. A vault's own settings are on its Settings tab.</p>
+        </div>
+      </div>
+      <SettingsTabs screen="DSettings" />
+      <TabPanel labelledBy={settingsTabId("DSettings")}>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+      <div style={{ maxWidth: "820px", display: "flex", flexDirection: "column", gap: "20px" }}>
+        <section>
+          <h2 class="h" style={{ fontSize: "16px" }}>
+            Locking
+          </h2>
+          <SettingSelect id="lock-sleep" label="Lock every vault when the Mac sleeps" hint="Also when the screen locks." value={g.lockOnSleep ? "yes" : "no"} options={yn} onChange={(v) => onSave({ lockOnSleep: v === "yes", startAtLogin: !!g.startAtLogin, menuBar: !!g.menuBar, appearance: g.appearance || "dark", maxUnlock: g.maxUnlock || "8h" })} />
+          <SettingSelect
+            id="max-unlock"
+            label="Longest a vault may stay open"
+            hint="Caps every vault's own unlock time."
+            value={g.maxUnlock || "8h"}
+            options={[
+              { value: "8h", label: "8 hours" },
+              { value: "1h", label: "1 hour" },
+              { value: "24h", label: "24 hours" },
+            ]}
+            onChange={(v) => onSave({ lockOnSleep: !!g.lockOnSleep, startAtLogin: !!g.startAtLogin, menuBar: !!g.menuBar, appearance: g.appearance || "dark", maxUnlock: v })}
+          />
+        </section>
+        <section>
+          <h2 class="h" style={{ fontSize: "16px" }}>
+            App
+          </h2>
+          <SettingSelect id="start-login" label="Start at login" hint="Opens in the menu bar and shows the buddy." value={g.startAtLogin ? "yes" : "no"} options={yn} onChange={(v) => onSave({ lockOnSleep: !!g.lockOnSleep, startAtLogin: v === "yes", menuBar: !!g.menuBar, appearance: g.appearance || "dark", maxUnlock: g.maxUnlock || "8h" })} />
+          <SettingSelect
+            id="appearance"
+            label="Appearance"
+            value={g.appearance || "dark"}
+            options={[
+              { value: "dark", label: "Dark" },
+              { value: "light", label: "Light" },
+              { value: "system", label: "Match the Mac" },
+            ]}
+            onChange={(v) => onSave({ lockOnSleep: !!g.lockOnSleep, startAtLogin: !!g.startAtLogin, menuBar: !!g.menuBar, appearance: v, maxUnlock: g.maxUnlock || "8h" })}
+          />
+          <SettingSelect
+            id="menubar"
+            label="Menu bar icon"
+            hint="Shows how many vaults are open."
+            value={g.menuBar ? "show" : "hide"}
+            options={[
+              { value: "show", label: "Show" },
+              { value: "hide", label: "Hide" },
+            ]}
+            onChange={(v) => onSave({ lockOnSleep: !!g.lockOnSleep, startAtLogin: !!g.startAtLogin, menuBar: v === "show", appearance: g.appearance || "dark", maxUnlock: g.maxUnlock || "8h" })}
+          />
+        </section>
+        {children}
+      </div>
+      </TabPanel>
+    </main>
+  );
+}
+
+export function SettingsBuddy({ settings, vaults, now, onSave, onLock, onUnlock, onKeep, error, onDismissError }) {
+  const b = (settings && settings.buddy) || {};
+  return (
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Settings</h1>
+          <p>For the whole app and every vault. A vault's own settings are on its Settings tab.</p>
+        </div>
+      </div>
+      <SettingsTabs screen="DSetBuddy" />
+      <TabPanel labelledBy={settingsTabId("DSetBuddy")}>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+      <BuddyPreview now={now} keepOpenAdds={b.keepOpenAdds || "15m"} />
+      <section>
+        <h2 class="h" style={{ fontSize: "16px" }}>
+          Buddy
+        </h2>
+        <SettingSelect
+          id="buddy-show"
+          label="Show the buddy"
+          value={b.show || "always"}
+          options={[
+            { value: "always", label: "Always" },
+            { value: "open", label: "Only while a vault is open" },
+            { value: "never", label: "Never" },
+          ]}
+          onChange={(v) => onSave({ ...b, show: v })}
+        />
+        <SettingSelect
+          id="buddy-vaults"
+          label="Which vaults"
+          value={b.vaults || "all"}
+          options={[
+            { value: "all", label: "Every vault" },
+            { value: "open", label: "Open vaults only" },
+          ]}
+          onChange={(v) => onSave({ ...b, vaults: v })}
+        />
+      </section>
+      <section>
+        <h2 class="h" style={{ fontSize: "16px" }}>
+          Reminders
+        </h2>
+        <SettingSelect
+          id="buddy-remind"
+          label="Remind me before a vault locks"
+          hint="The vault’s ring turns amber and the reminder slides in."
+          value={b.remindBefore || "2m"}
+          options={[
+            { value: "2m", label: "2 minutes before" },
+            { value: "5m", label: "5 minutes before" },
+            { value: "0", label: "Don't remind me" },
+          ]}
+          onChange={(v) => onSave({ ...b, remindBefore: v })}
+        />
+        <SettingSelect
+          id="buddy-notify"
+          label="Also send a notification"
+          value={b.notify ? "yes" : "no"}
+          options={[
+            { value: "no", label: "No" },
+            { value: "yes", label: "Yes" },
+          ]}
+          onChange={(v) => onSave({ ...b, notify: v === "yes" })}
+        />
+      </section>
+      </TabPanel>
+    </main>
+  );
+}
+
+function reminderBody(name) {
+  if (name === "git") return "git pull and push through git stop working when it locks.";
+  return "Tools that use " + name + " stop working when it locks.";
+}
+
+// BuddyPreview is a fixed sample of the buddy for Settings: made-up vaults,
+// never the user's own, so it looks the same with or without vaults.
+// The buddy is on the left and the reminder it slides in is on the right.
+function BuddyPreview({ now, keepOpenAdds }) {
+  const t = typeof now === "number" ? now : Date.now();
+  const iso = (ms) => new Date(t + ms).toISOString();
+  const sample = [
+    { name: "prod", state: "open", openUntil: iso((12 * 60 + 40) * 1000), unlockFor: "15m" },
+    { name: "git", state: "open", openUntil: iso(118 * 1000), unlockFor: "15m" },
+    { name: "research", state: "locked", unlockFor: "15m" },
+  ];
+  const none = () => {};
+  return (
+    <section class="buddy-preview" aria-label="Vault buddy preview">
+      <div class="buddy-preview-col">
+        <div class="lbl">Buddy</div>
+        <BuddyCard vaults={sample} now={t} onLock={none} onUnlock={none} onKeep={none} onOpen={none} keepOpenAdds={keepOpenAdds} preview />
+      </div>
+      <div class="buddy-preview-col">
+        <div class="lbl">How it works</div>
+        <div class="mut small">
+          <p>Floats above other apps where you put it, and comes back there. The app icon on top opens Credential Vault; right-click hides the buddy.</p>
+          <p>
+            Each vault is a dial: the ring drains with the time left. Press inside to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. Unlock and Keep open ask for Touch ID.
+          </p>
+          <p>
+            Before a vault locks, a bubble pops out beside the buddy with <b>{keepOpenLabel(keepOpenAdds)}</b>; its × lets it lock.
+          </p>
+          <p>The buddy shows only once a vault exists.</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function MainReminder({ name, time, onKeep, onLock }) {
+  return (
+    <div class="banner reminder-banner" role="alert">
+      <span class="banner-text">
+        {name} locks in <span class="mono">{time}</span>. {reminderBody(name)}
+      </span>
+      <div class="row-actions">
+        <button type="button" class="btn p s" onClick={onKeep}>
+          Keep open
+        </button>
+        <button type="button" class="btn q s" onClick={onLock}>
+          Lock now
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ApprovalBanner({ app, vault, reason }) {
+  return (
+    <div class="banner" role="status">
+      {app} is asking to unlock {vault}: {reason}
+    </div>
+  );
+}
+
+const BI = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" };
+const IconLock = () => (
+  <svg {...BI}>
+    <rect x="5" y="11" width="14" height="10" rx="2" />
+    <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+  </svg>
+);
+const IconPlus = () => (
+  <svg {...BI}>
+    <path d="M12 6v12M6 12h12" />
+  </svg>
+);
+const IconFinger = () => (
+  <svg {...BI}>
+    <path d="M7 10a5 5 0 0 1 10 0M8.5 15a5 5 0 0 1-1-3M16.8 11c0 3-.6 5.6-1.8 8M12 10c0 4-.8 7.3-2.4 10M9.8 12c0 2.4-.4 4.4-1.2 6" />
+  </svg>
+);
+const IconKey = () => (
+  <svg {...BI}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="M10.8 12.2 20 3M16 7l3 3M18 5l2 2" />
+  </svg>
+);
+/** BuddyDial is one vault: its name above, a ring that drains with the
+ * time left, and the action inside. Locking soon splits the inside into
+ * Keep open (left) and Lock (right). */
+function BuddyDial({ v, now, soon, working, onLock, onUnlock, onKeep, onOpen }) {
+  const name = vaultName(v);
+  const open = vaultState(v) === "open";
+  const size = 56;
+  const r = 24;
+  const c = 2 * Math.PI * r;
+  const frac = open ? ringFraction(v, now) : 0;
+  const state = !open ? "locked" : soon ? "soon" : "open";
+  const left = open ? formatMSS(remainingMs(pick(v, "openUntil", "OpenUntil"), now)) : "";
+  const status = !open ? "locked" : soon ? sidebarSoon(v, now) : openText(v, now);
+  const busy = working === name;
+  return (
+    <div class={"dial " + state} title={vaultLabel(v) + " · " + status}>
+      <span class="dial-name" onDblClick={() => onOpen && onOpen()}>
+        {vaultLabel(v)}
+      </span>
+      <div class="dial-face">
+        <svg class="dial-ring" width={size} height={size} viewBox="0 0 56 56" aria-hidden="true">
+          <circle cx="28" cy="28" r={r} fill="none" class="track" stroke-width="4" />
+          {open ? (
+            <circle cx="28" cy="28" r={r} fill="none" class="fill" stroke-width="4" stroke-linecap="round" stroke-dasharray={frac * c + " " + c} transform="rotate(-90 28 28)" />
+          ) : null}
+        </svg>
+        {busy ? (
+          <span class="dial-in wait" role="status" aria-label={"Waiting for " + name}>
+            …
+          </span>
+        ) : state === "soon" ? (
+          <span class="dial-in split">
+            <button type="button" class="half l" aria-label="Keep open" title={"Keep " + name + " open"} disabled={!!working} onClick={() => onKeep(name)}>
+              <IconPlus />
+            </button>
+            <button type="button" class="half r" aria-label="Lock" title={"Lock " + name} disabled={!!working} onClick={() => onLock(name)}>
+              <IconLock />
+            </button>
+          </span>
+        ) : open ? (
+          <button type="button" class="dial-in" aria-label="Lock" title={"Lock " + name} disabled={!!working} onClick={() => onLock(name)}>
+            <IconLock />
+          </button>
+        ) : (
+          <button type="button" class="dial-in" aria-label="Unlock" title={"Unlock " + name + " with Touch ID"} disabled={!!working} onClick={() => onUnlock(name)}>
+            <IconFinger />
+          </button>
+        )}
+      </div>
+      <span class="dial-time mono">{busy ? "waiting" : open ? left : "locked"}</span>
+      <span class="sr-only">{status}</span>
+    </div>
+  );
+}
+
+/** BuddyBubble is the speech bubble beside the pill when a vault is about
+ * to lock: its name, the time left, Keep open, and a × to let it lock. */
+function BuddyBubble({ v, now, side, working, keepOpenAdds, onKeep, onDismiss }) {
+  const name = vaultName(v);
+  return (
+    <div class={"bud-bubble " + (side === "left" ? "to-right" : "to-left")} role="alert" aria-label={vaultLabel(v) + " locks soon"}>
+      <div class="bub-top">
+        <b>{vaultLabel(v)}</b> locks in <span class="mono">{formatMSS(remainingMs(pick(v, "openUntil", "OpenUntil"), now))}</span>
+        {onDismiss ? (
+          <button type="button" class="bub-x" aria-label="Let it lock" title="Let it lock" onClick={() => onDismiss(v)}>
+            ×
+          </button>
+        ) : null}
+      </div>
+      <button type="button" class="btn s bub-keep" disabled={!!working} onClick={() => onKeep(name)}>
+        {working === name ? "Waiting…" : keepOpenLabel(keepOpenAdds)}
+      </button>
+    </div>
+  );
+}
+
+export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote }) {
+  const anyOpen = vaults.some((v) => vaultState(v) === "open");
+  const soonOf = (v) => {
+    const open = vaultState(v) === "open";
+    const reminded = open && reminder && vaultName(reminder) === vaultName(v);
+    return open && (reminded || vaultStatusSoon(v, now));
+  };
+  // The bubble is for the vault that locks first among those locking soon,
+  // unless the user waved it off for this window.
+  const bubble = vaults
+    .filter((v) => soonOf(v) && !(bubbleHidden && bubbleHidden(v)))
+    .sort((a, b) => remainingMs(pick(a, "openUntil", "OpenUntil"), now) - remainingMs(pick(b, "openUntil", "OpenUntil"), now))[0];
+  // A short note from the app (such as which sign-in gh uses) shows in the
+  // same place when no vault is about to lock.
+  const showNote = !bubble && note;
+  return (
+    <div class={"buddy-wrap" + (bubble || showNote ? " has-bubble" : "") + (side === "left" ? " side-left" : "")} ref={cardRef}>
+      {bubble ? <BuddyBubble v={bubble} now={now} side={side} working={working} keepOpenAdds={keepOpenAdds} onKeep={onKeep} onDismiss={onDismissBubble} /> : null}
+      {showNote ? (
+        <div class={"bud-bubble bud-note " + (side === "left" ? "to-right" : "to-left")} role="status">
+          <div class="bub-top">
+            {note}
+            {onDismissNote ? (
+              <button type="button" class="bub-x" aria-label="Dismiss" title="Dismiss" onClick={onDismissNote}>
+                ×
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      <div
+        class={"buddy bud" + (onDragStart ? " drag" : "")}
+        role={preview ? undefined : "dialog"}
+        aria-label={preview ? undefined : "Vault buddy"}
+        onPointerDown={onDragStart}
+        onContextMenu={(e) => {
+          // Right-click hides the buddy; the menu bar and Settings show it again.
+          if (!onHide) return;
+          e.preventDefault();
+          onHide();
+        }}
+      >
+        {onOpen ? (
+          <button type="button" class="bud-app" aria-label="Open the app" title="Open the app" onClick={onOpen}>
+            <img src={appIconUrl} alt="" width="30" height="30" draggable={false} />
+          </button>
+        ) : null}
+        {vaults.length === 0 ? <p class="empty">No vaults yet</p> : null}
+        {vaults.map((v) => {
+          const name = vaultName(v);
+          const soon = soonOf(v);
+          return <BuddyDial key={name} v={v} now={now} soon={soon} working={working} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
+        })}
+        <div class="bud-foot">
+          <button
+            type="button"
+            class="bud-ib"
+            aria-label="Lock all"
+            title="Lock all vaults"
+            disabled={!anyOpen || !!working}
+            onClick={() => (onLockAll ? onLockAll() : vaults.forEach((v) => vaultState(v) === "open" && onLock(vaultName(v))))}
+          >
+            <IconKey />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatWhen(iso) {
+  if (!iso) return "not used yet";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** CommandLine shows a shell command with a Copy button. The clipboard
+ * API may be missing on the app's page scheme, so it falls back to a
+ * selection copy. */
+function CommandLine({ text }) {
+  const ref = useRef(null);
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      /* fall back below */
+    }
+    if (!ok && ref.current) {
+      try {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(ref.current);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        ok = document.execCommand("copy");
+        sel.removeAllRanges();
+      } catch {
+        ok = false;
+      }
+    }
+    setCopied(ok);
+    if (ok) setTimeout(() => setCopied(false), 1500);
+  }
+  return (
+    <div class="cmd-line">
+      <code ref={ref}>{text}</code>
+      <button type="button" class="btn q s" onClick={copy}>
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, pending, error, onDismissError, onToggle, onShowNames, onPair, onUnpair, pairShown, onReveal, onAddClaudeCode, installing }) {
+  const p = mcp || { enabled: false, showVaultNames: true, apps: [] };
+  const apps = asArray(p.apps);
+  const tab = sub === "apps" ? "apps" : "general";
+  return (
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Settings</h1>
+          <p>For the whole app and every vault. A vault's own settings are on its Settings tab.</p>
+        </div>
+      </div>
+      <div class="settings-sticky">
+        <SettingsTabs screen="DSetPaired" />
+      <div class="seg mcp-subtabs" role="tablist" aria-label="MCP">
+        <a href={href("DSetPaired")} role="tab" class={tab === "general" ? "on" : ""} aria-selected={tab === "general" ? "true" : "false"}>
+          General
+        </a>
+        <a href={href("DSetPairedApps")} role="tab" class={tab === "apps" ? "on" : ""} aria-selected={tab === "apps" ? "true" : "false"}>
+          Paired apps ({apps.length})
+        </a>
+      </div>
+      </div>
+      <TabPanel labelledBy={settingsTabId("DSetPaired")}>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+      {pairShown ? <p role="status">The pairing code is shown in a native window.</p> : null}
+      {pending ? <p role="status">Waiting for Touch ID</p> : null}
+      {tab === "general" ? (
+        <div class="mcp-pane">
+      <div class="setting-row">
+        <div class="copy">
+          <div class="body-strong">{p.enabled ? "MCP is on" : "MCP is off"}</div>
+          <div class="mut small">
+            When off, no AI app can ask to open a vault and nothing new can be paired. Your paired apps stay listed. Turning it back on asks for Touch ID.
+          </div>
+        </div>
+        <button
+          type="button"
+          class="switch"
+          role="switch"
+          aria-label="MCP"
+          aria-checked={p.enabled ? "true" : "false"}
+          onClick={() => onToggle && onToggle(!p.enabled)}
+        />
+      </div>
+        <SettingSelect
+          id="show-names"
+          label="Let paired apps see vault names"
+          hint="Without this they see only open or locked."
+          value={p.showVaultNames ? "yes" : "no"}
+          options={[
+            { value: "yes", label: "Yes" },
+            { value: "no", label: "No" },
+          ]}
+          onChange={(v) => onShowNames && onShowNames(v === "yes")}
+        />
+        </div>
+      ) : (
+        <div class="mcp-pane">
+        {p.canInstallDesktop ? (
+          <div class="setting-row">
+            <div class="copy">
+              <div class="body-strong">Claude Desktop</div>
+              <div class="mut small">
+                {p.claudeDesktop
+                  ? "✓ Extension installed, paired as Claude Desktop."
+                  : "Installs the credential-vault extension in Claude Desktop with its own pairing. Asks for Touch ID the first time; Claude then asks you to confirm."}
+              </div>
+            </div>
+            <button
+              type="button"
+              class={p.claudeDesktop ? "btn q s" : "btn s"}
+              disabled={!p.enabled || installing === "desktop"}
+              onClick={() => onInstallDesktop && onInstallDesktop()}
+            >
+              {installing === "desktop" ? "Opening Claude…" : p.claudeDesktop ? "Reinstall" : "Install Claude Desktop extension"}
+            </button>
+          </div>
+        ) : null}
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">Pair a new app</div>
+            <div class="mut small">Name the app, such as Claude Code or Cursor. Asks for Touch ID; the name appears in every unlock prompt it causes.</div>
+          </div>
+          <button type="button" class="btn s" onClick={() => onPair && onPair()}>
+            Pair an app…
+          </button>
+        </div>
+      {apps.length === 0 ? <Empty text="No paired apps." /> : null}
+      {apps.length > 0 ? (
+        <div class="mcp-apps">
+          {apps.map((a) => {
+            const name = pick(a, "name", "Name");
+            const client = pick(a, "client", "Client");
+            const command = pick(a, "command", "Command");
+            const last = pick(a, "lastUsed", "LastUsed");
+            const installed = !!pick(a, "claudeCode", "ClaudeCode");
+            const desktop = !!pick(a, "desktop", "Desktop");
+            const busy = installing === name;
+            return (
+              <div class="mcp-app" key={name}>
+                <div class="mcp-app-head">
+                  <div class="copy">
+                    <div class="body-strong">{name}</div>
+                    <div class="mut small">
+                      Paired {formatWhen(pick(a, "created", "Created"))}
+                      {" · "}
+                      {last ? "last used " + formatWhen(last) : "not used yet"}
+                      {client ? " · connects as " + client : ""}
+                    </div>
+                    {desktop ? (
+                      <div class="mut small">Used by the Claude Desktop extension.</div>
+                    ) : null}
+                    {installed && !desktop ? (
+                      <div class="small mcp-installed">✓ Claude Code extension installed. New Claude Code sessions use it; in an open one, run /mcp.</div>
+                    ) : null}
+                  </div>
+                  <div class="row-actions">
+                    {desktop ? null : (
+                      <button
+                        type="button"
+                        class={installed ? "btn q s" : "btn s"}
+                        disabled={!p.enabled || busy}
+                        onClick={() => onAddClaudeCode && onAddClaudeCode(name)}
+                      >
+                        {busy ? "Installing…" : installed ? "Reinstall" : "Install Claude Code extension"}
+                      </button>
+                    )}
+                    <button type="button" class="btn q s" onClick={() => onReveal && onReveal(name)}>
+                      Reveal code…
+                    </button>
+                    <button type="button" class="btn q s" onClick={() => onUnpair && onUnpair(name)}>
+                      Unpair…
+                    </button>
+                  </div>
+                </div>
+                {revealed && revealed.name === name ? (
+                  <div class="mcp-code">
+                    <span class="mut small">Pairing code</span>
+                    <CommandLine text={revealed.code} />
+                    <button type="button" class="btn q s" onClick={() => onHide && onHide()}>
+                      Hide
+                    </button>
+                  </div>
+                ) : null}
+                {command && !desktop ? <CommandLine text={command} /> : null}
+              </div>
+            );
+          })}
+          <p class="mut small">
+            The Claude Code extension uses this pairing's code file; the code itself is never copied into Claude Code. Reveal code shows it here after Touch ID, for other apps; it can only ask to unlock, and every unlock still needs Touch ID.
+          </p>
+        </div>
+      ) : null}
+        </div>
+      )}
+      </TabPanel>
+    </main>
+  );
+}
+
+export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onDestroyAll, error, onDismissError, recovered }) {
+  return (
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Settings</h1>
+          <p>For the whole app and every vault. A vault's own settings are on its Settings tab.</p>
+        </div>
+      </div>
+      <SettingsTabs screen="DSetRecovery" />
+      <TabPanel labelledBy={settingsTabId("DSetRecovery")}>
+      <p>Every vault shares one sign-in. Touch ID on this Mac, backed by one recovery code.</p>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
+      {shown ? (
+        <p role="status">The recovery code is shown in a native sheet.</p>
+      ) : null}
+      {recovered != null ? (
+        <p role="status">Recovered {recovered} vaults</p>
+      ) : null}
+
+      <section>
+        <h2 class="h" style={{ fontSize: "16px" }}>
+          Recovery
+        </h2>
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">Recover vaults</div>
+            <div class="mut small">If Touch ID no longer opens them (a new Mac, a reset Touch ID), this brings every vault back at once with your recovery code.</div>
+          </div>
+          <button type="button" class="btn s" onClick={onRecover}>
+            Recover vaults…
+          </button>
+        </div>
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">New recovery code</div>
+            <div class="mut small">Makes a new code for all vaults and retires the old one. Asks for Touch ID.</div>
+          </div>
+          <button type="button" class="btn s" onClick={onNewCode}>
+            Make a new code…
+          </button>
+        </div>
+      </section>
+      <section class="careful">
+        <h2 class="h" style={{ fontSize: "16px", margin: "12px 0 4px" }}>
+          Careful
+        </h2>
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">Destroy all vaults</div>
+            <div class="mut small">Deletes every vault, its disk and every sign-in in it, and the shared recovery code. Asks for Touch ID. Cannot be undone.</div>
+            {setup === false ? <div class="mut small">Nothing to destroy yet</div> : null}
+          </div>
+          <button type="button" class="btn s d" onClick={onDestroyAll} disabled={setup === false}>
+            Destroy all vaults…
+          </button>
+        </div>
+      </section>
+      </TabPanel>
+    </main>
+  );
+}
+
+export function SettingsAbout() {
+  return (
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Settings</h1>
+          <p>For the whole app and every vault. A vault's own settings are on its Settings tab.</p>
+        </div>
+      </div>
+      <SettingsTabs screen="DSetAbout" />
+      <TabPanel labelledBy={settingsTabId("DSetAbout")}>
+      <p class="h">Credential Vault</p>
+      <p class="mut">
+        {VERSION_LABEL} · macOS
+      </p>
+      <section>
+        <h2 class="h" style={{ fontSize: "16px" }}>
+          Updates
+        </h2>
+        <p>Up to date</p>
+      </section>
+      <section>
+        <h2 class="h" style={{ fontSize: "16px" }}>
+          Help
+        </h2>
+        <p>Logs. The app's own logs. Never contains secrets.</p>
+        <p>Source and licences</p>
+        <p class="mut">github.com/dlebee/credential-vault</p>
+      </section>
+      </TabPanel>
+    </main>
+  );
+}
+
+/** vaultSlug turns typed text into a vault name: lowercase letters,
+ * digits and hyphens, at most 32 characters. */
+export function vaultSlug(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-{2,}/g, "-")
+    .slice(0, 32);
+}
+
+/** validVaultName matches the core rule: starts with a letter, then
+ * lowercase letters, digits or hyphens, 32 characters at most. */
+export function validVaultName(name) {
+  return /^[a-z][a-z0-9-]{0,31}$/.test(name) && !name.endsWith("-");
+}
+
+/** UNLOCK_FOR_OPTIONS are the unlock windows a vault offers. 1h30 is
+ * stored as 90m, the form normalizeDuration gives "1h30m0s". */
+export const UNLOCK_FOR_OPTIONS = [
+  ...[1, 2, 3, 4, 5, 7, 10, 15, 20, 25, 30].map((m) => ({ value: m + "m", label: m + (m === 1 ? " minute" : " minutes") })),
+  { value: "1h", label: "1 hour" },
+  { value: "90m", label: "1 hour 30 minutes" },
+  { value: "2h", label: "2 hours" },
+];
+
+export function NewVaultDialog({ name, setName, label, setLabel, pending, error, onCreate, onClose, onDismissError }) {
+  // The key follows the display name until it is edited by hand.
+  const [keyTouched, setKeyTouched] = useState(false);
+  const ok = validVaultName(name);
+  const hint =
+    name && !/^[a-z]/.test(name)
+      ? "Start with a letter."
+      : "Lowercase letters, numbers and hyphens. Files, exports and cv commands use it, and it can't be changed later.";
+  const submit = (e) => {
+    if (e.key === "Enter" && ok && !pending) onCreate();
+  };
+  // Escape cancels, like the Cancel button. While Touch ID is up, the
+  // system prompt's own Cancel ends the create (nothing is written before
+  // approval).
+  // Capture phase: a focused terminal swallows keys before they bubble.
+  useEffect(() => {
+    if (pending) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [pending, onClose]);
+  // Take focus from the page (a terminal keeps it otherwise, and typing
+  // would go into the shell).
+  const nameRef = useRef(null);
+  useLayoutEffect(() => {
+    if (nameRef.current) nameRef.current.focus();
+  }, []);
+  return (
+    <div class="dialog-back">
+      <div class="dialog" role="dialog" aria-label="New vault">
+        <h2 class="h">New vault</h2>
+        {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+        <label>
+          <span class="lbl">Name</span>
+          <input
+            class="inp"
+            ref={nameRef}
+            value={label === undefined ? name : label}
+            autoFocus
+            maxLength={64}
+            placeholder="Work vault"
+            autocomplete="off"
+            onInput={(e) => {
+              const text = e.currentTarget.value;
+              if (setLabel) setLabel(text);
+              if (!keyTouched) setName(vaultKey(text));
+            }}
+            onKeyDown={submit}
+          />
+        </label>
+        <label>
+          <span class="lbl">Key</span>
+          <input
+            class="inp mono"
+            value={name}
+            spellcheck={false}
+            autocapitalize="off"
+            autocomplete="off"
+            aria-describedby="new-vault-hint"
+            onInput={(e) => {
+              const next = vaultSlug(e.currentTarget.value);
+              e.currentTarget.value = next;
+              setKeyTouched(true);
+              setName(next);
+            }}
+            onKeyDown={submit}
+          />
+        </label>
+        <p id="new-vault-hint" class="mut small">{hint}</p>
+        {pending ? (
+          <p role="status">Waiting for Touch ID</p>
+        ) : (
+          <div class="row-actions">
+            <button type="button" class="btn q" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" class="btn p" onClick={onCreate} disabled={!ok}>
+              Create with Touch ID
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmDialog({ title, body, confirmLabel, danger, pending, touchId, working, onConfirm, onClose }) {
+  return (
+    <div class="dialog-back">
+      <div class="dialog" role="dialog" aria-label={title}>
+        <h2 class="h">{title}</h2>
+        {body ? <div class="mut">{body}</div> : null}
+        {pending ? (
+          working ? (
+            <div class="install-progress" role="status">
+              <div>{working}</div>
+              <progress aria-label={working} />
+            </div>
+          ) : (
+            <p role="status">{touchId ? "Waiting for Touch ID" : "Working…"}</p>
+          )
+        ) : (
+          <div class="row-actions">
+            <button type="button" class="btn q" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" class={"btn " + (danger ? "d" : "p")} onClick={onConfirm}>
+              {confirmLabel}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function NameDialog({ title, name, setName, pending, touchId, error, confirmLabel, onConfirm, onClose }) {
+  return (
+    <div class="dialog-back">
+      <div class="dialog" role="dialog" aria-label={title}>
+        <h2 class="h">{title}</h2>
+        {error ? <ErrorBox text={error} /> : null}
+        <label>
+          <span class="lbl">Name</span>
+          <input
+            class="inp"
+            aria-label="Name"
+            value={name}
+            onInput={(e) => setName(e.currentTarget.value)}
+            onChange={(e) => setName(e.currentTarget.value)}
+          />
+        </label>
+        {pending ? (
+          <p role="status">{touchId ? "Waiting for Touch ID" : "Working…"}</p>
+        ) : (
+          <div class="row-actions">
+            <button type="button" class="btn q" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="btn p"
+              onClick={(e) => {
+                const field = e.currentTarget.closest("[role=dialog]")?.querySelector("input");
+                onConfirm(field ? field.value : name);
+              }}
+              disabled={!String(name || "").trim()}
+            >
+              {confirmLabel}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function MissingVault() {
+  return (
+    <main class="page">
+      <h1 class="h">No such vault</h1>
+      <p>
+        <a href="#/DVaults">All vaults</a>
+      </p>
+    </main>
+  );
+}
+
+export { pluginStatus };

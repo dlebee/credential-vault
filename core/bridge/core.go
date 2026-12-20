@@ -1,0 +1,55 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/egress"
+	"github.com/dlebee/credential-vault/core/engine"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/core/vaults"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+// Core is the UI-facing engine API the bridge calls.
+// [*engine.Engine] implements it.
+type Core interface {
+	ListVaults() ([]engine.Vault, error)
+	// SetupDone reports whether Setup saved the recovery code.
+	SetupDone() (bool, error)
+	Setup(ctx context.Context) error
+	CreateVault(ctx context.Context, name string, opt vaults.Options) (engine.Created, error)
+	Unlock(ctx context.Context, vault, reason string, d time.Duration) error
+	KeepOpen(ctx context.Context, vault string, d time.Duration) error
+	Lock(vault string) error
+	Destroy(ctx context.Context, vault, reason string) error
+	DestroyAll(ctx context.Context, reason string) error
+	Recover(ctx context.Context) (int, error)
+	NewRecoveryCode(ctx context.Context, reason string) error
+	Configure(ctx context.Context, vault string, opt vaults.ConfigureOpts) error
+	SetUnlockLimits(maxUnlock, reminderLead time.Duration) error
+	Approve(ctx context.Context, vault, reason string) error
+	SetShells(ctx context.Context, vault string, allow bool) error
+	OpenShell(ctx context.Context, vault string, cols, rows int, sink engine.ShellSink) (*engine.Shell, error)
+
+	Installed(vault string) ([]installer.Record, error)
+	Plan(ctx context.Context, src installer.Source, vault string, vars map[string][]string) (installer.InstallPlan, error)
+	Install(ctx context.Context, plan installer.InstallPlan, choices installer.Choices, reason string) error
+	Update(ctx context.Context, vault, id string) (installer.Update, error)
+	Remove(ctx context.Context, vault, id, reason string) error
+	PluginView(ctx context.Context, vault, plugin string) (json.RawMessage, error)
+	PluginEvent(ctx context.Context, vault, plugin string, ev protocol.UIParams) (json.RawMessage, error)
+
+	Rules(vault string) ([]rules.Rule, error)
+	Block(vault, host string) error
+	Unblock(ctx context.Context, vault, host string) error
+
+	Activity(vault string, since time.Time) (egress.Snapshot, error)
+	Processes(ctx context.Context, vault string) (engine.ProcessList, error)
+	Audit(vault string, filter audit.Filter) ([]audit.Entry, error)
+
+	Events() <-chan engine.Event
+}

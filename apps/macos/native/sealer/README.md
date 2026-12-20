@@ -1,0 +1,87 @@
+# sealer
+
+Secure Enclave sealer for `core/ports/sealer`. Each key is a CryptoKit
+`SecureEnclave.P256.KeyAgreement.PrivateKey` created with
+`SecAccessControl` flags `biometryCurrentSet` and `privateKeyUsage`,
+the same construction as `src/macos/enclave`. The key's
+`dataRepresentation` is an encrypted blob only this Mac's Secure
+Enclave can use. That blob, the public key, and the label are stored
+in a 0600 file `<root>/sealer/<KeyRef.ID>`. Root is `$CV_HOME` when
+that is set, otherwise `~/.cv`.
+
+```go
+s := sealer.New(approver) // approver is biometric.New()
+ref, err := s.CreateKey(ctx, "credential-vault")
+blob, err := s.Wrap(ctx, ref, master)
+plain, err := s.Unwrap(ctx, ref, blob, "unlock prod")
+err = s.Delete(ctx, ref)
+```
+
+`CreateKey` and `Wrap` do not prompt. `Wrap` uses the public key:
+ephemeral P-256 ECDH, HKDF-SHA256, AES-256-GCM (the same construction
+as `src/core/seal`). The blob is `cvseal1\n` plus the ephemeral public
+key, nonce, and ciphertext. The key label is the GCM additional data.
+
+`Unwrap` loads the enclave key with an `LAContext` whose
+`localizedReason` is the caller's reason, then ECDH. A new fingerprint
+invalidates the key (lab e07, CryptoTokenKit -3). That maps to
+`sealer.ErrKeyInvalidated`. `Delete` still removes the file.
+
+`Wrap` does not probe the private key. Wrapping needs only the public
+key, so an enrolment change is reported on unwrap.
+
+No keychain access group is required. Ad hoc signing is enough.
+
+## Build and test
+
+```bash
+make -C apps/macos/native sealer
+go test -race -count=1 ./apps/macos/native/sealer
+```
+
+Without make, compile fails with:
+`libcvsealer.a missing; run make -C apps/macos/native sealer`.
+
+Automated tests fake the native create/agree calls, check the file
+store under a temporary `CV_HOME`, and round-trip the wrap blob with a
+software P-256 key. Manual create/wrap/unwrap/delete is
+`TestManualCreateWrapUnwrapDelete` (`-tags manual`). Unwrap reasons
+start with `LAB TEST: please TOUCH` and `LAB TEST: please CANCEL`.
+The owner runs:
+
+```bash
+make -C apps/macos/native sealer
+go test -tags manual -count=1 -timeout 3m ./apps/macos/native/sealer -run Manual
+```
+
+The manual test sets `CV_HOME` to a temporary directory so it does not
+write into the live `~/.cv`.
+
+## Label rules
+
+- Label is required, valid UTF-8, at most 300 code points, no control
+  characters. The installation label is `credential-vault`.
+- `KeyRef.ID` is a random 16-byte hex name. The file is
+  `<root>/sealer/<id>`. Lookup uses id and label together. A mismatch
+  is `ErrUnknownKey`.
+- Two keys may share a label (recovery creates a new key before the
+  old one is deleted). The id distinguishes them.
+
+## Decisions
+
+- File blob, not the data protection keychain. The keychain needs
+  `keychain-access-groups`, which macOS refuses for ad hoc signed
+  binaries (killed at launch). The previous app already proved the
+  file blob.
+- Wrap is ECDH + HKDF + AES-GCM in Go, matching `src/core/seal`.
+  Swift only creates the key and performs Touch ID ECDH.
+- Unwrap does not call `approver.Approve` first. Loading the key is
+  the Touch ID prompt, so the person sees one dialog. `New` still
+  takes the biometric approver so the app can pass `biometric.New()`.
+- Context cancel invalidates the `LAContext`, same as biometric.
+
+## Open issues
+
+- `core/vaults` still treats a failed `Wrap` as the signal that a key
+  is unusable for recovery. Wrap with the public key succeeds after
+  an enrolment change; unwrap is what reports `ErrKeyInvalidated`.

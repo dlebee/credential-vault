@@ -1,0 +1,204 @@
+package bridge
+
+import "encoding/json"
+
+// Request is one UI-to-app command.
+type Request struct {
+	ID   string          `json:"id"`
+	Cmd  string          `json:"cmd"`
+	Args json.RawMessage `json:"args"`
+}
+
+// Reply is one app-to-UI answer to a command.
+type Reply struct {
+	ID     string `json:"id"`
+	OK     bool   `json:"ok"`
+	Error  string `json:"error,omitempty"`
+	Result any    `json:"result,omitempty"`
+}
+
+// Event is one pushed app-to-UI notification.
+type Event struct {
+	Event string `json:"event"`
+	Data  any    `json:"data"`
+}
+
+type vaultListResult struct {
+	Vaults []vaultView `json:"vaults"`
+	// Setup is true once the first vault and its recovery code exist. The UI
+	// shows the welcome flow while it is false.
+	Setup bool `json:"setup"`
+}
+
+type vaultView struct {
+	Name      string `json:"name"`
+	Label     string `json:"label,omitempty"`
+	Created   string `json:"created"`
+	MemoryMB  int    `json:"memoryMB"`
+	CPUs      int    `json:"cpus"`
+	UnlockFor string `json:"unlockFor"`
+	State     string `json:"state"`
+	OpenUntil string `json:"openUntil,omitempty"`
+	// Shells is true when interactive shells are allowed in the vault.
+	Shells bool `json:"shells"`
+}
+
+type createArgs struct {
+	Name      string `json:"name"`
+	Label     string `json:"label"`
+	MemoryMB  int    `json:"memoryMB"`
+	CPUs      int    `json:"cpus"`
+	UnlockFor string `json:"unlockFor"`
+}
+
+type createResult struct {
+	Name  string `json:"name"`
+	Shown bool   `json:"shown"`
+}
+
+type vaultArgs struct {
+	Vault    string `json:"vault"`
+	Reason   string `json:"reason"`
+	Duration string `json:"duration"`
+}
+
+type reasonArgs struct {
+	Reason string `json:"reason"`
+}
+
+type pluginVaultArgs struct {
+	Vault string `json:"vault"`
+}
+
+type planArgs struct {
+	Vault     string              `json:"vault"`
+	Owner     string              `json:"owner"`
+	Repo      string              `json:"repo"`
+	Path      string              `json:"path"`
+	Tag       string              `json:"tag"`
+	Folder    string              `json:"folder"`
+	Variables map[string][]string `json:"variables"`
+}
+
+type planResult struct {
+	PlanID      string `json:"planId"`
+	Vault       string `json:"vault"`
+	Developer   bool   `json:"developer"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Author      string `json:"author"`
+	Repository  string `json:"repository"`
+	Path        string `json:"path,omitempty"`
+	Tag         string `json:"tag"`
+	Description string `json:"description,omitempty"`
+	License     string `json:"license,omitempty"`
+	Tools       any    `json:"tools"`
+	Optional    any    `json:"optional"`
+	Daemons     any    `json:"daemons"`
+	Hosts       any    `json:"hosts"`
+	Dynamic     bool   `json:"dynamic"`
+	Variables   any    `json:"variables"`
+	Exports     any    `json:"exports"`
+	Replaces    string `json:"replaces,omitempty"`
+}
+
+type installArgs struct {
+	PlanID    string              `json:"planId"`
+	Optional  map[string]bool     `json:"optional"`
+	Variables map[string][]string `json:"variables"`
+	Reason    string              `json:"reason"`
+}
+
+type removeArgs struct {
+	Vault  string `json:"vault"`
+	Plugin string `json:"plugin"`
+	Reason string `json:"reason"`
+}
+
+type viewArgs struct {
+	Vault  string `json:"vault"`
+	Plugin string `json:"plugin"`
+}
+
+type eventArgs struct {
+	Vault  string          `json:"vault"`
+	Plugin string          `json:"plugin"`
+	Event  json.RawMessage `json:"event"`
+}
+
+type hostArgs struct {
+	Vault string `json:"vault"`
+	Host  string `json:"host"`
+}
+
+type activityArgs struct {
+	Vault string `json:"vault"`
+	Since string `json:"since"`
+}
+
+type auditArgs struct {
+	Vault  string `json:"vault"`
+	Plugin string `json:"plugin"`
+	Kind   string `json:"kind"`
+	Since  string `json:"since"`
+	Until  string `json:"until"`
+	Limit  int    `json:"limit"`
+}
+
+type settingsPutArgs struct {
+	General *GeneralSettings `json:"general"`
+	Buddy   *BuddySettings   `json:"buddy"`
+	Catalog *CatalogSettings `json:"catalog"`
+}
+
+type configureArgs struct {
+	Vault     string  `json:"vault"`
+	UnlockFor *string `json:"unlockFor"`
+	MemoryMB  *int    `json:"memoryMB"`
+	CPUs      *int    `json:"cpus"`
+	Label     *string `json:"label"`
+}
+
+type updateResult struct {
+	Updated  bool     `json:"updated"`
+	NewHosts []string `json:"newHosts"`
+	NewTools []string `json:"newTools"`
+}
+
+type mcpApp struct {
+	Name     string `json:"name"`
+	Created  string `json:"created"`
+	LastUsed string `json:"lastUsed"`
+	// Client is what the app called itself when it last connected.
+	Client string `json:"client,omitempty"`
+	// Command adds this pairing to Claude Code by hand. It names the
+	// code file, never the code.
+	Command string `json:"command,omitempty"`
+	// ClaudeCode: Claude Code's credential-vault server uses this pairing.
+	ClaudeCode bool `json:"claudeCode"`
+	// Desktop marks the Claude Desktop pairing, used by its extension.
+	Desktop bool `json:"desktop,omitempty"`
+}
+
+type mcpStateResult struct {
+	// ClaudeDesktop: Claude Desktop has this app's extension installed.
+	ClaudeDesktop bool `json:"claudeDesktop"`
+	// CanInstallDesktop: the app can install the Claude Desktop extension.
+	CanInstallDesktop bool     `json:"canInstallDesktop"`
+	Enabled           bool     `json:"enabled"`
+	ShowVaultNames    bool     `json:"showVaultNames"`
+	Apps              []mcpApp `json:"apps"`
+}
+
+type mcpEnabledArgs struct {
+	Enabled bool `json:"enabled"`
+}
+
+type mcpShowArgs struct {
+	Show bool `json:"show"`
+}
+
+type mcpPairArgs struct {
+	Name string `json:"name"`
+}

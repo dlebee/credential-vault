@@ -1,0 +1,24 @@
+manifest: 1
+id: github-cli
+name: GitHub CLI
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/github-cli
+
+tools:
+  gh: ">=2.108 <3"
+
+daemons:
+  cli: {}                      # runs gh for the tab: device-code sign-in, account
+
+networkRules:
+  static:
+    - github.com:443
+    - api.github.com:443
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"

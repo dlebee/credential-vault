@@ -1,0 +1,8 @@
+{
+  "stack": [
+    { "status": { "level": "warning", "text": "Not signed in to GitHub in this vault." } },
+    { "button": { "id": "github-sign-in", "label": "Sign in to GitHub" } },
+    { "deviceCode": { "url": "https://github.com/login/device", "code": "LAB1-CODE" } },
+    { "text": { "value": "Enter the code on GitHub and approve. The token stays in the vault.", "tone": "muted" } }
+  ]
+}

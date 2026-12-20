@@ -1,0 +1,7 @@
+{
+  "stack": [
+    { "heading": { "value": "Add clusters", "level": 2 } },
+    { "text": { "value": "Pick clusters from the other plugins in this vault." } },
+    { "button": { "id": "cancel-add", "label": "Cancel" } }
+  ]
+}

@@ -1,0 +1,278 @@
+package prompt
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+
+	port "github.com/dlebee/credential-vault/core/ports/prompt"
+)
+
+type fakeUI struct {
+	secret     []byte
+	secretErr  error
+	shown      [][]byte
+	showErr    error
+	recovery   []byte
+	recoverErr error
+	checkA     []byte
+	checkB     []byte
+	checkErr   error
+	lastA      int
+	lastB      int
+	lastReq    port.Request
+	pairName   string
+	pairCode   []byte
+	pairErr    error
+}
+
+func (f *fakeUI) askSecret(ctx context.Context, req port.Request) ([]byte, error) {
+	f.lastReq = req
+	if f.secretErr != nil {
+		return nil, f.secretErr
+	}
+	return append([]byte(nil), f.secret...), nil
+}
+
+func (f *fakeUI) showRecovery(ctx context.Context, code []byte) error {
+	f.shown = append(f.shown, append([]byte(nil), code...))
+	return f.showErr
+}
+
+func (f *fakeUI) askRecovery(ctx context.Context) ([]byte, error) {
+	if f.recoverErr != nil {
+		return nil, f.recoverErr
+	}
+	return append([]byte(nil), f.recovery...), nil
+}
+
+func (f *fakeUI) checkRecovery(ctx context.Context, groupA, groupB int) ([]byte, []byte, error) {
+	f.lastA, f.lastB = groupA, groupB
+	if f.checkErr != nil {
+		return nil, nil, f.checkErr
+	}
+	return append([]byte(nil), f.checkA...), append([]byte(nil), f.checkB...), nil
+}
+
+func (f *fakeUI) showPairing(ctx context.Context, name string, code []byte) error {
+	f.pairName = name
+	f.pairCode = append([]byte(nil), code...)
+	return f.pairErr
+}
+
+func sampleReq() port.Request {
+	return port.Request{Vault: "prod", Plugin: "Linode", Reason: "API token for Linode", Label: "API token"}
+}
+
+func TestAskSecretReturnsCopyAndZerosUIBuffer(t *testing.T) {
+	ui := &fakeUI{secret: []byte("s3cret-token")}
+	p := newWith(ui)
+	got, err := p.AskSecret(context.Background(), sampleReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "s3cret-token" {
+		t.Fatalf("got %q", got)
+	}
+	if ui.lastReq.Label != "API token" || ui.lastReq.Plugin != "Linode" {
+		t.Fatalf("request %+v", ui.lastReq)
+	}
+	wipe(got)
+}
+
+func TestAskSecretCancel(t *testing.T) {
+	p := newWith(&fakeUI{secretErr: port.ErrCancelled})
+	_, err := p.AskSecret(context.Background(), sampleReq())
+	if !errors.Is(err, port.ErrCancelled) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestAskSecretValidates(t *testing.T) {
+	p := newWith(&fakeUI{secret: []byte("x")})
+	_, err := p.AskSecret(context.Background(), port.Request{})
+	if err == nil {
+		t.Fatal("expected validate error")
+	}
+}
+
+func TestAskSecretNilContext(t *testing.T) {
+	p := newWith(&fakeUI{secret: []byte("x")})
+	_, err := p.AskSecret(nil, sampleReq())
+	if err == nil {
+		t.Fatal("expected nil context error")
+	}
+}
+
+func TestShowRecoveryFormatsWords(t *testing.T) {
+	ui := &fakeUI{}
+	p := newWith(ui)
+	code := []byte("  Legal,WINNER thank year wave sausage worth useful legal winner thank yellow\n")
+	if err := p.ShowRecoveryCode(context.Background(), code); err != nil {
+		t.Fatal(err)
+	}
+	if len(ui.shown) != 1 {
+		t.Fatal("not shown")
+	}
+	if string(ui.shown[0]) != "legal winner thank year wave sausage worth useful legal winner thank yellow" {
+		t.Fatalf("shown %q", ui.shown[0])
+	}
+}
+
+func TestAskRecoveryAcceptsWords(t *testing.T) {
+	ui := &fakeUI{recovery: []byte("1. legal 2. winner 3. thank 4. year 5. wave 6. sausage 7. worth 8. useful 9. legal 10. winner 11. thank 12. yellow")}
+	p := newWith(ui)
+	got, err := p.AskRecoveryCode(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptRecovery(got); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAskRecoveryRejectsJunk(t *testing.T) {
+	p := newWith(&fakeUI{recovery: []byte("not-a-code")})
+	_, err := p.AskRecoveryCode(context.Background())
+	if err == nil {
+		t.Fatal("junk accepted")
+	}
+}
+
+func TestWipe(t *testing.T) {
+	b := []byte("secret")
+	wipe(b)
+	if !bytes.Equal(b, make([]byte, 6)) {
+		t.Fatalf("%v", b)
+	}
+}
+
+func TestCloneAndWipe(t *testing.T) {
+	src := []byte("token")
+	got := cloneAndWipe(src)
+	if string(got) != "token" {
+		t.Fatalf("copy %q", got)
+	}
+	if !bytes.Equal(src, make([]byte, 5)) {
+		t.Fatalf("src not wiped: %v", src)
+	}
+}
+
+func TestNewReturnsPrompter(t *testing.T) {
+	var p port.Prompter = New()
+	if p == nil {
+		t.Fatal("nil")
+	}
+}
+
+func TestCheckRecoveryMatchAndMismatch(t *testing.T) {
+	code := []byte("legal winner thank year wave sausage worth useful legal winner thank yellow")
+	groups, err := splitGroups(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := &fakeUI{}
+	p := newWith(&checkUI{inner: ui, groups: groups})
+	if err := p.CheckRecoveryCode(context.Background(), code); err != nil {
+		t.Fatal(err)
+	}
+	ui.checkErr = nil
+	bad := &fakeUI{checkA: []byte("zoo"), checkB: []byte("zoo")}
+	p = newWith(bad)
+	if err := p.CheckRecoveryCode(context.Background(), code); !errors.Is(err, port.ErrMismatch) {
+		t.Fatalf("mismatch %v", err)
+	}
+	cancel := &fakeUI{checkErr: port.ErrCancelled}
+	p = newWith(cancel)
+	if err := p.CheckRecoveryCode(context.Background(), code); !errors.Is(err, port.ErrCancelled) {
+		t.Fatalf("cancel %v", err)
+	}
+}
+
+type checkUI struct {
+	inner  *fakeUI
+	groups [][]byte
+}
+
+func (c *checkUI) askSecret(ctx context.Context, req port.Request) ([]byte, error) {
+	return c.inner.askSecret(ctx, req)
+}
+func (c *checkUI) showRecovery(ctx context.Context, code []byte) error {
+	return c.inner.showRecovery(ctx, code)
+}
+func (c *checkUI) askRecovery(ctx context.Context) ([]byte, error) {
+	return c.inner.askRecovery(ctx)
+}
+func (c *checkUI) checkRecovery(ctx context.Context, groupA, groupB int) ([]byte, []byte, error) {
+	c.inner.lastA, c.inner.lastB = groupA, groupB
+	return append([]byte(nil), c.groups[groupA-1]...), append([]byte(nil), c.groups[groupB-1]...), nil
+}
+func (c *checkUI) showPairing(ctx context.Context, name string, code []byte) error {
+	return c.inner.showPairing(ctx, name, code)
+}
+
+func TestGroupsMatchWords(t *testing.T) {
+	code := []byte("legal winner thank year wave sausage worth useful legal winner thank yellow")
+	if !groupsMatch(code, 1, 3, []byte("legal"), []byte(" Thank ")) {
+		t.Fatal("expected match")
+	}
+	if groupsMatch(code, 1, 3, []byte("legal"), []byte("than")) {
+		t.Fatal("a cut word must not match in the backup check")
+	}
+	if groupsMatch(code, 1, 3, []byte("legal"), []byte("thanks")) {
+		t.Fatal("a longer word must not match")
+	}
+	if groupsMatch(code, 1, 3, []byte(""), []byte("thank")) {
+		t.Fatal("empty matched")
+	}
+	for i := 0; i < 200; i++ {
+		a, b, err := pickTwoGroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a < 1 || b > 12 || a >= b {
+			t.Fatalf("positions %d %d", a, b)
+		}
+	}
+}
+
+func TestShowPairingCode(t *testing.T) {
+	ui := &fakeUI{}
+	p := newWith(ui)
+	if err := p.ShowPairingCode(context.Background(), "Cursor", []byte("cvp_lab")); err != nil {
+		t.Fatal(err)
+	}
+	if ui.pairName != "Cursor" || string(ui.pairCode) != "cvp_lab" {
+		t.Fatalf("shown %q %q", ui.pairName, ui.pairCode)
+	}
+	ui.pairErr = port.ErrCancelled
+	if err := p.ShowPairingCode(context.Background(), "Cursor", []byte("cvp_lab")); !errors.Is(err, port.ErrCancelled) {
+		t.Fatalf("cancel %v", err)
+	}
+}
+
+func TestAcceptRecoveryWords(t *testing.T) {
+	ok := []string{
+		"legal winner thank year wave sausage worth useful legal winner thank yellow",
+		"LEGAL WINNER THANK YEAR WAVE SAUSAGE WORTH USEFUL LEGAL WINNER THANK YELLOW",
+		"legal-winner-thank-year-wave-sausage-worth-useful-legal-winner-thank-yellow",
+	}
+	for _, c := range ok {
+		if err := acceptRecovery([]byte(c)); err != nil {
+			t.Fatalf("%q: %v", c, err)
+		}
+	}
+	bad := []string{
+		"",
+		"legal winner thank",
+		"ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789",
+		"legal winner thank year wave sausage worth useful legal winner thank yellow!",
+		"legal winner thank year wave sausage worth useful legal winner thank extraordinary",
+	}
+	for _, c := range bad {
+		if err := acceptRecovery([]byte(c)); err == nil {
+			t.Fatalf("%q accepted", c)
+		}
+	}
+}

@@ -1,0 +1,32 @@
+# Native macOS ports: Touch ID, Secure Enclave, AppKit prompts.
+# Each package's Swift is a static library linked by cgo.
+#
+#   make -C apps/macos/native
+#   go test -race -count=1 ./apps/macos/native/...
+#
+# go build without this Makefile fails with an error naming the target.
+
+NATIVE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+SWIFTC := swiftc -O -parse-as-library -emit-library -static
+
+.PHONY: all biometric sealer prompt clean
+
+all: biometric sealer prompt
+
+biometric: $(NATIVE)biometric/libcvbiometric.a
+
+$(NATIVE)biometric/libcvbiometric.a: $(NATIVE)biometric/biometric.swift
+	$(SWIFTC) -module-name cvbiometric -o $@ $<
+
+sealer: $(NATIVE)sealer/libcvsealer.a
+
+$(NATIVE)sealer/libcvsealer.a: $(NATIVE)sealer/sealer.swift
+	$(SWIFTC) -module-name cvsealer -o $@ $<
+
+prompt: $(NATIVE)prompt/libcvprompt.a
+
+$(NATIVE)prompt/libcvprompt.a: $(NATIVE)prompt/prompt.swift
+	$(SWIFTC) -module-name cvprompt -o $@ $<
+
+clean:
+	rm -f $(NATIVE)biometric/libcvbiometric.a $(NATIVE)sealer/libcvsealer.a $(NATIVE)prompt/libcvprompt.a

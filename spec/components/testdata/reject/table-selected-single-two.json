@@ -1,0 +1,1 @@
+{"table":{"id":"t","columns":[{"id":"a","label":"A"}],"rows":[{"id":"r1","cells":{"a":"x"}},{"id":"r2","cells":{"a":"y"}}],"select":"single","sortable":false,"searchable":false,"selected":["r1","r2"]}}

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>cv-uitest smoke</title>
+</head>
+<body>
+  <h1>cv-uitest smoke</h1>
+  <p id="status">connecting</p>
+  <pre id="result"></pre>
+  <script>
+    const status = document.getElementById("status");
+    const result = document.getElementById("result");
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(proto + "//" + location.host + "/bridge");
+    ws.addEventListener("open", () => {
+      status.textContent = "open";
+      ws.send(JSON.stringify({ id: "1", cmd: "vault.list", args: {} }));
+    });
+    ws.addEventListener("message", (ev) => {
+      result.textContent = ev.data;
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.id === "1" && msg.ok) {
+          status.textContent = "vault.list ok";
+        } else if (msg.id === "1") {
+          status.textContent = "vault.list failed";
+        }
+      } catch (e) {
+        status.textContent = "bad message";
+      }
+    });
+    ws.addEventListener("error", () => {
+      status.textContent = "websocket error";
+    });
+  </script>
+</body>
+</html>

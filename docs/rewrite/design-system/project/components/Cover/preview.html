@@ -1,0 +1,26 @@
+<!-- @dsCard height=288 -->
+<div class="cv cover">
+<style>
+.cover{position:relative;width:960px;height:288px;background:var(--bg);overflow:hidden}
+.cover svg{position:absolute;left:0;top:0}
+.cover .b1{fill:var(--green-400)}.cover .b2{fill:var(--charcoal-700)}.cover .b3{fill:var(--green-600)}.cover .b4{fill:var(--green-300)}
+.cover .ring{fill:none;stroke:var(--charcoal-900);stroke-width:24}
+.cover .tile{rx:var(--radius-lg)}
+.cover .name{position:absolute;left:48px;bottom:58px;max-width:440px;margin:0;font:500 72px/0.95 var(--font-display);letter-spacing:-0.015em;color:var(--ink)}
+.cover .tag{position:absolute;left:48px;bottom:30px;max-width:440px;margin:0;font:400 14px/18px var(--font-sans);color:var(--ink-muted)}
+</style>
+<svg width="960" height="288" viewBox="0 0 960 288" aria-hidden="true">
+<!-- blocks: green-400 slab 192x240, charcoal-700 168x144, green-600 56x80, green-300 96x96; corners radius-lg -->
+<!-- arrangement: one tall green slab with satellites, right of x=480, bleeding off the bottom and right edges -->
+<!-- pattern: literal motif, the padlock's shackle as concentric half-rings in charcoal-900 over the slab; chosen because the lock is the product -->
+<!-- steps: gaps space-4 (16), offsets space-6 (32) and space-7 (48); radii radius-lg; ring stroke = space-5 (24) -->
+<rect class="b2 tile" x="496" y="32" width="168" height="144" rx="18"/>
+<rect class="b4 tile" x="496" y="192" width="96" height="96" rx="18"/>
+<rect class="b1 tile" x="680" y="64" width="192" height="240" rx="18"/>
+<rect class="b3 tile" x="608" y="192" width="56" height="80" rx="18"/>
+<path class="ring" d="M712 160 A64 64 0 0 1 840 160"/>
+<path class="ring" d="M744 160 A32 32 0 0 1 808 160" style="stroke-width:16"/>
+</svg>
+<p class="name">Credential<br>Vault</p>
+<p class="tag">What's open, and what's locked.</p>
+</div>

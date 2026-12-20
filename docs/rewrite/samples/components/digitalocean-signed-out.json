@@ -1,0 +1,12 @@
+{
+  "stack": [
+    { "status": { "level": "warning", "text": "Not signed in to DigitalOcean in this vault." } },
+    {
+      "text": {
+        "value": "Create an API token in DigitalOcean (API → Tokens), then in the vault's Shell (add the Shell plugin if the vault has none) run this and paste the token at its hidden prompt:"
+      }
+    },
+    { "copyLine": { "value": "doctl auth init" } },
+    { "button": { "id": "do-check", "label": "Check again" } }
+  ]
+}

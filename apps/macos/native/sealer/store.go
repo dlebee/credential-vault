@@ -1,0 +1,171 @@
+package sealer
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+)
+
+// keyFile is the on-disk record KeyRef.ID names. Handle is the CryptoKit
+// dataRepresentation; only this Mac's Secure Enclave can use it.
+type keyFile struct {
+	Label     string `json:"label"`
+	Handle    string `json:"handle"`
+	PublicKey string `json:"publicKey"`
+}
+
+func appRoot() (string, error) {
+	if h := os.Getenv("CV_HOME"); h != "" {
+		if !filepath.IsAbs(h) {
+			return "", errors.New("sealer: CV_HOME must be an absolute path")
+		}
+		return h, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("sealer: home: %w", err)
+	}
+	return filepath.Join(home, ".cv"), nil
+}
+
+func sealerDir() (string, error) {
+	root, err := appRoot()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, "sealer")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("sealer: mkdir: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("sealer: chmod: %w", err)
+	}
+	return dir, nil
+}
+
+func keyPath(id string) (string, error) {
+	if err := checkID(id); err != nil {
+		return "", err
+	}
+	dir, err := sealerDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, id), nil
+}
+
+func checkID(id string) error {
+	if id == "" || len(id) > 64 {
+		return errUnknownFile
+	}
+	for _, r := range id {
+		if r > unicode.MaxASCII || !strings.ContainsRune("0123456789abcdef", r) {
+			return errUnknownFile
+		}
+	}
+	if _, err := hex.DecodeString(id); err != nil || len(id)%2 != 0 {
+		return errUnknownFile
+	}
+	return nil
+}
+
+var errUnknownFile = errors.New("unknown key")
+
+func writeKeyFile(id, label string, handle, pub []byte) error {
+	path, err := keyPath(id)
+	if err != nil {
+		return err
+	}
+	rec := keyFile{
+		Label:     label,
+		Handle:    base64.StdEncoding.EncodeToString(handle),
+		PublicKey: base64.StdEncoding.EncodeToString(pub),
+	}
+	body, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("sealer: encode key: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("sealer: write key: %w", err)
+	}
+	_, werr := f.Write(body)
+	cerr := f.Close()
+	if werr != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("sealer: write key: %w", werr)
+	}
+	if cerr != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("sealer: write key: %w", cerr)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("sealer: chmod key: %w", err)
+	}
+	return nil
+}
+
+func readKeyFile(id, label string) (handle, pub []byte, err error) {
+	path, err := keyPath(id)
+	if err != nil {
+		return nil, nil, errUnknownFile
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, errUnknownFile
+		}
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, errUnknownFile
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, errUnknownFile
+		}
+		return nil, nil, err
+	}
+	var rec keyFile
+	if err := json.Unmarshal(body, &rec); err != nil {
+		return nil, nil, errUnknownFile
+	}
+	if rec.Label != label {
+		return nil, nil, errUnknownFile
+	}
+	handle, err = base64.StdEncoding.DecodeString(rec.Handle)
+	if err != nil || len(handle) == 0 {
+		return nil, nil, errUnknownFile
+	}
+	pub, err = base64.StdEncoding.DecodeString(rec.PublicKey)
+	if err != nil || len(pub) != wrapPubLen {
+		wipe(handle)
+		return nil, nil, errUnknownFile
+	}
+	return handle, pub, nil
+}
+
+func removeKeyFile(id, label string) error {
+	if _, _, err := readKeyFile(id, label); err != nil {
+		return err
+	}
+	path, err := keyPath(id)
+	if err != nil {
+		return errUnknownFile
+	}
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return errUnknownFile
+		}
+		return err
+	}
+	return nil
+}

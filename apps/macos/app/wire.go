@@ -1,0 +1,276 @@
+//go:build darwin && cgo
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/dlebee/credential-vault/apps/macos/loginbox"
+	"github.com/dlebee/credential-vault/apps/macos/native/biometric"
+	"github.com/dlebee/credential-vault/apps/macos/native/prompt"
+	"github.com/dlebee/credential-vault/apps/macos/native/sealer"
+	"github.com/dlebee/credential-vault/apps/macos/vz"
+	"github.com/dlebee/credential-vault/core/appsock"
+	"github.com/dlebee/credential-vault/core/bridge"
+	"github.com/dlebee/credential-vault/core/engine"
+	"github.com/dlebee/credential-vault/core/mcp"
+	"github.com/dlebee/credential-vault/core/ports/toolsrc"
+)
+
+// App is the running process: engine, bridge, socket, and lock.
+type App struct {
+	Root     string
+	Layout   BundleLayout
+	Engine   *engine.Engine
+	Bridge   *bridge.Bridge
+	Handler  *Handler
+	Sock     *appsock.Server
+	Lock     *InstanceLock
+	Settings *bridge.FileSettings
+	Pairs    *mcp.Pairings
+	// ghStop ends the ~/.config/gh link loop and waits for it to put the
+	// user's folder back.
+	ghStop func()
+}
+
+type sockHandler struct{ h *Handler }
+
+var _ appsock.Handler = sockHandler{}
+
+func (s sockHandler) MCP(ctx context.Context, token string, stream io.ReadWriteCloser) error {
+	return s.h.MCP(ctx, token, stream)
+}
+
+func (s sockHandler) SSHAgentFor(ctx context.Context, publicKey string) (string, error) {
+	return s.h.SSHAgentFor(ctx, publicKey)
+}
+
+func (s sockHandler) Shell(ctx context.Context, vault string, cols, rows int) (func(io.ReadWriter) error, error) {
+	return s.h.Shell(ctx, vault, cols, rows)
+}
+
+func (s sockHandler) Status(ctx context.Context) (appsock.Status, error) {
+	st, err := s.h.Status(ctx)
+	if err != nil {
+		return appsock.Status{}, err
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return appsock.Status{}, err
+	}
+	var out appsock.Status
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return appsock.Status{}, err
+	}
+	return out, nil
+}
+
+// Start wires the real ports, the bridge, and the helper socket.
+func Start(root string, lay BundleLayout) (*App, error) {
+	if root == "" || !filepath.IsAbs(root) {
+		return nil, fmt.Errorf("root must be an absolute path")
+	}
+	if err := os.MkdirAll(filepath.Join(root, "run"), 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := AcquireLock(root)
+	if err != nil {
+		return nil, err
+	}
+
+	approver := biometric.New()
+	seal := sealer.New(approver)
+	pr := prompt.New()
+	hyper := vz.New(vz.Config{Images: lay.Images})
+	if hyper == nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("vz: hypervisor is nil")
+	}
+
+	helper := lay.Helper
+	settings, err := bridge.OpenFileSettings(root)
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	st, err := settings.Get()
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	maxUnlock, _ := time.ParseDuration(st.General.MaxUnlock)
+	lead := 2 * time.Minute
+	if st.Buddy.RemindBefore == "off" {
+		lead = 0
+	} else if d, err := time.ParseDuration(st.Buddy.RemindBefore); err == nil {
+		lead = d
+	}
+	// Dev builds only: every vault is locked at start, so its plugins can be
+	// brought up to the bundled build.
+	syncDevPlugins(root, lay)
+	// The throwaway login box. Its image lives in <root>/loginbox
+	// (apps/macos/images/loginbox, make install ROOT=<root>); without it
+	// neither the device-code component nor the token prompt offers it.
+	box := loginbox.New(loginbox.Config{Dir: filepath.Join(root, "loginbox"), Logf: log.Printf})
+	eng, err := engine.New(engine.Config{
+		Root:         root,
+		Approver:     approver,
+		Sealer:       seal,
+		Hypervisor:   hyper,
+		Releases:     pluginSource(lay),
+		Sources:      &toolsrc.Resolver{},
+		Prompt:       pr,
+		LoginBox:     box,
+		DialContext:  (&net.Dialer{}).DialContext,
+		Resolver:     net.DefaultResolver,
+		Helper:       helper,
+		MaxUnlock:    maxUnlock,
+		ReminderLead: lead,
+	})
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	// Dev builds only: plugins just refreshed from the bundle carry their
+	// new manifests' rules (Kubernetes no longer listing the cloud hosts).
+	if appVersion == "dev" {
+		eng.RefreshRules()
+	}
+	if lead == 0 {
+		if err := eng.SetUnlockLimits(maxUnlock, 0); err != nil {
+			_ = eng.Close()
+			_ = lock.Close()
+			return nil, err
+		}
+	}
+
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: root, Approver: approver})
+	if err != nil {
+		_ = eng.Close()
+		_ = lock.Close()
+		return nil, err
+	}
+	// The bridge reads engine events through tee, which also nudges the
+	// ~/.config/gh link so it follows unlock and lock at once.
+	ghNudge := make(chan struct{}, 1)
+	tee := newEventTee(eng, ghNudge)
+	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box}
+	if adder, cmd, ok := claudeCodeHooks(helper); ok {
+		bcfg.ClaudeCode, bcfg.ClaudeCodeCommand = adder, cmd
+	}
+	bcfg.ClaudeDesktop = ClaudeDesktop{Root: root}
+	bcfg.FileLimit = NewLaunchdLimits(root)
+	br, err := bridge.New(bcfg)
+	if err != nil {
+		_ = eng.Close()
+		_ = lock.Close()
+		return nil, err
+	}
+	mcpEng := NewMCPEngine(eng, approver)
+	srv := mcp.NewServer(mcpEng, pairs)
+
+	h := &Handler{
+		Root:      root,
+		Version:   appVersion,
+		Engine:    eng,
+		MCPServer: srv,
+		Approver:  approver,
+	}
+
+	if helper != "" {
+		if err := mcp.WriteHelper(root, helper); err != nil {
+			_ = br.Close()
+			_ = eng.Close()
+			_ = lock.Close()
+			return nil, err
+		}
+	}
+
+	sockPath := filepath.Join(root, "run", "app.sock")
+	sock, err := appsock.Listen(sockPath, sockHandler{h: h})
+	if err != nil {
+		_ = br.Close()
+		_ = eng.Close()
+		_ = lock.Close()
+		return nil, err
+	}
+
+	a := &App{
+		Root:     root,
+		Layout:   lay,
+		Engine:   eng,
+		Bridge:   br,
+		Handler:  h,
+		Sock:     sock,
+		Lock:     lock,
+		Settings: settings,
+		Pairs:    pairs,
+	}
+	if gl, err := newGhLinker(root, func() ([]string, error) {
+		vs, err := eng.ListVaults()
+		if err != nil {
+			return nil, err
+		}
+		var open []string
+		for _, v := range vs {
+			if v.State == "open" {
+				open = append(open, v.Name)
+			}
+		}
+		return open, nil
+	}); err == nil {
+		gl.nudge = ghNudge
+		gl.notify = func(text string) { br.Notify("gh.changed", map[string]string{"text": text}) }
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { gl.run(ctx); close(done) }()
+		a.ghStop = func() { cancel(); <-done }
+	}
+	return a, nil
+}
+
+// Shutdown locks every vault, stops VMs, and closes the socket.
+func (a *App) Shutdown() error {
+	if a == nil {
+		return nil
+	}
+	var first error
+	if a.ghStop != nil {
+		a.ghStop() // the user's ~/.config/gh comes back before vaults lock
+		a.ghStop = nil
+	}
+	if a.Handler != nil {
+		if err := a.Handler.LockAll(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if a.Bridge != nil {
+		if err := a.Bridge.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if a.Sock != nil {
+		if err := a.Sock.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if a.Engine != nil {
+		if err := a.Engine.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if a.Lock != nil {
+		if err := a.Lock.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}

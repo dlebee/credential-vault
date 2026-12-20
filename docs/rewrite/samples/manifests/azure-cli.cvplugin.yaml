@@ -1,0 +1,30 @@
+manifest: 1
+id: azure-cli
+name: Azure CLI
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: David Lebee
+repository: github.com/dlebee/credential-vault
+path: plugins/azure-cli
+
+tools:
+  az: ">=2.94 <3"              # Microsoft's RPM
+  kubelogin:
+    version: ">=0.2.22 <0.3"
+    optional: true             # added from the tab, never by itself
+    description: Lets kubectl sign in to AKS clusters with your az login
+    suggest: kubernetes        # offered first when Kubernetes is in this vault
+
+daemons:
+  cli: {}                      # runs az for the tab: sign-in, accounts, AKS list
+
+networkRules:
+  static:
+    - login.microsoftonline.com:443
+    - management.azure.com:443
+    - graph.microsoft.com:443
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"

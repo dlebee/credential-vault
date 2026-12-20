@@ -1,0 +1,20 @@
+{
+  "stack": [
+    { "status": { "level": "warning", "text": "Not signed in to Azure in this vault." } },
+    { "button": { "id": "azure-sign-in", "label": "Sign in to Azure" } },
+    { "deviceCode": { "url": "https://microsoft.com/devicelogin", "code": "LABCODE1" } },
+    {
+      "text": {
+        "value": "Enter the code on the Microsoft page, sign in, and come back. This vault keeps the login.",
+        "tone": "muted"
+      }
+    },
+    {
+      "log": {
+        "lines": [
+          "To sign in, use a web browser to open the page https://microsoft.com/devicelogin and enter the code LABCODE1 to authenticate."
+        ]
+      }
+    }
+  ]
+}

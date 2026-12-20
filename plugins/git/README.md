@@ -1,0 +1,190 @@
+# Git plugin
+
+First-party plugin. git on the Mac talks plain HTTP to the vault's `git` channel. The proxy daemon forwards smart-HTTP to the real host over HTTPS and adds a token only for hosts this vault serves. Signing keys are made in the vault; the private half never leaves.
+
+The module is `github.com/dlebee/credential-vault/plugins/git`. It replaces the app module with `../..`. `plugin.wasm` uses Extism go-pdk v1.1.3.
+
+## Layout
+
+```
+plugins/git/
+├── cvplugin.yaml
+├── Makefile
+├── wasm/          plugin.wasm
+├── gitconfig/     per-vault gitconfig text shared by wasm and tests
+├── proxy/         HTTP proxy daemon
+├── agent/         SSH agent daemon
+├── testdata/      stand-in helper for tests only
+└── dist/          release folder (gitignored)
+```
+
+## What it does
+
+`start` reads the `git`, `ssh`, and `secret` channels and `helper` (the absolute path of the app's command-line helper on the Mac, or empty). It syncs the proxy, lists signing keys, and writes `{{vault}}.gitconfig`. Shared `config` is rebuilt after plugin.wasm returns.
+
+The screen uses `tabs`: **Hosts** and **Signing keys**. Hosts starts with the git-on-this-Mac switch (`use-on-mac`) and the vault's git version (what used to be the Setup tab), then one row per host: a `switch` (`host:<id>`) and an **Edit** button (`edit:<id>`). A host switched off (`setHostOn`, stored as `off`) is left out of `{{vault}}.gitconfig`, so git on the Mac uses its own login there, and the proxy refuses it with "turned off on Git's Hosts tab". Every click, toggle, select, and submit is handled in `ui`. Making a key is slow: `ui` returns a busy view with `progress` at once, the agent daemon makes the key, then notifies `makeKeyDone`. The app delivers that as `ui` `notify` and redraws. Other host and key clicks finish in one daemon call.
+
+Token sources:
+
+- `auto` (default): the plugin in the vault that signs in to the host, through the git integration. The proxy reads `CV_INTEGRATION_SOCKET`, lists providers of `v1/git-hosts`, and asks the first signed-in one whose hosts cover the request's host for `v1/git-credential`. GitHub CLI serves `github.com` (`basic`); Azure CLI serves `dev.azure.com` and `*.visualstudio.com` with an Entra token (`bearer`, with expiry). Host lists are reused for 30 s; tokens until 2 min before expiry, at most 2 min; a 401 drops both. With no provider, a pasted token is used. Stored `gh` and `az` sources read as `auto`.
+- `paste`: only a pasted token, `prepareSecret` then `askSecret`. The typed bytes go to the proxy `secret` channel and stay in the vault.
+
+The proxy requires `X-CV-Token` (the local channel token written into the export). It drops incoming `Authorization` and `Cookie`, adds the host token only for a matching host, maps upstream 401 to 403, and refuses receive-pack unless that host allows push.
+
+## Hosts
+
+Git declares no hosts and adds none for you (`networkRules: static: [], dynamic: true`). Sources are added on demand, like Kubernetes clusters:
+
+- **Add a git source…** lists the plugins in the vault that sign in to git hosts (`sources`: GitHub CLI · github.com, Azure CLI · dev.azure.com, with the account or "not signed in yet"), then **Your own host**.
+- A plugin source is the whole provider. Adding it asks the vault, with one Touch ID (`askHosts` with `via`), for the concrete hosts it can't reach yet, each recorded as added by git, provided by that plugin. github.com is declared by GitHub CLI for gh, so it does not prompt. Then `addSource` stores the provider's hosts with push denied. A `*.domain` pattern (Azure DevOps' `*.visualstudio.com`) cannot be asked: it is stored for tokens, and a concrete host is added by hand if needed.
+- **Your own host**: one exact host, asked with `askHost`, token source `auto`, then **Paste a token…**.
+
+The proxy checks the supervisor's provider list every 10 s (local, nothing leaves the vault) and notifies `hostsChanged`, so the tab shows who signs in to each host now; nothing is added on that notice. A cached "signed out" is checked again before git is told to sign in.
+
+## Use on this Mac
+
+Off by default. While off, git on the Mac never touches the vault. Switching **git on this Mac goes through this vault** on asks the app (host method `macHookup`, op `on`) to add one marked block to `~/.gitconfig`:
+
+```
+# >>> credential-vault: git through your vaults (the app adds and removes this block)
+[include]
+	path = <app data>/exports/git/config
+# <<< credential-vault
+```
+
+git then sends the exact hosts Git serves (github.com, dev.azure.com, ...) through the vaults; while a vault is locked those commands fail instead of using the person's own login. **Turn off** (op `off`) removes that block and nothing else. An include the person added by hand reads as `manual` and is left alone. The app does the edit, not plugin.wasm, and only for the official Git plugin; each change is audited as `mac.hookup.on` / `mac.hookup.off`.
+
+## Exports
+
+- `config`: shared `[include]` of each vault's `<vault>.gitconfig`.
+- `{{vault}}.gitconfig`: `insteadOf` rules for exact hosts and the local extraHeader. `gitconfig.Render` writes this file.
+
+After **Use to sign commits**:
+
+- `gpg.format=ssh` and `user.signingkey` (the public key) are always written. Those two settings replace the person's own signing key in every repo that reads the global include.
+- When `start` gave a helper, the export also sets `commit.gpgsign=true` and `gpg.ssh.program` to the **bare helper path**, quoted in git config syntax:
+
+  ```
+  [gpg]
+  	format = ssh
+  [gpg "ssh"]
+  	program = "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"
+  [user]
+  	signingkey = ssh-ed25519 AAAA… work@prod
+  [commit]
+  	gpgsign = true
+  ```
+
+  git runs `gpg.ssh.program` as one executable and appends ssh-keygen's flags. It does not split a command line, so the export cannot set `gpg.ssh.program` to `<helper> ssh-keygen --vault <vault>`: git would try to exec that whole string as a file name. The file does not write a vault name. `[gpg] ssh.program` is not `gpg.ssh.program`; git rejects that file.
+- When `start` gave no helper, the export never sets `commit.gpgsign`. A plain `git commit` keeps working. `git commit -S` still works if `SSH_AUTH_SOCK` is set to the vault ssh socket by hand. The Signing keys tab says this.
+
+The export does not set `core.sshCommand`.
+
+### Helper contract
+
+The macOS app helper is not in this plugin. When git signs, it execs the helper with ssh-keygen's arguments only:
+
+```
+<helper> -Y sign -n git -f <public key file> <buffer>
+```
+
+git passes no `--vault` and no other plugin arguments. The helper must:
+
+1. Detect ssh-keygen mode from those arguments (`-Y`, `-n git`, `-f`).
+2. Read the public key from the file named by `-f`.
+3. Find the open vault whose agent holds that public key.
+4. Set `SSH_AUTH_SOCK` to that vault's ssh channel socket.
+5. Run `ssh-keygen` with the same arguments git passed.
+
+With two vaults, matching the public key is how the helper chooses. A shared `[credential-vault] vault = …` key cannot do that: every included per-vault file would write it, and the last include would win.
+
+The testdata stand-in helper (tests only) does the same git invocation and uses `CV_GIT_TEST_SSH_SOCK` as that vault's ssh channel. The CLI form `<helper> ssh-keygen --vault <vault>` is what a person runs; the Signing keys tab shows it as a copyLine.
+
+Each daemon keeps state in `CV_DATA_DIR`.
+
+## Wildcard hosts
+
+The proxy matches `*.domain` at request time (one label, then the suffix). git's `url.<base>.insteadOf` rewrites a URL that **starts with** a literal prefix. It has no glob. `insteadOf = https://visualstudio.com/` does not match `https://org.visualstudio.com/`. `insteadOf = https://` would send every HTTPS remote through the vault, including hosts this vault does not serve, and those remotes would fail while the vault is locked. `http.https://*.domain/.proxy` can name a wildcard host, but that path is HTTP CONNECT: git would TLS to the real host and the vault could not add a token. So the export writes `insteadOf` only for exact hosts. A `*.domain` entry still appears on the Hosts tab and still matches if a request reaches the proxy (for example after the person adds an `insteadOf` for one concrete subdomain).
+
+## Daemon protocol
+
+Control is newline-delimited JSON-RPC 2.0.
+
+**proxy**
+
+| Method | Result |
+|---|---|
+| `ping` | `{pong, vault, time}` |
+| `status` | hosts (no secrets), local channel token, git version |
+| `setHosts` | merge host patterns (older installs passed a `hosts` variable; current Git declares none) |
+| `listHosts` / `addHost` / `saveHost` / `removeHost` | host table |
+| `prepareSecret` | remember which host the next secret belongs to |
+| `gitVersion` | `git --version` through the Runner |
+| `export` | local token and public host list |
+
+The `git` channel is HTTP. Paths are `/<host>/<repo>/…`. The `secret` channel is the askSecret pipe: 4-byte big-endian length, bytes, then `ok\n`.
+
+**agent**
+
+| Method | Result |
+|---|---|
+| `ping` | `{pong, vault, time}` |
+| `listKeys` | public keys only |
+| `makeKey` | `{started:true}`; notifies `makeKeyDone` when the key exists |
+| `useKey` / `deleteKey` | update the signing key |
+
+The `ssh` channel speaks the ssh-agent protocol (`REQUEST_IDENTITIES`, `SIGN_REQUEST`). A new key does not sign until `useKey`.
+
+## Manifest changes
+
+Copied from `docs/rewrite/samples/manifests/git.cvplugin.yaml`, then:
+
+- author `credential-vault`, both linux daemon assets
+- `tools.git` is a mapping with `from: "github:git/git"` because the resolver has no built-in git source
+- proxy gains a unix `secret` channel for pasted tokens
+
+## Screen states
+
+- Hosts: table (`select: single`), edit form, Add a host, Paste a token
+- Signing keys: table, copyLine of the public key, Make / Use / Delete. With a helper: note that signing settings replace the person's key, that git runs the helper with ssh-keygen's arguments, and that the helper finds the vault by matching the public key; plus a copyLine of `<helper> ssh-keygen --vault <vault>`. Without a helper: note that `commit.gpgsign` is not set, and a copyLine of the ssh socket for `SSH_AUTH_SOCK`
+- Setup: include `copyLine`, Fix / Check setup, git version, and the same signing and wildcard notes
+- Warning status with `fixId: git-fix` while the include is not marked done
+- Busy: `progress` while the agent makes a key
+
+## Tests
+
+```
+cd plugins/git
+go vet ./...
+go test -race -count=1 ./...
+go test -race -count=1 -tags fakes ./...
+```
+
+Daemon tests use unix sockets in `t.TempDir()` and stand-in `git` / `az` binaries. GitHub smart-HTTP tests (`-tags fakes`) talk to `core/fakes/internet` through `HTTPS_PROXY`. The wasm test builds `plugin.wasm` and runs it through `core/wasmhost`: without a helper the export has no `gpgsign`; with a helper it sets `gpgsign` and `gpg.ssh.program`. Both wasm signing exports are parsed with real `git config --file --list`. `gitconfig` tests render a helper path that contains a space, parse it with git, and run `git commit -S` through the testdata stand-in helper (skipped clearly if git or ssh-keygen is missing). The dist test checks SHA256SUMS and that no file contains `/Users/` or the home directory. The engine scenario (`-tags fakes`) installs `dist/` on fakes, builds the daemons with `-tags fakes`, and drives unlock, view, paste token, fetch through the proxy, signing, a plain commit, and lock. With no helper the export has no `gpgsign` and a plain commit works while `SSH_AUTH_SOCK` is not the vault. With the testdata stand-in helper, `git config --file` reports `gpg.ssh.program` as the helper path and `git commit -S` signs through the exported config (skipped clearly if `ssh-keygen` is missing). Pasted-token delivery is checked with the daemon's `hasPaste` flag and a successful authenticated fetch, not a secret sink.
+
+## Decisions
+
+- Token injection uses `url.insteadOf`, not `http.proxy`. HTTP CONNECT plus TLS cannot add a token without intercepting TLS.
+- The local `X-CV-Token` is written into the export so git can reach the channel. It is not a host credential. Host tokens never go to plugin.wasm, the view, logs, or audit.
+- Pasted-token UI label is "a token you paste", matching this brief. The approved screens say "token set in the Shell".
+- plugin.wasm cannot read `~/.gitconfig`. Setup status is a store flag. Fix shows the include line; **I added the include** marks setup done.
+- Wildcard hosts (`*.domain`) match at request time. `insteadOf` cannot enumerate them; see **Wildcard hosts**.
+- `/init` puts `/root/.cv/tools` on `PATH`. The supervisor copies that `PATH`. The daemon looks up `git` and `az` on `PATH`.
+- Production daemons have no test secret hook. A normal build of each daemon is checked for test-only variable names.
+- `core/fakes/internet` has no CONNECT proxy of its own. Daemon tests run a loopback CONNECT forwarder that dials `inet.DialContext`, because the proxy daemon reaches GitHub through `HTTPS_PROXY`.
+- git 2.46 execs `gpg.ssh.program` as argv[0]. The export therefore stores the helper path, not a command line with `ssh-keygen --vault`.
+- The per-vault gitconfig text lives in `gitconfig` so plugin.wasm and the tests share one writer.
+
+## Open issues
+
+- The macOS app helper is not in this plugin. Until it exists, `start` passes an empty helper, the export does not set `commit.gpgsign`, and `git commit -S` needs `SSH_AUTH_SOCK` set by hand. When the helper exists it must follow **Helper contract**: git will invoke it as `<helper> -Y sign -n git -f <public key file> <buffer>`, and the helper finds the vault by matching that public key against the open vaults' signing keys.
+- Wildcard `insteadOf` rules are not written; git has no glob form. See **Wildcard hosts**.
+- Setup cannot edit the user's `~/.gitconfig`.
+- `/init` puts `/root/.cv/tools` on `PATH`. The supervisor copies that `PATH`.
+- LFS href rewriting from lab e13 is not implemented.
+- e17 NOTES.md was not present at the named lab path.
+- `core/fakes/internet` does not host GitLab, Bitbucket, or Azure DevOps, so daemon tests cover a non-matching host as a vault 403 rather than an upstream request with no token.
+
+## Tools
+
+`git` comes from `azl3:git` (`kind: rpm`, member `usr/bin/git`). GitHub publishes no git binary releases. Runtimes: `libc`, `shell`, `git`, `certs`. Check: `["git","--version"]`. A headless arm64 vault printed `git version 2.45.4`.

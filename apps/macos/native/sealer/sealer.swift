@@ -1,0 +1,162 @@
+// Secure Enclave sealer for credential-vault. Same construction the
+// previous app proved in src/macos/enclave: CryptoKit
+// SecureEnclave.P256.KeyAgreement.PrivateKey with biometryCurrentSet
+// and privateKeyUsage. dataRepresentation is an encrypted blob only
+// this Mac's enclave can use. Go stores that blob in a 0600 file.
+// Wrap is public-key ECDH + HKDF + AES-GCM in Go and does not prompt.
+// Unwrap loads the key with an LAContext whose localizedReason is the
+// caller's text, then ECDH.
+//
+// Return codes match codes.go:
+//   0 ok, 1 error, 2 unknown key, 3 not approved, 4 invalidated,
+//   5 withdrawn, 6 unavailable.
+
+import CryptoKit
+import Foundation
+import LocalAuthentication
+
+private func cstr(_ s: String) -> UnsafeMutablePointer<CChar> { strdup(s) }
+
+private func copyOut(_ d: Data, _ out: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ len: UnsafeMutablePointer<Int>) {
+    let n = d.count
+    let p = malloc(max(n, 1))!.assumingMemoryBound(to: UInt8.self)
+    if n > 0 { d.copyBytes(to: p, count: n) }
+    out.pointee = p
+    len.pointee = n
+}
+
+private let pendingLock = NSLock()
+private var pending: [Int64: LAContext] = [:]
+private var withdrawn: Set<Int64> = []
+
+private func register(_ token: Int64, _ ctx: LAContext) -> Bool {
+    pendingLock.lock(); defer { pendingLock.unlock() }
+    if withdrawn.contains(token) { return false }
+    if token != 0 { pending[token] = ctx }
+    return true
+}
+
+private func finish(_ token: Int64) -> Bool {
+    pendingLock.lock(); defer { pendingLock.unlock() }
+    pending.removeValue(forKey: token)
+    return withdrawn.remove(token) != nil
+}
+
+@_cdecl("cv_sealer_cancel")
+public func cv_sealer_cancel(_ token: Int64) {
+    pendingLock.lock()
+    let ctx = pending[token]
+    if token != 0 { withdrawn.insert(token) }
+    pendingLock.unlock()
+    ctx?.invalidate()
+}
+
+private func isInvalidated(_ error: Error?) -> Bool {
+    guard let error = error else { return false }
+    let ns = error as NSError
+    if ns.domain == "CryptoTokenKit" && ns.code == -3 { return true }
+    let text = ns.localizedDescription.lowercased()
+    if text.contains("invalidated") { return true }
+    if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+        return isInvalidated(underlying)
+    }
+    return false
+}
+
+@_cdecl("cv_sealer_create")
+public func cv_sealer_create(
+    _ handle: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ handleLen: UnsafeMutablePointer<Int>,
+    _ pub: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ pubLen: UnsafeMutablePointer<Int>,
+    _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32 {
+    guard SecureEnclave.isAvailable else {
+        err.pointee = cstr("no Secure Enclave")
+        return 6
+    }
+    var cfErr: Unmanaged<CFError>?
+    guard let ac = SecAccessControlCreateWithFlags(
+        nil,
+        kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        [.privateKeyUsage, .biometryCurrentSet],
+        &cfErr
+    ) else {
+        err.pointee = cstr("access control failed")
+        return 1
+    }
+    do {
+        let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: ac)
+        copyOut(key.dataRepresentation, handle, handleLen)
+        copyOut(key.publicKey.x963Representation, pub, pubLen)
+        return 0
+    } catch {
+        err.pointee = cstr("create: \(error)")
+        return 6
+    }
+}
+
+// Return codes: 0 ok, 1 error, 3 not approved, 4 invalidated, 5 withdrawn.
+@_cdecl("cv_sealer_agree")
+public func cv_sealer_agree(
+    _ handle: UnsafePointer<UInt8>, _ handleLen: Int,
+    _ peer: UnsafePointer<UInt8>, _ peerLen: Int,
+    _ reason: UnsafePointer<CChar>,
+    _ token: Int64,
+    _ out: UnsafeMutablePointer<UInt8>,
+    _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32 {
+    let ctx = LAContext()
+    ctx.localizedReason = String(cString: reason)
+    ctx.localizedFallbackTitle = ""
+    ctx.touchIDAuthenticationAllowableReuseDuration = 0
+    guard register(token, ctx) else {
+        _ = finish(token)
+        err.pointee = cstr("withdrawn")
+        return 5
+    }
+    do {
+        let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(
+            dataRepresentation: Data(bytes: handle, count: handleLen),
+            authenticationContext: ctx
+        )
+        let pk = try P256.KeyAgreement.PublicKey(x963Representation: Data(bytes: peer, count: peerLen))
+        let secret = try key.sharedSecretFromKeyAgreement(with: pk)
+        if finish(token) {
+            err.pointee = cstr("withdrawn")
+            return 5
+        }
+        var n = 0
+        secret.withUnsafeBytes { raw in
+            n = raw.count
+            if n == 32 {
+                raw.copyBytes(to: UnsafeMutableRawBufferPointer(start: out, count: 32))
+            }
+        }
+        if n != 32 {
+            err.pointee = cstr("agree: shared secret is not 32 bytes")
+            return 1
+        }
+        return 0
+    } catch let e as LAError {
+        if finish(token) {
+            err.pointee = cstr("withdrawn")
+            return 5
+        }
+        if e.code == .invalidContext {
+            err.pointee = cstr("withdrawn")
+            return 5
+        }
+        err.pointee = cstr(e.localizedDescription)
+        return 3
+    } catch {
+        if finish(token) {
+            err.pointee = cstr("withdrawn")
+            return 5
+        }
+        if isInvalidated(error) {
+            err.pointee = cstr("key invalidated: Touch ID fingerprints changed")
+            return 4
+        }
+        err.pointee = cstr("agree: \(error)")
+        return 3
+    }
+}

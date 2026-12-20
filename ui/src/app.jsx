@@ -1,0 +1,397 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { asArray, engineNow, formatMSS, noteEngineTime, pick, remainingMs, vaultLabel, vaultName } from "./format.js";
+import { applyAppearance } from "./errors.js";
+import { href, parseRoute } from "./routes.js";
+import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog } from "./screens.jsx";
+import { ErrorBox, Loading, setShellVaults, Shell } from "./ui.jsx";
+import { BuddyContainer } from "./containers/buddy.jsx";
+import { CatalogContainer } from "./containers/catalog.jsx";
+import { InstallContainer } from "./containers/install.jsx";
+import { SettingsAboutContainer, SettingsBuddyContainer, SettingsGeneralContainer, SettingsPairedContainer, SettingsRecoveryContainer } from "./containers/settings.jsx";
+import { SetupContainer } from "./containers/setup.jsx";
+import { useScreenState } from "./containers/state.js";
+import { findVault, VAULT_SCREENS } from "./containers/util.js";
+import { VaultContainer } from "./containers/vault.jsx";
+import { VaultsContainer } from "./containers/vaults.jsx";
+
+export function App({ bridge }) {
+  const [route, setRoute] = useState(() => parseRoute(typeof location !== "undefined" ? location.hash : ""));
+  const [now, setNow] = useState(engineNow());
+  const [vaults, setVaults] = useState([]);
+  const [setupDone, setSetupDone] = useState(null);
+  const [setupStep, setSetupStep] = useState(0);
+  const [setupPending, setSetupPending] = useState(false);
+  const [pluginsByVault, setPluginsByVault] = useState({});
+  const [rulesByVault, setRulesByVault] = useState({});
+  const [settings, setSettings] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [bridgeGone, setBridgeGone] = useState(false);
+  const [touchDepth, setTouchDepth] = useState(0);
+  const [approval, setApproval] = useState(null);
+  const [newOpen, setNewOpen] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newLabel, setNewLabel] = useState("");
+  const [reminder, setReminder] = useState(null);
+
+  const routeRef = useRef(route);
+  const vaultsRef = useRef(vaults);
+  const setupPendingRef = useRef(false);
+  const loadViewRef = useRef(null);
+  const loadActivityRef = useRef(null);
+  const loadPluginViewsRef = useRef(null);
+  const createScreen = useScreenState();
+  const appearanceRef = useRef("dark");
+  routeRef.current = route;
+  vaultsRef.current = vaults;
+  appearanceRef.current = pick((settings && settings.general) || {}, "appearance", "Appearance") || "dark";
+
+  function onTouchId(on) {
+    setTouchDepth((n) => Math.max(0, n + (on ? 1 : -1)));
+  }
+
+  async function refreshVaults() {
+    const res = await bridge.call("vault.list", {});
+    const list = asArray(pick(res, "vaults", "Vaults"));
+    setShellVaults(list.filter((v) => pick(v, "shells", "Shells")).map((v) => vaultName(v)));
+    setVaults(list);
+    const setup = pick(res, "setup", "Setup");
+    setSetupDone(setup !== false);
+    if (setup === false && !setupPendingRef.current) setSetupStep(0);
+    const plugs = {};
+    const rules = {};
+    for (const v of list) {
+      const name = vaultName(v);
+      try {
+        const p = await bridge.call("plugin.installed", { vault: name });
+        plugs[name] = asArray(pick(p, "plugins", "Plugins"));
+      } catch {
+        plugs[name] = [];
+      }
+      try {
+        const r = await bridge.call("rules.list", { vault: name });
+        rules[name] = asArray(pick(r, "rules", "Rules"));
+      } catch {
+        rules[name] = [];
+      }
+    }
+    setPluginsByVault(plugs);
+    setRulesByVault(rules);
+    return list;
+  }
+
+  async function load() {
+    setLoading(true);
+    setLoadError("");
+    try {
+      if (bridge.ready) await bridge.ready();
+      await refreshVaults();
+      const s = await bridge.call("settings.get", {});
+      setSettings(s);
+      applyAppearance(pick(pick(s, "general", "General") || {}, "appearance", "Appearance") || "dark");
+    } catch (err) {
+      setLoadError(err.message || "Could not load");
+      if (bridge.gone) setBridgeGone(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseRoute(location.hash));
+    window.addEventListener("hashchange", onHash);
+    if (!location.hash) location.hash = "#/DVaults";
+    setRoute(parseRoute(location.hash));
+    const tick = setInterval(() => setNow(engineNow()), 1000);
+    load();
+    const applyEngineTime = (data) => {
+      if (data && noteEngineTime(data.time)) setNow(engineNow());
+    };
+    const offGone = bridge.on("bridge.gone", () => setBridgeGone(true));
+    const offVault = bridge.on("vault.changed", (data) => {
+      applyEngineTime(data);
+      if (data && data.state && data.state !== "open") {
+        setReminder((r) => (r && vaultName(r) === data.vault ? null : r));
+      }
+      refreshVaults().catch(() => {});
+    });
+    const offView = bridge.on("plugin.view", (data) => {
+      applyEngineTime(data);
+      const current = routeRef.current;
+      if (!data) return;
+      if (data.vault === current.vault) {
+        // One plugin changed: reload that plugin only (its chip, and the
+        // box if it is the one shown).
+        if (loadViewRef.current) loadViewRef.current(data.vault, data.plugin);
+      }
+    });
+    const offTick = bridge.on("activity.tick", (data) => {
+      applyEngineTime(data);
+      const current = routeRef.current;
+      if (data && (current.screen === "DActivity" || current.screen === "DAudit") && data.vault === current.vault) {
+        if (loadActivityRef.current) loadActivityRef.current(data.vault, current.screen === "DAudit");
+      }
+    });
+    const offRemind = bridge.on("vault.reminder", (data) => {
+      applyEngineTime(data);
+      const v = vaultsRef.current.find((x) => vaultName(x) === (data && data.vault));
+      // A copy: the reminder remembers the lock time it was raised for.
+      if (v) setReminder({ ...v });
+      refreshVaults().catch(() => {});
+    });
+    const offPending = bridge.on("approval.pending", (data) => {
+      setApproval(data || {});
+    });
+    const offDone = bridge.on("approval.done", () => setApproval(null));
+    const media = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)");
+    const onScheme = () => {
+      if (appearanceRef.current === "system") applyAppearance("system");
+    };
+    if (media && media.addEventListener) media.addEventListener("change", onScheme);
+    // A window (the buddy above all) may have been hidden while vaults
+    // changed: reload the list whenever it comes back.
+    const onShown = () => {
+      if (document.visibilityState !== "hidden") refreshVaults().catch(() => {});
+    };
+    window.addEventListener("focus", onShown);
+    document.addEventListener("visibilitychange", onShown);
+    return () => {
+      window.removeEventListener("focus", onShown);
+      document.removeEventListener("visibilitychange", onShown);
+      window.removeEventListener("hashchange", onHash);
+      clearInterval(tick);
+      offGone();
+      offVault();
+      offView();
+      offTick();
+      offRemind();
+      offPending();
+      offDone();
+      if (media && media.removeEventListener) media.removeEventListener("change", onScheme);
+    };
+  }, []);
+
+  useEffect(() => {
+    setRoute(parseRoute(location.hash));
+  }, [route.path]);
+
+  useEffect(() => {
+    const appearance = pick((settings && settings.general) || {}, "appearance", "Appearance") || "dark";
+    appearanceRef.current = appearance;
+    applyAppearance(appearance);
+  }, [settings && settings.general && settings.general.appearance]);
+
+  const buddy = route.screen === "buddy";
+  const vaultRoute = VAULT_SCREENS.has(route.screen);
+  const missingVault = vaultRoute && route.vault && vaults.length >= 0 && setupDone && !findVault(vaults, route.vault);
+  const touchIdWaiting = touchDepth > 0 || !!approval;
+  const reminderFound = reminder && findVault(vaults, vaultName(reminder));
+  // A reminder ends when its vault is no longer open.
+  // A reminder is for one lock time. Keep open anywhere (the buddy, this
+  // window, a paired app) moves that time, and the reminder is done; both
+  // the buddy and the main window see it on their next vault list.
+  const untilOf = (v) => String(pick(v, "openUntil", "OpenUntil") || "");
+  const reminderVault =
+    reminderFound && String(pick(reminderFound, "state", "State")) === "open" && untilOf(reminderFound) === untilOf(reminder) ? reminderFound : null;
+  const reminderLeft = reminderVault ? remainingMs(pick(reminderVault, "openUntil", "OpenUntil"), now) : 0;
+
+  async function keepReminder() {
+    if (!reminderVault) return;
+    onTouchId(true);
+    try {
+      await bridge.call("vault.keepOpen", { vault: vaultName(reminderVault) });
+      setReminder(null);
+      await refreshVaults();
+    } catch {
+      /* the banner stays; the vault screen is not the owner of this error */
+    } finally {
+      onTouchId(false);
+    }
+  }
+
+  async function lockReminder() {
+    if (!reminderVault) return;
+    try {
+      await bridge.call("vault.lock", { vault: vaultName(reminderVault) });
+      setReminder(null);
+      await refreshVaults();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  let page = null;
+  if (bridgeGone) {
+    page = (
+      <main class="page">
+        <ErrorBox text="The bridge is gone" />
+      </main>
+    );
+  } else if (setupDone === null && !loading && loadError && route.screen !== "buddy") {
+    page = (
+      <main class="page">
+        <ErrorBox text={loadError} />
+      </main>
+    );
+  } else if ((loading || setupDone === null) && route.screen !== "buddy") {
+    page = (
+      <main class="page">
+        <Loading />
+      </main>
+    );
+  } else if (setupDone === false && route.screen !== "buddy") {
+    page = (
+      <SetupContainer
+        bridge={bridge}
+        step={setupStep}
+        setStep={setSetupStep}
+        pending={setupPending}
+        setPending={setSetupPending}
+        pendingRef={setupPendingRef}
+        onTouchId={onTouchId}
+        refreshVaults={refreshVaults}
+        onOpenVaults={async () => {
+          setSetupStep(0);
+          await refreshVaults();
+        }}
+      />
+    );
+  } else if (route.screen === "DVaults") {
+    page = (
+      <VaultsContainer
+        vaults={vaults}
+        pluginsByVault={pluginsByVault}
+        rulesByVault={rulesByVault}
+        now={now}
+        setupDone={setupDone}
+        onNew={() => setNewOpen(true)}
+        bridge={bridge}
+        refreshVaults={refreshVaults}
+        onTouchId={onTouchId}
+      />
+    );
+  } else if (route.screen === "DCatalog") {
+    page = <CatalogContainer bridge={bridge} pluginsByVault={pluginsByVault} settings={settings} setSettings={setSettings} onTouchId={onTouchId} />;
+  } else if (route.screen === "DInstall") {
+    page = <InstallContainer bridge={bridge} route={route} vaults={vaults} pluginsByVault={pluginsByVault} refreshVaults={refreshVaults} onTouchId={onTouchId} />;
+  } else if (route.screen === "DSettings") {
+    page = <SettingsGeneralContainer settings={settings} setSettings={setSettings} bridge={bridge} />;
+  } else if (route.screen === "DSetBuddy") {
+    page = (
+      <SettingsBuddyContainer
+        settings={settings}
+        setSettings={setSettings}
+        vaults={vaults}
+        now={now}
+        bridge={bridge}
+        refreshVaults={refreshVaults}
+        onTouchId={onTouchId}
+      />
+    );
+  } else if (route.screen === "DSetPaired" || route.screen === "DSetPairedApps") {
+    page = <SettingsPairedContainer bridge={bridge} onTouchId={onTouchId} sub={route.screen === "DSetPairedApps" ? "apps" : "general"} />;
+  } else if (route.screen === "DSetRecovery") {
+    page = <SettingsRecoveryContainer bridge={bridge} setupDone={setupDone} refreshVaults={refreshVaults} onTouchId={onTouchId} />;
+  } else if (route.screen === "DSetAbout") {
+    page = <SettingsAboutContainer />;
+  } else if (route.screen === "buddy") {
+    page = (
+      <BuddyContainer
+        vaults={vaults}
+        now={now}
+        settings={settings}
+        reminder={reminderVault}
+        onDismissReminder={() => setReminder(null)}
+        bridge={bridge}
+        refreshVaults={refreshVaults}
+        onTouchId={onTouchId}
+      />
+    );
+  } else if (missingVault) {
+    page = <MissingVault />;
+  } else if (vaultRoute) {
+    page = (
+      <VaultContainer
+        key={route.vault + "/" + route.screen}
+        bridge={bridge}
+        route={route}
+        vaults={vaults}
+        pluginsByVault={pluginsByVault}
+        rulesByVault={rulesByVault}
+        setRulesByVault={setRulesByVault}
+        now={now}
+        refreshVaults={refreshVaults}
+        onTouchId={onTouchId}
+        loadViewRef={loadViewRef}
+        loadActivityRef={loadActivityRef}
+        loadPluginViewsRef={loadPluginViewsRef}
+      />
+    );
+  } else if (!vaults.length) {
+    page = (
+      <main class="page">
+        <p class="empty">No vaults yet. Create your first vault to keep credentials in a locked VM.</p>
+      </main>
+    );
+  } else {
+    page = <MissingVault />;
+  }
+
+  return (
+    <>
+      <div class="toasts">
+        {approval ? <ApprovalBanner app={approval.app || ""} vault={approval.vault || ""} reason={approval.reason || ""} /> : null}
+        {reminderVault && route.screen !== "buddy" ? (
+          <MainReminder
+            name={vaultLabel(reminderVault)}
+            time={formatMSS(reminderLeft)}
+            onKeep={keepReminder}
+            onLock={lockReminder}
+          />
+        ) : null}
+      </div>
+      {setupDone === true || route.screen === "buddy" ? (
+        <Shell route={route} vaults={vaults} now={now} buddy={buddy} touchIdWaiting={touchIdWaiting} onNewVault={() => setNewOpen(true)}>
+          {page}
+        </Shell>
+      ) : (
+        page
+      )}
+      {newOpen ? (
+        <NewVaultDialog
+          name={newName}
+          setName={setNewName}
+          label={newLabel}
+          setLabel={setNewLabel}
+          pending={createScreen.busy === "create"}
+          error={createScreen.error}
+          onDismissError={createScreen.dismiss}
+          onClose={() => {
+            // A cancelled dialog starts clean next time.
+            createScreen.dismiss();
+            setNewLabel("");
+            setNewName("");
+            setNewOpen(false);
+          }}
+          onCreate={() =>
+            createScreen.run(
+              "create",
+              async () => {
+                const shown = newLabel.trim();
+                await bridge.call("vault.create", { name: newName, label: shown && shown !== newName ? shown : "" });
+                setNewLabel("");
+                setNewOpen(false);
+                await refreshVaults();
+                location.hash = href("DVault", newName);
+                window.dispatchEvent(new HashChangeEvent("hashchange"));
+              },
+              { touchId: true, onTouchId, rethrow: true }
+            ).catch((err) => {
+              createScreen.setError(err.message);
+            })
+          }
+        />
+      ) : null}
+    </>
+  );
+}

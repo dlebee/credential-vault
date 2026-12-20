@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<metadata xmlns="http://linux.duke.edu/metadata/common" xmlns:rpm="http://linux.duke.edu/metadata/rpm" packages="4">
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>azure-cli</ns0:name>
+  <ns0:arch>x86_64</ns0:arch>
+  <ns0:version epoch="0" ver="2.92.0" rel="1.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">e5ea04e2a8dd26d042bd39c29af19fbd281044afb59594cd809cdb8adaf05fcf</ns0:checksum>
+  <ns0:summary>Azure CLI</ns0:summary>
+  <ns0:description>A great cloud needs great tools; we're excited to introduce Azure CLI,
+ our next generation multi-platform command line experience for Azure.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://learn.microsoft.com/cli/azure/install-azure-cli</ns0:url>
+  <ns0:time file="1793672315" build="1793099701" />
+  <ns0:size package="54403141" installed="519772318" archive="525681216" />
+  <ns0:location href="Packages/a/azure-cli-2.92.0-1.azl3.x86_64.rpm" />
+  <ns0:format>
+    <ns1:license>MIT</ns1:license>
+    <ns1:vendor />
+    <ns1:group>Unspecified</ns1:group>
+    <ns1:buildhost>localhost</ns1:buildhost>
+    <ns1:sourcerpm>azure-cli-2.92.0-1.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="3981925" />
+    <ns1:provides>
+      <ns1:entry name="config(azure-cli)" flags="EQ" epoch="0" ver="2.92.0" rel="1.azl3" />
+      <ns1:entry name="azure-cli(x86-64)" flags="EQ" epoch="0" ver="2.92.0" rel="1.azl3" />
+      <ns1:entry name="azure-cli" flags="EQ" epoch="0" ver="2.92.0" rel="1.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="rtld(GNU_HASH)" />
+      <ns1:entry name="python3" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.2.5)(64bit)" />
+      <ns1:entry name="libpthread.so.0()(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_4.2.0)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_3.3)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_3.0)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1()(64bit)" />
+      <ns1:entry name="ld-linux-x86-64.so.2(GLIBC_2.3)(64bit)" />
+      <ns1:entry name="ld-linux-x86-64.so.2()(64bit)" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/az</ns0:file>
+    <ns0:file>/etc/bash_completion.d/azure-cli</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>azure-cli</ns0:name>
+  <ns0:arch>x86_64</ns0:arch>
+  <ns0:version epoch="0" ver="2.93.0" rel="1.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">f2542d59e67dcef40d870343449fdcd1ed07d360ae4a9dd068cd0f7f810ab6a1</ns0:checksum>
+  <ns0:summary>Azure CLI</ns0:summary>
+  <ns0:description>A great cloud needs great tools; we're excited to introduce Azure CLI,
+ our next generation multi-platform command line experience for Azure.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://learn.microsoft.com/cli/azure/install-azure-cli</ns0:url>
+  <ns0:time file="1794785037" build="1794360411" />
+  <ns0:size package="55392548" installed="527879590" archive="533872100" />
+  <ns0:location href="Packages/a/azure-cli-2.93.0-1.azl3.x86_64.rpm" />
+  <ns0:format>
+    <ns1:license>MIT</ns1:license>
+    <ns1:vendor />
+    <ns1:group>Unspecified</ns1:group>
+    <ns1:buildhost>localhost</ns1:buildhost>
+    <ns1:sourcerpm>azure-cli-2.93.0-1.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="4025557" />
+    <ns1:provides>
+      <ns1:entry name="config(azure-cli)" flags="EQ" epoch="0" ver="2.93.0" rel="1.azl3" />
+      <ns1:entry name="azure-cli(x86-64)" flags="EQ" epoch="0" ver="2.93.0" rel="1.azl3" />
+      <ns1:entry name="azure-cli" flags="EQ" epoch="0" ver="2.93.0" rel="1.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="rtld(GNU_HASH)" />
+      <ns1:entry name="python3" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.2.5)(64bit)" />
+      <ns1:entry name="libpthread.so.0()(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_4.2.0)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_3.3)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_3.0)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1()(64bit)" />
+      <ns1:entry name="ld-linux-x86-64.so.2(GLIBC_2.3)(64bit)" />
+      <ns1:entry name="ld-linux-x86-64.so.2()(64bit)" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/az</ns0:file>
+    <ns0:file>/etc/bash_completion.d/azure-cli</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>azure-cli</ns0:name>
+  <ns0:arch>x86_64</ns0:arch>
+  <ns0:version epoch="0" ver="2.94.0" rel="1.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">cbf9f5f9d93b881a15880ba5704279d39923bbb96bdf3ba521309f369c8e0ea5</ns0:checksum>
+  <ns0:summary>Azure CLI</ns0:summary>
+  <ns0:description>A great cloud needs great tools; we're excited to introduce Azure CLI,
+ our next generation multi-platform command line experience for Azure.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://learn.microsoft.com/cli/azure/install-azure-cli</ns0:url>
+  <ns0:time file="1796082349" build="1795563535" />
+  <ns0:size package="55410853" installed="528270843" archive="534272392" />
+  <ns0:location href="Packages/a/azure-cli-2.94.0-1.azl3.x86_64.rpm" />
+  <ns0:format>
+    <ns1:license>MIT</ns1:license>
+    <ns1:vendor />
+    <ns1:group>Unspecified</ns1:group>
+    <ns1:buildhost>localhost</ns1:buildhost>
+    <ns1:sourcerpm>azure-cli-2.94.0-1.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="4030957" />
+    <ns1:provides>
+      <ns1:entry name="config(azure-cli)" flags="EQ" epoch="0" ver="2.94.0" rel="1.azl3" />
+      <ns1:entry name="azure-cli(x86-64)" flags="EQ" epoch="0" ver="2.94.0" rel="1.azl3" />
+      <ns1:entry name="azure-cli" flags="EQ" epoch="0" ver="2.94.0" rel="1.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="rtld(GNU_HASH)" />
+      <ns1:entry name="python3" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.2.5)(64bit)" />
+      <ns1:entry name="libpthread.so.0()(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_4.2.0)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_3.3)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_3.0)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1()(64bit)" />
+      <ns1:entry name="ld-linux-x86-64.so.2(GLIBC_2.3)(64bit)" />
+      <ns1:entry name="ld-linux-x86-64.so.2()(64bit)" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/az</ns0:file>
+    <ns0:file>/etc/bash_completion.d/azure-cli</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+<ns0:package xmlns:ns0="http://linux.duke.edu/metadata/common" xmlns:ns1="http://linux.duke.edu/metadata/rpm" type="rpm">
+  <ns0:name>azure-cli</ns0:name>
+  <ns0:arch>x86_64</ns0:arch>
+  <ns0:version epoch="0" ver="2.94.1" rel="1.azl3" />
+  <ns0:checksum type="sha256" pkgid="YES">b24a83b1e93ff594e51304d8e342f25f0e84a9be73b7a635f05ace2c234d649a</ns0:checksum>
+  <ns0:summary>Azure CLI</ns0:summary>
+  <ns0:description>A great cloud needs great tools; we're excited to introduce Azure CLI,
+ our next generation multi-platform command line experience for Azure.</ns0:description>
+  <ns0:packager />
+  <ns0:url>https://learn.microsoft.com/cli/azure/install-azure-cli</ns0:url>
+  <ns0:time file="1796685148" build="1796347316" />
+  <ns0:size package="55433000" installed="528901707" archive="534908096" />
+  <ns0:location href="Packages/a/azure-cli-2.94.1-1.azl3.x86_64.rpm" />
+  <ns0:format>
+    <ns1:license>MIT</ns1:license>
+    <ns1:vendor />
+    <ns1:group>Unspecified</ns1:group>
+    <ns1:buildhost>localhost</ns1:buildhost>
+    <ns1:sourcerpm>azure-cli-2.94.1-1.azl3.src.rpm</ns1:sourcerpm>
+    <ns1:header-range start="5112" end="4034293" />
+    <ns1:provides>
+      <ns1:entry name="config(azure-cli)" flags="EQ" epoch="0" ver="2.94.1" rel="1.azl3" />
+      <ns1:entry name="azure-cli(x86-64)" flags="EQ" epoch="0" ver="2.94.1" rel="1.azl3" />
+      <ns1:entry name="azure-cli" flags="EQ" epoch="0" ver="2.94.1" rel="1.azl3" />
+    </ns1:provides>
+    <ns1:requires>
+      <ns1:entry name="libc.so.6(GLIBC_2.34)(64bit)" />
+      <ns1:entry name="rtld(GNU_HASH)" />
+      <ns1:entry name="python3" />
+      <ns1:entry name="libpthread.so.0(GLIBC_2.2.5)(64bit)" />
+      <ns1:entry name="libpthread.so.0()(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_4.2.0)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_3.3)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1(GCC_3.0)(64bit)" />
+      <ns1:entry name="libgcc_s.so.1()(64bit)" />
+      <ns1:entry name="ld-linux-x86-64.so.2(GLIBC_2.3)(64bit)" />
+      <ns1:entry name="ld-linux-x86-64.so.2()(64bit)" />
+    </ns1:requires>
+    <ns0:file>/usr/bin/az</ns0:file>
+    <ns0:file>/etc/bash_completion.d/azure-cli</ns0:file>
+  </ns0:format>
+</ns0:package>
+
+</metadata>

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Stand-in for the app's command-line helper. Tests only.
+#
+# git execs gpg.ssh.program as argv[0] with ssh-keygen's arguments:
+#   -Y sign -n git -f <public key file> <buffer>
+# The real helper finds the open vault whose agent holds that public key,
+# sets SSH_AUTH_SOCK to that vault's ssh channel, and runs ssh-keygen.
+# This stand-in uses CV_GIT_TEST_SSH_SOCK as that channel.
+#
+# A person can also run: helper ssh-keygen [--vault <vault>] [ssh-keygen args...]
+set -e
+if [ "$1" = "ssh-keygen" ]; then
+	shift
+	if [ "$1" = "--vault" ]; then
+		if [ -z "$2" ]; then
+			echo "missing vault" >&2
+			exit 1
+		fi
+		shift 2
+	fi
+fi
+if [ -z "$CV_GIT_TEST_SSH_SOCK" ]; then
+	echo "CV_GIT_TEST_SSH_SOCK is unset" >&2
+	exit 1
+fi
+SSH_AUTH_SOCK=$CV_GIT_TEST_SSH_SOCK
+export SSH_AUTH_SOCK
+exec ssh-keygen "$@"

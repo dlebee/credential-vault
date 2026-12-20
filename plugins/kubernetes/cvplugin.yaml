@@ -1,0 +1,57 @@
+manifest: 1
+id: kubernetes
+name: Kubernetes
+version: "0.2.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/kubernetes
+description: kubectl and your clusters, credentials kept in the vault
+license: Apache-2.0
+
+runtimes:
+  - certs
+
+tools:
+  kubectl:
+    version: ">=1.36 <1.40"
+    kind: binary
+    check: ["kubectl", "version", "--client"]
+  k9s:
+    version: ">=0.60 <0.70"
+    from: "github:derailed/k9s"
+    asset: "k9s_Linux_{arch}.tar.gz"
+    checksum: "checksums.sha256"
+    kind: tar.gz
+    member: k9s
+    optional: true             # added from the tab, never by itself
+    description: A terminal UI for your clusters, in the vault shell
+    check: ["k9s", "version", "--short"]
+
+daemons:
+  kubed:                       # reverse proxy to your clusters, adds the real token
+    channels:
+      kubectl:
+        type: tcp
+        tls: true
+        http2: true                # one connection per cluster, not per watch
+
+exports:
+  - kube/config                # shared: every vault's clusters
+  - kube/{{vault}}.config      # one per vault
+
+networkRules:
+  # No hosts of its own. The cloud plugins bring theirs (Azure CLI,
+  # DigitalOcean, Linode), and rules apply to the whole vault, so kubed
+  # can run az, doctl and linode-cli to find clusters.
+  dynamic: true                # each added cluster's address; one Touch ID per add
+
+integrations:
+  accepts:                     # plugins that list clusters plug in here
+    - v1/cluster-list
+    - v1/kubeconfig
+
+assets:
+  plugin.wasm: "sha256:…"
+  kubed-linux-arm64: "sha256:…"
+  kubed-linux-amd64: "sha256:…"

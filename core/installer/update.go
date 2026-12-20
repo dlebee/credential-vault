@@ -1,0 +1,313 @@
+package installer
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/dlebee/credential-vault/core/ports/releases"
+	"github.com/dlebee/credential-vault/core/ports/toolsrc"
+	"github.com/dlebee/credential-vault/core/resolver"
+	"github.com/dlebee/credential-vault/spec/manifest"
+)
+
+// UpdateDiff is what an update adds on top of the installed plugin.
+//
+// Asks is true when the update adds a host, a tool, a daemon, a channel,
+// or an export, or turns dynamic rules on. A newer build of a tool that
+// was already locked is ChangedTools and does not by itself count as
+// something new. Removed hosts and tools are applied but are not "new".
+type UpdateDiff struct {
+	// NewHosts are static hosts the new release adds, sorted.
+	NewHosts []string
+	// NewTools are tools the new lock adds, sorted by name.
+	NewTools []resolver.Locked
+	// ChangedTools are tools whose locked file moved, sorted by name.
+	ChangedTools []resolver.ToolChange
+	// DynamicOn is true when the installed plugin could not ask for
+	// hosts and the new release sets networkRules.dynamic.
+	DynamicOn bool
+	// NewDaemons are daemon names the new release adds, sorted.
+	NewDaemons []string
+	// NewExports are export names the new release adds, sorted.
+	NewExports []string
+	// NewChannels are "daemon/channel" pairs added on a daemon that was
+	// already installed. Channels of a new daemon are listed under
+	// NewDaemons.
+	NewChannels []string
+}
+
+// Asks reports whether the update asks for something the installed
+// plugin did not have. QuietUpdates may skip the prompt only when this
+// is false.
+func (d UpdateDiff) Asks() bool {
+	return len(d.NewHosts) > 0 || len(d.NewTools) > 0 || d.DynamicOn ||
+		len(d.NewDaemons) > 0 || len(d.NewExports) > 0 || len(d.NewChannels) > 0
+}
+
+// Update is the result of planning the newest release of an installed plugin.
+type Update struct {
+	// Plan is the new release, ready for Apply when NeedsApproval is true.
+	// When Applied is true, the plan has already been written.
+	Plan InstallPlan
+	// Diff is what the new release adds.
+	Diff UpdateDiff
+	// NeedsApproval is true when the caller must call Apply.
+	// An update that asks for something new always needs approval.
+	// An update that asks for nothing new needs approval unless
+	// QuietUpdates is set.
+	NeedsApproval bool
+	// Applied is true when the update was written without a prompt.
+	Applied bool
+}
+
+// Update plans the newest release of an installed plugin and diffs it
+// against the installed one.
+//
+// The newest release is Latest from the source recorded at install: the
+// repository, or the development folder. A release that is not newer and
+// changes nothing returns ErrCurrent. A release older than the installed
+// version returns ErrOlder.
+//
+// When the diff asks for nothing new and QuietUpdates is set, Update
+// writes the release and returns Applied. Otherwise it returns the plan
+// with NeedsApproval set, and the caller shows the diff and calls Apply.
+// Cancelling that prompt leaves the installed version in place.
+func (ins *Installer) Update(ctx context.Context, vault, id string) (Update, error) {
+	if err := ins.ready(); err != nil {
+		return Update{}, err
+	}
+	if err := ctxErr(ctx); err != nil {
+		return Update{}, err
+	}
+	if err := checkVault(vault); err != nil {
+		return Update{}, err
+	}
+	if err := checkID(id); err != nil {
+		return Update{}, err
+	}
+
+	oldManifest, oldLock, rec, err := ins.loadInstalled(vault, id)
+	if err != nil {
+		return Update{}, err
+	}
+	if rec.Arch != ins.arch {
+		return Update{}, fmt.Errorf("installer: %s is installed for %s, this installer is %s", id, rec.Arch, ins.arch)
+	}
+
+	src, err := ins.sourceFor(rec)
+	if err != nil {
+		return Update{}, err
+	}
+	plan, err := ins.plan(ctx, src, vault, rec.Variables, true)
+	if err != nil {
+		return Update{}, err
+	}
+	if plan.ID != id {
+		return Update{}, fmt.Errorf("installer: release id %s, installed id %s", plan.ID, id)
+	}
+	if rec.RepoID != 0 && plan.body.repoID != 0 && rec.RepoID != plan.body.repoID {
+		return Update{}, fmt.Errorf("installer: repository id %d, installed id %d: %w", plan.body.repoID, rec.RepoID, releases.ErrRepoID)
+	}
+
+	cmp, err := toolsrc.Compare(plan.Version, rec.Version)
+	if err != nil {
+		return Update{}, fmt.Errorf("installer: compare %s and %s: %w", plan.Version, rec.Version, err)
+	}
+	if cmp < 0 {
+		return Update{}, fmt.Errorf("installer: %s %s is older than installed %s: %w", id, plan.Version, rec.Version, ErrOlder)
+	}
+
+	// Re-resolve with the optional tools that were installed, so a tool
+	// the user added stays in the lock and a new required tool shows up
+	// as added.
+	include := includeOptional(plan.body.manifest, rec.Optional)
+	lock, err := resolver.Resolve(ctx, plan.body.manifest, ins.arch, ins.lockOptions(include))
+	if err != nil {
+		return Update{}, fmt.Errorf("installer: tools: %w", err)
+	}
+	plan.body.lock = lock
+	plan.Tools = plannedTools(lock)
+	plan.Replaces = rec.Version
+	plan.body.replaces = rec.Version
+
+	diff, removed, err := diffRelease(oldManifest, plan.body.manifest, oldLock, lock, rec.Variables, vault, id)
+	if err != nil {
+		return Update{}, err
+	}
+	if cmp == 0 && !diff.Asks() && !removed && len(diff.ChangedTools) == 0 {
+		delta, err := resolver.Diff(oldLock, lock)
+		if err != nil {
+			return Update{}, fmt.Errorf("installer: tools: %w", err)
+		}
+		if len(delta.Removed) == 0 {
+			return Update{}, fmt.Errorf("installer: %s %s: %w", vault, id, ErrCurrent)
+		}
+	}
+
+	// The vault may have changed while the release was read.
+	_, _, now, err := ins.loadInstalled(vault, id)
+	if err != nil {
+		return Update{}, err
+	}
+	if now.Version != rec.Version || now.Tag != rec.Tag {
+		return Update{}, fmt.Errorf("installer: %s %s: %w", vault, id, ErrConflict)
+	}
+
+	up := Update{Plan: plan, Diff: diff}
+	if diff.Asks() || !ins.quiet {
+		up.NeedsApproval = true
+		return up, nil
+	}
+	if err := ins.commit(ctx, plan, lock, copyVars(rec.Variables), true); err != nil {
+		return Update{}, err
+	}
+	up.Applied = true
+	return up, nil
+}
+
+func (ins *Installer) sourceFor(rec storedPlugin) (Source, error) {
+	src := Source{Repo: releases.Repo{Owner: rec.Owner, Name: rec.RepoName, Path: rec.Path}}
+	if rec.Developer {
+		src.Folder = &releases.LocalFolder{Dir: rec.Folder}
+		return src, nil
+	}
+	if ins.releases == nil {
+		return Source{}, fmt.Errorf("installer: no release client for %s", rec.ID)
+	}
+	src.Client = ins.releases
+	return src, nil
+}
+
+// diffRelease compares the installed plugin with the new manifest and lock.
+// removed is true when the new release drops a host, daemon, export, or
+// channel, or turns dynamic off. Those changes are not "new", but they
+// mean the same version is not ErrCurrent.
+func diffRelease(oldM, newM *manifest.Manifest, oldLock, newLock resolver.Lock, vars map[string][]string, vault, id string) (UpdateDiff, bool, error) {
+	oldHosts, err := oldM.ExpandStaticRules(vars)
+	if err != nil {
+		return UpdateDiff{}, false, fmt.Errorf("installer: installed rules: %w", err)
+	}
+	newHosts, err := newM.ExpandStaticRules(vars)
+	if err != nil {
+		return UpdateDiff{}, false, fmt.Errorf("installer: rules: %w", err)
+	}
+	oldExports, err := oldM.ExpandExports(vault, id, vars)
+	if err != nil {
+		return UpdateDiff{}, false, fmt.Errorf("installer: installed exports: %w", err)
+	}
+	newExports, err := newM.ExpandExports(vault, id, vars)
+	if err != nil {
+		return UpdateDiff{}, false, fmt.Errorf("installer: exports: %w", err)
+	}
+	delta, err := resolver.Diff(oldLock, newLock)
+	if err != nil {
+		return UpdateDiff{}, false, fmt.Errorf("installer: tools: %w", err)
+	}
+
+	diff := UpdateDiff{
+		NewHosts:     addedHosts(oldHosts, newHosts),
+		NewTools:     delta.Added,
+		ChangedTools: delta.Changed,
+		DynamicOn:    !dynamicOf(oldM) && dynamicOf(newM),
+		NewDaemons:   addedNames(daemonNames(oldM), daemonNames(newM)),
+		NewExports:   addedNames(oldExports, newExports),
+		NewChannels:  addedChannels(oldM, newM),
+	}
+	if diff.NewTools == nil {
+		diff.NewTools = []resolver.Locked{}
+	}
+	if diff.ChangedTools == nil {
+		diff.ChangedTools = []resolver.ToolChange{}
+	}
+	removed := len(addedHosts(newHosts, oldHosts)) > 0 ||
+		len(addedNames(daemonNames(newM), daemonNames(oldM))) > 0 ||
+		len(addedNames(newExports, oldExports)) > 0 ||
+		len(addedChannels(newM, oldM)) > 0 ||
+		(dynamicOf(oldM) && !dynamicOf(newM))
+	return diff, removed, nil
+}
+
+func addedHosts(old, new []string) []string {
+	have := map[string]struct{}{}
+	for _, h := range old {
+		have[strings.ToLower(h)] = struct{}{}
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	for _, h := range new {
+		key := strings.ToLower(h)
+		if _, ok := have[key]; ok {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return nonNil(out)
+}
+
+func addedNames(old, new []string) []string {
+	have := map[string]struct{}{}
+	for _, name := range old {
+		have[name] = struct{}{}
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	for _, name := range new {
+		if _, ok := have[name]; ok {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return nonNil(out)
+}
+
+func daemonNames(m *manifest.Manifest) []string {
+	names := make([]string, 0, len(m.Daemons))
+	for name := range m.Daemons {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func channelKeys(m *manifest.Manifest) map[string]struct{} {
+	out := map[string]struct{}{}
+	for dname, d := range m.Daemons {
+		for cname := range d.Channels {
+			out[dname+"/"+cname] = struct{}{}
+		}
+	}
+	return out
+}
+
+func addedChannels(oldM, newM *manifest.Manifest) []string {
+	old := channelKeys(oldM)
+	oldDaemons := map[string]struct{}{}
+	for name := range oldM.Daemons {
+		oldDaemons[name] = struct{}{}
+	}
+	var out []string
+	for key := range channelKeys(newM) {
+		if _, ok := old[key]; ok {
+			continue
+		}
+		daemon, _, _ := strings.Cut(key, "/")
+		if _, isNew := oldDaemons[daemon]; !isNew {
+			continue
+		}
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return nonNil(out)
+}

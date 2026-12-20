@@ -1,0 +1,52 @@
+manifest: 1
+id: github-cli
+name: GitHub CLI
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/github-cli
+description: gh in the vault; the GitHub token stays there
+
+runtimes:
+  - certs
+
+tools:
+  gh:
+    version: ">=2.108 <3"
+    from: "github:cli/cli"
+    asset: "gh_{version}_linux_{arch}.tar.gz"
+    checksum: "gh_{version}_checksums.txt"
+    kind: tar.gz
+    member: "gh_{version}_linux_{arch}/bin/gh"
+    check: ["gh", "--version"]
+
+daemons:
+  cli:                         # runs gh for the tab: device-code sign-in, accounts
+    channels:
+      api:                     # gh on the Mac: plain HTTP in, the vault adds the token
+        type: unix
+        http: true             # locked: gh gets "vault <name> is locked", not a dropped connection
+
+exports:                       # GH_CONFIG_DIR for gh on the Mac (placeholder token only)
+  - "gh/{{vault}}/config.yml"
+  - "gh/{{vault}}/hosts.yml"
+
+networkRules:
+  static:
+    - github.com:443
+    - api.github.com:443
+  dynamic: false
+
+integrations:
+  provides:
+    git:                       # github.com git, with gh's token
+      name: cv/git
+      calls:
+        - v1/git-hosts
+        - v1/git-credential
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"
+  cli-linux-amd64: "sha256:…"

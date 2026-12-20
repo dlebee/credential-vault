@@ -1,0 +1,18 @@
+{
+  "stack": [
+    { "status": { "level": "warning", "text": "Not signed in to Linode in this vault." } },
+    {
+      "text": {
+        "value": "Create a personal access token in Linode Cloud Manager (My Profile → API Tokens), then in the vault's Shell (add the Shell plugin if the vault has none) run this and paste the token when it asks:"
+      }
+    },
+    { "copyLine": { "value": "linode-cli configure --token" } },
+    {
+      "text": {
+        "value": "Linode has no device-code sign-in, so the token is pasted in the vault's own terminal; it never touches your Mac.",
+        "tone": "muted"
+      }
+    },
+    { "button": { "id": "linode-check", "label": "Check again" } }
+  ]
+}

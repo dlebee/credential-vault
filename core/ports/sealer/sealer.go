@@ -1,0 +1,57 @@
+// Package sealer is the port for a biometric-gated sealing key.
+//
+// A Sealer creates keys that stay inside the implementation (the Secure
+// Enclave on macOS, a software key in tests). Callers hold a KeyRef only.
+// Wrap seals to the public key. Unwrap asks for a fresh biometric approval
+// on every call.
+package sealer
+
+import (
+	"context"
+	"errors"
+)
+
+// Sealer wraps and unwraps secrets with a key that stays inside the
+// implementation. Wrap uses the public key. Unwrap requires a fresh
+// biometric approval for every call.
+type Sealer interface {
+	// CreateKey makes a key bound to the current biometric enrolment and
+	// returns a reference with no key material. label is the vault name
+	// later sent to the approver as Request.Vault. CreateKey does not prompt.
+	CreateKey(ctx context.Context, label string) (KeyRef, error)
+
+	// Wrap seals plaintext to key using that key's public key.
+	// Approval is not required.
+	Wrap(ctx context.Context, key KeyRef, plaintext []byte) ([]byte, error)
+
+	// Unwrap opens a blob from Wrap. It sends the approver one fresh
+	// Request whose Vault is the key label and whose Reason is reason.
+	// The blob is returned only when the approver answers Approved.
+	// Any other outcome is ErrNotApproved. An enrolment change since
+	// CreateKey is ErrKeyInvalidated. A reference this sealer does not
+	// hold is ErrUnknownKey.
+	Unwrap(ctx context.Context, key KeyRef, wrapped []byte, reason string) ([]byte, error)
+
+	// Delete discards key. A later Wrap, Unwrap, or Delete of key is ErrUnknownKey.
+	Delete(ctx context.Context, key KeyRef) error
+}
+
+// KeyRef names a key held by a Sealer. It contains no key material.
+// Persist ID and Label; both are required to use the key again.
+type KeyRef struct {
+	// ID is an opaque identifier chosen by the sealer.
+	ID string `json:"id"`
+	// Label is the vault name passed to CreateKey.
+	Label string `json:"label"`
+}
+
+// ErrNotApproved means Unwrap did not receive a fresh Approved result.
+// A cancelled prompt and a timed-out prompt both return this error.
+var ErrNotApproved = errors.New("sealer: biometric approval was not granted")
+
+// ErrKeyInvalidated means the key is permanently unusable because biometric
+// enrolment changed after CreateKey. Delete still removes the reference.
+var ErrKeyInvalidated = errors.New("sealer: key invalidated because biometric enrolment changed")
+
+// ErrUnknownKey means the sealer holds no key for that reference.
+var ErrUnknownKey = errors.New("sealer: unknown key")

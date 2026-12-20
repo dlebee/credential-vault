@@ -1,0 +1,112 @@
+#!/bin/busybox sh
+# The throwaway login box's PID 1, after the initramfs switch_root. The
+# root is a read-only disk under a RAM overlay: nothing written here
+# survives the VM. The box has open internet (NAT) and none of the vault's.
+/bin/busybox mkdir -p /proc /sys /dev /tmp /run
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sys /sys
+/bin/busybox mount -t devtmpfs dev /dev 2>/dev/null
+/bin/busybox mkdir -p /dev/pts /dev/shm
+/bin/busybox mount -t devpts devpts /dev/pts
+/bin/busybox mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+/bin/busybox mount -t tmpfs tmpfs /tmp
+/bin/busybox mount -t tmpfs tmpfs /run
+/bin/busybox mkdir -p /usr/local/bin
+/bin/busybox --install -s /usr/local/bin
+# The DHCP script uses a fixed PATH: link the applets there too (existing
+# programs are kept).
+/bin/busybox --install -s /usr/bin 2>/dev/null
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+say() { echo "[login-box] $*" > /dev/hvc0; }
+say "up"
+
+for m in virtio_net virtio_gpu xhci_pci usbhid hid_generic evdev virtio_input vmw_vsock_virtio_transport; do
+  modprobe $m >/dev/null 2>&1 || say "module $m did not load"
+done
+udevd --daemon 2>/dev/null
+udevadm trigger --action=add 2>/dev/null
+udevadm settle -t 5 2>/dev/null
+
+ip link set lo up
+ip link set eth0 up
+udhcpc -q -n -t 10 -i eth0 -s /usr/share/udhcpc/default.script >/dev/null 2>&1 && say "network up" || say "no network"
+
+# The page and the code come from the Mac on the kernel command line.
+# Only an https URL of plain URL characters and a short code of letters,
+# digits and dashes get through.
+URL=
+CODE=
+MODE=device
+LABEL=
+KEY=
+SCALE=2
+for w in $(cat /proc/cmdline); do
+  case "$w" in
+    cvurl=*) URL="${w#cvurl=}" ;;
+    cvcode=*) CODE="${w#cvcode=}" ;;
+    cvmode=*) MODE="${w#cvmode=}" ;;
+    cvlabel=*) LABEL="${w#cvlabel=}" ;;
+    cvkey=*) KEY="${w#cvkey=}" ;;
+    cvscale=1) SCALE=1 ;;
+  esac
+done
+URL=$(printf '%s' "$URL" | tr -cd 'A-Za-z0-9:/._~%?&=+#-' | cut -c1-512)
+case "$URL" in https://*) ;; *) URL=about:blank ;; esac
+[ "$MODE" = token ] || MODE=device
+LABEL=$(printf '%s' "$LABEL" | tr -cd 'A-Za-z0-9_-' | tr '_' ' ' | cut -c1-40)
+CODE=$(printf '%s' "$CODE" | tr -cd 'A-Za-z0-9-' | cut -c1-32)
+KEY=$(printf '%s' "$KEY" | tr -cd 'A-Za-z0-9+/=' | cut -c1-64)
+mkdir -p /run/cvbanner
+cp /opt/cvbanner/* /run/cvbanner/
+printf 'window.__cvLogin = {code: "%s", mode: "%s", label: "%s"};\n' "$CODE" "$MODE" "$LABEL" > /run/cvbanner/config.js
+# A per-boot secret only the extension can read (pages cannot), so only
+# the banner can reach the helper on 127.0.0.1.
+SECRET=$(head -c 24 /dev/urandom | base64 | tr -d '\n')
+printf '{"secret": "%s"}\n' "$SECRET" > /run/cvbanner/cfg.json
+CV_VAULT_KEY="$KEY" CV_SEND_SECRET="$SECRET" CV_LABEL="$LABEL" /opt/cvsend >/dev/null 2>&1 &
+unset SECRET KEY
+
+export XDG_RUNTIME_DIR=/run/user
+mkdir -p $XDG_RUNTIME_DIR && chmod 700 $XDG_RUNTIME_DIR
+seatd -g root >/dev/null 2>&1 &
+sleep 0.3
+export LIBSEAT_BACKEND=seatd
+export WLR_RENDERER=pixman
+export WLR_NO_HARDWARE_CURSORS=1
+# Mac keyboards: Command arrives as Super. Swap it with Control so Cmd+C,
+# Cmd+V, Cmd+A and Cmd+L do what they do on the Mac.
+export XKB_DEFAULT_OPTIONS=ctrl:swap_lwin_lctl,ctrl:swap_rwin_rctl
+# The Mac window sets the display to its size in pixels (2x on Retina;
+# the Mac passes cvscale=1 for other screens). The output runs at that
+# scale from before Chromium starts (a later scale
+# change leaves Chromium drawing in a quarter of the screen); this loop
+# only follows size changes.
+cat > /run/follow-display <<'FOLLOW'
+#!/bin/sh
+last=
+while sleep 1; do
+  out=$(wlr-randr 2>/dev/null) || continue
+  name=$(echo "$out" | head -1 | cut -d' ' -f1)
+  pref=$(echo "$out" | grep "preferred" | head -1 | awk '{print $1}')
+  [ -z "$name" ] || [ -z "$pref" ] || [ "$pref" = "$last" ] && continue
+  wlr-randr --output "$name" --preferred --scale "$CV_SCALE" >/dev/null 2>&1
+  last=$pref
+done
+FOLLOW
+cat > /run/start-browser <<'START'
+#!/bin/sh
+name=$(wlr-randr | head -1 | cut -d' ' -f1)
+wlr-randr --output "$name" --preferred --scale "$CV_SCALE"
+/run/follow-display &
+exec chromium --ozone-platform=wayland --kiosk --no-first-run \
+  --no-default-browser-check --no-sandbox --user-data-dir=/tmp/chrome \
+  --disable-features=DisableLoadExtensionCommandLineSwitch \
+  --load-extension=/run/cvbanner --disable-extensions-except=/run/cvbanner \
+  --password-store=basic --disable-sync --disable-background-networking \
+  "$CV_URL"
+START
+chmod 0755 /run/follow-display /run/start-browser
+say "starting browser"
+CV_URL="$URL" CV_SCALE="$SCALE" cage -s -- /run/start-browser >/dev/null 2>&1
+say "browser exited"
+poweroff -f

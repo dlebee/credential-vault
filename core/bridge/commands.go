@@ -1,0 +1,1057 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/mcp"
+	"github.com/dlebee/credential-vault/core/ports/prompt"
+	"github.com/dlebee/credential-vault/core/ports/releases"
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/vaults"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any, error) {
+	switch cmd {
+	case "vault.list":
+		return b.vaultList(args)
+	case "setup.start":
+		return b.setupStart(ctx, args)
+	case "vault.create":
+		return b.vaultCreate(ctx, args)
+	case "vault.unlock":
+		return b.vaultUnlock(ctx, args)
+	case "vault.keepOpen":
+		return b.vaultKeepOpen(ctx, args)
+	case "vault.lock":
+		return b.vaultLock(args)
+	case "vault.destroy":
+		return b.vaultDestroy(ctx, args)
+	case "vault.destroyAll":
+		return b.vaultDestroyAll(ctx, args)
+	case "vault.recover":
+		return b.vaultRecover(ctx, args)
+	case "vault.newRecoveryCode":
+		return b.vaultNewCode(ctx, args)
+	case "vault.configure":
+		return b.vaultConfigure(ctx, args)
+	case "vault.setShells":
+		return b.vaultSetShells(ctx, args)
+	case "shell.open":
+		return b.shellOpen(ctx, args)
+	case "shell.input":
+		return b.shellInput(args)
+	case "shell.resize":
+		return b.shellResize(args)
+	case "shell.close":
+		return b.shellClose(args)
+	case "shell.list":
+		return b.shellList(args)
+	case "plugin.catalog":
+		return b.pluginCatalog(args)
+	case "plugin.installed":
+		return b.pluginInstalled(args)
+	case "plugin.plan":
+		return b.pluginPlan(ctx, args)
+	case "plugin.install":
+		return b.pluginInstall(ctx, args)
+	case "plugin.remove":
+		return b.pluginRemove(ctx, args)
+	case "plugin.update":
+		return b.pluginUpdate(ctx, args)
+	case "plugin.view":
+		return b.pluginView(ctx, args)
+	case "plugin.event":
+		return b.pluginEvent(ctx, args)
+	case "rules.list":
+		return b.rulesList(args)
+	case "rules.block":
+		return b.rulesBlock(args)
+	case "rules.unblock":
+		return b.rulesUnblock(ctx, args)
+	case "vault.processes":
+		return b.vaultProcesses(args)
+	case "activity.network":
+		return b.activityNetwork(args)
+	case "activity.audit":
+		return b.activityAudit(args)
+	case "settings.get":
+		return b.settingsGet(args)
+	case "settings.general":
+		return b.settingsGeneral(args)
+	case "settings.buddy":
+		return b.settingsBuddy(args)
+	case "settings.catalog":
+		return b.settingsCatalog(ctx, args)
+	case "mcp.state":
+		return b.mcpState(args)
+	case "mcp.setEnabled":
+		return b.mcpSetEnabled(ctx, args)
+	case "mcp.setShowVaultNames":
+		return b.mcpSetShowVaultNames(args)
+	case "mcp.pair":
+		return b.mcpPair(ctx, args)
+	case "mcp.unpair":
+		return b.mcpUnpair(args)
+	case "mcp.reveal":
+		return b.mcpReveal(ctx, args)
+	case "mcp.addClaudeCode":
+		return b.mcpAddClaudeCode(ctx, args)
+	case "mcp.installClaudeDesktop":
+		return b.mcpInstallClaudeDesktop(ctx, args)
+	case "system.fileLimit":
+		return b.fileLimit()
+	case "system.setFileLimit":
+		return b.setFileLimit(ctx, args)
+	case "loginbox.state":
+		return b.loginBoxState(args)
+	case "loginbox.open":
+		return b.loginBoxOpen(args)
+	case "loginbox.close":
+		return b.loginBoxClose(args)
+	default:
+		return nil, errf("unknown command")
+	}
+}
+
+func emptyArgs(args json.RawMessage) error {
+	var dest struct{}
+	return decodeArgs(args, &dest)
+}
+
+func (b *Bridge) vaultList(args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	list, err := b.core.ListVaults()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]vaultView, len(list))
+	for i, v := range list {
+		out[i] = vaultView{
+			Name:      v.Name,
+			Label:     v.Label,
+			Created:   timeString(v.Created),
+			MemoryMB:  v.MemoryMB,
+			CPUs:      v.CPUs,
+			UnlockFor: durationString(v.UnlockFor),
+			State:     v.State,
+			OpenUntil: timeString(v.OpenUntil),
+			Shells:    v.Shells,
+		}
+	}
+	if out == nil {
+		out = []vaultView{}
+	}
+	setup, err := b.core.SetupDone()
+	if err != nil {
+		return nil, err
+	}
+	return vaultListResult{Vaults: out, Setup: setup}, nil
+}
+
+func (b *Bridge) setupStart(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	if err := b.core.Setup(ctx); err != nil {
+		return nil, err
+	}
+	return map[string]any{"done": true}, nil
+}
+
+func (b *Bridge) vaultCreate(ctx context.Context, args json.RawMessage) (any, error) {
+	var a createArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Name); err != nil {
+		return nil, err
+	}
+	if done, err := b.core.SetupDone(); err != nil {
+		return nil, err
+	} else if !done {
+		return nil, errf("Finish setup first")
+	}
+	d, err := parseDuration(a.UnlockFor)
+	if err != nil {
+		return nil, err
+	}
+	created, err := b.core.CreateVault(ctx, a.Name, vaults.Options{
+		MemoryMB:  a.MemoryMB,
+		CPUs:      a.CPUs,
+		UnlockFor: d,
+		Label:     a.Label,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return createResult{Name: created.Name, Shown: created.Shown}, nil
+}
+
+func (b *Bridge) vaultUnlock(ctx context.Context, args json.RawMessage) (any, error) {
+	var a vaultArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkReason(a.Reason); err != nil {
+		return nil, err
+	}
+	d, err := parseDuration(a.Duration)
+	if err != nil {
+		return nil, err
+	}
+	reason := a.Reason
+	if reason == "" {
+		reason = "Unlock vault " + a.Vault
+	}
+	if err := b.core.Unlock(ctx, a.Vault, reason, d); err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{"vault": a.Vault, "state": "open"}, nil
+}
+
+func (b *Bridge) vaultKeepOpen(ctx context.Context, args json.RawMessage) (any, error) {
+	var a vaultArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	d, err := parseDuration(a.Duration)
+	if err != nil {
+		return nil, err
+	}
+	// No duration restarts the vault's own unlock window.
+	if err := b.core.KeepOpen(ctx, a.Vault, d); err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{"vault": a.Vault}, nil
+}
+
+func (b *Bridge) vaultLock(args json.RawMessage) (any, error) {
+	var a vaultArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := b.core.Lock(a.Vault); err != nil {
+		return nil, err
+	}
+	return map[string]any{"vault": a.Vault, "state": "locked"}, nil
+}
+
+func (b *Bridge) vaultDestroy(ctx context.Context, args json.RawMessage) (any, error) {
+	var a vaultArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkReason(a.Reason); err != nil {
+		return nil, err
+	}
+	reason := a.Reason
+	if reason == "" {
+		reason = "Destroy vault " + a.Vault
+	}
+	if err := b.core.Destroy(ctx, a.Vault, reason); err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{"vault": a.Vault}, nil
+}
+
+func (b *Bridge) vaultDestroyAll(ctx context.Context, args json.RawMessage) (any, error) {
+	var a reasonArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkReason(a.Reason); err != nil {
+		return nil, err
+	}
+	if done, err := b.core.SetupDone(); err == nil && !done {
+		return nil, errors.New("There is nothing to destroy yet")
+	}
+	reason := a.Reason
+	if reason == "" {
+		reason = "Destroy all vaults"
+	}
+	if err := b.core.DestroyAll(ctx, reason); err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{}, nil
+}
+
+func (b *Bridge) vaultRecover(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	n, err := b.core.Recover(ctx)
+	if err != nil {
+		return nil, mapUserErr(err)
+	}
+	return map[string]any{"recovered": true, "vaults": n}, nil
+}
+
+func (b *Bridge) vaultNewCode(ctx context.Context, args json.RawMessage) (any, error) {
+	var a reasonArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkReason(a.Reason); err != nil {
+		return nil, err
+	}
+	reason := a.Reason
+	if reason == "" {
+		reason = "Create a new recovery code"
+	}
+	if err := b.core.NewRecoveryCode(ctx, reason); err != nil {
+		return nil, mapUserErr(err)
+	}
+	return map[string]any{"shown": true}, nil
+}
+
+func (b *Bridge) vaultConfigure(ctx context.Context, args json.RawMessage) (any, error) {
+	var a configureArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	opt := vaults.ConfigureOpts{}
+	if a.MemoryMB != nil {
+		opt.MemoryMB = a.MemoryMB
+	}
+	if a.CPUs != nil {
+		opt.CPUs = a.CPUs
+	}
+	if a.UnlockFor != nil {
+		d, err := parseDuration(*a.UnlockFor)
+		if err != nil {
+			return nil, err
+		}
+		if d == 0 {
+			return nil, errf("invalid duration")
+		}
+		opt.UnlockFor = &d
+	}
+	opt.Label = a.Label
+	if err := b.core.Configure(ctx, a.Vault, opt); err != nil {
+		return nil, mapUserErr(err)
+	}
+	return map[string]any{}, nil
+}
+
+func (b *Bridge) pluginCatalog(args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	list := b.catalog.List()
+	if list == nil {
+		list = []CatalogEntry{}
+	}
+	return map[string]any{"plugins": list}, nil
+}
+
+func (b *Bridge) pluginInstalled(args json.RawMessage) (any, error) {
+	var a pluginVaultArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	recs, err := b.core.Installed(a.Vault)
+	if err != nil {
+		return nil, err
+	}
+	if recs == nil {
+		recs = []installer.Record{}
+	}
+	return map[string]any{"plugins": recs}, nil
+}
+
+func (b *Bridge) pluginPlan(ctx context.Context, args json.RawMessage) (any, error) {
+	var a planArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	src, err := b.planSource(a)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := b.core.Plan(ctx, src, a.Vault, a.Variables)
+	if err != nil {
+		return nil, err
+	}
+	id, err := b.storePlan(plan)
+	if err != nil {
+		return nil, err
+	}
+	return planView(id, plan), nil
+}
+
+func (b *Bridge) planSource(a planArgs) (installer.Source, error) {
+	if err := checkRepoPart(a.Owner, "owner", a.Folder == ""); err != nil {
+		return installer.Source{}, err
+	}
+	if err := checkRepoPart(a.Repo, "repository", a.Folder == ""); err != nil {
+		return installer.Source{}, err
+	}
+	if err := checkRepoPart(a.Path, "path", false); err != nil {
+		return installer.Source{}, err
+	}
+	if err := checkRepoPart(a.Tag, "tag", false); err != nil {
+		return installer.Source{}, err
+	}
+	src := installer.Source{
+		Repo: releases.Repo{Owner: a.Owner, Name: a.Repo, Path: a.Path},
+		Tag:  a.Tag,
+	}
+	if a.Folder != "" {
+		st, err := b.settings.Get()
+		if err != nil {
+			return installer.Source{}, err
+		}
+		if !st.Catalog.DeveloperFolder {
+			return installer.Source{}, errf("installing from a folder is off")
+		}
+		if err := checkFolder(a.Folder); err != nil {
+			return installer.Source{}, err
+		}
+		src.Folder = &releases.LocalFolder{Dir: a.Folder}
+		if src.Repo.Owner == "" {
+			src.Repo.Owner = "local"
+		}
+		if src.Repo.Name == "" {
+			src.Repo.Name = "folder"
+		}
+	}
+	return src, nil
+}
+
+func planView(id string, plan installer.InstallPlan) planResult {
+	return planResult{
+		PlanID:      id,
+		Vault:       plan.Vault,
+		Developer:   plan.Developer,
+		ID:          plan.ID,
+		Name:        plan.Name,
+		Version:     plan.Version,
+		Author:      plan.Author,
+		Repository:  plan.Repository,
+		Path:        plan.Path,
+		Tag:         plan.Tag,
+		Description: plan.Description,
+		License:     plan.License,
+		Tools:       plan.Tools,
+		Optional:    plan.Optional,
+		Daemons:     plan.Daemons,
+		Hosts:       plan.Hosts,
+		Dynamic:     plan.Dynamic,
+		Variables:   plan.Variables,
+		Exports:     plan.Exports,
+		Replaces:    plan.Replaces,
+	}
+}
+
+func (b *Bridge) pluginInstall(ctx context.Context, args json.RawMessage) (any, error) {
+	var a installArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkReason(a.Reason); err != nil {
+		return nil, err
+	}
+	plan, err := b.takePlan(a.PlanID)
+	if err != nil {
+		return nil, err
+	}
+	reason := a.Reason
+	if reason == "" {
+		reason = "Add " + plan.Name + " to vault " + plan.Vault
+	}
+	if err := b.core.Install(ctx, plan, installer.Choices{Optional: a.Optional, Variables: a.Variables}, reason); err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{"vault": plan.Vault, "plugin": plan.ID}, nil
+}
+
+func (b *Bridge) pluginRemove(ctx context.Context, args json.RawMessage) (any, error) {
+	var a removeArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkPlugin(a.Plugin); err != nil {
+		return nil, err
+	}
+	if err := checkReason(a.Reason); err != nil {
+		return nil, err
+	}
+	reason := a.Reason
+	if reason == "" {
+		reason = "Remove " + a.Plugin + " from vault " + a.Vault
+	}
+	if err := b.core.Remove(ctx, a.Vault, a.Plugin, reason); err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{"vault": a.Vault, "plugin": a.Plugin}, nil
+}
+
+func (b *Bridge) pluginUpdate(ctx context.Context, args json.RawMessage) (any, error) {
+	var a removeArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkPlugin(a.Plugin); err != nil {
+		return nil, err
+	}
+	up, err := b.core.Update(ctx, a.Vault, a.Plugin)
+	if err != nil {
+		if errors.Is(err, installer.ErrCurrent) {
+			return updateResult{Updated: false, NewHosts: []string{}, NewTools: []string{}}, nil
+		}
+		return nil, err
+	}
+	hosts := append([]string(nil), up.Diff.NewHosts...)
+	if hosts == nil {
+		hosts = []string{}
+	}
+	tools := make([]string, 0, len(up.Diff.NewTools))
+	for _, t := range up.Diff.NewTools {
+		tools = append(tools, t.Name)
+	}
+	if up.NeedsApproval {
+		reason := "Update " + a.Plugin + " in vault " + a.Vault
+		if err := b.core.Install(ctx, up.Plan, installer.Choices{}, reason); err != nil {
+			return nil, mapApprove(err)
+		}
+	}
+	updated := up.Applied || up.NeedsApproval
+	return updateResult{Updated: updated, NewHosts: hosts, NewTools: tools}, nil
+}
+
+func (b *Bridge) pluginView(ctx context.Context, args json.RawMessage) (any, error) {
+	var a viewArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkPlugin(a.Plugin); err != nil {
+		return nil, err
+	}
+	raw, err := b.core.PluginView(ctx, a.Vault, a.Plugin)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"view": json.RawMessage(raw)}, nil
+}
+
+func (b *Bridge) pluginEvent(ctx context.Context, args json.RawMessage) (any, error) {
+	var a eventArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkPlugin(a.Plugin); err != nil {
+		return nil, err
+	}
+	if len(a.Event) == 0 {
+		return nil, errf("missing event")
+	}
+	var ev protocol.UIParams
+	if err := decodeStrict(a.Event, &ev); err != nil {
+		return nil, err
+	}
+	if err := ev.Validate(); err != nil {
+		return nil, errf("invalid plugin event")
+	}
+	raw, err := b.core.PluginEvent(ctx, a.Vault, a.Plugin, ev)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"view": json.RawMessage(raw)}, nil
+}
+
+func (b *Bridge) rulesList(args json.RawMessage) (any, error) {
+	var a pluginVaultArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	list, err := b.core.Rules(a.Vault)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return map[string]any{"rules": []any{}}, nil
+	}
+	return map[string]any{"rules": list}, nil
+}
+
+func (b *Bridge) rulesBlock(args json.RawMessage) (any, error) {
+	var a hostArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkHost(a.Host); err != nil {
+		return nil, err
+	}
+	if err := b.core.Block(a.Vault, a.Host); err != nil {
+		return nil, err
+	}
+	return map[string]any{"vault": a.Vault, "host": a.Host}, nil
+}
+
+func (b *Bridge) rulesUnblock(ctx context.Context, args json.RawMessage) (any, error) {
+	var a hostArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkHost(a.Host); err != nil {
+		return nil, err
+	}
+	if err := b.core.Unblock(ctx, a.Vault, a.Host); err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{"vault": a.Vault, "host": a.Host}, nil
+}
+
+// vaultProcesses is the vault's task manager: its services, plugin.wasm
+// and daemons, with state, restarts and recent daemon logs.
+func (b *Bridge) vaultProcesses(args json.RawMessage) (any, error) {
+	var a struct {
+		Vault string `json:"vault"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return b.core.Processes(ctx, a.Vault)
+}
+
+func (b *Bridge) activityNetwork(args json.RawMessage) (any, error) {
+	var a activityArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	since, err := parseTime(a.Since)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := b.core.Activity(a.Vault, since)
+	if err != nil {
+		return nil, err
+	}
+	return snap, nil
+}
+
+func (b *Bridge) activityAudit(args json.RawMessage) (any, error) {
+	var a auditArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkFilter(a.Plugin); err != nil {
+		return nil, err
+	}
+	if err := checkFilter(a.Kind); err != nil {
+		return nil, err
+	}
+	since, err := parseTime(a.Since)
+	if err != nil {
+		return nil, err
+	}
+	until, err := parseTime(a.Until)
+	if err != nil {
+		return nil, err
+	}
+	limit := a.Limit
+	if limit == 0 {
+		limit = DefaultAuditLimit
+	}
+	if limit < 0 || limit > MaxAuditLimit {
+		return nil, errf("invalid limit")
+	}
+	rows, err := b.core.Audit(a.Vault, audit.Filter{
+		Plugin: a.Plugin,
+		Kind:   a.Kind,
+		Since:  since,
+		Until:  until,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	if rows == nil {
+		rows = []audit.Entry{}
+	}
+	return map[string]any{"entries": rows}, nil
+}
+
+func (b *Bridge) settingsGet(args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	return b.settings.Get()
+}
+
+func (b *Bridge) settingsGeneral(args json.RawMessage) (any, error) {
+	var g GeneralSettings
+	if err := decodeArgs(args, &g); err != nil {
+		return nil, err
+	}
+	s, err := b.settings.Get()
+	if err != nil {
+		return nil, err
+	}
+	s.General = g
+	if err := b.settings.Put(s); err != nil {
+		return nil, err
+	}
+	if err := b.applyLimits(s); err != nil {
+		return nil, err
+	}
+	return s.General, nil
+}
+
+func (b *Bridge) settingsBuddy(args json.RawMessage) (any, error) {
+	var g BuddySettings
+	if err := decodeArgs(args, &g); err != nil {
+		return nil, err
+	}
+	s, err := b.settings.Get()
+	if err != nil {
+		return nil, err
+	}
+	s.Buddy = g
+	if err := b.settings.Put(s); err != nil {
+		return nil, err
+	}
+	if err := b.applyLimits(s); err != nil {
+		return nil, err
+	}
+	return s.Buddy, nil
+}
+
+func (b *Bridge) applyLimits(s Settings) error {
+	return b.core.SetUnlockLimits(parseMaxUnlock(s.General.MaxUnlock), parseRemindBefore(s.Buddy.RemindBefore))
+}
+
+func (b *Bridge) mcpState(args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	if b.pairs == nil {
+		return nil, errf("MCP is not available")
+	}
+	list, err := b.pairs.List()
+	if err != nil {
+		return nil, err
+	}
+	apps := make([]mcpApp, 0, len(list))
+	for _, p := range list {
+		last := ""
+		if !p.LastUsed.IsZero() {
+			last = p.LastUsed.UTC().Format(time.RFC3339)
+		}
+		app := mcpApp{
+			Name:     p.Name,
+			Created:  p.PairedAt.UTC().Format(time.RFC3339),
+			LastUsed: last,
+			Client:   p.LastClientInfo,
+			Desktop:  p.Name == mcp.DesktopPairName,
+		}
+		if b.claudeCmd != nil && p.TokenFile != "" {
+			app.Command = b.claudeCmd(p.TokenFile)
+		}
+		if b.claude != nil && p.TokenFile != "" {
+			app.ClaudeCode = b.claude.Installed(p.TokenFile)
+		}
+		apps = append(apps, app)
+	}
+	return mcpStateResult{
+		ClaudeDesktop:     b.desktop != nil && b.desktop.Installed(),
+		CanInstallDesktop: b.desktop != nil,
+		Enabled:           b.pairs.Enabled(),
+		ShowVaultNames:    b.pairs.ShowVaultNames(),
+		Apps:              apps,
+	}, nil
+}
+
+func (b *Bridge) mcpSetEnabled(ctx context.Context, args json.RawMessage) (any, error) {
+	var a mcpEnabledArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if b.pairs == nil {
+		return nil, errf("MCP is not available")
+	}
+	if err := b.pairs.SetEnabled(ctx, a.Enabled); err != nil {
+		return nil, mapUserErr(err)
+	}
+	return map[string]any{}, nil
+}
+
+func (b *Bridge) mcpSetShowVaultNames(args json.RawMessage) (any, error) {
+	var a mcpShowArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if b.pairs == nil {
+		return nil, errf("MCP is not available")
+	}
+	if err := b.pairs.SetShowVaultNames(a.Show); err != nil {
+		return nil, err
+	}
+	return map[string]any{}, nil
+}
+
+func (b *Bridge) mcpPair(ctx context.Context, args json.RawMessage) (any, error) {
+	var a mcpPairArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if b.pairs == nil {
+		return nil, errf("MCP is not available")
+	}
+	if b.prompt == nil {
+		return nil, errf("MCP is not available")
+	}
+	got, err := b.pairs.Pair(ctx, a.Name)
+	if err != nil {
+		return nil, mapUserErr(err)
+	}
+	code := []byte(got.Code)
+	got.Code = ""
+	defer wipeBytes(code)
+	if err := b.prompt.ShowPairingCode(ctx, got.Pair.Name, code); err != nil {
+		_ = b.pairs.Unpair(got.Pair.ID)
+		if errors.Is(err, prompt.ErrCancelled) {
+			return nil, errf("Pairing was cancelled")
+		}
+		return nil, err
+	}
+	return map[string]any{"shown": true}, nil
+}
+
+// mcpReveal returns a pairing's code after Touch ID, for the MCP tab to
+// show on that app's row. Unlike the recovery code, a pairing code may
+// reach the app's own page: it can only ask to unlock, and every unlock
+// still needs Touch ID naming the app.
+func (b *Bridge) mcpReveal(ctx context.Context, args json.RawMessage) (any, error) {
+	var a mcpPairArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if b.pairs == nil {
+		return nil, errf("MCP is not available")
+	}
+	pair, code, err := b.pairs.Reveal(ctx, a.Name)
+	if err != nil {
+		return nil, mapUserErr(err)
+	}
+	return map[string]any{"name": pair.Name, "code": code}, nil
+}
+
+// mcpAddClaudeCode adds one pairing to Claude Code. Claude Code runs the
+// helper with the pairing's code file; the code is not shown or copied.
+func (b *Bridge) mcpAddClaudeCode(ctx context.Context, args json.RawMessage) (any, error) {
+	var a mcpPairArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if b.pairs == nil {
+		return nil, errf("MCP is not available")
+	}
+	if b.claude == nil {
+		return nil, errf("Adding to Claude Code is not available here")
+	}
+	pair, err := b.pairs.Find(a.Name)
+	if err != nil {
+		return nil, mapUserErr(err)
+	}
+	if err := b.claude.Add(ctx, pair.TokenFile); err != nil {
+		return nil, err
+	}
+	return map[string]any{"added": pair.Name}, nil
+}
+
+// mcpInstallClaudeDesktop makes sure the Claude Desktop pairing exists
+// (Touch ID when it has to be made), then hands the extension to Claude
+// Desktop, which asks the person to install it.
+func (b *Bridge) mcpInstallClaudeDesktop(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	if b.pairs == nil {
+		return nil, errf("MCP is not available")
+	}
+	if b.desktop == nil {
+		return nil, errf("Installing the Claude Desktop extension is not available here")
+	}
+	pair, err := b.pairs.EnsureDesktop(ctx)
+	if err != nil {
+		return nil, mapUserErr(err)
+	}
+	if err := b.desktop.Install(ctx); err != nil {
+		return nil, err
+	}
+	return map[string]any{"pair": pair.Name, "opened": true}, nil
+}
+
+func (b *Bridge) mcpUnpair(args json.RawMessage) (any, error) {
+	var a mcpPairArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if b.pairs == nil {
+		return nil, errf("MCP is not available")
+	}
+	if err := b.pairs.UnpairName(a.Name); err != nil {
+		return nil, err
+	}
+	return map[string]any{}, nil
+}
+
+func (b *Bridge) settingsCatalog(ctx context.Context, args json.RawMessage) (any, error) {
+	var g CatalogSettings
+	if err := decodeArgs(args, &g); err != nil {
+		return nil, err
+	}
+	s, err := b.settings.Get()
+	if err != nil {
+		return nil, err
+	}
+	if g.DeveloperFolder && !s.Catalog.DeveloperFolder {
+		if err := b.core.Approve(ctx, "", "Turn on installing plugins from a development folder"); err != nil {
+			return nil, mapApprove(err)
+		}
+	}
+	s.Catalog = g
+	if err := b.settings.Put(s); err != nil {
+		return nil, err
+	}
+	return s.Catalog, nil
+}
+
+func mapApprove(err error) error {
+	return mapUserErr(err)
+}
+
+func mapUserErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, sealer.ErrKeyInvalidated) {
+		return errf("Your fingerprints changed, so Touch ID can no longer open your vaults. Use Recover vaults with your recovery code (Settings, Recovery).")
+	}
+	if errors.Is(err, vaults.ErrWrongCode) {
+		return errf("That recovery code does not match this Mac.")
+	}
+	if errors.Is(err, vaults.ErrNotApproved) || errors.Is(err, mcp.ErrNotApproved) {
+		return errf("Touch ID was not approved")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "not approved") || strings.Contains(msg, "cancelled") {
+		return errf("Touch ID was not approved")
+	}
+	return err
+}
+
+func wipeBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+// MinFileLimit and MaxFileLimit bound the soft limit the app may set.
+const (
+	MinFileLimit = 1024
+	MaxFileLimit = 65536
+)
+
+func (b *Bridge) fileLimit() (any, error) {
+	if b.limits == nil {
+		return nil, errf("the open-file limit cannot be changed here")
+	}
+	return b.limits.State()
+}
+
+// setFileLimit raises macOS's open-file limit until restart or always, or
+// puts it back (mode off). macOS asks for an administrator password.
+func (b *Bridge) setFileLimit(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		Mode  string `json:"mode"`
+		Value int    `json:"value"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if b.limits == nil {
+		return nil, errf("the open-file limit cannot be changed here")
+	}
+	var err error
+	switch a.Mode {
+	case "off":
+		err = b.limits.Restore(ctx)
+	case "session", "always":
+		if a.Value < MinFileLimit || a.Value > MaxFileLimit {
+			return nil, errf("value must be between %d and %d", MinFileLimit, MaxFileLimit)
+		}
+		err = b.limits.Set(ctx, a.Value, a.Mode == "always")
+	default:
+		return nil, errf("mode must be session, always or off")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return b.limits.State()
+}

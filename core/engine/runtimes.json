@@ -1,0 +1,813 @@
+[
+  {
+    "name": "certs",
+    "version": "3.0.0-20",
+    "deps": [],
+    "post": [
+      "ca-extract"
+    ],
+    "packages": {
+      "arm64": [
+        {
+          "name": "ca-certificates",
+          "evr": "3.0.0-20.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/c/ca-certificates-3.0.0-20.azl3.noarch.rpm",
+          "sha256": "241efc21f1ad5969fcfed329abfdf8a67e097ed401a02e735ef60b332b706d6d",
+          "size": 575503
+        },
+        {
+          "name": "ca-certificates-shared",
+          "evr": "3.0.0-20.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/c/ca-certificates-shared-3.0.0-20.azl3.noarch.rpm",
+          "sha256": "6b8d729f27ede6afc00e8f0b3a5fd1b00720a64884607b0320505f32e7a651f3",
+          "size": 98394
+        }
+      ],
+      "amd64": [
+        {
+          "name": "ca-certificates",
+          "evr": "3.0.0-20.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/c/ca-certificates-3.0.0-20.azl3.noarch.rpm",
+          "sha256": "f8f6444bff306fcdb0cf317e9fc8ea14de53fe8a9b5f8779b88eda746331df26",
+          "size": 575539
+        },
+        {
+          "name": "ca-certificates-shared",
+          "evr": "3.0.0-20.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/c/ca-certificates-shared-3.0.0-20.azl3.noarch.rpm",
+          "sha256": "c75e790520e2c36d9460dee1b9f69c15238d33fb7cd98e511a17f394b5442f4a",
+          "size": 98402
+        }
+      ]
+    }
+  },
+  {
+    "name": "libc",
+    "version": "2.38-21",
+    "deps": [],
+    "post": [],
+    "packages": {
+      "arm64": [
+        {
+          "name": "bzip2-libs",
+          "evr": "1.0.8-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/b/bzip2-libs-1.0.8-2.azl3.aarch64.rpm",
+          "sha256": "abc92ec6bdeb007ea5e9297cf872b81335eb991eecd3d29e500a12c7b13ada33",
+          "size": 47761
+        },
+        {
+          "name": "expat",
+          "evr": "2.10.0-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/e/expat-2.10.0-3.azl3.aarch64.rpm",
+          "sha256": "1e1231db2dfe590e05fdc4b8830288dad309d3898bbb68c6898d5faf8616836d",
+          "size": 65178
+        },
+        {
+          "name": "expat-libs",
+          "evr": "2.10.0-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/e/expat-libs-2.10.0-3.azl3.aarch64.rpm",
+          "sha256": "21680d3ef290dce10c341a8f70be072c539c0b3ac1a2c56fc6de26c4772d287d",
+          "size": 89934
+        },
+        {
+          "name": "filesystem",
+          "evr": "1.1-21.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/f/filesystem-1.1-21.azl3.aarch64.rpm",
+          "sha256": "aaf99b7727f2231ee7c01afb791b8ec9b88ce0e74b49c9a3fffbda5ee2ca752e",
+          "size": 24994
+        },
+        {
+          "name": "glibc",
+          "evr": "2.38-21.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/glibc-2.38-21.azl3.aarch64.rpm",
+          "sha256": "9b1fcd1f22d28dbc6682f58fe2123ac9527f3be8b7a6c94e9382d581cb714d59",
+          "size": 3284821
+        },
+        {
+          "name": "libffi",
+          "evr": "3.4.4-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libffi-3.4.4-1.azl3.aarch64.rpm",
+          "sha256": "855e1e445d363330f573b2d8539c2836195952077c12d31684edfc371ee00e92",
+          "size": 33484
+        },
+        {
+          "name": "libgcc",
+          "evr": "13.2.0-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libgcc-13.2.0-8.azl3.aarch64.rpm",
+          "sha256": "9f68ff113b18b33667d299b9072839f09b2a568d055f59750a902f66180b3005",
+          "size": 71753
+        },
+        {
+          "name": "libpcre2-8-0",
+          "evr": "10.49-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libpcre2-8-0-10.49-1.azl3.aarch64.rpm",
+          "sha256": "02b4e21e12e6976fa7583402a3c602c92db1f9eed3473554c02c3c47ef385e20",
+          "size": 259612
+        },
+        {
+          "name": "libselinux",
+          "evr": "3.6-4.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libselinux-3.6-4.azl3.aarch64.rpm",
+          "sha256": "2f43d4e11f5add59796207c4913a983761fd5268899ba0537b27fddf598900e3",
+          "size": 214080
+        },
+        {
+          "name": "libsepol",
+          "evr": "3.6-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libsepol-3.6-2.azl3.aarch64.rpm",
+          "sha256": "58b709b1c7dc2eec47de7b6a81ce573b8994f27ce42d17f29f1c07285107334e",
+          "size": 385165
+        },
+        {
+          "name": "libstdc++",
+          "evr": "13.2.0-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libstdc++-13.2.0-8.azl3.aarch64.rpm",
+          "sha256": "2a2ca4c92279af338e0fcee461bc8c7eb4a627e6d8bb244864b48dd55a970734",
+          "size": 938317
+        },
+        {
+          "name": "libxcrypt",
+          "evr": "4.4.36-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libxcrypt-4.4.36-2.azl3.aarch64.rpm",
+          "sha256": "7dcb23664b633aa9cd1a358c1f0f8a7778340832448daf622353aeb5bbe9dbd6",
+          "size": 146958
+        },
+        {
+          "name": "ncurses-libs",
+          "evr": "6.4-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/n/ncurses-libs-6.4-3.azl3.aarch64.rpm",
+          "sha256": "db42a495dc3c7d6e3d2c43f535dd7293b2c09f22ad3d6429a906e24fbe9e3847",
+          "size": 384311
+        },
+        {
+          "name": "openssl-libs",
+          "evr": "3.3.7-9.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/o/openssl-libs-3.3.7-9.azl3.aarch64.rpm",
+          "sha256": "e4f8aa9bc1fd8211e02979fbcf400c45bc55f18f4e44ac7f865b7ccef0f1cb8c",
+          "size": 2368200
+        },
+        {
+          "name": "pcre2",
+          "evr": "10.49-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/p/pcre2-10.49-1.azl3.aarch64.rpm",
+          "sha256": "29069801adaef2ade95e0e4c5750dbf30fda30a7d8cb77d44a288d8813e3b23e",
+          "size": 8589
+        },
+        {
+          "name": "readline",
+          "evr": "8.2-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/r/readline-8.2-2.azl3.aarch64.rpm",
+          "sha256": "12b5d2c0926cbbc08fe1f16f41a8d2ad5ee68bf3a22bf08771a6bb1c3d94582e",
+          "size": 193094
+        },
+        {
+          "name": "xz-libs",
+          "evr": "5.4.4-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/x/xz-libs-5.4.4-3.azl3.aarch64.rpm",
+          "sha256": "ab131be71a26c2703ddb068679e71d7cb5c3d42c68ad8e240be281f29bf1b4e4",
+          "size": 114776
+        },
+        {
+          "name": "zlib",
+          "evr": "1.3.2-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/z/zlib-1.3.2-2.azl3.aarch64.rpm",
+          "sha256": "553101222021cc7fcb8991f254967954fbf56f77b13196ef7bfaee41031c0186",
+          "size": 69424
+        },
+        {
+          "name": "zstd-libs",
+          "evr": "1.5.5-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/z/zstd-libs-1.5.5-3.azl3.aarch64.rpm",
+          "sha256": "9944f2bd5f4f959252b4d36fda73699686140f14477baeade12f6b240cd9d4b6",
+          "size": 336601
+        }
+      ],
+      "amd64": [
+        {
+          "name": "bzip2-libs",
+          "evr": "1.0.8-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/b/bzip2-libs-1.0.8-2.azl3.x86_64.rpm",
+          "sha256": "b5d38cabfdd1ee935a9708f45c0cc8db3fc937cc8145d27f8fc8f6ba133aa000",
+          "size": 44253
+        },
+        {
+          "name": "expat",
+          "evr": "2.10.0-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/e/expat-2.10.0-3.azl3.x86_64.rpm",
+          "sha256": "f8099df7f180c0c075ab5f29246e29809083b5b1f1f583ab14c14434ad8c268b",
+          "size": 65764
+        },
+        {
+          "name": "expat-libs",
+          "evr": "2.10.0-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/e/expat-libs-2.10.0-3.azl3.x86_64.rpm",
+          "sha256": "e9d1e19ddcfc9866ab306fa59f54ca99f70919c8e2ceed4ae855b593a005ca94",
+          "size": 95457
+        },
+        {
+          "name": "filesystem",
+          "evr": "1.1-21.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/f/filesystem-1.1-21.azl3.x86_64.rpm",
+          "sha256": "1eaeb8001325654447c7e20c9c2541b4e5d6669d5ddbec37e70a14bf6f1f574f",
+          "size": 25030
+        },
+        {
+          "name": "glibc",
+          "evr": "2.38-21.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/g/glibc-2.38-21.azl3.x86_64.rpm",
+          "sha256": "b09327e6f7df8099c76005cf4db7d0bfe10ee0d4aa572db5a2f21d0f46fafee0",
+          "size": 3815892
+        },
+        {
+          "name": "libffi",
+          "evr": "3.4.4-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libffi-3.4.4-1.azl3.x86_64.rpm",
+          "sha256": "89b838aa9eeb4696acdef989cb06faae31d6c835f305c7e3503dc582beb2af10",
+          "size": 35955
+        },
+        {
+          "name": "libgcc",
+          "evr": "13.2.0-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libgcc-13.2.0-8.azl3.x86_64.rpm",
+          "sha256": "bdc9db5969e25c81a40c83751da638724f3be124c2cb1171b5b89c833b8289fb",
+          "size": 87630
+        },
+        {
+          "name": "libpcre2-8-0",
+          "evr": "10.49-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libpcre2-8-0-10.49-1.azl3.x86_64.rpm",
+          "sha256": "b5d915dfdbbda481836313f5a7e2b6eb27605b1f76c6f004209db4cdcf71f94f",
+          "size": 377496
+        },
+        {
+          "name": "libselinux",
+          "evr": "3.6-4.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libselinux-3.6-4.azl3.x86_64.rpm",
+          "sha256": "7958f1a30770d37f2854a2558cf8db1a051433f8da26deb14858757d49e6f118",
+          "size": 319856
+        },
+        {
+          "name": "libsepol",
+          "evr": "3.6-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libsepol-3.6-2.azl3.x86_64.rpm",
+          "sha256": "c59e0dac83875e33699e14d102235fe1e2432ccbb6f524b49406c89bf480445f",
+          "size": 393730
+        },
+        {
+          "name": "libstdc++",
+          "evr": "13.2.0-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libstdc++-13.2.0-8.azl3.x86_64.rpm",
+          "sha256": "0da89ba505fccf527bb7c9e5b25ec11e9c73a9812d5c1b29e08c89e532121040",
+          "size": 975119
+        },
+        {
+          "name": "libxcrypt",
+          "evr": "4.4.36-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libxcrypt-4.4.36-2.azl3.x86_64.rpm",
+          "sha256": "57e076b44c9d4c1316f7b9a602443a764322c2ef1d98eba873e1b3c732ca52e6",
+          "size": 141118
+        },
+        {
+          "name": "ncurses-libs",
+          "evr": "6.4-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/n/ncurses-libs-6.4-3.azl3.x86_64.rpm",
+          "sha256": "5fd60c763415c429e8a5fa653d5e9d41827100ff70739588b024fa4b270f17c0",
+          "size": 389162
+        },
+        {
+          "name": "openssl-libs",
+          "evr": "3.3.7-9.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/o/openssl-libs-3.3.7-9.azl3.x86_64.rpm",
+          "sha256": "92c7d51a477be86951e161353eb3000fbe0f61c369a43140ef8c1849a9b3792a",
+          "size": 2492529
+        },
+        {
+          "name": "pcre2",
+          "evr": "10.49-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/p/pcre2-10.49-1.azl3.x86_64.rpm",
+          "sha256": "338933bfb114f8c61e0ae315a2588b678041e804a1edaaa33227cc75f85b73dc",
+          "size": 8621
+        },
+        {
+          "name": "readline",
+          "evr": "8.2-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/r/readline-8.2-2.azl3.x86_64.rpm",
+          "sha256": "092970fea73b39b4055bc4a53e1f553a5fa8557f03d1135d81175b050350c295",
+          "size": 192349
+        },
+        {
+          "name": "xz-libs",
+          "evr": "5.4.4-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/x/xz-libs-5.4.4-3.azl3.x86_64.rpm",
+          "sha256": "2ab947b627464cfbc905f72f956e69586062d2a86bc34b05d21e03ebebdf715f",
+          "size": 115586
+        },
+        {
+          "name": "zlib",
+          "evr": "1.3.2-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/z/zlib-1.3.2-2.azl3.x86_64.rpm",
+          "sha256": "aa7401f80bba5e2d7577f8df3be469d395d3270d72f72ce2840c9c9982e5bf94",
+          "size": 70263
+        },
+        {
+          "name": "zstd-libs",
+          "evr": "1.5.5-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/z/zstd-libs-1.5.5-3.azl3.x86_64.rpm",
+          "sha256": "0c5220c001a300d357c6ad2ee472ddb7d9ba2982577c5c2d0d1933d20124f6c5",
+          "size": 353228
+        }
+      ]
+    }
+  },
+  {
+    "name": "shell",
+    "version": "5.2.15-3",
+    "deps": [
+      "libc"
+    ],
+    "post": [],
+    "packages": {
+      "arm64": [
+        {
+          "name": "attr",
+          "evr": "2.6.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/a/attr-2.6.0-1.azl3.aarch64.rpm",
+          "sha256": "ea58fcb61a1a71b5ac7c9401b83037b7555376312db47244f51a4f2e151b6664",
+          "size": 80465
+        },
+        {
+          "name": "bash",
+          "evr": "5.2.15-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/b/bash-5.2.15-3.azl3.aarch64.rpm",
+          "sha256": "23644a60d5d5055241e6ba4cf2837fc9934562770070445f6be417dcc2b85c80",
+          "size": 1120474
+        },
+        {
+          "name": "coreutils",
+          "evr": "9.4-7.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/c/coreutils-9.4-7.azl3.aarch64.rpm",
+          "sha256": "2c07d8f65d8c57e34b0837f46518fac58e1aaa80570d508b3a5a2798bdd6d38f",
+          "size": 1709017
+        },
+        {
+          "name": "findutils",
+          "evr": "4.9.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/f/findutils-4.9.0-1.azl3.aarch64.rpm",
+          "sha256": "b7568d38537b45cb303ea271ca51a346b931f36778cc7f606dab750c9af3e727",
+          "size": 232704
+        },
+        {
+          "name": "gawk",
+          "evr": "5.2.2-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/gawk-5.2.2-2.azl3.aarch64.rpm",
+          "sha256": "6a60bd3cb38df7d3f2967613f5b8a3bb3614609fd0b6255754a33ee21dcc524d",
+          "size": 876731
+        },
+        {
+          "name": "gmp",
+          "evr": "6.3.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/gmp-6.3.0-1.azl3.aarch64.rpm",
+          "sha256": "5ee72882183b792bed524ed15178a90f6503e06e0d8bd47586fd3b78e6c9a055",
+          "size": 317175
+        },
+        {
+          "name": "grep",
+          "evr": "3.11-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/grep-3.11-2.azl3.aarch64.rpm",
+          "sha256": "1ee018b047c4e7ac29738760f18fbc4f694f032f580d793a5226daf2b9fb76f3",
+          "size": 268442
+        },
+        {
+          "name": "jq",
+          "evr": "1.7.1-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/j/jq-1.7.1-8.azl3.aarch64.rpm",
+          "sha256": "483cd2124175610370c08a4ac38dc9c2d57c9c6619856142a5fb75b4c8f1e7a2",
+          "size": 248261
+        },
+        {
+          "name": "less",
+          "evr": "643-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/less-643-2.azl3.aarch64.rpm",
+          "sha256": "f230d14a1dea134fb24cb41775c639c2728dace8633b26f2ab4ae190db737eff",
+          "size": 179676
+        },
+        {
+          "name": "libacl",
+          "evr": "2.4.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libacl-2.4.0-1.azl3.aarch64.rpm",
+          "sha256": "d781974c70c6d752a387de4ee53d1a73e50399593bc722fdad880e9fe11270ec",
+          "size": 32054
+        },
+        {
+          "name": "libattr",
+          "evr": "2.6.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libattr-2.6.0-1.azl3.aarch64.rpm",
+          "sha256": "403523e183f507603cb1a1b6b0dfc7811970b0a8c09b6c57664fe32e5711d80e",
+          "size": 28499
+        },
+        {
+          "name": "libcap",
+          "evr": "2.69-16.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libcap-2.69-16.azl3.aarch64.rpm",
+          "sha256": "c437279622d60c500aa3888249966ae193765d5b803b84b5a93784183485736b",
+          "size": 86495
+        },
+        {
+          "name": "mpfr",
+          "evr": "4.2.1-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/m/mpfr-4.2.1-1.azl3.aarch64.rpm",
+          "sha256": "8b224809cdd3bd4c2c5449c2c973fbb98b7da905167c02ea779bd1bd825e4601",
+          "size": 361895
+        },
+        {
+          "name": "ncurses",
+          "evr": "6.4-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/n/ncurses-6.4-3.azl3.aarch64.rpm",
+          "sha256": "6483ce0460f4dfcebe3cd3b6b2f37cb2ead54b697d285aeddc07d85799cea1cf",
+          "size": 430552
+        },
+        {
+          "name": "oniguruma",
+          "evr": "6.9.8-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/o/oniguruma-6.9.8-1.azl3.aarch64.rpm",
+          "sha256": "60012bd1545f30ed3f03c612da42c0dffd89321cfc0f24e6a98a6057ba6336ee",
+          "size": 206863
+        },
+        {
+          "name": "procps-ng",
+          "evr": "4.0.4-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/p/procps-ng-4.0.4-1.azl3.aarch64.rpm",
+          "sha256": "d05710f6f922443f8b8b7fc3010dded9aa506de0c4000bfe0e681d7de2d44b69",
+          "size": 590398
+        },
+        {
+          "name": "sed",
+          "evr": "4.9-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/s/sed-4.9-2.azl3.aarch64.rpm",
+          "sha256": "c12de42860bca365a045ae8310324236b0cc684becbb4ad2dd4aaeb8b20e2d39",
+          "size": 90364
+        },
+        {
+          "name": "tar",
+          "evr": "1.35-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/t/tar-1.35-3.azl3.aarch64.rpm",
+          "sha256": "3901b161f29605517e48999fe8bb357e4e74997944ed67b73c0d5ee27a60904e",
+          "size": 1011008
+        },
+        {
+          "name": "vim",
+          "evr": "9.2.1393-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/v/vim-9.2.1393-1.azl3.aarch64.rpm",
+          "sha256": "2560de5cbb89a1d31ddb35364e09d2dd4da8efb73451e0ea148eb88ee58b9337",
+          "size": 2159286
+        },
+        {
+          "name": "which",
+          "evr": "2.21-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/w/which-2.21-8.azl3.aarch64.rpm",
+          "sha256": "285dc2c77dab38342615b7dcec00bf36dfb728a1c515a6bc186650eb586918b2",
+          "size": 37044
+        }
+      ],
+      "amd64": [
+        {
+          "name": "attr",
+          "evr": "2.6.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/a/attr-2.6.0-1.azl3.x86_64.rpm",
+          "sha256": "d23291d19f11cec630e629e29675e2872adc538d6e8ac5bb5522d95a4c87a40f",
+          "size": 80581
+        },
+        {
+          "name": "bash",
+          "evr": "5.2.15-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/b/bash-5.2.15-3.azl3.x86_64.rpm",
+          "sha256": "2207661fdd3255b34289188373f9c80be4168d13b4039738524ab11351947df1",
+          "size": 1110425
+        },
+        {
+          "name": "coreutils",
+          "evr": "9.4-7.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/c/coreutils-9.4-7.azl3.x86_64.rpm",
+          "sha256": "3e5b4c55f6d239de7d337b8b120b1e1bdb80da910a4f9d951b468b822897c597",
+          "size": 1667003
+        },
+        {
+          "name": "findutils",
+          "evr": "4.9.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/f/findutils-4.9.0-1.azl3.x86_64.rpm",
+          "sha256": "71b5d40753019e9b6f52241c89a27b6de4a3a0cafb4660d4d811e3c00fa50b93",
+          "size": 231084
+        },
+        {
+          "name": "gawk",
+          "evr": "5.2.2-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/g/gawk-5.2.2-2.azl3.x86_64.rpm",
+          "sha256": "9b4fd6fc912ffaedf9815ffca33e783d03fd561a163aaf06af7f8d49cb0f34ce",
+          "size": 877037
+        },
+        {
+          "name": "gmp",
+          "evr": "6.3.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/g/gmp-6.3.0-1.azl3.x86_64.rpm",
+          "sha256": "dbcffa1b1d36d2c1655ea9e407d891a69c026dde1a1d0761e78c27572f061c16",
+          "size": 325019
+        },
+        {
+          "name": "grep",
+          "evr": "3.11-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/g/grep-3.11-2.azl3.x86_64.rpm",
+          "sha256": "6a87bdc8145a892b348b3f185b3b34ae3df57ae9e15dc8eaaa0ddc754aaa3bab",
+          "size": 375382
+        },
+        {
+          "name": "jq",
+          "evr": "1.7.1-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/j/jq-1.7.1-8.azl3.x86_64.rpm",
+          "sha256": "7ba2ec08bd18d7c464d4997ad094dd7ee0be3bc5c12f556947808533606832d7",
+          "size": 255016
+        },
+        {
+          "name": "less",
+          "evr": "643-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/less-643-2.azl3.x86_64.rpm",
+          "sha256": "c8b96c671cf67c9e5530dd98c16fe6c1ba53421b42cacdb8dd117b156b4d733e",
+          "size": 175788
+        },
+        {
+          "name": "libacl",
+          "evr": "2.4.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libacl-2.4.0-1.azl3.x86_64.rpm",
+          "sha256": "5417020895ec126947370867efebd4d372eeec1ad284efb976e22a3706458711",
+          "size": 31258
+        },
+        {
+          "name": "libattr",
+          "evr": "2.6.0-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libattr-2.6.0-1.azl3.x86_64.rpm",
+          "sha256": "374362f5324bd9c1b52681565c243dce6342230d37a590eb8080802c0fd15385",
+          "size": 28990
+        },
+        {
+          "name": "libcap",
+          "evr": "2.69-16.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libcap-2.69-16.azl3.x86_64.rpm",
+          "sha256": "da2798b7a69f2262f8add932a6455af4b54d104512bfae24eb018f75f27379eb",
+          "size": 86899
+        },
+        {
+          "name": "mpfr",
+          "evr": "4.2.1-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/m/mpfr-4.2.1-1.azl3.x86_64.rpm",
+          "sha256": "264a9f4a7f3f46136749839a0175698d6a5347af9f5d08d1d6db9f152b1b2848",
+          "size": 377241
+        },
+        {
+          "name": "ncurses",
+          "evr": "6.4-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/n/ncurses-6.4-3.azl3.x86_64.rpm",
+          "sha256": "235e6d9a9fbf3bfc542f7279bc037779be25a619c4a656a47093fecf317362c0",
+          "size": 431936
+        },
+        {
+          "name": "oniguruma",
+          "evr": "6.9.8-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/o/oniguruma-6.9.8-1.azl3.x86_64.rpm",
+          "sha256": "b7bfb9e89df73c0b8c621d6b1e082373d9f0f62a4fc6b1959e716fbc6a1278f5",
+          "size": 207412
+        },
+        {
+          "name": "procps-ng",
+          "evr": "4.0.4-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/p/procps-ng-4.0.4-1.azl3.x86_64.rpm",
+          "sha256": "2b65f7eb10d1b331ba5f0bf9d1f70d2fb5ed626c0ce06c8b135406870e699c57",
+          "size": 589533
+        },
+        {
+          "name": "sed",
+          "evr": "4.9-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/s/sed-4.9-2.azl3.x86_64.rpm",
+          "sha256": "b41040454b7ef4d6cd13a76e2868a8496b78d48e26f83222f6cbbdf2872553bc",
+          "size": 92012
+        },
+        {
+          "name": "tar",
+          "evr": "1.35-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/t/tar-1.35-3.azl3.x86_64.rpm",
+          "sha256": "3ece1f2ad63772868f59752fe3aab3fb10b9806d3b85bcafcd221a957f6e9954",
+          "size": 1007265
+        },
+        {
+          "name": "vim",
+          "evr": "9.2.1393-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/v/vim-9.2.1393-1.azl3.x86_64.rpm",
+          "sha256": "d1f85bed4c66a5df4710134c7582c11384f770ff9998a1c3110b92cfc75d204f",
+          "size": 2144162
+        },
+        {
+          "name": "which",
+          "evr": "2.21-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/w/which-2.21-8.azl3.x86_64.rpm",
+          "sha256": "daead95187d5e46776c6fa72c2acd192482f7122e3fbe3f1a3bcbc835a367b47",
+          "size": 37021
+        }
+      ]
+    }
+  },
+  {
+    "name": "python",
+    "version": "3.12.16-2",
+    "deps": [
+      "libc"
+    ],
+    "post": [],
+    "packages": {
+      "arm64": [
+        {
+          "name": "gdbm",
+          "evr": "1.23-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/gdbm-1.23-1.azl3.aarch64.rpm",
+          "sha256": "9e98578e0d8cfaf5ba0a1425218f62913db8d4b0f448ffc5185ce12bce1168d8",
+          "size": 151966
+        },
+        {
+          "name": "python3",
+          "evr": "3.12.16-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/p/python3-3.12.16-2.azl3.aarch64.rpm",
+          "sha256": "fa22b3550adfa1cbbae877b825ff6005d5360fd4ef7803d2f9ee5e9264645abd",
+          "size": 41781
+        },
+        {
+          "name": "python3-libs",
+          "evr": "3.12.16-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/p/python3-libs-3.12.16-2.azl3.aarch64.rpm",
+          "sha256": "6b11f676d3f2385a63fbc0df95a4502ed08c3553a106ba884c43d85e81b11f77",
+          "size": 10523802
+        },
+        {
+          "name": "sqlite-libs",
+          "evr": "3.44.0-5.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/s/sqlite-libs-3.44.0-5.azl3.aarch64.rpm",
+          "sha256": "6321fc24705029cc4a1d1d4eece0d606ab45b9f2972a5ee2317c297c2d4935c9",
+          "size": 779880
+        },
+        {
+          "name": "util-linux-libs",
+          "evr": "2.40.2-7.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/u/util-linux-libs-2.40.2-7.azl3.aarch64.rpm",
+          "sha256": "7925ca7ca8e19ccc960b8814800cd540e5fa91ae57647483d70719c317f757ad",
+          "size": 635098
+        }
+      ],
+      "amd64": [
+        {
+          "name": "gdbm",
+          "evr": "1.23-1.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/g/gdbm-1.23-1.azl3.x86_64.rpm",
+          "sha256": "cdc8a9a0833214448b4d658e9b3524dc75cf3f33376112af850158be5501e17f",
+          "size": 152901
+        },
+        {
+          "name": "python3",
+          "evr": "3.12.16-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/p/python3-3.12.16-2.azl3.x86_64.rpm",
+          "sha256": "1cf36a3f35a5cd95596ba4e771db300af3ddaeed7735564b2ab412dbabd8a5f1",
+          "size": 41659
+        },
+        {
+          "name": "python3-libs",
+          "evr": "3.12.16-2.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/p/python3-libs-3.12.16-2.azl3.x86_64.rpm",
+          "sha256": "38ad84992ec45c2ebcfbaf2d98846288b67955f0830883268cfa4e3fbb921cea",
+          "size": 10809276
+        },
+        {
+          "name": "sqlite-libs",
+          "evr": "3.44.0-5.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/s/sqlite-libs-3.44.0-5.azl3.x86_64.rpm",
+          "sha256": "c0430c71148ae5244bf537e755e2f57a066d98b32ddfa5219f6f462e550ef0d1",
+          "size": 766492
+        },
+        {
+          "name": "util-linux-libs",
+          "evr": "2.40.2-7.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/u/util-linux-libs-2.40.2-7.azl3.x86_64.rpm",
+          "sha256": "10f5e281a92387aacb33b9782487c20506ded086409aeaddfe33dfa647a42ed4",
+          "size": 629777
+        }
+      ]
+    }
+  },
+  {
+    "name": "git",
+    "version": "2.45.4-4",
+    "deps": [
+      "libc",
+      "shell"
+    ],
+    "post": [],
+    "packages": {
+      "arm64": [
+        {
+          "name": "curl-libs",
+          "evr": "8.11.1-14.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/c/curl-libs-8.11.1-14.azl3.aarch64.rpm",
+          "sha256": "c304689b99f67a480a70080b1a69626874c2b96198f9da475686212cc9b36c02",
+          "size": 422048
+        },
+        {
+          "name": "e2fsprogs-libs",
+          "evr": "1.47.0-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/e/e2fsprogs-libs-1.47.0-3.azl3.aarch64.rpm",
+          "sha256": "f36c063da6d53ef78b8e3ad3f3a40e7dbed4e88b460458b6066b3b7fb49149de",
+          "size": 29354
+        },
+        {
+          "name": "git",
+          "evr": "2.45.4-4.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/g/git-2.45.4-4.azl3.aarch64.rpm",
+          "sha256": "01605972dc9698789fb628ee10b08c39447e334d5a6b438d2f9ec929b3a63b0a",
+          "size": 13385451
+        },
+        {
+          "name": "krb5",
+          "evr": "1.21.3-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/k/krb5-1.21.3-8.azl3.aarch64.rpm",
+          "sha256": "36a1f4f4468b8ccb9865ff737f7d25a1f220d4d0a338446111ec878f37f594cc",
+          "size": 1398555
+        },
+        {
+          "name": "libssh2",
+          "evr": "1.11.1-6.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/l/libssh2-1.11.1-6.azl3.aarch64.rpm",
+          "sha256": "02a7a9279d27e95922418696559d596b5f219e422eb54a5d358d8b5b00bdbe0f",
+          "size": 130482
+        },
+        {
+          "name": "nghttp2",
+          "evr": "1.61.0-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/n/nghttp2-1.61.0-3.azl3.aarch64.rpm",
+          "sha256": "ef19620884f4c536b2352a7e3269317f9e1e5ad7b7780e3005f80b2b028afbc4",
+          "size": 160981
+        },
+        {
+          "name": "openssh-clients",
+          "evr": "9.8p1-11.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/aarch64/Packages/o/openssh-clients-9.8p1-11.azl3.aarch64.rpm",
+          "sha256": "991dc4eea79e18498468ae65cbe6599b07fb0b4eeaa7f39f1fd0c3c2eed435d2",
+          "size": 1095475
+        }
+      ],
+      "amd64": [
+        {
+          "name": "curl-libs",
+          "evr": "8.11.1-14.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/c/curl-libs-8.11.1-14.azl3.x86_64.rpm",
+          "sha256": "11a28d1040646a513e9d9302329205419aa9102d3ea95c6b36e943f593465b3f",
+          "size": 423038
+        },
+        {
+          "name": "e2fsprogs-libs",
+          "evr": "1.47.0-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/e/e2fsprogs-libs-1.47.0-3.azl3.x86_64.rpm",
+          "sha256": "808b0b0762dc509f7b274c4d8d3ac2fec26dcd808780af0ae09d4416acc8b046",
+          "size": 29501
+        },
+        {
+          "name": "git",
+          "evr": "2.45.4-4.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/g/git-2.45.4-4.azl3.x86_64.rpm",
+          "sha256": "f70980a148b4e0661ec659fb39a6d96c3998c4e8c2ad857305f1b626acad7024",
+          "size": 13247046
+        },
+        {
+          "name": "krb5",
+          "evr": "1.21.3-8.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/k/krb5-1.21.3-8.azl3.x86_64.rpm",
+          "sha256": "e48a17b694958a0ef80dc56661737da0dbf208cd1efb400481d8c22bc2c918e5",
+          "size": 1389854
+        },
+        {
+          "name": "libssh2",
+          "evr": "1.11.1-6.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/l/libssh2-1.11.1-6.azl3.x86_64.rpm",
+          "sha256": "691c8106daf1a6ccc40b316075c89371b28e31a1a0c319380531cb442713429e",
+          "size": 133009
+        },
+        {
+          "name": "nghttp2",
+          "evr": "1.61.0-3.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/n/nghttp2-1.61.0-3.azl3.x86_64.rpm",
+          "sha256": "8f2da1653ef63d7f0ed8ea8b24e09e5ff2ebdb2780da7596f0ab6f6238c41034",
+          "size": 160389
+        },
+        {
+          "name": "openssh-clients",
+          "evr": "9.8p1-11.azl3",
+          "url": "https://packages.microsoft.com/azurelinux/3.0/prod/base/x86_64/Packages/o/openssh-clients-9.8p1-11.azl3.x86_64.rpm",
+          "sha256": "000dc637dea24de69af46805da539cb7cf8f1ccca5762edd971a7c61043de2fd",
+          "size": 1094323
+        }
+      ]
+    }
+  }
+]

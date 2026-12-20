@@ -1,0 +1,223 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/egress"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/spec/components"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+// PluginView returns the plugin's validated component tree.
+// An invalid tree becomes an error view and is never passed through.
+func (e *Engine) PluginView(ctx context.Context, vault, plugin string) (json.RawMessage, error) {
+	if e == nil {
+		return nil, errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	run := e.waitPlugin(ctx, vault, plugin)
+	if run == nil || run.wasm == nil {
+		return errorView("plugin is not running"), nil
+	}
+	params, err := json.Marshal(protocol.UIParams{Kind: protocol.UIOpen})
+	if err != nil {
+		return errorView(err.Error()), nil
+	}
+	raw, err := e.callPlugin(ctx, vault, plugin, run, protocol.MethodUI, params)
+	if err != nil {
+		return errorView(err.Error()), nil
+	}
+	if err := components.Validate(raw); err != nil {
+		return errorView(err.Error()), nil
+	}
+	return raw, nil
+}
+
+// PluginEvent passes a click, submit, or select to plugin.wasm ui.
+func (e *Engine) PluginEvent(ctx context.Context, vault, plugin string, ev protocol.UIParams) (json.RawMessage, error) {
+	if e == nil {
+		return nil, errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ev.Validate(); err != nil {
+		return errorView(err.Error()), nil
+	}
+	run := e.plugin(vault, plugin)
+	if run == nil || run.wasm == nil {
+		return errorView("plugin is not running"), nil
+	}
+	params, err := json.Marshal(ev)
+	if err != nil {
+		return errorView(err.Error()), nil
+	}
+	raw, err := e.callPlugin(ctx, vault, plugin, run, protocol.MethodUI, params)
+	if err != nil {
+		return errorView(err.Error()), nil
+	}
+	if err := components.Validate(raw); err != nil {
+		return errorView(err.Error()), nil
+	}
+	// No view event here: reading a view changes nothing, and the event
+	// made every open page read the view again, in a loop.
+	return raw, nil
+}
+
+// waitPlugin returns the running plugin. While an open vault is still
+// starting an installed plugin, it waits (up to 30 seconds) instead of
+// answering "not running", so the page goes straight from loading to the
+// plugin's screen.
+func (e *Engine) waitPlugin(ctx context.Context, vault, plugin string) *pluginRun {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if run := e.plugin(vault, plugin); run != nil && run.wasm != nil {
+			return run
+		}
+		if !e.isOpen(vault) && !e.isStarting(vault) || !e.isInstalled(vault, plugin) || time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func (e *Engine) isStarting(vault string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.starting[vault]
+}
+
+func (e *Engine) isInstalled(vault, plugin string) bool {
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return false
+	}
+	for _, r := range recs {
+		if r.ID == plugin {
+			return true
+		}
+	}
+	return false
+}
+
+// Approve asks Touch ID for an action that is not a vault unlock, such as
+// turning on the development folder. vault may be empty.
+func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req := biometric.Request{Vault: vault, Reason: reason}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	res, err := e.approver.Approve(ctx, req)
+	if err != nil {
+		return err
+	}
+	if res != biometric.Approved {
+		return errors.New("engine: Touch ID was not approved")
+	}
+	return nil
+}
+
+// Rules lists the vault's network rules.
+func (e *Engine) Rules(vault string) ([]rules.Rule, error) {
+	if e == nil {
+		return nil, errors.New("engine: nil engine")
+	}
+	return e.rules.List(vault)
+}
+
+// Block refuses a rule and rechecks live tunnels.
+func (e *Engine) Block(vault, host string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if err := e.rules.Block(vault, host); err != nil {
+		return err
+	}
+	e.bump(vault)
+	return e.egress.Recheck(vault)
+}
+
+// Unblock clears a block after Touch ID and rechecks live tunnels.
+func (e *Engine) Unblock(ctx context.Context, vault, host string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if err := e.rules.Unblock(ctx, vault, host); err != nil {
+		return err
+	}
+	e.bump(vault)
+	return e.egress.Recheck(vault)
+}
+
+// SetVariable changes a plugin variable and rechecks live tunnels.
+func (e *Engine) SetVariable(ctx context.Context, vault, plugin, name string, values []string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if err := e.rules.SetVariable(ctx, vault, plugin, name, values); err != nil {
+		return err
+	}
+	e.bump(vault)
+	return e.egress.Recheck(vault)
+}
+
+// Activity returns the egress snapshot for a vault.
+func (e *Engine) Activity(vault string, since time.Time) (egress.Snapshot, error) {
+	if e == nil {
+		return egress.Snapshot{}, errors.New("engine: nil engine")
+	}
+	return e.egress.Snapshot(vault, since)
+}
+
+// Audit queries the vault audit log.
+func (e *Engine) Audit(vault string, filter audit.Filter) ([]audit.Entry, error) {
+	if e == nil {
+		return nil, errors.New("engine: nil engine")
+	}
+	log, err := e.logFor(vault)
+	if err != nil {
+		return nil, err
+	}
+	return log.Query(filter, 0)
+}
+
+func (e *Engine) plugin(vault, plugin string) *pluginRun {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sess := e.open[vault]
+	if sess == nil {
+		return nil
+	}
+	return sess.plugins[plugin]
+}
+
+func errorView(text string) json.RawMessage {
+	if text == "" {
+		text = "plugin view failed"
+	}
+	raw, err := json.Marshal(map[string]any{
+		"status": map[string]any{"level": "error", "text": text},
+	})
+	if err != nil {
+		return json.RawMessage(`{"status":{"level":"error","text":"plugin view failed"}}`)
+	}
+	return raw
+}

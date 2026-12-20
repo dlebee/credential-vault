@@ -1,0 +1,1 @@
+The app icon: a mint green padlock (`green-300` to `green-600`) on a charcoal tile (`charcoal-700` to `charcoal-900`), with a `charcoal-900` keyhole. Use it whole, at the size it's given; never recolour it, put it on green, or draw the lock separately. In the app it appears in the menu bar and the About window only.

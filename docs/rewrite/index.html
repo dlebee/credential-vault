@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Credential vault rewrite plan</title>
+<meta name="claude:search" content="A plan for rewriting credential-vault from scratch: a dependency graph of the pieces to build and test, a testing approach built on integration tests with fake Touch ID, fake GitHub and fake cloud APIs, a Preact UI in a native web view on macOS (Linux and Windows later), a hello world plugin loaded from a local folder in development, a component set plugins use to describe their screens, and the build order. A technical plan page with an interactive graph, tables and milestones.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500&family=Inter:wght@400;500&family=JetBrains+Mono&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--soft:light-dark(#4a4f57,#a9bdb1);--green:#00a862;--mist:light-dark(#eafaf2,#0d2419);--line:light-dark(#dfe5e1,#1d3a2b);--code:light-dark(#f5f7f6,#0a1c13);--card:light-dark(#ffffff,#0b1d14);--dim:light-dark(#c9d1cc,#2a4536)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;line-height:1.1;margin:0 0 .5em}
+h1{font-size:clamp(32px,5vw,50px)}h2{font-size:clamp(24px,3vw,32px)}h3{font-size:19px;margin-top:1.4em}
+p{max-width:72ch;margin:.5em 0 1em}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--green);color:#03180d}
+.hero .grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);align-items:start}
+.hero ul{padding-left:1.1em;margin:.4em 0}.hero li{margin:.35em 0}
+.tag{display:inline-block;background:#03180d;color:#d7f7e6;padding:2px 10px;border-radius:99px;font-size:13px;margin-bottom:14px}
+.hero pre{background:#03180d;color:#d7f7e6;border:0}
+nav{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);z-index:5}
+nav .scroll{display:flex;gap:4px;padding:8px max(5vw,16px);white-space:nowrap}
+nav a{flex:none;text-decoration:none;padding:8px 12px;border-radius:8px;font-size:14px;color:var(--soft)}
+nav a:hover,nav a:focus-visible{background:var(--mist);color:var(--ink)}
+@media(max-width:900px){nav{position:static}}
+pre,.scroll{overflow-x:auto}
+pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:16px;font:13.5px/1.55 "JetBrains Mono",ui-monospace,Menlo,monospace;margin:0;font-variant-ligatures:none;tab-size:4}
+code{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:.9em;overflow-wrap:anywhere}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:500;color:var(--soft);font-size:13px}
+.alt{background:var(--mist)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px}
+.note{border-left:4px solid var(--green);border-radius:0;padding:4px 0 4px 14px;margin:14px 0;max-width:76ch}
+button{font:500 14px Inter,sans-serif;min-height:40px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#03180d}
+button:focus-visible,a:focus-visible,.node:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+/* graph */
+.gwrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--card)}
+.graph{position:relative;padding:18px 18px 4px;min-width:760px}
+.layer{position:relative;z-index:1;margin:0 0 40px}
+.layer h4{margin:0 0 10px;font:500 13px Inter,sans-serif;color:var(--soft)}
+.lnodes{display:flex;flex-wrap:wrap;gap:12px}
+.lnodes .node{width:200px}
+.node{border:1.5px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--card);font-size:13.5px;line-height:1.3;cursor:default;transition:opacity .15s,border-color .15s}
+.node b{display:block;font-weight:500;font-size:14px}
+.node span{color:var(--soft);font-size:12.5px}
+.node.k-spec{border-color:#6b4fd8}.node.k-fake{border-color:#c47a00}.node.k-core{border-color:var(--green)}.node.k-os{border-color:#2457c5}.node.k-test{border-color:#b4232a}.node.k-later{border-style:dashed}.node.k-exp{border-color:#0e7c86;border-style:dotted;border-width:2px}
+.prog{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--soft)}
+.prog .bar{flex:1;height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin:0}
+.prog .bar i{display:block;height:100%;background:var(--green)}
+.prog.doing .bar i{background:#c47a00}
+.prog .st{white-space:nowrap}
+.summary{display:flex;flex-wrap:wrap;gap:8px 24px;margin:10px 0 14px;font-size:14px;color:var(--soft)}
+.summary b{font:500 26px "Space Grotesk",sans-serif;color:var(--ink);margin-right:6px}
+.graph.focus .node{opacity:.28}.graph.focus .node.hi{opacity:1}.graph.focus .node.me{box-shadow:0 0 0 3px var(--green)}
+svg.edges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
+svg.edges path{fill:none;stroke:var(--dim);stroke-width:1.2}
+svg.edges path.hi{stroke:var(--green);stroke-width:2.2}
+.graph.focus svg.edges path:not(.hi){opacity:.15}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13.5px;color:var(--soft);margin:12px 0}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:4px;border:2px solid;margin-right:6px;vertical-align:-2px}
+.steps{list-style:none;padding:0;margin:16px 0;display:grid;gap:10px;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:36px minmax(0,1fr);gap:12px;align-items:start}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--green);color:#03180d;font-weight:500}
+.ms{display:grid;gap:8px;margin:16px 0}
+.ms div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;align-items:start;border-bottom:1px solid var(--line);padding-bottom:8px}
+.ms b{font:500 15px "Space Grotesk",sans-serif;color:var(--green)}
+.codebox{margin:12px 0 20px}
+.bar{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--soft);margin-bottom:6px}
+@media (prefers-reduced-motion:reduce){.node{transition:none}}
+@media(max-width:860px){.hero .grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap grid">
+<div>
+<span class="tag">credential-vault · rewrite plan · draft for review</span>
+<h1>Rewrite it clean, test it all without a Mac's hardware, then try the real thing</h1>
+<p>A full rewrite with no backward compatibility, built on what the labs proved. Every piece is written against an interface with a fake beside it, so the whole system runs in integration tests: fake Touch ID, fake Secure Enclave, a fake VM that runs the real vault agent in-process, fake GitHub and fake cloud APIs. Only when it all passes do we run the real build on real hardware.</p>
+<ul>
+<li><b>One UI for every OS:</b> Preact in a native web view, no local web server.</li>
+<li><b>One core in Go</b> and a thin native macOS app for the window, tray, Touch ID, Secure Enclave and VM. Linux and Windows get their own apps later, on the same core.</li>
+<li><b>Plugins only:</b> the app has no Kubernetes, git or cloud code. Our plugins are built and released like anyone's, and describe their screens with our component set.</li>
+<li><b>A hello world plugin</b> for development, never shipped, installed from a local folder laid out exactly like a release.</li>
+</ul>
+</div>
+<div class="codebox">
+<div class="bar" style="color:#03180d"><span>Repository layout (branch <code>rewrite</code>)</span></div>
+<pre>credential-vault/
+├── spec/            manifest, protocol, wire: no dependencies
+├── core/            the engine, in Go, OS-agnostic
+│   ├── ports/       interfaces: biometric, sealer, vm, net, releases, sources
+│   └── fakes/       one fake per port (build tag "fakes" only)
+├── guest/           the agent inside the vault (Linux)
+├── ui/              Preact app, shared by all three OS apps
+├── plugins/
+│   ├── hello/       development only, never in the catalog
+│   ├── kubernetes/  azure-cli/  github-cli/  git/
+│   └── digitalocean/  linode/
+├── apps/
+│   └── macos/       web view, Touch ID, Secure Enclave, Virtualization.framework
+└── itest/           integration suite: the whole system on fakes</pre>
+</div>
+</div>
+</header>
+
+<nav aria-label="Sections"><div class="scroll">
+<a href="#graph">Dependency graph</a><a href="#experiments">Experiments</a><a href="#testing">Testing</a><a href="#fakes">Fakes</a><a href="#hello">Hello plugin</a><a href="#ui">UI</a><a href="#os">Per OS</a><a href="#order">Build order</a><a href="#carry">What carries over</a><a href="#later">Later</a>
+</div></nav>
+
+<section class="band" id="graph"><div class="wrap">
+<h2>What we can write and test, and in what order</h2>
+<p>Start with the experiments at the top: they're independent, can run in parallel, and each unblocks the pieces it points to. Read top to bottom: each box only needs the boxes above it that point to it. The progress page shows how far each box is, and updates on its own. Hover or tab to a box to light up what it needs and what needs it. Everything up to the integration suite runs on any computer with <code>go test</code>: no VM, no Touch ID, no network.</p>
+<div class="legend">
+<span><i style="border-color:#0e7c86;border-style:dotted"></i>Independent experiments</span><span><i style="border-color:#6b4fd8"></i>Contracts</span><span><i style="border-color:#c47a00"></i>Ports with fakes</span><span><i style="border-color:var(--green)"></i>Core (shared Go)</span><span><i style="border-color:#b4232a"></i>Test suites</span><span><i style="border-color:#2457c5"></i>OS apps</span><span><i style="border-style:dashed;border-color:var(--soft)"></i>After the rewrite</span>
+</div>
+<p style="font-size:15px;margin:0 0 12px"><b>Live progress</b> is on its own page, with nothing else to scroll: <a href="progress.html">Rewrite progress</a>.</p>
+<div class="gwrap"><div class="graph" id="g">
+<svg class="edges" id="edges" aria-hidden="true"></svg>
+<div class="layer"><h4>0 · Experiments, in parallel</h4><div class="lnodes">
+<div class="node k-exp" tabindex="0" id="n-x-wasm" data-deps=""><b>Lab e20: WASM host</b><span>Extism or our own, on wazero; a plugin in a second language</span></div>
+<div class="node k-exp" tabindex="0" id="n-x-comps" data-deps=""><b>Component set</b><span>prototype the Preact components and the tree format</span></div>
+<div class="node k-exp" tabindex="0" id="n-x-webview" data-deps=""><b>Web view, no port</b><span>custom scheme and message bridge on macOS</span></div>
+</div></div>
+<div class="layer"><h4>1 · Contracts</h4><div class="lnodes">
+<div class="node k-spec" tabindex="0" id="n-manifest" data-deps=""><b>Manifest</b><span>cvplugin.yaml, strict parser, templates, variables</span></div>
+<div class="node k-spec" tabindex="0" id="n-protocol" data-deps=""><b>Protocol</b><span>cv.plugin.v1 JSON-RPC, View blocks</span></div>
+<div class="node k-spec" tabindex="0" id="n-wire" data-deps=""><b>Wire</b><span>vsock open line, control routing</span></div>
+<div class="node k-spec" tabindex="0" id="n-design" data-deps="x-comps x-webview"><b>Design every screen</b><span>all screens drawn with the agreed components, before building</span></div>
+<div class="node k-spec" tabindex="0" id="n-comps" data-deps="protocol x-comps"><b>Component set</b><span>the UI pieces plugins may use, as a tree</span></div>
+</div></div>
+<div class="layer"><h4>2 · Ports and fakes</h4><div class="lnodes">
+<div class="node k-fake" tabindex="0" id="n-bio" data-deps=""><b>Biometric</b><span>fake Touch ID: scripted yes, no, timeout</span></div>
+<div class="node k-fake" tabindex="0" id="n-seal" data-deps=""><b>Key sealing</b><span>fake Secure Enclave: software key</span></div>
+<div class="node k-fake" tabindex="0" id="n-vm" data-deps="wire"><b>VM</b><span>fake: real agent in-process, vsock as pipes</span></div>
+<div class="node k-fake" tabindex="0" id="n-net" data-deps=""><b>Internet</b><span>fake GitHub, Entra, ARM, AKS, DO, Linode</span></div>
+<div class="node k-fake" tabindex="0" id="n-rel" data-deps="manifest"><b>Releases</b><span>local folder, and fake GitHub releases API</span></div>
+<div class="node k-fake" tabindex="0" id="n-src" data-deps=""><b>Tool sources</b><span>fake dl.k8s.io, RPM repo, PyPI, signed</span></div>
+</div></div>
+<div class="layer"><h4>3 · Core pieces, part 1</h4><div class="lnodes">
+<div class="node k-core" tabindex="0" id="n-audit" data-deps=""><b>Audit log</b><span>append-only, per vault</span></div>
+<div class="node k-core" tabindex="0" id="n-vaults" data-deps="seal bio audit"><b>Vaults</b><span>create, unlock windows, lock, destroy, recover</span></div>
+<div class="node k-core" tabindex="0" id="n-rules" data-deps="manifest bio audit"><b>Network rules</b><span>static, dynamic, variables, approvals</span></div>
+<div class="node k-core" tabindex="0" id="n-resolver" data-deps="manifest src"><b>Tool resolver</b><span>ranges and pins to locked SHA-256</span></div>
+<div class="node k-core" tabindex="0" id="n-installer" data-deps="rel resolver rules manifest"><b>Plugin installer</b><span>verify release, prompt, install, update, remove</span></div>
+<div class="node k-core" tabindex="0" id="n-wasm" data-deps="protocol manifest x-wasm"><b>WASM host</b><span>plugin.wasm sandbox, the cv function, limits</span></div>
+<div class="node k-core" tabindex="0" id="n-exports" data-deps="manifest audit"><b>Exports</b><span>namespaced files, {{vault}}, merge</span></div>
+</div></div>
+<div class="layer"><h4>4 · Core pieces, part 2</h4><div class="lnodes">
+<div class="node k-core" tabindex="0" id="n-egress" data-deps="rules net audit"><b>Egress proxy</b><span>allowlist, labelled per daemon</span></div>
+<div class="node k-core" tabindex="0" id="n-channels" data-deps="wire vm audit"><b>Channels</b><span>Mac ports, client certificates, raw pipes</span></div>
+<div class="node k-core" tabindex="0" id="n-control" data-deps="protocol wire vm"><b>Control router</b><span>plugin.wasm to daemons, JSON-RPC</span></div>
+<div class="node k-core" tabindex="0" id="n-guest" data-deps="wire protocol"><b>Vault agent</b><span>disk, runtimes, tools, supervisor</span></div>
+</div></div>
+<div class="layer"><h4>5 · Engine</h4><div class="lnodes">
+<div class="node k-core" tabindex="0" id="n-engine" data-deps="vaults installer wasm exports egress channels control guest"><b>Engine</b><span>wires it all: unlock, start and stop plugins</span></div>
+<div class="node k-core" tabindex="0" id="n-hello" data-deps="protocol manifest comps"><b>Hello plugin</b><span>development only, a channel and a daemon</span></div>
+</div></div>
+<div class="layer"><h4>6 · Plugins, MCP and UI bridge, in parallel</h4><div class="lnodes">
+<div class="node k-core" tabindex="0" id="n-plugin-kubernetes" data-deps="engine hello"><b>Kubernetes</b><span>kubed reverse proxy, cluster picker, kubeconfigs</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-azure-cli" data-deps="engine hello"><b>Azure CLI</b><span>device-code sign-in, subscriptions, kubelogin</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-github-cli" data-deps="engine hello"><b>GitHub CLI</b><span>device-code sign-in, accounts, token for Git</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-git" data-deps="engine hello"><b>Git</b><span>token proxy per host, push control, signing keys</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-digitalocean" data-deps="engine hello"><b>DigitalOcean</b><span>token prompt, account, DOKS clusters</span></div>
+<div class="node k-core" tabindex="0" id="n-plugin-linode" data-deps="engine hello"><b>Linode</b><span>token prompt, account, LKE clusters</span></div>
+<div class="node k-core" tabindex="0" id="n-mcp" data-deps="engine"><b>MCP server</b><span>pairing, list, describe, unlock</span></div>
+<div class="node k-core" tabindex="0" id="n-bridge" data-deps="engine"><b>UI bridge</b><span>commands and events for the UI, no HTTP</span></div>
+</div></div>
+<div class="layer"><h4>7 · Tests and UI</h4><div class="lnodes">
+<div class="node k-test" tabindex="0" id="n-itest" data-deps="engine mcp hello plugin-kubernetes plugin-azure-cli plugin-github-cli plugin-git plugin-digitalocean plugin-linode net rel bio"><b>Integration suite</b><span>the whole system on fakes, go test</span></div>
+<div class="node k-core" tabindex="0" id="n-ui" data-deps="bridge comps design x-webview"><b>Preact UI</b><span>tested against the engine on fakes</span></div>
+<div class="node k-test" tabindex="0" id="n-uitest" data-deps="ui bridge itest"><b>UI tests (Playwright)</b><span>headless WebKit and Chromium, fakes, screenshots vs approved screens</span></div>
+<div class="node k-test" tabindex="0" id="n-secaudit" data-deps="engine egress mcp bridge itest"><b>Security audit</b><span>Independent review of the parts that matter, with experiments</span></div>
+</div></div>
+<div class="layer"><h4>8 · Apps and real tests</h4><div class="lnodes">
+<div class="node k-os" tabindex="0" id="n-mac" data-deps="bridge ui mcp itest uitest x-webview"><b>macOS app</b><span>WKWebView, Touch ID, Secure Enclave, VZ</span></div>
+<div class="node k-test" tabindex="0" id="n-real" data-deps="mac"><b>Real test on a Mac</b><span>real Touch ID, VM, GitHub, AKS</span></div>
+<div class="node k-later k-spec" tabindex="0" id="n-sdk" data-deps="protocol hello"><b>SDK examples</b><span>a starter per language, its own repo</span></div>
+<div class="node k-later k-spec" tabindex="0" id="n-docs" data-deps="protocol hello"><b>Public docs site</b><span>its own repo, links to the SDK examples</span></div>
+</div></div>
+</div></div>
+<p class="note">The vault agent is the same Linux program in tests and in real vaults. In tests the fake VM runs it as part of the test process, with vsock replaced by in-memory pipes and its root folder in a temporary directory. The parts that only make sense inside a real VM (unlocking the encrypted disk, the chroot) sit behind the agent's own small interface, with a fake too.</p>
+</div></section>
+
+<section class="band alt" id="experiments"><div class="wrap">
+<h2>The three experiments, to agree on before any contract work</h2>
+<p>Each is a lab in <code>credential-vault-lab</code> with a <code>NOTES.md</code> of dated evidence, like e13 to e19. They don't depend on each other, so all three can run at the same time. For each: the question, what it must prove, and what counts as a pass. Proposals for us to settle together.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Lab</th><th>Question</th><th>Must prove</th><th>Pass</th><th>Runs on, and by</th></tr></thead>
+<tbody>
+<tr><td><b>e20 · WASM host</b><br><span style="color:var(--soft)">unblocks WASM host</span></td>
+<td>Extism's Go library, or a small host of our own on wazero using Extism's message format?</td>
+<td><ul style="margin:0;padding-left:1.1em">
+<li>Hello's plugin.wasm built with Extism's kits in Rust, Go and TypeScript runs <code>start</code> and <code>ui</code> and calls <code>cv</code>.</li>
+<li>The same three files run on our own minimal host.</li>
+<li>A hostile plugin: no files, no network, stopped by the memory cap and the time limit per call.</li>
+<li>Cost per call and memory per instance, against e15 (Go about 0.2 ms, Rust about 0.02 ms).</li>
+<li>Which wazero version each needs.</li></ul></td>
+<td>All three languages work on the chosen host, limits hold, numbers recorded, the choice written down.</td>
+<td>This Mac, headless tests. Your Cursor agent CLI.</td></tr>
+<tr><td><b>e21 · Component set</b><br><span style="color:var(--soft)">unblocks Component set</span></td>
+<td>Can a fixed set of Preact components, filled from a JSON tree, draw every plugin screen we have?</td>
+<td><ul style="margin:0;padding-left:1.1em">
+<li>The components, in Preact.</li>
+<li>The tabs of all seven plugins written as trees and drawn.</li>
+<li>Unknown components and fields refused; hostile strings like <code>&lt;script&gt;</code> shown as text.</li>
+<li>Click, submit, file pick and table selection go back to the plugin, in tests.</li>
+<li>Whole trees or patches: decided.</li></ul></td>
+<td>All seven screens drawn from trees, tests green in a headless browser, the component list frozen for v1.</td>
+<td>Headless browser tests, no app window. Your Cursor agent CLI.</td></tr>
+<tr><td><b>e22 · Web view, no port</b><br><span style="color:var(--soft)">unblocks Preact UI, macOS app</span></td>
+<td>Can the macOS app show the Preact UI with no listening socket at all?</td>
+<td><ul style="margin:0;padding-left:1.1em">
+<li>WKWebView loads the bundled UI through a custom scheme (<code>cv://app/</code>).</li>
+<li>Page to Go core and back through the web view's message handler, with replies.</li>
+<li><code>lsof</code> shows no TCP or unix listener for the UI.</li>
+<li>The content policy blocks remote scripts and <code>eval</code>; nothing outside the window reaches the bridge.</li>
+<li>Go core and Objective-C shell in one process, the k8s-buddy way, signed with the virtualization entitlement.</li></ul></td>
+<td>Those checks scripted and passing headless; you open the demo window once yourself.</td>
+<td>This Mac. A Claude session: native macOS and signing, close to today's app code.</td></tr>
+</tbody></table></div>
+<p class="note">Once e21 and e22 pass, every screen gets designed with the agreed component set before any UI is built, so each design can be built exactly as drawn. Your rules apply: labs first, nothing built in the repository until they report; tests run headless and never pop windows; you're the one who opens the demo app.</p>
+</div></section>
+
+<section class="band" id="testing"><div class="wrap">
+<h2>Testing: fakes first, then the real sites, then a real VM</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Level</th><th>What runs for real</th><th>What's faked</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>Unit</td><td>one package</td><td>its neighbours</td><td><code>go test</code>, any OS</td></tr>
+<tr><td><b>Integration (the fake tier)</b></td><td>engine, vault agent, real plugin.wasm files, real daemons, channels, exports, rules, audit</td><td>Touch ID, Secure Enclave, the VM boundary, every internet service, GitHub releases, tool downloads</td><td><code>go test -tags fakes ./itest/...</code>, any OS, in CI on every push. This is <code>make test</code>'s rewrite suite.</td></tr>
+<tr><td><b>UI (Playwright)</b></td><td>the real Preact UI in headless WebKit (the engine of the app’s web view) and Chromium, driving the real engine on fakes; screenshots compared with the approved screens in <code>docs/rewrite/screens/</code></td><td>the same fakes, plus Touch ID answers scripted per scenario</td><td><code>make ui-test</code>, CI</td></tr>
+<tr><td><b>Live (real sites, no VM)</b></td><td>resolver, tool sources, downloads, checksums, unpack of every official catalog tool and runtime layer, for arm64 and amd64</td><td>nothing on the network; no VM, no Touch ID</td><td><code>make live-test</code>, opt-in, never part of <code>make test</code>. Cold cache about 15–25 minutes.</td></tr>
+<tr><td><b>Real VM (real sites)</b></td><td>Virtualization.framework, kernel and initramfs, LUKS disk, engine install of official plugins, each tool's <code>check</code> inside the vault</td><td>Touch ID and the Secure Enclave (so no dialog shows)</td><td><code>make vm-plugins-test</code>, opt-in, never part of <code>make test</code>. Headless. Cold run about 20–40 minutes.</td></tr>
+<tr><td>Real app</td><td>everything, including Touch ID</td><td>nothing</td><td>by hand on a Mac, once the tiers above are green</td></tr>
+</tbody></table></div>
+<p>A plugin or tool-source change is not done until <code>make live-test</code> and <code>make vm-plugins-test</code> pass. The fake tier can stay green while a catalog tool cannot be fetched from the real site; those two targets are what catch that.</p>
+<p>UI tests click through every screen without ever opening a window: Playwright runs headless. The browser reaches the engine through a test-only bridge (a WebSocket carrying the same commands and events as the app’s message bridge), compiled only with the <code>fakes</code> tag like every fake; a build check proves it is never in a release. The shipped app still has no local web server.</p>
+<p>Playwright scenarios: create a vault and unlock it (Touch ID yes, no, timeout); the buddy’s reminder and Keep open; add a plugin from the catalog with host choices; Kubernetes add clusters with group select-all; Linode token through the secure prompt; Activity network and audit; block and unblock a rule; lock and see channels refuse; general settings tabs; Destroy all; recover vaults with the code.</p>
+<p>The live tier reads each official <code>plugins/&lt;id&gt;/cvplugin.yaml</code>, resolves every tool with the real resolver, downloads it, checks SHA-256 and size, unpacks it, and requires the executable member (an ELF for that arch, or a script whose interpreter comes from a runtime layer). Runtime layers the manifest names are fetched and unpacked the same way. GitHub API replies are cached under <code>itest/live/cache</code>, never in the home directory.</p>
+<p>The real-VM tier boots a vault, installs each official plugin from this checkout, runs every tool's manifest <code>check</code>, locks, unlocks, and checks again. It also covers the empty-disk create, a lock while the VM is starting, and a changed unlock window. Both new tiers are headless: they never launch the app, never show Touch ID, and never start or quit a running Credential Vault.</p>
+<h3>Scenarios the integration suite covers</h3>
+<div class="two">
+<ul>
+<li>Create a vault, unlock with fake Touch ID saying yes; then no; then timing out.</li>
+<li>Install Hello from a local folder; refuse a changed asset, a missing checksum, a mismatched repository.</li>
+<li>Hello's tab: Check the daemon over control; curl its channel with the client certificate; refused without it; refused when locked.</li>
+<li>Lock while a channel is open: the pipe is cut, the audit line is written.</li>
+<li>Update a plugin whose new release adds a host: the prompt shows only the new host; cancelling keeps the old version.</li>
+<li>Remove a plugin: its tools, sign-ins, exports and rules are gone.</li>
+</ul>
+<ul>
+<li>Azure CLI: device-code sign-in against fake Entra; list AKS across fake subscriptions; add kubelogin from the tab.</li>
+<li>Kubernetes: add a cluster from fake ARM; approve its host (fake Touch ID); kubectl through the channel to a fake API server that only accepts the vault's token; exec and watch streams.</li>
+<li>Git: push and pull through the proxy to a fake GitHub smart-HTTP server; token only to matching hosts; 401 becomes 403.</li>
+<li>Exports: per-vault kubeconfigs, the shared one rebuilt by <code>merge</code>, no escape with <code>..</code>.</li>
+<li>MCP: pair, list vaults while locked, ask to unlock with a reason, Touch ID shows it.</li>
+<li>A hostile plugin.wasm: no files, no network, memory and time limits.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band" id="fakes"><div class="wrap">
+<h2>The fakes, and how they stay out of the real app</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Port</th><th>Real (macOS first)</th><th>Fake</th><th>What a test can make it do</th></tr></thead>
+<tbody>
+<tr><td>Biometric</td><td>LocalAuthentication, Touch ID</td><td>scripted answers</td><td>approve, cancel, time out, record the reason text shown</td></tr>
+<tr><td>Key sealing</td><td>CryptoKit Secure Enclave key, biometry only</td><td>a software key</td><td>wrap and unwrap, refuse without an approval, simulate a new fingerprint (key gone)</td></tr>
+<tr><td>VM</td><td>Virtualization.framework, vsock</td><td>the real vault agent run in-process; vsock as in-memory pipes</td><td>boot, crash, slow start, cut the link</td></tr>
+<tr><td>Internet</td><td>the egress proxy dialling out</td><td>local servers with fake DNS: GitHub (API, device flow, git), Entra, ARM, AKS API, DigitalOcean, Linode</td><td>accept only the right token, return 401, be slow, close mid-stream</td></tr>
+<tr><td>Releases</td><td>GitHub releases API and asset downloads</td><td>a local folder, and a fake releases API</td><td>tag prefixes, a changed asset, a renamed or transferred repository</td></tr>
+<tr><td>Tool sources</td><td>dl.k8s.io, Azure Linux RPMs, PyPI, GitHub</td><td>local servers signed with a test key</td><td>new versions in range, a bad checksum, a missing signature</td></tr>
+</tbody></table></div>
+<p class="note">Fakes are compiled only with the <code>fakes</code> build tag. Release builds never have that tag, and the release pipeline checks the shipped binary contains no fake code before signing. A real app can't be talked into "Touch ID said yes".</p>
+</div></section>
+
+<section class="band alt" id="hello"><div class="wrap">
+<h2>Hello plugin: for development, never shipped</h2>
+<div class="two">
+<div>
+<p>Hello lives in <code>plugins/hello/</code>, has a daemon, a channel and a tab, and exists to develop and test the plugin system itself. It's not in the official catalog and never in a release of the app.</p>
+<ul>
+<li><b>In development</b>, plugins install from a local folder laid out exactly like a GitHub release: the manifest, the assets, and a <code>SHA256SUMS</code> file. The installer checks the folder the same way it checks a release.</li>
+<li><b>In a real build</b>, plugins install from GitHub releases with the same layout, checksums inside the release.</li>
+<li>Installing from a folder is a development setting: off by default, and turning it on needs Touch ID and shows a banner while it's on.</li>
+</ul>
+</div>
+<div class="codebox"><div class="bar"><span>A release, local or on GitHub: the same layout</span></div>
+<pre>plugins/hello/dist/            ← or the assets of release hello/v0.1.0
+├── cvplugin.yaml
+├── plugin.wasm
+├── hellod-linux-arm64
+└── SHA256SUMS                 ← every file above, checked on install
+
+$ cv plugin install --from ./plugins/hello/dist   # development builds
+$ cv plugin install github.com/acme/cv-hello      # real releases</pre></div>
+</div>
+</div></section>
+
+<section class="band" id="ui"><div class="wrap">
+<h2>The UI: Preact in a native web view, no web server</h2>
+<div class="two">
+<ul>
+<li><b>One UI, ready for every OS:</b> vault list, vault tabs, plugin tabs drawn from each plugin's View, network rules and activity, settings, install and update prompts, the Shells tab with xterm.js (several per vault, part of the app, not a plugin). While a vault shell has focus the app turns on macOS Secure Keyboard Entry, and API tokens are typed into a native prompt (<code>askSecret</code>) that writes them straight to the plugin’s daemon.</li>
+<li><b>No port:</b> pages load from inside the app through a custom scheme; the page talks to the engine through the web view's message bridge. Nothing on the Mac or in a browser can reach it.</li>
+<li><b>Strict content policy:</b> no remote scripts, no <code>eval</code>, nothing from the network.</li>
+<li><b>Plugin text is always text:</b> Preact escapes it; the raw-HTML escape hatch is banned by a lint rule.</li>
+<li><b>Approvals stay native:</b> the Touch ID dialog is drawn by the OS, with the reason in it.</li>
+</ul>
+<div class="codebox"><div class="bar"><span>The bridge: the UI's only way to the engine</span></div>
+<pre>// ui → engine
+bridge.call("vault.unlock", { vault: "prod", reason: "kubectl" })
+bridge.call("plugin.ui", { vault: "prod", plugin: "kubernetes",
+                           event: { kind: "click", id: "add" } })
+
+// engine → ui
+bridge.on("vault.changed", v =&gt; …)      // locked, unlocked, window left
+bridge.on("approval.pending", a =&gt; …)   // show "waiting for Touch ID"</pre></div>
+</div>
+<h3>Plugin screens: a component set, like React Native</h3>
+<p>Plugins describe their screens; only our app draws them. Our UI ships a fixed set of Preact components, and plugin.wasm returns a tree built only from those, as JSON. Like React Native or Cursor's canvases: the plugin's code says what to show, our components show it. Authors get rich screens that look like the rest of the app, and no plugin code ever runs in our UI.</p>
+<div class="two">
+<div>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Group</th><th>Components</th></tr></thead>
+<tbody>
+<tr><td>Layout</td><td><code>stack</code>, <code>row</code>, <code>section</code>, <code>tabs</code>, <code>divider</code></td></tr>
+<tr><td>Text</td><td><code>text</code>, <code>heading</code>, <code>status</code> (ready, warning, error with a Fix), <code>badge</code>, <code>code</code>, <code>copyLine</code></td></tr>
+<tr><td>Data</td><td><code>list</code>, <code>table</code> (sort, search), <code>keyValue</code>, <code>progress</code></td></tr>
+<tr><td>Input</td><td><code>form</code>, <code>field</code> (text, secret, number), <code>select</code>, <code>pick</code> (single, many, grouped), <code>filePick</code>, <code>button</code></td></tr>
+<tr><td>Special</td><td><code>deviceCode</code> (https only), <code>terminal</code> (xterm.js on a channel), <code>log</code> (streamed lines)</td></tr>
+</tbody></table></div>
+<ul>
+<li><b>Events back to the plugin:</b> a click, a submit with its values, a file's contents, a row picked. The answer is the next tree, or a patch to it.</li>
+<li><b>Checked by our app:</b> unknown components or fields are refused; text is always text; links are https and open outside the app.</li>
+<li><b>Same set everywhere:</b> every OS app draws the same components.</li>
+<li><b>Versioned with the protocol:</b> new components arrive with a new protocol minor version; a plugin asking for one our app doesn't have is told so.</li>
+</ul>
+</div>
+<div class="codebox"><div class="bar"><span>A Kubernetes tab, as plugin.wasm returns it</span></div>
+<pre>{
+  "stack": [
+    { "status": { "level": "ready", "text": "kubectl 1.39.2" } },
+    { "table": {
+        "id": "clusters",
+        "columns": ["Cluster", "Where", "Version"],
+        "rows": [
+          ["aks-prod", "Subscription A", "1.38"],
+          ["aks-staging", "Subscription A", "1.39"]
+        ],
+        "select": "many"
+    } },
+    { "row": [
+        { "button": { "id": "add", "label": "Add clusters…" } },
+        { "filePick": { "id": "import", "label": "Import kubeconfig…" } },
+        { "button": { "id": "remove", "label": "Remove", "needs": "clusters" } }
+    ] },
+    { "copyLine": { "text": "export KUBECONFIG=~/.kube/config:~/.cv/exports/kubernetes/kube/config" } }
+  ]
+}</pre></div>
+</div>
+<p class="note">Kept out on purpose: plugin.wasm rendering Preact itself. That would put plugin code inside our UI, next to the bridge, where a bad plugin could draw a fake "approved" screen. If a plugin ever truly needs its own UI, the fallback is a sandboxed frame on its own origin that can only message its own plugin.wasm through our app, as VS Code does for extension web views. Not planned.</p>
+</div></section>
+
+<section class="band alt" id="os"><div class="wrap">
+<h2>macOS first; Linux and Windows later</h2>
+<p>This plan builds the macOS app only. Its native part is thin: the web view, the menu bar item, Touch ID, the Secure Enclave and Virtualization.framework. Everything else (the Go core, the vault agent, the UI and the plugins) is written so a Linux or Windows app can reuse it later, each as its own full app with its own native part. Their VM, biometric and key-sealing choices get their own labs then; nothing before that depends on them.</p>
+<p class="note">One process: the Go core with the native shell around it, the way k8s-buddy is built, but without its loopback server. The CLI and the MCP server reach the running app through a socket only your user can open.</p>
+</div></section>
+
+<section class="band" id="order"><div class="wrap">
+<h2>Build order</h2>
+<div class="ms">
+<div><b>M1</b><span><b>Contracts and fakes.</b> Manifest parser, protocol types, wire format; every port with its fake. Tests for each.</span></div>
+<div><b>M2</b><span><b>Core pieces.</b> Audit, vaults, rules, resolver, installer, WASM host, exports, egress, channels, control router, vault agent, each with its own tests on fakes.</span></div>
+<div><b>M3</b><span><b>Engine and Hello.</b> Wire the engine; Hello's plugin.wasm and daemon; the first integration scenarios (install from a folder, unlock, control, channel, lock).</span></div>
+<div><b>M4</b><span><b>Our plugins.</b> Kubernetes, Azure CLI, GitHub CLI, Git, DigitalOcean, Linode, each with its scenarios against the fake internet.</span></div>
+<div><b>M5</b><span><b>UI and MCP.</b> First design every screen with the agreed components (on the design canvas, as you prefer), then build the Preact UI exactly as drawn, against the engine on fakes; the MCP server and pairing.</span></div>
+<div><b>M6</b><span><b>macOS app.</b> The real ports: web view, Touch ID, Secure Enclave, Virtualization.framework; signing.</span></div>
+<div><b>M7</b><span><b>Real test.</b> The complete build on a real Mac: real Touch ID, a real vault, a real GitHub release, real clusters.</span></div>
+<div><b>Later</b><span><b>Linux and Windows apps</b>, each with its own labs first. <b>SDK examples:</b> their own repository, with a starter project per language and samples. <b>Docs:</b> the public docs site, in a separate repository of its own, linking to the SDK examples.</span></div>
+</div>
+</div></section>
+
+<section class="band alt" id="carry"><div class="wrap">
+<h2>What carries over, and what we drop</h2>
+<div class="two">
+<div><h3>Carries over (proven in labs)</h3>
+<ul>
+<li>Secure Enclave key with biometry only, refused without Touch ID (lab, 17 Dec).</li>
+<li>Disk key over vsock, LUKS2 inside the vault (e03).</li>
+<li>No base image: kernel plus agent, runtimes from pinned RPMs (e16).</li>
+<li>Downloads on the Mac, pushed into the vault (e14).</li>
+<li>Git over HTTPS through the vault, token only to matching hosts (e13).</li>
+<li>WASM host on wazero at built-in speed, engine-owned sockets (e15).</li>
+<li>MCP pairing and unlock with a reason (e18).</li>
+<li><b>The Claude Desktop extension, unchanged.</b> The released <code>credential-vault.mcpb</code> (v0.0.4, <code>src/cmd/cv/manifest/desktop-extension.json</code>) keeps working: the app writes its helper path to <code>~/.cv/run/helper</code>; the helper runs <code>mcp --token-file ~/.cv/mcp/claude-desktop.token</code> as the pairing "Claude Desktop"; the MCP tools keep their names (<code>list_vaults</code>, <code>describe_vault</code>, <code>unlock_vault</code>, <code>lock_vault</code>, <code>whoami</code>, <code>get_vault_activity</code>). An integration test runs the real extension script against the new helper.</li>
+</ul></div>
+<div><h3>Dropped</h3>
+<ul>
+<li>SwiftUI windows: replaced by the shared Preact UI.</li>
+<li>Built-in providers and the app's Kubernetes and git code: everything is a plugin.</li>
+<li>The base image and old vault migrations: no backward compatibility.</li>
+<li>The permissions list, protobuf, per-cluster files and other ideas we cut while designing the manifest.</li>
+</ul></div>
+</div>
+</div></section>
+
+<section class="band" id="later"><div class="wrap">
+<h2>Open points before M1</h2>
+<ul>
+<li><b>Extism or our own WASM host:</b> lab e20 decides; the contract is the same either way.</li>
+<li><b>One repository or two:</b> this plan keeps the rewrite on branch <code>rewrite</code> of credential-vault; the SDK examples and the docs site each get their own repository later.</li>
+<li><b>Linux and Windows:</b> out of this plan; their labs come after the Mac version is complete and tested for real.</li>
+<li><b>Later: an SSH agent plugin.</b> Keys made and kept in the vault; ssh and git signing on the Mac get only signatures through the agent, the way 1Password’s SSH agent works. Not part of this rewrite.</li>
+</ul>
+<p>Plan file: <code>docs/rewrite/index.html</code> on branch <code>rewrite</code> (worktree <code>~/Dev/credential-vault-rewrite</code>). Nothing is committed yet.</p>
+</div></section>
+
+<script>
+{
+// Progress: the one list to update as work moves. state: todo, doing, done; pct: 0 to 100.
+const STATUS={
+  "x-wasm":{state:"todo",pct:0}, "x-comps":{state:"todo",pct:0}, "x-webview":{state:"todo",pct:0},
+  design:{state:"todo",pct:0}, manifest:{state:"todo",pct:0}, protocol:{state:"todo",pct:0}, wire:{state:"todo",pct:0}, comps:{state:"todo",pct:0},
+  bio:{state:"todo",pct:0}, seal:{state:"todo",pct:0}, vm:{state:"todo",pct:0}, net:{state:"todo",pct:0}, rel:{state:"todo",pct:0}, src:{state:"todo",pct:0},
+  audit:{state:"todo",pct:0}, vaults:{state:"todo",pct:0}, rules:{state:"todo",pct:0}, resolver:{state:"todo",pct:0}, installer:{state:"todo",pct:0}, wasm:{state:"todo",pct:0}, exports:{state:"todo",pct:0},
+  egress:{state:"todo",pct:0}, channels:{state:"todo",pct:0}, control:{state:"todo",pct:0}, guest:{state:"todo",pct:0},
+  engine:{state:"todo",pct:0}, bridge:{state:"todo",pct:0}, mcp:{state:"todo",pct:0}, hello:{state:"todo",pct:0}, "plugin-kubernetes":{state:"todo",pct:0}, "plugin-azure-cli":{state:"todo",pct:0}, "plugin-github-cli":{state:"todo",pct:0}, "plugin-git":{state:"todo",pct:0}, "plugin-digitalocean":{state:"todo",pct:0}, "plugin-linode":{state:"todo",pct:0},
+  itest:{state:"todo",pct:0}, ui:{state:"todo",pct:0}, uitest:{state:"todo",pct:0}, secaudit:{state:"todo",pct:0},
+  mac:{state:"todo",pct:0}, real:{state:"todo",pct:0}, sdk:{state:"todo",pct:0}, docs:{state:"todo",pct:0}
+};
+const LABEL={todo:"not started",doing:"in progress",done:"done"};
+let LIVE={};
+const g=document.getElementById('g'),svg=document.getElementById('edges');
+const nodes=[...g.querySelectorAll('.node')];
+const byId=Object.fromEntries(nodes.map(n=>[n.id.slice(2),n]));
+function render(){
+if(!document.getElementById('summary'))return;
+nodes.forEach(n=>{
+  n.querySelector('.prog')?.remove();
+  const k=n.id.slice(2);
+  const st=Object.assign({state:"todo",pct:0},STATUS[k]||{},LIVE[k]||{});
+  if(!LABEL[st.state])st.state="todo";
+  const pct=st.state==="done"?100:Math.max(0,Math.min(100,st.pct|0));
+  const el=document.createElement('div');
+  el.className='prog '+st.state;
+  el.innerHTML='<div class="bar"><i></i></div><span class="st"></span>';
+  el.querySelector('i').style.width=pct+'%';
+  el.querySelector('.st').textContent=st.state==="doing"?pct+'%':LABEL[st.state];
+  if(st.note)el.title=String(st.note);
+  n.appendChild(el);
+});
+{
+  const all=nodes.map(n=>Object.assign({state:"todo",pct:0},STATUS[n.id.slice(2)]||{},LIVE[n.id.slice(2)]||{}));
+  const c=k=>all.filter(x=>x.state===k).length;
+  const avg=Math.round(all.reduce((a,x)=>a+(x.state==="done"?100:x.pct|0),0)/all.length);
+  document.getElementById('summary').innerHTML=[[avg+'%','overall'],[c('done'),'done'],[c('doing'),'in progress'],[c('todo'),'not started']].map(([v,t])=>`<span><b>${v}</b>${t}</span>`).join('');
+}
+}
+
+const edges=[];
+nodes.forEach(n=>(n.dataset.deps||'').split(' ').filter(Boolean).forEach(d=>byId[d]&&edges.push([d,n.id.slice(2)])));
+function draw(){
+  const box=g.getBoundingClientRect();
+  svg.setAttribute('viewBox',`0 0 ${box.width} ${box.height}`);
+  svg.innerHTML=edges.map(([a,b])=>{
+    const ra=byId[a].getBoundingClientRect(),rb=byId[b].getBoundingClientRect();
+    const x1=ra.left+ra.width/2-box.left,y1=ra.bottom-box.top,x2=rb.left+rb.width/2-box.left,y2=rb.top-box.top;
+    const my=(y1+y2)/2;
+    return `<path data-a="${a}" data-b="${b}" d="M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}"/>`;
+  }).join('');
+}
+const up=id=>{const s=new Set([id]);const walk=x=>edges.forEach(([a,b])=>{if(b===x&&!s.has(a)){s.add(a);walk(a)}});walk(id);return s};
+const down=id=>{const s=new Set([id]);const walk=x=>edges.forEach(([a,b])=>{if(a===x&&!s.has(b)){s.add(b);walk(b)}});walk(id);return s};
+function focus(id){
+  const set=new Set([...up(id),...down(id)]);
+  g.classList.add('focus');
+  nodes.forEach(n=>{const k=n.id.slice(2);n.classList.toggle('hi',set.has(k));n.classList.toggle('me',k===id)});
+  svg.querySelectorAll('path').forEach(p=>p.classList.toggle('hi',set.has(p.dataset.a)&&set.has(p.dataset.b)));
+}
+function clear(){g.classList.remove('focus');nodes.forEach(n=>n.classList.remove('hi','me'));svg.querySelectorAll('path').forEach(p=>p.classList.remove('hi'))}
+nodes.forEach(n=>{const k=n.id.slice(2);n.addEventListener('mouseenter',()=>focus(k));n.addEventListener('mouseleave',clear);n.addEventListener('focus',()=>focus(k));n.addEventListener('blur',clear)});
+const ro=new ResizeObserver(draw);ro.observe(g);
+document.fonts&&document.fonts.ready.then(draw);
+draw();
+}
+</script>
+</body>
+</html>
