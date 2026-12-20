@@ -18,6 +18,15 @@ html:has(.buddy-shell), body:has(.buddy-shell) { background: transparent; overfl
 .buddy .buddy-x { padding-left: 8px; padding-right: 8px; font-size: 16px; line-height: 1; }
 .app-shell > .topbar, .app-shell > footer.app-foot { flex: none; }
 .topbar { display: flex; align-items: center; gap: 16px; height: 52px; padding: 0 14px; border-bottom: 1px solid var(--line); background: var(--bg); }
+/* In the Mac app the top bar is the window's title bar: room for the window
+   buttons on the left (hidden in full screen), and no text selection. */
+.mac-titlebar .topbar { padding-left: 84px; -webkit-user-select: none; user-select: none; cursor: default; }
+.mac-titlebar.fullscreen .topbar { padding-left: 14px; }
+/* Screens drawn before setup have no top bar: an empty one keeps the window
+   buttons off the content and gives the window something to drag by. */
+.bare-titlebar { display: none; }
+.mac-titlebar .bare-titlebar { display: block; height: 52px; }
+.mac-titlebar.fullscreen .bare-titlebar { display: none; }
 .brand { display: flex; align-items: center; gap: 10px; flex: none; width: 206px; color: var(--ink); text-decoration: none; }
 .brand img { border-radius: 6px; }
 .brand span { font-family: var(--font-display); font-size: 15px; font-weight: 500; }

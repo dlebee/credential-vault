@@ -3,7 +3,7 @@ import { asArray, engineNow, formatMSS, noteEngineTime, pick, remainingMs, vault
 import { applyAppearance } from "./errors.js";
 import { href, parseRoute } from "./routes.js";
 import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog } from "./screens.jsx";
-import { ErrorBox, Loading, setShellVaults, Shell } from "./ui.jsx";
+import { ErrorBox, Loading, setShellVaults, Shell, titlebarMouseDown } from "./ui.jsx";
 import { BuddyContainer } from "./containers/buddy.jsx";
 import { CatalogContainer } from "./containers/catalog.jsx";
 import { InstallContainer } from "./containers/install.jsx";
@@ -355,7 +355,10 @@ export function App({ bridge }) {
           {page}
         </Shell>
       ) : (
-        page
+        <>
+          <div class="bare-titlebar" onMouseDown={titlebarMouseDown} />
+          {page}
+        </>
       )}
       {newOpen ? (
         <NewVaultDialog

@@ -86,6 +86,13 @@ static void openExternalIfAllowed(NSURL *u) {
     }
     decide(WKNavigationActionPolicyCancel);
 }
+- (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)nav {
+    // A page loaded while the window is already full screen still needs the
+    // class the full-screen notification would have set.
+    if (wv == gMainView && (gMainWindow.styleMask & NSWindowStyleMaskFullScreen)) {
+        [wv evaluateJavaScript:@"document.documentElement.classList.add('fullscreen')" completionHandler:nil];
+    }
+}
 - (WKWebView *)webView:(WKWebView *)webView
     createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
                forNavigationAction:(WKNavigationAction *)navigationAction
@@ -231,9 +238,26 @@ static void buddyRestorePlace(void) {
 }
 
 
+// applyWindowTheme matches the main window to the page's theme: its
+// background is the theme's --bg (ui/src/tokens.css), so the title bar area
+// and resizing never show another colour. appearanceName is Aqua or
+// DarkAqua for a theme the user picked, or nil for "Match the Mac": the
+// window then follows the system, so the page's prefers-color-scheme still
+// sees the real Mac appearance.
+static void applyWindowTheme(NSAppearanceName appearanceName, BOOL dark) {
+    gMainWindow.appearance = appearanceName ? [NSAppearance appearanceNamed:appearanceName] : nil;
+    gMainWindow.backgroundColor = dark
+        ? [NSColor colorWithSRGBRed:0x11/255.0 green:0x14/255.0 blue:0x18/255.0 alpha:1]
+        : [NSColor colorWithSRGBRed:0xf4/255.0 green:0xf7/255.0 blue:0xf5/255.0 alpha:1];
+}
+
 // CVWindowMessages takes the window commands the pages may send. It never
 // reaches Go or the bridge:
 //   "openMain"            the buddy's Open button and header double-click
+//   "dragMain"            mouse-down on the main window's top bar: drag the window
+//   "titlebarDoubleClick" double-click on that bar: zoom or minimize, as set in System Settings
+//   "theme:light" / "theme:dark"                the theme the user picked
+//   "theme:system:light" / "theme:system:dark"  "Match the Mac", as it resolved
 //   "hideBuddy"           the buddy's close button
 //   "moveBuddy:dx:dy"     drag by the buddy's header, in screen points
 //   "buddySize:w:h"       the buddy card's size, so the panel fits it
@@ -249,6 +273,34 @@ static void buddyRestorePlace(void) {
     if ([body isEqualToString:@"openMain"]) {
         [gMainWindow makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+    if (message.webView == gMainView) {
+        if ([body isEqualToString:@"dragMain"]) {
+            // The page posts this from its mousedown handler, so the event
+            // being handled is still that press. Anything else is ignored.
+            NSEvent *e = NSApp.currentEvent;
+            if (e && e.window == gMainWindow &&
+                (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseDragged)) {
+                [gMainWindow performWindowDragWithEvent:e];
+            }
+        } else if ([body isEqualToString:@"theme:light"]) {
+            applyWindowTheme(NSAppearanceNameAqua, NO);
+        } else if ([body isEqualToString:@"theme:dark"]) {
+            applyWindowTheme(NSAppearanceNameDarkAqua, YES);
+        } else if ([body isEqualToString:@"theme:system:light"]) {
+            applyWindowTheme(nil, NO);
+        } else if ([body isEqualToString:@"theme:system:dark"]) {
+            applyWindowTheme(nil, YES);
+        } else if ([body isEqualToString:@"titlebarDoubleClick"]) {
+            NSString *action = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
+            if ([action isEqualToString:@"None"]) return;
+            if ([action isEqualToString:@"Minimize"]) {
+                [gMainWindow performMiniaturize:nil];
+            } else {
+                [gMainWindow performZoom:nil];
+            }
+        }
         return;
     }
     if (message.webView != gBuddyView || !gBuddyPanel) return;
@@ -587,11 +639,46 @@ void cv_run(const char *uiDir) {
 
         NSRect mainFrame = NSMakeRect(0, 0, 860, 600);
         gMainView = makeView(mainFrame);
+        // Like Spotify or Slack: the page's own top bar is the title bar.
+        // The page runs under a transparent title bar, the system's window
+        // buttons stay, and an empty unified toolbar makes the bar 52 pt
+        // tall (the page's .topbar) with the buttons centered in it.
+        [gMainView.configuration.userContentController addUserScript:
+            [[WKUserScript alloc] initWithSource:@"document.documentElement.classList.add('mac-titlebar')"
+                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                forMainFrameOnly:YES]];
         gMainWindow = [[NSWindow alloc] initWithContentRect:mainFrame
-                                                  styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable)
+                                                  styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView)
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
         gMainWindow.title = @"Credential Vault";
+        gMainWindow.titleVisibility = NSWindowTitleHidden;
+        gMainWindow.titlebarAppearsTransparent = YES;
+        NSToolbar *bar = [[NSToolbar alloc] initWithIdentifier:@"cv.main"];
+        bar.showsBaselineSeparator = NO;
+        gMainWindow.toolbar = bar;
+        gMainWindow.toolbarStyle = NSWindowToolbarStyleUnified;
+        // Until the page says which theme it shows ("theme:..."), follow
+        // the Mac's appearance and use the default (dark) theme's --bg.
+        applyWindowTheme(nil, YES);
+        // Full screen, like Electron's hiddenInset: the toolbar comes off
+        // before entering (macOS otherwise leaves a blank band over the
+        // page's bar) and back on after leaving. The window buttons hide in
+        // full screen, so the page's bar drops their room.
+        [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillEnterFullScreenNotification
+                                                          object:gMainWindow
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *n) {
+            gMainWindow.toolbar = nil;
+            [gMainView evaluateJavaScript:@"document.documentElement.classList.add('fullscreen')" completionHandler:nil];
+        }];
+        [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidExitFullScreenNotification
+                                                          object:gMainWindow
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *n) {
+            gMainWindow.toolbar = bar;
+            [gMainView evaluateJavaScript:@"document.documentElement.classList.remove('fullscreen')" completionHandler:nil];
+        }];
         gMainWindow.releasedWhenClosed = NO;
         gMainWindow.contentView = gMainView;
         gMainWindow.minSize = NSMakeSize(640, 420);

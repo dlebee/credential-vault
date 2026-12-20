@@ -115,6 +115,20 @@ function CatalogIcon() {
   );
 }
 
+/**
+ * titlebarMouseDown makes the top bar act as the macOS title bar: a press on
+ * an empty part drags the window, a double-click zooms or minimizes. Links,
+ * buttons and fields keep their own clicks. Outside the app (no cvwin
+ * handler) it does nothing.
+ */
+export function titlebarMouseDown(e) {
+  const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cvwin;
+  if (!h || e.button !== 0) return;
+  if (e.target && e.target.closest && e.target.closest("a, button, input, select, textarea, [role=button]")) return;
+  e.preventDefault();
+  h.postMessage(e.detail === 2 ? "titlebarDoubleClick" : "dragMain");
+}
+
 export function Shell({ route, vaults, now, children, buddy, onNewVault, touchIdWaiting }) {
   const openCount = vaults.filter((v) => vaultState(v) === "open").length;
   if (buddy) {
@@ -122,7 +136,7 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
   }
   return (
     <div class="app-shell">
-      <header class="topbar">
+      <header class="topbar" onMouseDown={titlebarMouseDown}>
         <a class="brand" href={href("DVaults")}>
           <img src="assets/app-icon.png" alt="" width="24" height="24" />
           <span>Credential Vault</span>
