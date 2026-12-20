@@ -129,3 +129,5 @@ go test -race -count=1 -tags fakes ./...
 - `git-credential` returns the secret to Git's proxy only. Neither side logs it.
 - gh 2.108 may ask about expiring tokens on a TTY. The daemon uses `--with-token` and `GH_PROMPT_DISABLED=1`.
 - The plugin asks for runtime `certs`. Check: `["gh","--version"]`. A headless arm64 vault printed `gh version 2.108.0`.
+
+**gh in Terminal switch.** The tab's `gh-on-mac` switch (on by default, kept per vault in the plugin store) decides whether gh on the Mac follows this vault. Off writes empty `gh/<vault>/config.yml` and `hosts.yml`; the app's gh link only follows a vault whose exported `config.yml` has content, so gh stays on the user's own login.

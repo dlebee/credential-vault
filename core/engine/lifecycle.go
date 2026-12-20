@@ -548,8 +548,31 @@ func (e *Engine) serveEgress(ctx context.Context, vault string, ln net.Listener)
 
 func (e *Engine) teardown(vault string, lockChannels bool) error {
 	e.closeShells(vault)
+	// Each plugin's stop runs while the vault is still listed as open, and
+	// what it exports there is applied before it closes: Kubernetes marks
+	// its kubeconfig locked so the shared file drops its clusters.
 	e.mu.Lock()
 	sess := e.open[vault]
+	var stopping map[string]*pluginRun
+	if sess != nil {
+		stopping = make(map[string]*pluginRun, len(sess.plugins))
+		for id, p := range sess.plugins {
+			stopping[id] = p
+		}
+	}
+	e.mu.Unlock()
+	for id, p := range stopping {
+		if p.wasm == nil {
+			continue
+		}
+		p.mu.Lock()
+		_, _ = p.wasm.Call(context.Background(), "stop", []byte(`{}`))
+		e.flushExports(vault, id, p)
+		p.stopped = true
+		p.mu.Unlock()
+	}
+	e.mu.Lock()
+	sess = e.open[vault]
 	if sess != nil {
 		delete(e.open, vault)
 	}
@@ -563,7 +586,9 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	for id, p := range sess.plugins {
 		if p.wasm != nil {
 			p.mu.Lock()
-			_, _ = p.wasm.Call(context.Background(), "stop", []byte(`{}`))
+			if !p.stopped {
+				_, _ = p.wasm.Call(context.Background(), "stop", []byte(`{}`))
+			}
 			_ = p.wasm.Close()
 			p.mu.Unlock()
 		}

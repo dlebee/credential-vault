@@ -21,7 +21,7 @@ import {
   Select,
   Pick,
   FilePick,
-  Button,
+  Button, Switch,
   DeviceCode,
   Terminal,
   Log,
@@ -182,7 +182,7 @@ function Node({ node, host, renderChildren }) {
       return <Progress value={value.value} label={value.label} />;
     case "form":
       return (
-        <Form id={value.id} submitLabel={value.submitLabel} host={host}>
+        <Form id={value.id} submitLabel={value.submitLabel} cancel={value.cancel} host={host}>
           {renderChildren(value.children)}
         </Form>
       );
@@ -215,6 +215,8 @@ function Node({ node, host, renderChildren }) {
       return <FilePick id={value.id} label={value.label} accept={value.accept} host={host} />;
     case "button":
       return <Button id={value.id} label={value.label} needs={value.needs} host={host} />;
+    case "switch":
+      return <Switch id={value.id} label={value.label} on={value.value} hint={value.hint} disabled={value.disabled} host={host} />;
     case "deviceCode":
       return (
         <DeviceCode
@@ -243,6 +245,7 @@ function Node({ node, host, renderChildren }) {
 // same id, and only row ids those tables still list.
 export function keepSelections(prev, tree) {
   const rows = {};
+  const forced = {};
   const walk = (n) => {
     if (Array.isArray(n)) {
       n.forEach(walk);
@@ -252,6 +255,9 @@ export function keepSelections(prev, tree) {
     const t = n.table;
     if (t && typeof t === "object" && typeof t.id === "string" && Array.isArray(t.rows)) {
       rows[t.id] = new Set(t.rows.map((r) => r && r.id));
+      // The plugin says which rows are selected: that wins over what the
+      // page kept, so a plugin can clear a selection (after saving, say).
+      if (Array.isArray(t.selected)) forced[t.id] = t.selected.filter((r) => rows[t.id].has(r));
     }
     Object.values(n).forEach(walk);
   };
@@ -261,6 +267,10 @@ export function keepSelections(prev, tree) {
     if (!rows[id] || !Array.isArray(picked)) continue;
     const kept = picked.filter((r) => rows[id].has(r));
     if (kept.length) next[id] = kept;
+  }
+  for (const [id, picked] of Object.entries(forced)) {
+    if (picked.length) next[id] = picked;
+    else delete next[id];
   }
   return next;
 }

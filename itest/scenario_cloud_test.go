@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
+	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -433,7 +435,7 @@ func TestScenarioGit(t *testing.T) {
 	denied, _ := protocol.NewStringValue("denied")
 	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UISubmit, ID: "add-host",
 		Values: map[string]protocol.UIValue{"custom-pattern": host, "add-push": denied}})
-	view := h.Event("prod", "git", protocol.UIParams{Kind: protocol.UISelect, ID: "git-hosts", Rows: []string{"github"}})
+	view := h.Event("prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
 	_ = view
 	token, _ := protocol.NewStringValue("paste")
 	push, _ := protocol.NewStringValue("denied")
@@ -441,6 +443,8 @@ func TestScenarioGit(t *testing.T) {
 		Kind: protocol.UISubmit, ID: "edit-host",
 		Values: map[string]protocol.UIValue{"host-token": token, "host-push": push},
 	})
+	// Save closed the editor: open the row again to paste.
+	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
 	if err := h.Prompt.Script(promptfake.Answer{Value: []byte(inetfake.DefaultGitHubToken)}); err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +512,7 @@ func TestScenarioGit(t *testing.T) {
 	}
 
 	pushOK, _ := protocol.NewStringValue("allowed")
-	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UISelect, ID: "git-hosts", Rows: []string{"github"}})
+	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
 	_ = h.Event("prod", "git", protocol.UIParams{
 		Kind: protocol.UISubmit, ID: "edit-host",
 		Values: map[string]protocol.UIValue{"host-token": token, "host-push": pushOK},
@@ -579,7 +583,12 @@ func TestScenarioGitHubCLI(t *testing.T) {
 	}
 
 	h.InstallPlugin("prod", "git", h.Dist("git"), nil)
-	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UISelect, ID: "git-hosts", Rows: []string{"github"}})
+	// Sources are added on demand: add GitHub CLI's.
+	_ = h.Click("prod", "git", "add-host-btn")
+	src, _ := protocol.NewStringValue("github-cli")
+	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UISubmit, ID: "add-host",
+		Values: map[string]protocol.UIValue{"add-source": src}})
+	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
 	token, _ := protocol.NewStringValue("auto")
 	push, _ := protocol.NewStringValue("denied")
 	_ = h.Event("prod", "git", protocol.UIParams{
@@ -721,5 +730,103 @@ func TestScenarioAzureRemoveSignsOut(t *testing.T) {
 	view := h.View("prod", "azure-cli")
 	if !strings.Contains(string(view), "Not signed in to Azure") {
 		t.Fatalf("still signed in after the plugin was removed: %s", view)
+	}
+}
+
+// Git adds sources on demand: opening its tab adds and asks nothing.
+// "Add a git source…" lists the plugins that sign in to git hosts; adding
+// Azure CLI asks one Touch ID for dev.azure.com, recorded as added by git,
+// provided by azure-cli. Adding GitHub CLI needs no prompt (GitHub CLI
+// declares github.com itself).
+func TestScenarioGitAddsSourcesOnDemand(t *testing.T) {
+	h := NewHarness(t)
+	h.CreateAndUnlock()
+	h.InstallPlugin("prod", "azure-cli", h.Dist("azure-cli"), nil)
+	h.InstallPlugin("prod", "github-cli", h.Dist("github-cli"), nil)
+	h.InstallPlugin("prod", "git", h.Dist("git"), nil)
+
+	n := len(h.Rules("prod"))
+	view := h.Event("prod", "git", protocol.UIParams{Kind: protocol.UIOpen})
+	if len(h.Rules("prod")) != n || strings.Contains(string(view), `"id":"host:azure-devops"`) || strings.Contains(string(view), `"id":"host:github"`) {
+		t.Fatalf("opening Git's tab added something: %s", view)
+	}
+	view = h.Click("prod", "git", "add-host-btn")
+	for _, want := range []string{"Azure CLI", "GitHub CLI", "Your own host"} {
+		if !strings.Contains(string(view), want) {
+			t.Fatalf("source list lacks %s: %s", want, view)
+		}
+	}
+	// Cancel closes the form without adding anything.
+	view = h.Click("prod", "git", "cancel-add")
+	if strings.Contains(string(view), `"id":"add-host"`) {
+		t.Fatalf("Cancel left the form open: %s", view)
+	}
+	_ = h.Click("prod", "git", "add-host-btn")
+	add := func(plugin, push string) json.RawMessage {
+		v, _ := protocol.NewStringValue(plugin)
+		p, _ := protocol.NewStringValue(push)
+		return h.Event("prod", "git", protocol.UIParams{Kind: protocol.UISubmit, ID: "add-host",
+			Values: map[string]protocol.UIValue{"add-source": v, "add-push": p}})
+	}
+	h.Approve(1)
+	view = add("azure-cli", "allowed")
+	if !strings.Contains(string(view), `"id":"host:azure-devops"`) {
+		t.Fatalf("Azure DevOps not added: %s", view)
+	}
+	// The Push picked when adding is kept.
+	if !strings.Contains(string(view), `push allowed","id":"host:azure-devops","label":"Azure DevOps · dev.azure.com, *.visualstudio.com"`) {
+		t.Fatalf("push picked at add was ignored: %s", view)
+	}
+	var devops *rules.Rule
+	for _, r := range h.Rules("prod") {
+		r := r
+		if r.Host == "dev.azure.com:443" {
+			devops = &r
+		}
+	}
+	if devops == nil || !slices.Equal(devops.Plugins, []string{"git"}) || !slices.Equal(devops.Via, []string{"azure-cli"}) || devops.Kind != rules.Asked {
+		t.Fatalf("dev.azure.com rule %+v", devops)
+	}
+	_ = h.Click("prod", "git", "add-host-btn")
+	view = add("github-cli", "denied") // no Approve: github.com is already allowed
+	if !strings.Contains(string(view), `"id":"host:github"`) {
+		t.Fatalf("GitHub not added: %s", view)
+	}
+	for _, r := range h.Rules("prod") {
+		if r.Host == "github.com:443" && slices.Contains(r.Plugins, "git") {
+			t.Fatalf("github.com asked again for git: %+v", r)
+		}
+	}
+
+	// Saving a host closes its editor.
+	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
+	allowed, _ := protocol.NewStringValue("allowed")
+	auto, _ := protocol.NewStringValue("auto")
+	view = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UISubmit, ID: "edit-host",
+		Values: map[string]protocol.UIValue{"host-token": auto, "host-push": allowed}})
+	if strings.Contains(string(view), `"id":"edit-host"`) {
+		t.Fatalf("editor still open after Save host: %s", view)
+	}
+
+	// Removing Azure DevOps gives back dev.azure.com (Git's own ask);
+	// removing GitHub leaves github.com, which GitHub CLI declares.
+	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:azure-devops"})
+	view = h.Click("prod", "git", "remove-host")
+	if strings.Contains(string(view), `"id":"host:azure-devops"`) {
+		t.Fatalf("Azure DevOps still listed: %s", view)
+	}
+	_ = h.Event("prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
+	_ = h.Click("prod", "git", "remove-host")
+	var devopsLeft, githubLeft bool
+	for _, r := range h.Rules("prod") {
+		switch r.Host {
+		case "dev.azure.com:443":
+			devopsLeft = !r.Blocked
+		case "github.com:443":
+			githubLeft = !r.Blocked
+		}
+	}
+	if devopsLeft || !githubLeft {
+		t.Fatalf("after removing: dev.azure.com kept=%v github.com kept=%v", devopsLeft, githubLeft)
 	}
 }

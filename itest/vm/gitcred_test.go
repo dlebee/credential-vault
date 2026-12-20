@@ -37,10 +37,20 @@ func TestGitUsesGitHubCLISignIn(t *testing.T) {
 	h.InstallPlugin(vault, "git")
 	ctx := context.Background()
 
+	// Sources are added on demand: add GitHub CLI's (github.com is already
+	// allowed by GitHub CLI, so no Touch ID).
+	if _, err := h.Engine.PluginEvent(ctx, vault, "git", protocol.UIParams{Kind: protocol.UIClick, ID: "add-host-btn"}); err != nil {
+		t.Fatal(err)
+	}
+	src, _ := protocol.NewStringValue("github-cli")
+	if v, err := h.Engine.PluginEvent(ctx, vault, "git", protocol.UIParams{Kind: protocol.UISubmit, ID: "add-host",
+		Values: map[string]protocol.UIValue{"add-source": src}}); err != nil || !strings.Contains(string(v), `"id":"host:github"`) {
+		t.Fatalf("add GitHub CLI source: %v %s", err, trimLog(string(v)))
+	}
 	include := filepath.Join(h.Root, "exports", "git", vault+".gitconfig")
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		if b, _ := os.ReadFile(include); len(b) > 0 {
+		if b, _ := os.ReadFile(include); strings.Contains(string(b), "github.com") {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -113,6 +123,24 @@ func TestGitUsesGitHubCLISignIn(t *testing.T) {
 		t.Fatal("the token reached git on the Mac")
 	}
 	t.Logf("made-up token, rejected by GitHub: %s", firstLine(out))
+
+	// github.com's switch off: git on the Mac is no longer sent to the
+	// vault for it (its insteadOf is gone from the include); on again, it is.
+	toggle := func(on bool) {
+		t.Helper()
+		if _, err := h.Engine.PluginEvent(ctx, vault, "git", protocol.UIParams{Kind: protocol.UIToggle, ID: "host:github", On: &on}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	toggle(false)
+	if b, _ := os.ReadFile(include); strings.Contains(string(b), "github.com/") {
+		t.Fatalf("github.com still routed with its switch off:\n%s", b)
+	}
+	toggle(true)
+	if out := git("ls-remote", repo); !strings.Contains(out, "github.com rejected the vault's token") {
+		t.Fatalf("after switching github.com back on: %s", out)
+	}
+	t.Logf("github.com switch: off drops it from git's config, on routes it through the vault again")
 
 	// The relayed call is in the audit log, without the token.
 	found := false

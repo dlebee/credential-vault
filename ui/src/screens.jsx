@@ -549,7 +549,8 @@ export function sortRules(rules, { col, dir }) {
   const val = (r) => {
     const host = pick(r, "host", "Host") || "";
     if (col === "kind") return RULE_KIND_ORDER[kindLabel(pick(r, "kind", "Kind"), !!pick(r, "blocked", "Blocked"))] ?? 9;
-    if (col === "for") return asArray(pick(r, "plugins", "Plugins")).join(", ") + " " + asArray(pick(r, "via", "Via")).join(", ");
+    if (col === "for") return asArray(pick(r, "plugins", "Plugins")).join(", ");
+    if (col === "via") return asArray(pick(r, "via", "Via")).join(", ");
     if (col === "how") return pick(r, "how", "How") || "";
     return host;
   };
@@ -613,7 +614,8 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                 <thead>
                   <tr>
                     {head("host", "Host")}
-                    {head("for", "For", "r-for")}
+                    {head("for", "Added by", "r-for")}
+                    {head("via", "Provided by", "r-via")}
                     {head("kind", "Kind", "r-kind")}
                     {head("how", "Added", "r-how")}
                     <th class="r-act"></th>
@@ -624,10 +626,11 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                     const host = pick(r, "host", "Host");
                     const blocked = !!pick(r, "blocked", "Blocked");
                     const kind = kindLabel(pick(r, "kind", "Kind"), blocked);
-                    // via: the plugin whose integration listed the host,
-                    // such as azure-cli for a cluster Kubernetes added.
+                    // via: the plugin whose integration provided the host,
+                    // such as azure-cli for a cluster Kubernetes added, or
+                    // for Azure DevOps that Git added.
                     const via = asArray(pick(r, "via", "Via")).join(", ");
-                    const plugins = asArray(pick(r, "plugins", "Plugins")).join(", ") + (via ? " · via " + via : "");
+                    const plugins = asArray(pick(r, "plugins", "Plugins")).join(", ");
                     return (
                       <tr key={host}>
                         <td class="mono clip" title={host} style={blocked ? { textDecoration: "line-through" } : undefined}>
@@ -635,6 +638,9 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                         </td>
                         <td class="mut clip" title={plugins}>
                           {plugins}
+                        </td>
+                        <td class="mut clip" title={via || "the plugin's own"}>
+                          {via || "—"}
                         </td>
                         <td>
                           <span class={"badge " + (kind === "fixed" ? "r" : kind === "asked" ? "w" : kind === "blocked" ? "e" : "")}>{kind}</span>

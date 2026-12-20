@@ -38,6 +38,9 @@ const (
 	MethodAskHost = "askHost"
 	// MethodAddTool is sent by the plugin to install one of its optional tools.
 	MethodAddTool = "addTool"
+	// MethodRemoveTool is sent by the plugin to take one of its optional
+	// tools out of the vault. Its params have the same shape as addTool's.
+	MethodRemoveTool = "removeTool"
 	// MethodStore is sent by the plugin to read or write a small setting.
 	MethodStore = "store"
 
@@ -112,7 +115,7 @@ func IsAppMethod(method string) bool {
 // on the app. Audit and log are notifications, not requests.
 func IsPluginMethod(method string) bool {
 	switch method {
-	case MethodDaemon, MethodExport, MethodAskHost, MethodAddTool, MethodStore:
+	case MethodDaemon, MethodExport, MethodAskHost, MethodAddTool, MethodRemoveTool, MethodStore:
 		return true
 	default:
 		return false

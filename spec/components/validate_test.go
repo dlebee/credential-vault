@@ -11,15 +11,19 @@ import (
 
 // labReject is the lab validator's error text for each file in testdata/reject.
 var labReject = map[string]string{
-	"unknown-component.json":   `$: unknown component "html"`,
-	"unknown-prop.json":        `$.text.onclick: unknown prop`,
-	"nested-unknown.json":      `$.stack[1]: unknown component "script"`,
-	"javascript-url.json":      `$.deviceCode.url: url must be https`,
-	"javascript-url-xxxx.json": `$.deviceCode.url: url must be https`,
-	"http-url.json":            `$.deviceCode.url: url must be https`,
-	"two-keys.json":            `$: node must have exactly one key`,
-	"wrong-type.json":          `$.text.value: expected string`,
-	"needs-select-none.json":   `$.stack[1].button.needs: needs a table with select single or many`,
+	"unknown-component.json":         `$: unknown component "html"`,
+	"unknown-prop.json":              `$.text.onclick: unknown prop`,
+	"nested-unknown.json":            `$.stack[1]: unknown component "script"`,
+	"javascript-url.json":            `$.deviceCode.url: url must be https`,
+	"javascript-url-xxxx.json":       `$.deviceCode.url: url must be https`,
+	"http-url.json":                  `$.deviceCode.url: url must be https`,
+	"two-keys.json":                  `$: node must have exactly one key`,
+	"wrong-type.json":                `$.text.value: expected string`,
+	"needs-select-none.json":         `$.stack[1].button.needs: needs a table with select single or many`,
+	"table-selected-unknown.json":    `$.table.selected[0]: unknown row`,
+	"form-cancel-no-id.json":         `$.form.cancel.id: missing prop`,
+	"table-selected-single-two.json": `$.table.selected: single select takes at most one row`,
+	"switch-in-form.json":            `$.form.children[0].switch: a switch acts at once and cannot be inside a form`,
 }
 
 func TestFixtures(t *testing.T) {

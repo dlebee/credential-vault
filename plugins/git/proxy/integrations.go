@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,15 @@ type gitHosts struct {
 	SignedIn bool     `json:"signedIn"`
 	Account  string   `json:"account,omitempty"`
 	Hosts    []string `json:"hosts"`
+	// URLs are extra remote URL prefixes to send to the vault, such as
+	// Azure DevOps' https://ORG@dev.azure.com/ and https://org.visualstudio.com/.
+	URLs []gitURL `json:"urls,omitempty"`
+}
+
+// gitURL is one remote URL prefix and the host it reaches.
+type gitURL struct {
+	Prefix string `json:"prefix"`
+	Host   string `json:"host"`
 }
 
 // gitCredential is a provider's v1/git-credential answer.
@@ -182,10 +192,13 @@ func (ps *providers) providerIDs(ctx context.Context) ([]string, error) {
 // hostEntries are the hosts providers serve that stored lacks, as Hosts
 // entries (push denied until the person allows it). One entry per preset,
 // so Azure DevOps' two patterns share a row.
-func (ps *providers) hostEntries(ctx context.Context, stored []Host) []Host {
+func (ps *providers) hostEntries(ctx context.Context, stored []Host, only string) []Host {
 	var out []Host
 	index := map[string]int{}
 	for _, ph := range ps.list(ctx) {
+		if only != "" && ph.p.Plugin != only {
+			continue
+		}
 		for _, pat := range ph.hosts.Hosts {
 			pat = strings.ToLower(strings.TrimSpace(pat))
 			if !validPattern(pat) || patternKnown(stored, pat) || patternKnown(out, pat) {
@@ -343,11 +356,64 @@ func (s socketIntegrator) Call(ctx context.Context, to, call string, params, out
 	return s.roundTrip(ctx, map[string]any{"to": to, "call": call, "params": params}, out)
 }
 
-// effectiveHosts are the hosts Git serves: the ones stored (added on the
-// Hosts tab, or saved from a provider's row) and the ones providers bring.
-func effectiveHosts(ctx context.Context, cfg *config) []Host {
+// effectiveHosts are the hosts Git serves: only the ones you added, from a
+// plugin's source (Add a git source) or by hand. Nothing is added for you.
+func effectiveHosts(_ context.Context, cfg *config) []Host {
 	stored, _ := cfg.store.snapshot()
-	return append(stored, cfg.providers.hostEntries(ctx, stored)...)
+	return stored
+}
+
+// source is one plugin that can sign in to git hosts, for "Add a git
+// source": the whole provider, never one repository.
+type source struct {
+	Plugin   string   `json:"plugin"`
+	Title    string   `json:"title"`
+	Account  string   `json:"account,omitempty"`
+	SignedIn bool     `json:"signedIn"`
+	Hosts    []string `json:"hosts"`
+	// Ask are the hosts the vault is asked for (concrete names only: a
+	// *.domain pattern cannot be asked; it is covered for tokens).
+	Ask   []string `json:"ask"`
+	Added bool     `json:"added"`
+}
+
+func (ps *providers) sources(ctx context.Context, stored []Host) []source {
+	out := []source{}
+	for _, ph := range ps.list(ctx) {
+		s := source{Plugin: ph.p.Plugin, Title: ph.p.Title, Account: ph.hosts.Account, SignedIn: ph.hosts.SignedIn, Hosts: []string{}, Ask: []string{}}
+		added := len(ph.hosts.Hosts) > 0
+		for _, h := range ph.hosts.Hosts {
+			h = strings.ToLower(strings.TrimSpace(h))
+			if !validPattern(h) {
+				continue
+			}
+			s.Hosts = append(s.Hosts, h)
+			if !strings.HasPrefix(h, "*.") {
+				s.Ask = append(s.Ask, h)
+			}
+			if !patternKnown(stored, h) {
+				added = false
+			}
+		}
+		// Concrete hosts behind the provider's URL forms (Azure DevOps
+		// organizations: org.visualstudio.com), so adding the source asks
+		// for them too: *.visualstudio.com itself cannot be asked.
+		for _, u := range ph.hosts.URLs {
+			h := strings.ToLower(strings.TrimSpace(u.Host))
+			if !validPattern(h) || strings.HasPrefix(h, "*.") || slices.Contains(s.Ask, h) {
+				continue
+			}
+			for _, pat := range s.Hosts {
+				if matchPattern(pat, h) {
+					s.Ask = append(s.Ask, h)
+					break
+				}
+			}
+		}
+		s.Added = added
+		out = append(out, s)
+	}
+	return out
 }
 
 // notifier writes notifications to the app on every control connection.
@@ -437,4 +503,25 @@ func watchProviders(ctx context.Context, cfg *config) {
 		cfg.providers.forget("")
 		cfg.notes.notify("hostsChanged")
 	}
+}
+
+// urlsFor are plugin's extra URL prefixes whose host one of patterns
+// covers. The tab writes them as insteadOf rules (gitconfig checks each
+// again before writing).
+func (ps *providers) urlsFor(ctx context.Context, plugin string, patterns []string) []gitURL {
+	var out []gitURL
+	for _, ph := range ps.list(ctx) {
+		if ph.p.Plugin != plugin {
+			continue
+		}
+		for _, u := range ph.hosts.URLs {
+			for _, p := range patterns {
+				if matchPattern(p, u.Host) {
+					out = append(out, u)
+					break
+				}
+			}
+		}
+	}
+	return out
 }

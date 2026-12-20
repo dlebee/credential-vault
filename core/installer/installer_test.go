@@ -342,6 +342,30 @@ assets:
 	if len(recs) != 1 || len(recs[0].Optional) != 1 || recs[0].Optional[0] != "helper" {
 		t.Fatalf("installed %+v", recs)
 	}
+
+	// Removing it takes it out of the lock and the record; again is a no-op.
+	if err := h.ins.RemoveOptional(context.Background(), "prod", "demo", "kubectl"); err == nil {
+		t.Fatal("required tool removed as optional")
+	}
+	for i := 0; i < 2; i++ {
+		if err := h.ins.RemoveOptional(context.Background(), "prod", "demo", "helper"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err = resolver.Load(filepath.Join(h.root, "plugins", "prod", "demo", "0.1.0", installer.LockName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lock.Tools) != 1 || lock.Tools[0].Name == "helper" {
+		t.Fatalf("lock after remove = %+v", lock.Tools)
+	}
+	recs, err = h.ins.Installed("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || len(recs[0].Optional) != 0 {
+		t.Fatalf("installed after remove %+v", recs)
+	}
 }
 
 func TestPlanRefuses(t *testing.T) {

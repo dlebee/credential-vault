@@ -434,6 +434,12 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 				return nil, err
 			}
 			return json.Marshal(resp)
+		case protocol.MethodStore:
+			resp, err := protocol.NewResult(got.ID, map[string]string{"value": ""})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
 		case protocol.MethodExport:
 			params, err := got.DecodeExport()
 			if err != nil {

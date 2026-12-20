@@ -262,6 +262,7 @@ td.row-act > * + * { margin-left: 6px; }
 .rules-legend .badge, .tb.compact .badge { font-size: 11px; line-height: 16px; padding: 0 7px; }
 .rules-table { max-height: none; }
 .rules-table .r-for { width: 110px; }
+.rules-table .r-via { width: 110px; }
 .rules-table .r-kind { width: 86px; }
 .rules-table .r-how { width: 120px; }
 .rules-table .r-act { width: 92px; }
@@ -421,3 +422,15 @@ main.page { padding: 14px 20px; gap: 10px; }
 .tabpanel:has(> .mcp-pane) { flex: 0 0 auto; }
 .mcp-code { display: flex; align-items: center; gap: 6px; }
 .mcp-code .cmd-line { flex: 1; }
+
+/* switch: on/off control from the plugin component set */
+.cv-switch { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.cv-switch.off-limits { cursor: default; opacity: .55; }
+.cv-switch-track { position: relative; flex: none; width: 30px; height: 17px; padding: 0; border: 0; border-radius: 9px; background: var(--line-strong); transition: background .15s; cursor: inherit; }
+.cv-switch-track.on { background: var(--accent); }
+.cv-switch-track:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cv-switch-knob { position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--surface); transition: transform .15s; }
+.cv-switch-track.on .cv-switch-knob { transform: translateX(13px); }
+.cv-switch-text { display: flex; flex-direction: column; min-width: 0; }
+.cv-switch-label { font-size: 12.5px; }
+.cv-switch-hint { font-size: 11.5px; color: var(--ink-muted); }

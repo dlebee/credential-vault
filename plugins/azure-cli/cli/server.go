@@ -113,6 +113,12 @@ type daemon struct {
 	// them reaches the plugin's page, which redraws without a Refresh.
 	connMu sync.Mutex
 	conns  map[*controlConn]struct{}
+	// orgs are the Azure DevOps organizations of the signed-in account,
+	// for Git's URL rules, and when they were read.
+	orgsMu sync.Mutex
+	orgs   []string
+	orgsAt time.Time
+	orgsOf string
 }
 
 // controlConn serializes writes: replies and notifications share it.

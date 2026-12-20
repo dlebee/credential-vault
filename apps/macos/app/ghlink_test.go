@@ -261,3 +261,25 @@ func TestGhLinkNotes(t *testing.T) {
 		t.Fatalf("notes:\n%s", strings.Join(notes, "\n"))
 	}
 }
+
+// GitHub CLI's "gh in Terminal" switch off writes an empty config.yml:
+// that vault is not followed, and with dev switched off team alone is.
+func TestGhLinkSkipsSwitchedOffVault(t *testing.T) {
+	f := newGhLinkFixture(t, "dev", "team")
+	f.seedUser(t)
+	must(t, os.WriteFile(filepath.Join(f.g.export("dev"), "config.yml"), nil, 0o600))
+	must(t, os.WriteFile(filepath.Join(f.g.export("dev"), "hosts.yml"), nil, 0o600))
+	f.open = []string{"dev"}
+	must(t, f.g.reconcile())
+	f.assertUserBack(t)
+	f.open = []string{"dev", "team"}
+	must(t, f.g.reconcile())
+	if !f.g.linked() {
+		t.Fatal("team alone has gh on, but gh was not linked")
+	}
+	if hosts := read(t, filepath.Join(f.g.ghDir, "hosts.yml")); !strings.Contains(hosts, "user: team") {
+		t.Fatalf("linked to the wrong vault:\n%s", hosts)
+	}
+	must(t, f.g.unlink())
+	f.assertUserBack(t)
+}

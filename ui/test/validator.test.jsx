@@ -95,3 +95,57 @@ describe("sub-tab across views", () => {
     expect(keepTabs({ k8s: "removed" }, tree)).toEqual({});
   });
 });
+
+describe("table selected", () => {
+  const table = (selected, select = "single") => ({
+    table: {
+      id: "t",
+      columns: [{ id: "a", label: "A" }],
+      rows: [
+        { id: "r1", cells: { a: "x" } },
+        { id: "r2", cells: { a: "y" } },
+      ],
+      select,
+      sortable: false,
+      searchable: false,
+      selected,
+    },
+  });
+
+  it("accepts listed rows and refuses unknown or too many", () => {
+    expect(validateTree(table(["r1"])).ok).toBe(true);
+    expect(validateTree(table([])).ok).toBe(true);
+    expect(validateTree(table(["nope"])).ok).toBe(false);
+    expect(validateTree(table(["r1", "r2"])).ok).toBe(false);
+  });
+
+  // The plugin's selected wins over what the page kept: an empty list
+  // clears it (Git closes a host's editor after Save host).
+  it("lets the plugin set or clear the selection", () => {
+    expect(keepSelections({ t: ["r1"] }, table([]))).toEqual({});
+    expect(keepSelections({ t: ["r1"] }, table(["r2"]))).toEqual({ t: ["r2"] });
+    const kept = table(undefined);
+    delete kept.table.selected;
+    expect(keepSelections({ t: ["r1"] }, kept)).toEqual({ t: ["r1"] });
+  });
+});
+
+describe("form cancel", () => {
+  // Cancel sits beside the submit button and sends a click, not the form.
+  it("renders beside submit and sends its click", async () => {
+    const events = [];
+    const tree = {
+      form: { id: "edit", submitLabel: "Save", cancel: { id: "edit-cancel" }, children: [{ field: { id: "x", kind: "text", label: "X" } }] },
+    };
+    expect(validateTree(tree).ok).toBe(true);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    render(<PluginScreen tree={tree} onEvent={(e) => events.push(e)} />, root);
+    const buttons = root.querySelectorAll("form .cv-row button");
+    expect([...buttons].map((b) => b.textContent)).toEqual(["Save", "Cancel"]);
+    buttons[1].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(events.at(-1)).toEqual({ kind: "click", id: "edit-cancel" });
+    root.remove();
+  });
+});

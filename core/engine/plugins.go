@@ -248,6 +248,19 @@ func (e *Engine) flushPlugin(vault, plugin string, run *pluginRun) {
 	}
 }
 
+// flushExports applies the exports a plugin wrote in its last call and
+// drops its queued notes: for stop, where nothing is drawn again.
+func (e *Engine) flushExports(vault, plugin string, run *pluginRun) {
+	pending := run.pending
+	run.pending = nil
+	run.notes = nil
+	for _, exp := range pending {
+		if err := e.mergeExport(vault, plugin, run, exp); err != nil {
+			e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "shared export: " + err.Error()})
+		}
+	}
+}
+
 func (e *Engine) onDaemonNote(vault, plugin string, note protocol.Notification) {
 	if note.Method == "integration.called" {
 		// The supervisor relayed a call between two plugins: audit it,

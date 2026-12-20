@@ -5,13 +5,69 @@ package gitconfig
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
-// Host is one hosts-table row. Only Patterns are written into the export.
+// Host is one hosts-table row. Patterns and URLs are written into the export.
 type Host struct {
 	// Patterns are the host names or *.domain globs for this row.
 	Patterns []string
+	// URLs are extra remote URL prefixes for this row that a provider
+	// listed, such as https://ORG@dev.azure.com/ or
+	// https://org.visualstudio.com/. Each must name a host the row's
+	// patterns cover; others are not written.
+	URLs []URL
+}
+
+// URL is one remote URL prefix and the host the vault reaches for it.
+type URL struct {
+	Prefix string
+	Host   string
+}
+
+var (
+	hostRE     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	userinfoRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
+
+// Allowed reports whether u can be written for a row with patterns: an
+// https prefix of the form https://[user@]host/ whose host is u.Host and
+// is covered by one of the patterns (exact, or one level under *.domain).
+func Allowed(u URL, patterns []string) bool {
+	host := strings.ToLower(u.Host)
+	if !hostRE.MatchString(host) {
+		return false
+	}
+	rest, ok := strings.CutPrefix(u.Prefix, "https://")
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutSuffix(rest, "/")
+	if !ok {
+		return false
+	}
+	if user, h, found := strings.Cut(rest, "@"); found {
+		if !userinfoRE.MatchString(user) {
+			return false
+		}
+		rest = h
+	}
+	if rest != host {
+		return false
+	}
+	for _, p := range patterns {
+		p = strings.ToLower(p)
+		if p == host {
+			return true
+		}
+		if suffix, wild := strings.CutPrefix(p, "*"); wild {
+			if sub, ok := strings.CutSuffix(host, suffix); ok && sub != "" && !strings.Contains(sub, ".") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Signing is the key chosen with Use to sign commits.
@@ -53,6 +109,12 @@ func Render(f File) string {
 				continue
 			}
 			fmt.Fprintf(&b, "[url \"http://%s/%s/\"]\n\tinsteadOf = https://%s/\n", f.GitAddr, p, p)
+		}
+		for _, u := range h.URLs {
+			if !Allowed(u, h.Patterns) {
+				continue
+			}
+			fmt.Fprintf(&b, "[url \"http://%s/%s/\"]\n\tinsteadOf = %s\n", f.GitAddr, strings.ToLower(u.Host), u.Prefix)
 		}
 	}
 	helper := strings.TrimSpace(f.Helper)

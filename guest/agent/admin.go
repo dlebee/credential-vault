@@ -131,6 +131,8 @@ func (a *Agent) serveAdmin(ctx context.Context, conn net.Conn, body *bufio.Reade
 		_ = writeResult(conn, a.finishRuntime(req))
 	case "have":
 		_ = writeResult(conn, a.have(req))
+	case "drop-tool":
+		_ = writeResult(conn, a.dropTool(req.Name))
 	case "exec":
 		a.serveExec(conn, req)
 		return
@@ -311,6 +313,15 @@ func parseAdmin(fields map[string]json.RawMessage) (adminRequest, error) {
 			}
 		}
 		return req, nil
+	case "drop-tool":
+		if err := onlyFields(fields, "op", "name"); err != nil {
+			return adminRequest{}, err
+		}
+		name, err := jsonString(fields["name"])
+		if err != nil || !validToolName(name) {
+			return adminRequest{}, &wire.ReplyError{Reason: "invalid name"}
+		}
+		return adminRequest{Op: op, Name: name}, nil
 	case "have":
 		if err := onlyFields(fields, "op", "kind", "name", "version", "sha256", "env"); err != nil {
 			return adminRequest{}, err
@@ -649,6 +660,36 @@ func (a *Agent) wrapEnv(final string, req adminRequest) error {
 	}
 	script := shebang + lines.String() + "exec $HERE/" + filepath.Base(bin) + "\n"
 	return os.WriteFile(final, []byte(script), 0o755)
+}
+
+// dropTool removes one installed tool from the vault: its entry, any
+// unpacked root, wheels or wrapped binary, and its have marker. The tools
+// folder is bound live into every shell and daemon root, so it is gone
+// from them at once. A tool that is not there is not an error.
+func (a *Agent) dropTool(name string) error {
+	if a.tools == "" {
+		return &wire.ReplyError{Reason: "tools directory is not configured"}
+	}
+	if !validToolName(name) {
+		return &wire.ReplyError{Reason: "invalid tool name"}
+	}
+	a.toolMu.Lock()
+	defer a.toolMu.Unlock()
+	for _, p := range []string{
+		filepath.Join(a.tools, name),
+		filepath.Join(a.tools, "."+name+".bin"),
+		filepath.Join(a.haveDir(), name),
+	} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("drop %s: %w", name, err)
+		}
+	}
+	for _, p := range []string{filepath.Join(a.tools, name+".root"), filepath.Join(a.tools, name+".wheels")} {
+		if err := os.RemoveAll(p); err != nil {
+			return fmt.Errorf("drop %s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // haveDir records, on the vault's encrypted disk, the digest each tool was

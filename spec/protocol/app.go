@@ -324,12 +324,14 @@ const (
 	// UINotify means a daemon notification arrived. Name is the daemon
 	// method and Params is that notification's params object.
 	UINotify UIKind = "notify"
+	// UIToggle means a switch was flipped. On is its new state.
+	UIToggle UIKind = "toggle"
 )
 
 // UIParams is the params object of ui.
 // Which fields are set depends on Kind.
 type UIParams struct {
-	// Kind is open, click, submit, file, select, or notify.
+	// Kind is open, click, submit, file, select, notify, or toggle.
 	Kind UIKind `json:"kind"`
 	// ID is the component id. Open may omit it. Click, submit, file, and
 	// select require it. Notify does not use it.
@@ -348,6 +350,8 @@ type UIParams struct {
 	// Params is the daemon notification params. It is set only for notify
 	// and is encoded as "values". An omitted object means {}.
 	Params json.RawMessage `json:"-"`
+	// On is the switch's new state. It is set only for toggle.
+	On *bool `json:"on,omitempty"`
 }
 
 // Validate checks the fields that belong to Kind and refuses the others.
@@ -365,9 +369,27 @@ func (p UIParams) Validate() error {
 		return p.validateSelect()
 	case UINotify:
 		return p.validateNotify()
+	case UIToggle:
+		return p.validateToggle()
 	default:
-		return fail("ui kind %q is not one of open, click, submit, file, select, notify", p.Kind)
+		return fail("ui kind %q is not one of open, click, submit, file, select, notify, toggle", p.Kind)
 	}
+}
+
+func (p UIParams) validateToggle() error {
+	if err := validID(p.ID, "ui id"); err != nil {
+		return err
+	}
+	if p.On == nil {
+		return fail("ui toggle: missing on")
+	}
+	if err := p.reject(false, false, false, false); err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(p.Params)) != 0 {
+		return fail("ui toggle: unexpected notify params")
+	}
+	return nil
 }
 
 func (p UIParams) validateOpen() error {
@@ -503,6 +525,9 @@ func (p UIParams) reject(values, name, content, rows bool) error {
 	if !rows && p.Rows != nil {
 		return fail("ui %s: unexpected rows", p.Kind)
 	}
+	if p.Kind != UIToggle && p.On != nil {
+		return fail("ui %s: unexpected on", p.Kind)
+	}
 	return nil
 }
 
@@ -562,6 +587,13 @@ func (p UIParams) MarshalJSON() ([]byte, error) {
 		}
 		fields["rows"] = raw
 	}
+	if p.On != nil {
+		raw, err := marshalValue(*p.On)
+		if err != nil {
+			return nil, err
+		}
+		fields["on"] = raw
+	}
 	if p.Kind == UINotify {
 		raw := bytes.TrimSpace(p.Params)
 		if len(raw) == 0 {
@@ -578,7 +610,7 @@ func (p *UIParams) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return wrap("ui params", err)
 	}
-	if err := unknownFields(fields, "kind", "id", "values", "name", "contentBase64", "rows"); err != nil {
+	if err := unknownFields(fields, "kind", "id", "values", "name", "contentBase64", "rows", "on"); err != nil {
 		return wrap("ui params", err)
 	}
 	kind, err := requireString(fields, "kind")
@@ -627,6 +659,15 @@ func (p *UIParams) UnmarshalJSON(data []byte) error {
 			return wrap("ui contentBase64", err)
 		}
 		out.ContentBase64 = &content
+	}
+	if raw, ok, err := optionalKey(fields, "on"); err != nil {
+		return wrap("ui params", err)
+	} else if ok {
+		var on bool
+		if err := json.Unmarshal(raw, &on); err != nil {
+			return wrap("ui on", err)
+		}
+		out.On = &on
 	}
 	if raw, ok, err := optionalKey(fields, "rows"); err != nil {
 		return wrap("ui params", err)

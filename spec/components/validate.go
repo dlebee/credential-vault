@@ -104,6 +104,7 @@ type walk struct {
 	needs  []need
 	nodes  int
 	depth  int
+	forms  int // forms around the node being checked
 }
 
 func treeErr(path, detail string) *Error {
@@ -173,6 +174,7 @@ func init() {
 		"pick":       checkPick,
 		"filePick":   checkFilePick,
 		"button":     checkButton,
+		"switch":     checkSwitch,
 		"deviceCode": checkDeviceCode,
 		"terminal":   checkTerminal,
 		"log":        checkLog,
@@ -438,7 +440,7 @@ func checkTable(v value, path string, w *walk) error {
 	if err := propsObject(path, v); err != nil {
 		return err
 	}
-	if err := unknownProps(path, v, "id", "columns", "rows", "select", "sortable", "searchable", "empty"); err != nil {
+	if err := unknownProps(path, v, "id", "columns", "rows", "select", "sortable", "searchable", "empty", "selected"); err != nil {
 		return err
 	}
 	if err := requireProps(path, v, "id", "columns", "rows", "select", "sortable", "searchable"); err != nil {
@@ -541,6 +543,30 @@ func checkTable(v value, path string, w *walk) error {
 	if err := checkBool(path+".searchable", v.get("searchable")); err != nil {
 		return err
 	}
+	// selected, when given, is the selection the plugin wants shown: the
+	// page uses it instead of the one it kept (so a plugin can clear it,
+	// for example after saving). Row ids must be listed; single takes one.
+	if v.has("selected") {
+		sel := v.get("selected")
+		if sel.k != kindArr {
+			return treeErr(path+".selected", "expected array")
+		}
+		if v.get("select").s == "single" && len(sel.arr) > 1 {
+			return treeErr(path+".selected", "single select takes at most one row")
+		}
+		if v.get("select").s == "none" && len(sel.arr) > 0 {
+			return treeErr(path+".selected", "select none takes no rows")
+		}
+		for i, r := range sel.arr {
+			p := fmt.Sprintf("%s.selected[%d]", path, i)
+			if r.k != kindStr {
+				return treeErr(p, "expected row id")
+			}
+			if _, ok := rowIDs[r.s]; !ok {
+				return treeErr(p, "unknown row")
+			}
+		}
+	}
 	if v.has("empty") {
 		return checkString(path+".empty", v.get("empty"), true)
 	}
@@ -609,7 +635,7 @@ func checkForm(v value, path string, w *walk) error {
 	if err := propsObject(path, v); err != nil {
 		return err
 	}
-	if err := unknownProps(path, v, "id", "children", "submitLabel"); err != nil {
+	if err := unknownProps(path, v, "id", "children", "submitLabel", "cancel"); err != nil {
 		return err
 	}
 	if err := requireProps(path, v, "id", "children"); err != nil {
@@ -626,6 +652,34 @@ func checkForm(v value, path string, w *walk) error {
 			return err
 		}
 	}
+	// cancel is a second button beside submit: it sends a click with its
+	// id and the form's values are not sent.
+	if v.has("cancel") {
+		c := v.get("cancel")
+		p := path + ".cancel"
+		if err := propsObject(p, c); err != nil {
+			return err
+		}
+		if err := unknownProps(p, c, "id", "label"); err != nil {
+			return err
+		}
+		if err := requireProps(p, c, "id"); err != nil {
+			return err
+		}
+		if err := checkID(p+".id", c.get("id")); err != nil {
+			return err
+		}
+		if err := w.remember(p+".id", c.get("id").s); err != nil {
+			return err
+		}
+		if c.has("label") {
+			if err := checkString(p+".label", c.get("label"), true); err != nil {
+				return err
+			}
+		}
+	}
+	w.forms++
+	defer func() { w.forms-- }()
 	return checkChildren(path+".children", v.get("children"), w)
 }
 
@@ -839,6 +893,46 @@ func checkButton(v value, path string, w *walk) error {
 			return err
 		}
 		w.needs = append(w.needs, need{path: path + ".needs", id: v.get("needs").s})
+	}
+	return nil
+}
+
+// checkSwitch: an on/off switch. Flipping it sends ui toggle with its id
+// and the new state at once, so it is never inside a form.
+func checkSwitch(v value, path string, w *walk) error {
+	if err := propsObject(path, v); err != nil {
+		return err
+	}
+	if err := unknownProps(path, v, "id", "label", "value", "hint", "disabled"); err != nil {
+		return err
+	}
+	if err := requireProps(path, v, "id", "label", "value"); err != nil {
+		return err
+	}
+	if w.forms > 0 {
+		return treeErr(path, "a switch acts at once and cannot be inside a form")
+	}
+	if err := checkID(path+".id", v.get("id")); err != nil {
+		return err
+	}
+	if err := w.remember(path+".id", v.get("id").s); err != nil {
+		return err
+	}
+	if err := checkString(path+".label", v.get("label"), true); err != nil {
+		return err
+	}
+	if err := checkBool(path+".value", v.get("value")); err != nil {
+		return err
+	}
+	if v.has("hint") {
+		if err := checkString(path+".hint", v.get("hint"), true); err != nil {
+			return err
+		}
+	}
+	if v.has("disabled") {
+		if err := checkBool(path+".disabled", v.get("disabled")); err != nil {
+			return err
+		}
 	}
 	return nil
 }

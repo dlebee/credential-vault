@@ -128,7 +128,7 @@ func (h *harness) seedTwoVaults() error {
 	if err := h.installPlugin("prod", "kubernetes", nil); err != nil {
 		return err
 	}
-	if err := h.installPlugin("prod", "git", map[string][]string{"hosts": {"github.com"}}); err != nil {
+	if err := h.installPlugin("prod", "git", nil); err != nil { // Git has no hosts of its own
 		return err
 	}
 	if err := h.installPlugin("prod", "azure-cli", nil); err != nil {
@@ -152,11 +152,7 @@ func (h *harness) seedAllPlugins() error {
 	}
 	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "git", "kubernetes"}
 	for _, id := range order {
-		var vars map[string][]string
-		if id == "git" {
-			vars = map[string][]string{"hosts": {"github.com"}}
-		}
-		if err := h.installPlugin("prod", id, vars); err != nil {
+		if err := h.installPlugin("prod", id, nil); err != nil {
 			return err
 		}
 	}

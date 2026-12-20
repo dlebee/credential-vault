@@ -367,6 +367,15 @@ func (r Request) DecodeAddTool() (AddToolParams, error) {
 	return DecodeAddToolParams(r.Params)
 }
 
+// DecodeRemoveTool decodes removeTool params from a request. They have the
+// same shape as addTool's: the optional tool's name.
+func (r Request) DecodeRemoveTool() (AddToolParams, error) {
+	if r.Method != MethodRemoveTool {
+		return AddToolParams{}, fail("method %q is not %q", r.Method, MethodRemoveTool)
+	}
+	return DecodeAddToolParams(r.Params)
+}
+
 // AddToolResult is the success result of addTool: an empty object.
 type AddToolResult struct{}
 
@@ -808,6 +817,9 @@ func CheckPluginRequest(r Request) error {
 		return err
 	case MethodAddTool:
 		_, err := r.DecodeAddTool()
+		return err
+	case MethodRemoveTool:
+		_, err := r.DecodeRemoveTool()
 		return err
 	case MethodStore:
 		_, err := r.DecodeStore()

@@ -102,7 +102,7 @@ func TestEngineGitScenario(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(view), "Hosts") || strings.Contains(string(view), `"id":"github"`) {
+	if !strings.Contains(string(view), "Hosts") || strings.Contains(string(view), `"id":"host:github"`) {
 		t.Fatalf("view %s", view)
 	}
 	approve(t, g.bio, 1)
@@ -115,11 +115,11 @@ func TestEngineGitScenario(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(view), `"id":"github"`) {
+	if !strings.Contains(string(view), `"id":"host:github"`) {
 		t.Fatalf("added host missing: %s", view)
 	}
 
-	view, err = g.eng.PluginEvent(context.Background(), "prod", "git", protocol.UIParams{Kind: protocol.UISelect, ID: "git-hosts", Rows: []string{"github"}})
+	view, err = g.eng.PluginEvent(context.Background(), "prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +130,10 @@ func TestEngineGitScenario(t *testing.T) {
 		Values: map[string]protocol.UIValue{"host-token": token, "host-push": push},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Save closed the editor: open the row again to paste.
+	if _, err := g.eng.PluginEvent(context.Background(), "prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.pr.Script(promptfake.Answer{Value: []byte(inetfake.DefaultGitHubToken)}); err != nil {
@@ -178,6 +182,47 @@ func TestEngineGitScenario(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("git proxy status %d %s", resp.StatusCode, got)
+	}
+
+	// The host's switch: off takes github.com out of git's config (git on
+	// the Mac uses its own login there) and the vault refuses it; on puts
+	// it back.
+	toggle := func(on bool) {
+		t.Helper()
+		v, err := g.eng.PluginEvent(context.Background(), "prod", "git", protocol.UIParams{Kind: protocol.UIToggle, ID: "host:github", On: &on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf(`"id":"host:github","label":"GitHub · github.com","value":%v`, on)
+		if !strings.Contains(string(v), want) {
+			t.Fatalf("switch after toggle %v: %s", on, v)
+		}
+	}
+	fetchRefs := func() (int, string) {
+		t.Helper()
+		r, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/github.com/acme/widgets.git/info/refs?service=git-upload-pack", nil)
+		r.Header.Set("X-CV-Token", local)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode, string(b)
+	}
+	toggle(false)
+	if body, _ := os.ReadFile(g.exportPath); strings.Contains(string(body), "github.com/") {
+		t.Fatalf("github.com still in git's config with its switch off:\n%s", body)
+	}
+	if code, body := fetchRefs(); code != http.StatusForbidden || !strings.Contains(body, "turned off on Git's Hosts tab") {
+		t.Fatalf("switched-off host: %d %s", code, body)
+	}
+	toggle(true)
+	if body, _ := os.ReadFile(g.exportPath); !strings.Contains(string(body), "github.com/") {
+		t.Fatalf("github.com missing after switching it back on:\n%s", body)
+	}
+	if code, body := fetchRefs(); code != http.StatusOK {
+		t.Fatalf("switched back on: %d %s", code, body)
 	}
 
 	view, err = g.eng.PluginEvent(context.Background(), "prod", "git", protocol.UIParams{Kind: protocol.UIClick, ID: "make-key-btn"})

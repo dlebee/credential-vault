@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,10 +94,14 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 		return e.hostDropHosts(vault, plugin, req)
 	case protocol.MethodAddTool:
 		return e.hostAddTool(ctx, vault, plugin, m, req)
+	case protocol.MethodRemoveTool:
+		return e.hostRemoveTool(ctx, vault, plugin, m, req)
 	case protocol.MethodStore:
 		return e.hostStore(vault, plugin, req)
 	case "askSecret":
 		return e.hostSecret(ctx, vault, plugin, m, req)
+	case "macHookup":
+		return e.hostMacHookup(vault, plugin, m, req)
 	case "loginBox":
 		// Whether the throwaway login box is installed, so a plugin shows
 		// its "Create one in a throwaway browser" button only when it works.
@@ -290,6 +295,81 @@ func (e *Engine) hostAddTool(ctx context.Context, vault, plugin string, m *manif
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	return marshalResp(req.ID, map[string]any{}, 0, "")
+}
+
+// hostRemoveTool takes one of the plugin's optional tools out of the vault
+// after Touch ID, like removing a plugin. Tools are shared in a vault, so
+// one another installed plugin still uses stays on disk; only this
+// plugin's record of it goes.
+func (e *Engine) hostRemoveTool(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
+	params, err := req.DecodeRemoveTool()
+	if err != nil {
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
+	}
+	tool, ok := m.Tools[params.Tool]
+	if !ok || !tool.Optional {
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "tool is not an optional tool of this plugin")
+	}
+	sess := e.session(vault)
+	if sess == nil {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, "vault is locked")
+	}
+	reason := fmt.Sprintf("Remove %s from plugin %s in vault %s.", params.Tool, plugin, vault)
+	res, err := e.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
+	if err != nil {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	if res != biometric.Approved {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, "Touch ID was not approved")
+	}
+	if !e.toolUsedByOther(vault, plugin, params.Tool) {
+		if err := e.agentDropTool(ctx, sess.machine, params.Tool); err != nil {
+			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		}
+	}
+	// installer.RemoveOptional writes the plugin.removeTool audit entry.
+	if err := e.installer.RemoveOptional(ctx, vault, plugin, params.Tool); err != nil {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	return marshalResp(req.ID, map[string]any{}, 0, "")
+}
+
+// toolUsedByOther reports whether another installed plugin in the vault
+// needs a tool of this name: required, or optional and added.
+func (e *Engine) toolUsedByOther(vault, plugin, tool string) bool {
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return true // unsure: keep it
+	}
+	for _, r := range recs {
+		if r.ID == plugin {
+			continue
+		}
+		om := e.installedManifest(vault, r.ID)
+		if om == nil {
+			continue
+		}
+		t, ok := om.Tools[tool]
+		if !ok {
+			continue
+		}
+		if !t.Optional || slices.Contains(r.Optional, tool) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) agentDropTool(ctx context.Context, m vm.Machine, name string) error {
+	c, err := e.dialAgent(ctx, m)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := writeJSONLine(c, map[string]any{"op": "drop-tool", "name": name}); err != nil {
+		return err
+	}
+	return wire.ReadReply(c)
 }
 
 func (e *Engine) pluginMergeLocked(run *pluginRun, name string, files map[string][]byte) ([]byte, error) {

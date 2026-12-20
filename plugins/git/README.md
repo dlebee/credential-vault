@@ -22,7 +22,7 @@ plugins/git/
 
 `start` reads the `git`, `ssh`, and `secret` channels and `helper` (the absolute path of the app's command-line helper on the Mac, or empty). It syncs the proxy, lists signing keys, and writes `{{vault}}.gitconfig`. Shared `config` is rebuilt after plugin.wasm returns.
 
-The screen uses `tabs`: **Hosts**, **Signing keys**, **Setup**. Every click, select, and submit is handled in `ui`. Making a key is slow: `ui` returns a busy view with `progress` at once, the agent daemon makes the key, then notifies `makeKeyDone`. The app delivers that as `ui` `notify` and redraws. Other host and key clicks finish in one daemon call.
+The screen uses `tabs`: **Hosts** and **Signing keys**. Hosts starts with the git-on-this-Mac switch (`use-on-mac`) and the vault's git version (what used to be the Setup tab), then one row per host: a `switch` (`host:<id>`) and an **Edit** button (`edit:<id>`). A host switched off (`setHostOn`, stored as `off`) is left out of `{{vault}}.gitconfig`, so git on the Mac uses its own login there, and the proxy refuses it with "turned off on Git's Hosts tab". Every click, toggle, select, and submit is handled in `ui`. Making a key is slow: `ui` returns a busy view with `progress` at once, the agent daemon makes the key, then notifies `makeKeyDone`. The app delivers that as `ui` `notify` and redraws. Other host and key clicks finish in one daemon call.
 
 Token sources:
 
@@ -33,12 +33,26 @@ The proxy requires `X-CV-Token` (the local channel token written into the export
 
 ## Hosts
 
-Git declares no hosts and asks for none at install (`networkRules: static: [], dynamic: true`). It serves:
+Git declares no hosts and adds none for you (`networkRules: static: [], dynamic: true`). Sources are added on demand, like Kubernetes clusters:
 
-- the hosts its providers answer in `v1/git-hosts`, signed in or not. The providers declare those hosts in their own manifests, and the vault applies every plugin's rules vault-wide, so Git's proxy can reach them. Their rows show on the Hosts tab with push denied; saving a row stores it. A provider's row cannot be removed from Git.
-- hosts you add on the Hosts tab: one exact host, asked with `askHost` (Touch ID), token source `auto`, then **Paste a token…**.
+- **Add a git source…** lists the plugins in the vault that sign in to git hosts (`sources`: GitHub CLI · github.com, Azure CLI · dev.azure.com, with the account or "not signed in yet"), then **Your own host**.
+- A plugin source is the whole provider. Adding it asks the vault, with one Touch ID (`askHosts` with `via`), for the concrete hosts it can't reach yet, each recorded as added by git, provided by that plugin. github.com is declared by GitHub CLI for gh, so it does not prompt. Then `addSource` stores the provider's hosts with push denied. A `*.domain` pattern (Azure DevOps' `*.visualstudio.com`) cannot be asked: it is stored for tokens, and a concrete host is added by hand if needed.
+- **Your own host**: one exact host, asked with `askHost`, token source `auto`, then **Paste a token…**.
 
-The proxy checks the supervisor's provider list every 10 s (a local call, nothing leaves the vault). When the set of providers changes it drops cached answers and notifies `hostsChanged`; the tab then re-reads the hosts and rewrites `{{vault}}.gitconfig`. A cached "signed out" is checked again before git is told to sign in, and the tab asks with `fresh`, so a sign-in takes effect at once.
+The proxy checks the supervisor's provider list every 10 s (local, nothing leaves the vault) and notifies `hostsChanged`, so the tab shows who signs in to each host now; nothing is added on that notice. A cached "signed out" is checked again before git is told to sign in.
+
+## Use on this Mac
+
+Off by default. While off, git on the Mac never touches the vault. Switching **git on this Mac goes through this vault** on asks the app (host method `macHookup`, op `on`) to add one marked block to `~/.gitconfig`:
+
+```
+# >>> credential-vault: git through your vaults (the app adds and removes this block)
+[include]
+	path = <app data>/exports/git/config
+# <<< credential-vault
+```
+
+git then sends the exact hosts Git serves (github.com, dev.azure.com, ...) through the vaults; while a vault is locked those commands fail instead of using the person's own login. **Turn off** (op `off`) removes that block and nothing else. An include the person added by hand reads as `manual` and is left alone. The app does the edit, not plugin.wasm, and only for the official Git plugin; each change is audited as `mac.hookup.on` / `mac.hookup.off`.
 
 ## Exports
 

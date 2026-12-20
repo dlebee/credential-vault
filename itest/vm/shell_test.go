@@ -100,6 +100,21 @@ func TestShellInRealVault(t *testing.T) {
 	run("k9s version --short")
 	wait("Version")
 
+	// Remove k9s (Touch ID): gone from the shell at once, kubectl stays,
+	// and the tab offers Add k9s again.
+	h.Approve(1)
+	view, err = h.Engine.PluginEvent(ctx, vault, "kubernetes", protocol.UIParams{Kind: protocol.UIClick, ID: "remove-k9s"})
+	if err != nil {
+		t.Fatalf("remove k9s: %v", err)
+	}
+	if !strings.Contains(string(view), `"id":"add-k9s"`) {
+		t.Fatalf("tab after removing k9s:\n%s", trimLog(string(view)))
+	}
+	// hash -r: this shell just ran k9s, so it remembers the old path.
+	run("hash -r; ls /root/.cv/tools | tr '\\n' ' '; echo; command -v k9s || echo k9s-$((40+2))-gone; command -v kubectl >/dev/null && echo kubectl-$((40+2))-stays")
+	wait("k9s-42-gone")
+	wait("kubectl-42-stays")
+
 	// A cluster added to Kubernetes shows up for kubectl in the shell, as
 	// <vault>/<cluster> in the shared ~/.kube/config.
 	h.Approve(1) // the cluster address ask

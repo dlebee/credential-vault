@@ -395,6 +395,65 @@ func TestEngineKubernetesFlow(t *testing.T) {
 		t.Fatalf("shared export %s", shared)
 	}
 
+	// The shared kubeconfig lists a vault only while it is unlocked and its
+	// switch is on; the vault's own file always keeps its clusters.
+	sharedPath := filepath.Join(dataRoot, "exports", "kubernetes", "kube", "config")
+	devPath := filepath.Join(dataRoot, "exports", "kubernetes", "kube", "dev.config")
+	sharedHasDev := func() bool {
+		b, err := os.ReadFile(sharedPath)
+		return err == nil && strings.Contains(string(b), "dev/")
+	}
+	devStarts := func(state string) bool {
+		b, err := os.ReadFile(devPath)
+		return err == nil && strings.HasPrefix(string(b), "# cv-shared: "+state+"\n") && strings.Contains(string(b), "dev/")
+	}
+	if !devStarts("open") {
+		b, _ := os.ReadFile(devPath)
+		t.Fatalf("dev's file before lock:\n%s", b)
+	}
+	if err := eng.Lock("dev"); err != nil {
+		t.Fatal(err)
+	}
+	if sharedHasDev() || !devStarts("locked") {
+		b, _ := os.ReadFile(sharedPath)
+		d, _ := os.ReadFile(devPath)
+		t.Fatalf("after locking dev, shared:\n%s\ndev:\n%s", b, d)
+	}
+	if b, _ := os.ReadFile(sharedPath); !strings.Contains(string(b), "prod/aks-prod") {
+		t.Fatalf("prod dropped from shared when dev locked:\n%s", b)
+	}
+	approve(1)
+	if err := eng.Unlock(context.Background(), "dev", "unlock dev again", 0); err != nil {
+		t.Fatal(err)
+	}
+	// The fake vault keeps no plugin data across a lock (a real vault does,
+	// on its disk): import dev's cluster again. Its address is still allowed.
+	if _, err := eng.PluginEvent(context.Background(), "dev", "kubernetes", protocol.UIParams{
+		Kind: protocol.UIFile, ID: "import-kubeconfig", Name: "aks.kubeconfig", ContentBase64: &file,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && !(sharedHasDev() && devStarts("open")); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !(sharedHasDev() && devStarts("open")) {
+		b, _ := os.ReadFile(sharedPath)
+		d, _ := os.ReadFile(devPath)
+		v, _ := eng.PluginView(context.Background(), "dev", "kubernetes")
+		t.Fatalf("after unlocking dev again, shared:\n%s\ndev:\n%.300s\nview %.400s", b, d, v)
+	}
+	off, on := false, true
+	if v, err := eng.PluginEvent(context.Background(), "dev", "kubernetes", protocol.UIParams{Kind: protocol.UIToggle, ID: "shared-kube", On: &off}); err != nil {
+		t.Fatal(err)
+	} else if !strings.Contains(string(v), `"id":"shared-kube"`) {
+		t.Fatalf("no shared switch after toggling: %s", v)
+	}
+	waitUntil(t, func() bool { return !sharedHasDev() && devStarts("off") })
+	if _, err := eng.PluginEvent(context.Background(), "dev", "kubernetes", protocol.UIParams{Kind: protocol.UIToggle, ID: "shared-kube", On: &on}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool { return sharedHasDev() && devStarts("open") })
+
 	// Removing the cluster drops its address rule, with no prompt, so a
 	// re-add would ask Touch ID again.
 	hasHost := func() bool {

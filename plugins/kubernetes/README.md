@@ -30,14 +30,14 @@ The picker groups by where the cluster lives. Group select-all is a button per g
 
 Two clusters that share a name (for example `aks-prod` in two Azure subscriptions) get unique stored names (`aks-prod`, `aks-prod-2`). Names are sanitised so `/` cannot become a second path segment on the channel.
 
-**k9s** is an optional tool (`github:derailed/k9s`, checked against the release's `checksums.sha256`). The Use tab shows **Add k9s** until it is installed; the click asks Touch ID through `addTool`, and then the tab says to run `k9s` in the vault shell. k9s reads the merged `~/.kube/config` kubed writes in the vault, so it sees the same clusters as kubectl. `status` reports `k9s: true` once it is on the path.
+**k9s** is an optional tool (`github:derailed/k9s`, checked against the release's `checksums.sha256`). The Use tab shows **Add k9s** until it is installed; the click asks Touch ID through `addTool`, and then the tab says to run `k9s` in the vault shell and offers **Remove k9s**, which takes it out of the vault through `removeTool` (Touch ID); kubectl and clusters stay. k9s reads the merged `~/.kube/config` kubed writes in the vault, so it sees the same clusters as kubectl. `status` reports `k9s: true` once it is on the path.
 
 AKS clusters whose kubeconfig uses `kubelogin` run that binary as an exec credential when it is installed (optional Azure CLI tool). The status line says when it is missing. Exec tokens are cached until `status.expirationTimestamp` is close, and a cached token is dropped when the cluster answers 401.
 
 Exports:
 
 - `kube/{{vault}}.config` — contexts named `<vault>/<cluster>`, server = channel address, client cert/key/CA from `start`
-- `kube/config` — `merge` of every vault's file. `plugin.wasm` implements `merge`. Shared merge runs after plugin.wasm returns. The engine scenario installs the real `dist/` and checks that `exports/kubernetes/kube/config` contains both vaults' contexts. plugin.wasm merge of two vaults is also checked in the wasm test.
+- `kube/config` — `merge` of the vaults whose file starts with `# cv-shared: open`. Each vault's file starts with that line: `open` while the vault is unlocked and its switch (**List <vault> in the shared kubeconfig while unlocked**, Use tab, kept in the plugin store) is on, `locked` once `stop` rewrites it at lock (the engine applies exports written in `stop`), `off` while the switch is off. The vault's own file always keeps its clusters; files without the line count as open. `plugin.wasm` implements `merge`. Shared merge runs after plugin.wasm returns. The engine scenario installs the real `dist/` and checks that `exports/kubernetes/kube/config` contains both vaults' contexts. plugin.wasm merge of two vaults is also checked in the wasm test.
 
 ## Daemon protocol
 

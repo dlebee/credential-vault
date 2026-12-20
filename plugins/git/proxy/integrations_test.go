@@ -279,38 +279,51 @@ func TestOldTokenSourcesReadAsAuto(t *testing.T) {
 	}
 }
 
-// With no hosts stored, Git serves the hosts its providers bring: one row
-// per preset, push denied, routed by the proxy. Saving a row keeps it;
-// a provider's row cannot be removed from Git.
-func TestProviderHostsWithNothingStored(t *testing.T) {
+// Nothing is added for you: with providers in the vault Git serves no
+// host until a source is added. A source is the whole provider; adding it
+// stores its hosts (push denied) and the source then reads as added.
+func TestSourcesOnDemand(t *testing.T) {
 	sup := twoProviders()
 	cfg := testConfig(t, sup)
-	hosts := effectiveHosts(context.Background(), cfg)
-	var ids []string
-	for _, h := range hosts {
-		ids = append(ids, h.ID+"="+strings.Join(h.Patterns, "+")+"/"+h.Push)
+	if n := len(effectiveHosts(context.Background(), cfg)); n != 0 {
+		t.Fatalf("%d hosts added without asking", n)
 	}
-	if got := strings.Join(ids, " "); got != "azure-devops=dev.azure.com+*.visualstudio.com/denied github=github.com/denied" {
-		t.Fatalf("hosts %s", got)
+	if d := decide("GET", "/github.com/acme/widgets.git/info/refs", "git-upload-pack", effectiveHosts(context.Background(), cfg)); d.Code == 0 {
+		t.Fatal("github.com routed before its source was added")
 	}
-	if d := decide("GET", "/github.com/acme/widgets.git/info/refs", "git-upload-pack", hosts); d.Code != 0 {
-		t.Fatalf("github.com refused: %+v", d)
-	}
-	if d := decide("GET", "/gitlab.com/acme/widgets.git/info/refs", "git-upload-pack", hosts); d.Code == 0 {
-		t.Fatal("a host no one serves was routed")
-	}
-	if _, rerr := dispatch(rpcRequest{Method: "removeHost", Params: []byte(`{"id":"github"}`)}, cfg); rerr == nil || !strings.Contains(rerr.Message, "comes from a plugin") {
-		t.Fatalf("remove provider row: %+v", rerr)
-	}
-	if _, rerr := dispatch(rpcRequest{Method: "saveHost", Params: []byte(`{"id":"github","push":"allowed"}`)}, cfg); rerr != nil {
+	res, rerr := dispatch(rpcRequest{Method: "sources"}, cfg)
+	if rerr != nil {
 		t.Fatal(rerr.Message)
 	}
-	stored, _ := cfg.store.snapshot()
-	if len(stored) != 1 || stored[0].ID != "github" || stored[0].Push != pushAllow {
-		t.Fatalf("stored %+v", stored)
+	raw, _ := json.Marshal(res)
+	for _, want := range []string{
+		`"plugin":"azure-cli","title":"Azure CLI","account":"lab@example.com","signedIn":true,"hosts":["dev.azure.com","*.visualstudio.com"],"ask":["dev.azure.com"],"added":false`,
+		`"plugin":"github-cli","title":"GitHub CLI","account":"octo-lab","signedIn":true,"hosts":["github.com"],"ask":["github.com"],"added":false`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("sources lacks %s:\n%s", want, raw)
+		}
 	}
-	if n := len(effectiveHosts(context.Background(), cfg)); n != 2 {
-		t.Fatalf("github listed twice: %d rows", n)
+	if strings.Contains(string(raw), "lab-token") {
+		t.Fatal("token in sources")
+	}
+	if _, rerr := dispatch(rpcRequest{Method: "addSource", Params: []byte(`{"plugin":"azure-cli"}`)}, cfg); rerr != nil {
+		t.Fatal(rerr.Message)
+	}
+	hosts := effectiveHosts(context.Background(), cfg)
+	if len(hosts) != 1 || hosts[0].ID != "azure-devops" || strings.Join(hosts[0].Patterns, ",") != "dev.azure.com,*.visualstudio.com" || hosts[0].Push != pushDenied {
+		t.Fatalf("after adding Azure CLI: %+v", hosts)
+	}
+	if _, rerr := dispatch(rpcRequest{Method: "addSource", Params: []byte(`{"plugin":"azure-cli"}`)}, cfg); rerr == nil {
+		t.Fatal("added the same source twice")
+	}
+	res, _ = dispatch(rpcRequest{Method: "sources"}, cfg)
+	raw, _ = json.Marshal(res)
+	if !strings.Contains(string(raw), `"ask":["dev.azure.com"],"added":true`) {
+		t.Fatalf("Azure CLI not shown as added: %s", raw)
+	}
+	if d := decide("GET", "/github.com/acme/widgets.git/info/refs", "git-upload-pack", hosts); d.Code == 0 {
+		t.Fatal("github.com routed though only Azure CLI was added")
 	}
 }
 
@@ -384,4 +397,81 @@ func TestSignInTakesEffectAtOnce(t *testing.T) {
 	if tok, _, _, err := hostToken(context.Background(), cfg, gh, "github.com"); err != nil || tok != "gh-lab-token" {
 		t.Fatalf("right after sign-in: %q %v", tok, err)
 	}
+}
+
+// Azure CLI's organization URL forms reach the Hosts list for the Azure
+// DevOps row (only), so the tab writes git rules for
+// https://contoso.visualstudio.com/ and https://contoso@dev.azure.com/.
+func TestHostsCarryProviderURLs(t *testing.T) {
+	sup := twoProviders()
+	az := sup.hosts["azure-cli"]
+	az.URLs = []gitURL{
+		{Prefix: "https://contoso@dev.azure.com/", Host: "dev.azure.com"},
+		{Prefix: "https://contoso.visualstudio.com/", Host: "contoso.visualstudio.com"},
+		{Prefix: "https://github.com/", Host: "github.com"},
+	}
+	sup.hosts["azure-cli"] = az
+	cfg := testConfig(t, sup)
+	for _, p := range []string{"azure-cli", "github-cli"} {
+		if _, rerr := dispatch(rpcRequest{Method: "addSource", Params: []byte(`{"plugin":"` + p + `"}`)}, cfg); rerr != nil {
+			t.Fatal(rerr.Message)
+		}
+	}
+	res, rerr := dispatch(rpcRequest{Method: "listHosts"}, cfg)
+	if rerr != nil {
+		t.Fatal(rerr.Message)
+	}
+	raw, _ := json.Marshal(res)
+	var got struct {
+		Hosts []publicHostView `json:"hosts"`
+	}
+	_ = json.Unmarshal(raw, &got)
+	if len(got.Hosts) != 2 {
+		t.Fatalf("hosts %+v", got.Hosts)
+	}
+	for _, h := range got.Hosts {
+		var prefixes []string
+		for _, u := range h.URLs {
+			prefixes = append(prefixes, u.Prefix)
+		}
+		switch h.ID {
+		case "azure-devops":
+			if strings.Join(prefixes, " ") != "https://contoso@dev.azure.com/ https://contoso.visualstudio.com/" {
+				t.Fatalf("azure urls %v", prefixes)
+			}
+		case "github":
+			if len(prefixes) != 0 {
+				t.Fatalf("github row got Azure CLI's urls %v", prefixes)
+			}
+		}
+	}
+	// The proxy routes the organization host the rule sends it.
+	if d := decide("GET", "/contoso.visualstudio.com/Proj/_git/repo/info/refs", "git-upload-pack", effectiveHosts(context.Background(), cfg)); d.Code != 0 {
+		t.Fatalf("contoso.visualstudio.com refused: %+v", d)
+	}
+}
+
+// Adding Azure CLI as a git source asks for each organization's own host
+// (contoso.visualstudio.com): the *.visualstudio.com pattern cannot be asked,
+// so without this the vault could not reach the organization at all.
+func TestSourceAsksOrganizationHosts(t *testing.T) {
+	sup := twoProviders()
+	az := sup.hosts["azure-cli"]
+	az.URLs = []gitURL{
+		{Prefix: "https://contoso@dev.azure.com/", Host: "dev.azure.com"},
+		{Prefix: "https://contoso.visualstudio.com/", Host: "contoso.visualstudio.com"},
+		{Prefix: "https://evil.example.com/", Host: "evil.example.com"},
+	}
+	sup.hosts["azure-cli"] = az
+	cfg := testConfig(t, sup)
+	for _, s := range cfg.providers.sources(context.Background(), nil) {
+		if s.Plugin != "azure-cli" {
+			continue
+		}
+		if got := strings.Join(s.Ask, " "); got != "dev.azure.com contoso.visualstudio.com" {
+			t.Fatalf("asks %s", got)
+		}
+		return
+	}
+	t.Fatal("no Azure CLI source")
 }

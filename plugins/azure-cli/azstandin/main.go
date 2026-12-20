@@ -42,6 +42,8 @@ func run(args []string) int {
 			fmt.Fprintf(os.Stderr, "azstandin: unknown account %s\n", args[1])
 			return 2
 		}
+	case "rest":
+		return rest(args[1:])
 	case "logout":
 		return logout()
 	case "--version":
@@ -178,4 +180,34 @@ func accountToken(args []string) int {
 		"expires_on":  exp.Unix(),
 		"tokenType":   "Bearer",
 	})
+}
+
+// rest answers the two Azure DevOps calls Azure CLI makes to list the
+// account's organizations, with Azure DevOps' resource only.
+func rest(args []string) int {
+	if !signedIn() {
+		fmt.Fprintln(os.Stderr, "Please run 'az login' to setup account.")
+		return 1
+	}
+	url, resource := "", ""
+	for i, a := range args {
+		if i+1 < len(args) && a == "--url" {
+			url = args[i+1]
+		}
+		if i+1 < len(args) && a == "--resource" {
+			resource = args[i+1]
+		}
+	}
+	if resource != "499b84ac-1321-427f-aa17-267ca6975798" {
+		fmt.Fprintf(os.Stderr, "az rest: resource %q is not in the stand-in\n", resource)
+		return 1
+	}
+	switch {
+	case strings.HasPrefix(url, "https://app.vssps.visualstudio.com/_apis/profile/profiles/me"):
+		return printJSON(map[string]any{"id": "0b9a8f63-1111-4222-8333-944455556666"})
+	case strings.HasPrefix(url, "https://app.vssps.visualstudio.com/_apis/accounts?memberId=0b9a8f63-1111-4222-8333-944455556666"):
+		return printJSON(map[string]any{"value": []map[string]string{{"accountName": "Contoso-Lab"}, {"accountName": "fabrikam"}}})
+	}
+	fmt.Fprintf(os.Stderr, "az rest: %s is not in the stand-in\n", url)
+	return 1
 }

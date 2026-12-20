@@ -18,14 +18,14 @@ import (
 )
 
 const (
-	jsonrpcVersion      = "2.0"
-	codeParseError      = -32700
-	codeInvalidRequest  = -32600
-	codeMethodNotFound  = -32601
-	codeInvalidParams   = -32602
-	codeInternal        = -32603
-	maxControlLine      = 1 << 20
-	maxSecretBytes      = 64 << 10
+	jsonrpcVersion     = "2.0"
+	codeParseError     = -32700
+	codeInvalidRequest = -32600
+	codeMethodNotFound = -32601
+	codeInvalidParams  = -32602
+	codeInternal       = -32603
+	maxControlLine     = 1 << 20
+	maxSecretBytes     = 64 << 10
 )
 
 // config is the daemon's runtime settings.
@@ -404,14 +404,6 @@ func dispatch(req rpcRequest, cfg *config) (any, *rpcError) {
 			return nil, err
 		}
 		hosts, _ := cfg.store.snapshot()
-		if !hostIDTaken(hosts, params.ID) {
-			// A row a provider brought: saving it keeps it, with its push.
-			for _, h := range cfg.providers.hostEntries(context.Background(), hosts) {
-				if h.ID == params.ID {
-					hosts = append(hosts, h)
-				}
-			}
-		}
 		found := false
 		for i, h := range hosts {
 			if h.ID != params.ID {
@@ -439,6 +431,66 @@ func dispatch(req rpcRequest, cfg *config) (any, *rpcError) {
 			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		return statusResult(cfg), nil
+	case "setHostOn":
+		var params struct {
+			ID string `json:"id"`
+			On *bool  `json:"on"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil {
+			return nil, err
+		}
+		if params.On == nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "on is required"}
+		}
+		hosts, _ := cfg.store.snapshot()
+		found := false
+		for i := range hosts {
+			if hosts[i].ID == params.ID {
+				hosts[i].Off = !*params.On
+				found = true
+			}
+		}
+		if !found {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "unknown host"}
+		}
+		if err := cfg.store.setHosts(hosts); err != nil {
+			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+		}
+		return statusResult(cfg), nil
+	case "sources":
+		stored, _ := cfg.store.snapshot()
+		ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+		defer cancel()
+		return map[string]any{"sources": cfg.providers.sources(ctx, stored)}, nil
+	case "addSource":
+		// The whole provider: every host it signs in to becomes a Git host
+		// (push denied). plugin.wasm asks the vault for the addresses first.
+		var params struct {
+			Plugin string `json:"plugin"`
+			Push   string `json:"push"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil {
+			return nil, err
+		}
+		if params.Push != "" && params.Push != pushDenied && params.Push != pushAllow {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "push must be allowed or denied"}
+		}
+		stored, _ := cfg.store.snapshot()
+		ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+		defer cancel()
+		add := cfg.providers.hostEntries(ctx, stored, params.Plugin)
+		for i := range add {
+			if params.Push != "" {
+				add[i].Push = params.Push
+			}
+		}
+		if params.Plugin == "" || len(add) == 0 {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "no new hosts from " + params.Plugin}
+		}
+		if err := cfg.store.setHosts(append(stored, add...)); err != nil {
+			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+		}
+		return statusResult(cfg), nil
 	case "removeHost":
 		var params struct {
 			ID string `json:"id"`
@@ -457,11 +509,6 @@ func dispatch(req rpcRequest, cfg *config) (any, *rpcError) {
 			out = append(out, h)
 		}
 		if !found {
-			for _, h := range cfg.providers.hostEntries(context.Background(), hosts) {
-				if h.ID == params.ID {
-					return nil, &rpcError{Code: codeInvalidParams, Message: h.Name + " comes from a plugin in this vault: remove that plugin to stop serving it"}
-				}
-			}
 			return nil, &rpcError{Code: codeInvalidParams, Message: "unknown host"}
 		}
 		if err := cfg.store.setHosts(out); err != nil {
@@ -525,9 +572,14 @@ type publicHostView struct {
 	Token    string   `json:"token"`
 	Push     string   `json:"push"`
 	HasPaste bool     `json:"hasPaste"`
+	Off      bool     `json:"off,omitempty"`
 	// Via and Account name the plugin that signs in to this host, if any.
 	Via     string `json:"via,omitempty"`
 	Account string `json:"account,omitempty"`
+	// ViaPlugin is that plugin's id, for the vault's "provided by".
+	ViaPlugin string `json:"viaPlugin,omitempty"`
+	// URLs are that plugin's extra remote URL prefixes for this row.
+	URLs []gitURL `json:"urls,omitempty"`
 }
 
 // publicHostsVia adds which plugin serves each host, for the Hosts tab.
@@ -539,7 +591,8 @@ func publicHostsVia(ctx context.Context, hosts []Host, cfg *config) []publicHost
 		}
 		for _, p := range h.Patterns {
 			if s, ok := cfg.providers.serving(ctx, sampleHost(p)); ok {
-				out[i].Via, out[i].Account = s.Title, s.Account
+				out[i].Via, out[i].Account, out[i].ViaPlugin = s.Title, s.Account, s.Plugin
+				out[i].URLs = cfg.providers.urlsFor(ctx, s.Plugin, h.Patterns)
 				break
 			}
 		}
@@ -571,6 +624,7 @@ func publicHost(h Host, st *store) publicHostView {
 		Token:    h.Token,
 		Push:     h.Push,
 		HasPaste: st.pasted(h.ID) != "",
+		Off:      h.Off,
 	}
 }
 

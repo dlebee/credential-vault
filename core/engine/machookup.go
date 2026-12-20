@@ -1,0 +1,182 @@
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/spec/manifest"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+// "Use on this Mac" hookups: a plugin's switch that points a tool on the
+// Mac at the vault. The app does the edit, never plugin.wasm, and only for
+// a fixed hookup tied to one official plugin. Every hookup is off until
+// the person turns it on, and turning it off removes exactly what was added.
+//
+// git: a marked include block in ~/.gitconfig pointing at Git's shared
+// export, which covers every vault with Git.
+
+const (
+	hookupBegin = "# >>> credential-vault: git through your vaults (the app adds and removes this block)"
+	hookupEnd   = "# <<< credential-vault"
+)
+
+// macHookupParams is the macHookup request: op get, on or off.
+type macHookupParams struct {
+	Op string `json:"op"`
+}
+
+// hookupHome is the home folder whose ~/.gitconfig is edited. Tests set HOME.
+func hookupHome() (string, error) {
+	if h := os.Getenv("HOME"); h != "" {
+		return h, nil
+	}
+	return os.UserHomeDir()
+}
+
+func (e *Engine) hostMacHookup(vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
+	if m == nil || m.ID != "git" || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
+	}
+	var p macHookupParams
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "invalid macHookup params")
+	}
+	home, err := hookupHome()
+	if err != nil {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	path := filepath.Join(home, ".gitconfig")
+	include := filepath.Join(e.root, "exports", "git", "config")
+	switch p.Op {
+	case "get":
+	case "on":
+		if err := gitHookupOn(path, include, home); err != nil {
+			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		}
+		e.auditHookup(vault, plugin, "on", path)
+	case "off":
+		if err := gitHookupOff(path); err != nil {
+			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		}
+		e.auditHookup(vault, plugin, "off", path)
+	default:
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "op must be get, on or off")
+	}
+	state, err := gitHookupState(path, include, home)
+	if err != nil {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	return marshalResp(req.ID, map[string]any{"state": state, "file": tildePath(path, home), "include": tildePath(include, home)}, 0, "")
+}
+
+// gitHookupState is on (our block is there), manual (the include is there
+// but not in our block: added by hand, which off leaves alone) or off.
+func gitHookupState(path, include, home string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "off", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	text := string(raw)
+	if strings.Contains(text, hookupBegin) {
+		return "on", nil
+	}
+	for _, p := range []string{include, tildePath(include, home)} {
+		if strings.Contains(text, p) {
+			return "manual", nil
+		}
+	}
+	return "off", nil
+}
+
+func gitHookupOn(path, include, home string) error {
+	state, err := gitHookupState(path, include, home)
+	if err != nil {
+		return err
+	}
+	if state != "off" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	text := string(raw)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	text += fmt.Sprintf("%s\n[include]\n\tpath = %s\n%s\n", hookupBegin, quoteGitPath(include), hookupEnd)
+	return writeKeepingMode(path, text)
+}
+
+func gitHookupOff(path string) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lines := strings.SplitAfter(string(raw), "\n")
+	var out strings.Builder
+	in := false
+	for _, l := range lines {
+		t := strings.TrimRight(l, "\r\n")
+		switch {
+		case t == hookupBegin:
+			in = true
+		case in && t == hookupEnd:
+			in = false
+		case !in:
+			out.WriteString(l)
+		}
+	}
+	if out.Len() == len(raw) {
+		return nil
+	}
+	return writeKeepingMode(path, out.String())
+}
+
+// writeKeepingMode replaces path atomically, keeping its mode (0644 new).
+func writeKeepingMode(path, text string) error {
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	tmp := path + ".cv-tmp"
+	if err := os.WriteFile(tmp, []byte(text), mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// quoteGitPath quotes a path for a git config value when it has spaces.
+func quoteGitPath(p string) string {
+	if strings.ContainsAny(p, " \t#;\"\\") {
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p) + `"`
+	}
+	return p
+}
+
+func tildePath(p, home string) string {
+	if home != "" && strings.HasPrefix(p, home+string(filepath.Separator)) {
+		return "~" + strings.TrimPrefix(p, home)
+	}
+	return p
+}
+
+func (e *Engine) auditHookup(vault, plugin, op, path string) {
+	log, err := e.logFor(vault)
+	if err != nil {
+		return
+	}
+	_, _ = log.Append(audit.Entry{Vault: vault, Plugin: plugin, Kind: "mac.hookup." + op, Fields: map[string]string{"file": path}})
+}

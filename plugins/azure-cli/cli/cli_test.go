@@ -201,6 +201,16 @@ func TestDaemonStandinFlow(t *testing.T) {
 	if !hosts.SignedIn || hosts.Account != "lab@example.com" || strings.Join(hosts.Hosts, ",") != "dev.azure.com,*.visualstudio.com" {
 		t.Fatalf("git-hosts %+v", hosts)
 	}
+	// Each Azure DevOps organization of the account gets its two URL forms,
+	// so git sends https://ORG@dev.azure.com/ and ORG.visualstudio.com remotes
+	// to the vault too.
+	var prefixes []string
+	for _, u := range hosts.URLs {
+		prefixes = append(prefixes, u.Prefix+">"+u.Host)
+	}
+	if got := strings.Join(prefixes, " "); got != "https://Contoso-Lab@dev.azure.com/>dev.azure.com https://contoso-lab.visualstudio.com/>contoso-lab.visualstudio.com https://fabrikam@dev.azure.com/>dev.azure.com https://fabrikam.visualstudio.com/>fabrikam.visualstudio.com" {
+		t.Fatalf("urls %s", got)
+	}
 	for _, host := range []string{"dev.azure.com", "contoso.visualstudio.com"} {
 		var c gitCredentialAnswer
 		if msg := rpcRaw(t, conn, 5, callGitCredential, map[string]string{"host": host}, &c); msg != "" {

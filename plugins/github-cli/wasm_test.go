@@ -130,10 +130,12 @@ type fakeHost struct {
 	status   map[string]any
 	calls    map[string]int
 	lastUser string
+	store    map[string]string
+	exports  map[string]string
 }
 
 func newFakeHost() *fakeHost {
-	h := &fakeHost{calls: map[string]int{}}
+	h := &fakeHost{calls: map[string]int{}, store: map[string]string{}, exports: map[string]string{}}
 	h.setSignedOut()
 	return h
 }
@@ -201,6 +203,44 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 		got, err := msg.Request()
 		if err != nil {
 			return nil, err
+		}
+		switch got.Method {
+		case protocol.MethodStore:
+			sp, err := got.DecodeStore()
+			if err != nil {
+				return nil, err
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			result := map[string]string{}
+			switch sp.Op {
+			case protocol.StoreGet:
+				result["value"] = h.store[sp.Key]
+			case protocol.StoreSet:
+				h.store[sp.Key] = *sp.Value
+			}
+			out, err := protocol.NewResult(got.ID, result)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(out)
+		case protocol.MethodExport:
+			ep, err := got.DecodeExport()
+			if err != nil {
+				return nil, err
+			}
+			body, err := protocol.DecodeContent(ep.ContentBase64)
+			if err != nil {
+				return nil, err
+			}
+			h.mu.Lock()
+			h.exports[ep.Name] = string(body)
+			h.mu.Unlock()
+			out, err := protocol.NewResult(got.ID, map[string]any{})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(out)
 		}
 		if got.Method != protocol.MethodDaemon {
 			return nil, errUnexpected("request", got.Method)
@@ -332,4 +372,41 @@ func (e unexpected) Error() string { return string(e) }
 
 func errUnexpected(kind, value string) error {
 	return unexpected("unexpected " + kind + " " + value)
+}
+
+// The "gh in Terminal" switch: off writes empty gh files (the app then
+// leaves gh on your own login) and is remembered; on writes them back.
+func TestGhOnMacSwitch(t *testing.T) {
+	requireWasip1(t)
+	host := newFakeHost()
+	host.setSignedInOne()
+	p, err := wasmhost.Load(context.Background(), buildPluginWasm(t), wasmhost.Limits{Host: host.handle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	start, _ := json.Marshal(protocol.StartParams{Vault: "prod", Channels: map[string]protocol.Channel{"api": {Address: "/tmp/cv/api.sock"}}})
+	if _, err := p.Call(context.Background(), protocol.MethodStart, start); err != nil {
+		t.Fatal(err)
+	}
+	view := callUI(t, p, mustUI(t, protocol.UIParams{Kind: protocol.UIOpen}))
+	assertValid(t, view)
+	assertContains(t, view, `"id":"gh-on-mac"`)
+	assertContains(t, view, `"value":true`)
+	if !strings.Contains(host.exports["gh/prod/config.yml"], "http_unix_socket") {
+		t.Fatalf("config.yml %q", host.exports["gh/prod/config.yml"])
+	}
+	off := false
+	view = callUI(t, p, mustUI(t, protocol.UIParams{Kind: protocol.UIToggle, ID: "gh-on-mac", On: &off}))
+	assertValid(t, view)
+	assertContains(t, view, `"value":false`)
+	if host.exports["gh/prod/config.yml"] != "" || host.exports["gh/prod/hosts.yml"] != "" || host.store["gh-on-mac-off"] != "1" {
+		t.Fatalf("off: exports %q store %q", host.exports, host.store)
+	}
+	on := true
+	view = callUI(t, p, mustUI(t, protocol.UIParams{Kind: protocol.UIToggle, ID: "gh-on-mac", On: &on}))
+	assertContains(t, view, `"value":true`)
+	if !strings.Contains(host.exports["gh/prod/config.yml"], "http_unix_socket") || host.store["gh-on-mac-off"] != "" {
+		t.Fatalf("on again: exports %q store %q", host.exports, host.store)
+	}
 }

@@ -117,6 +117,10 @@ func decide(method, path, service string, hosts []Host) decision {
 		d.Code, d.Reason = http.StatusForbidden, "vault: "+d.Host+" is not a git host in this vault"
 		return d
 	}
+	if h.Off {
+		d.Code, d.Reason = http.StatusForbidden, "vault: "+d.Host+" is turned off on Git's Hosts tab"
+		return d
+	}
 	d.Entry = h
 	m := gitPathRE.FindStringSubmatch(d.Sub)
 	if m == nil || strings.Contains(d.Sub, "..") {

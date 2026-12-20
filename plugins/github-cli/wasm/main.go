@@ -23,6 +23,7 @@ const (
 	varAPI      = "api"
 	varExports  = "exports"
 	varWritten  = "ghExport"
+	varMacOff   = "macOff"
 	varStatus   = "status"
 	varSelected = "selected"
 	varError    = "error"
@@ -56,6 +57,11 @@ func start() int32 {
 	if ch, ok := params.Channels["api"]; ok {
 		pdk.SetVar(varAPI, []byte(ch.Address))
 	}
+	if v, _ := storeGet(storeMacOff); v == "1" {
+		pdk.SetVar(varMacOff, []byte("1"))
+	} else {
+		pdk.SetVar(varMacOff, nil)
+	}
 	if err := refreshStatus(); err != nil {
 		pdk.SetVar(varError, []byte(err.Error()))
 	}
@@ -73,6 +79,7 @@ func stop() int32 {
 	pdk.SetVar(varAPI, nil)
 	pdk.SetVar(varExports, nil)
 	pdk.SetVar(varWritten, nil)
+	pdk.SetVar(varMacOff, nil)
 	pdk.SetVar(varStatus, nil)
 	pdk.SetVar(varSelected, nil)
 	pdk.SetVar(varError, nil)
@@ -110,6 +117,12 @@ func ui() int32 {
 		// The daemon says the sign-in ended: read the status again.
 		if err := refreshStatus(); err != nil {
 			pdk.SetVar(varError, []byte(err.Error()))
+		}
+	case protocol.UIToggle:
+		if ev.ID == "gh-on-mac" && ev.On != nil {
+			if err := setMacOn(*ev.On); err != nil {
+				pdk.SetVar(varError, []byte(err.Error()))
+			}
 		}
 	}
 	tree := view()
@@ -224,6 +237,21 @@ func writeGHConfig() error {
 	sock := string(pdk.GetVar(varAPI))
 	vault := string(pdk.GetVar(varVault))
 	if sock == "" || vault == "" || strings.ContainsAny(sock, "\"\n\r") {
+		return nil
+	}
+	if string(pdk.GetVar(varMacOff)) == "1" {
+		// Switched off: empty files. The app links gh on the Mac only to a
+		// vault whose config.yml has content, so gh stays on your own login.
+		if string(pdk.GetVar(varWritten)) == "off" {
+			return nil
+		}
+		if err := exportFile("gh/"+vault+"/config.yml", nil); err != nil {
+			return err
+		}
+		if err := exportFile("gh/"+vault+"/hosts.yml", nil); err != nil {
+			return err
+		}
+		pdk.SetVar(varWritten, []byte("off"))
 		return nil
 	}
 	user := loadStatus().Active
@@ -516,8 +544,93 @@ func macGhLines() []any {
 	if vault == "" || len(pdk.GetVar(varAPI)) == 0 {
 		return []any{map[string]any{"text": map[string]any{"value": "Use gh in the vault's Shell tab.", "tone": "muted"}}}
 	}
-	return []any{map[string]any{"text": map[string]any{
-		"value": "gh in Terminal uses " + vault + "'s sign-in while it is open, and your own gh login when it is locked. The token stays in the vault. Clone and push go through Git's github.com route.",
-		"tone":  "muted",
+	on := string(pdk.GetVar(varMacOff)) != "1"
+	hint := "While " + vault + " is open, gh in Terminal uses its sign-in; locked, your own gh login. The token stays in the vault. Clone and push go through Git's github.com route."
+	if !on {
+		hint = "Off: gh in Terminal always uses your own gh login. Use gh in the vault's Shell tab."
+	}
+	return []any{map[string]any{"switch": map[string]any{
+		"id":    "gh-on-mac",
+		"label": "gh in Terminal uses " + vault + "'s sign-in",
+		"value": on,
+		"hint":  hint,
 	}}}
+}
+
+// storeMacOff remembers, per vault, that gh on the Mac is switched off.
+const storeMacOff = "gh-on-mac-off"
+
+func setMacOn(on bool) error {
+	v := "1"
+	if on {
+		v = ""
+	}
+	if err := storeSet(storeMacOff, v); err != nil {
+		return err
+	}
+	if on {
+		pdk.SetVar(varMacOff, nil)
+	} else {
+		pdk.SetVar(varMacOff, []byte("1"))
+	}
+	pdk.SetVar(varWritten, nil) // write the files for the new state
+	return writeGHConfig()
+}
+
+func storeGet(key string) (string, error) {
+	id := nextID.Add(1)
+	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodStore, protocol.StoreParams{Op: protocol.StoreGet, Key: key})
+	if err != nil {
+		return "", err
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		return "", err
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return "", err
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return "", err
+	}
+	if resp.Error != nil {
+		return "", nil
+	}
+	var result struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		var s string
+		if err2 := json.Unmarshal(resp.Result, &s); err2 == nil {
+			return s, nil
+		}
+		return "", err
+	}
+	return result.Value, nil
+}
+
+func storeSet(key, value string) error {
+	id := nextID.Add(1)
+	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodStore, protocol.StoreParams{Op: protocol.StoreSet, Key: key, Value: &value})
+	if err != nil {
+		return err
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		return err
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return err
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return fmt.Errorf("store: %s", resp.Error.Message)
+	}
+	return nil
 }

@@ -332,8 +332,18 @@ describe("screens", () => {
       "aks-prod-dns-1a2b.hcp.eastus.azmk8s.io:443",
       "lke-dev-7c1e.us-east.linodelke.net:443",
     ]);
-    // An asked rule says which plugin's integration listed the host.
-    expect(text(root)).toContain("kubernetes · via azure-cli");
+    // Added by and Provided by are separate columns: the AKS cluster rule
+    // was added by kubernetes and provided by azure-cli.
+    const row = [...root.querySelectorAll(".rules-table tbody tr")].find((tr) => tr.textContent.includes("aks-prod-dns"));
+    const cells = [...row.querySelectorAll("td")].map((td) => td.textContent.trim());
+    expect(cells[1]).toBe("kubernetes");
+    expect(cells[2]).toBe("azure-cli");
+    const own = [...root.querySelectorAll(".rules-table tbody tr")].find((tr) => tr.textContent.includes("login.microsoftonline.com"));
+    expect([...own.querySelectorAll("td")][2].textContent.trim()).toBe("—");
+    const header0 = (label) => [...root.querySelectorAll(".rules-table th button")].find((b) => b.textContent.includes(label));
+    expect(header0("Added by")).toBeTruthy();
+    header0("Provided by").click();
+    await waitFor(() => header0("Provided by").closest("th").getAttribute("aria-sort") === "ascending");
     const header = (label) => [...root.querySelectorAll(".rules-table th button")].find((b) => b.textContent.includes(label));
     header("Host").click();
     await waitFor(() => hosts()[0] === "aks-prod-dns-1a2b.hcp.eastus.azmk8s.io:443");

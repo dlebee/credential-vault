@@ -29,6 +29,9 @@ type Host struct {
 	Token string `json:"token"`
 	// Push is denied or allowed.
 	Push string `json:"push"`
+	// Off means the person turned this host off on the Hosts tab: git on
+	// the Mac is not sent here for it and the proxy refuses it.
+	Off bool `json:"off,omitempty"`
 }
 
 var hostNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)

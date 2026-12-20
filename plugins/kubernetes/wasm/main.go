@@ -33,7 +33,13 @@ const (
 	varSelected = "selected"
 	varJob      = "job"
 	varFrom     = "from"
-	varK9s      = "k9s"
+	// varExported is the last kubeconfig written for this vault (without
+	// its marker line) and varExportName its export name, so stop can
+	// mark it locked without asking the daemon.
+	varExported   = "exported"
+	varExportName = "exportName"
+	varSharedOff  = "sharedOff"
+	varK9s        = "k9s"
 
 	screenHome = "home"
 	screenAdd  = "add"
@@ -100,6 +106,11 @@ func start() int32 {
 	pdk.SetVar(varExports, []byte(params.Exports))
 	pdk.SetVar(varChannel, raw)
 	pdk.SetVar(varScreen, []byte(screenHome))
+	if v, _ := storeGet(storeSharedOff); v == "1" {
+		pdk.SetVar(varSharedOff, []byte("1"))
+	} else {
+		pdk.SetVar(varSharedOff, nil)
+	}
 	if err := refresh(); err != nil {
 		pdk.SetVar(varLevel, []byte("warning"))
 		pdk.SetVar(varStatus, []byte(err.Error()))
@@ -117,7 +128,12 @@ func start() int32 {
 //
 //go:wasmexport stop
 func stop() int32 {
-	for _, k := range []string{varVault, varExports, varChannel, varScreen, varStatus, varLevel, varClusters, varDiscover, varPicked, varFilter, varFrom, varProgress, varError, varSelected, varJob} {
+	// The vault is locking: mark its kubeconfig locked, so the shared
+	// kube/config drops its clusters. Its own file keeps them.
+	if body, name := pdk.GetVar(varExported), string(pdk.GetVar(varExportName)); len(body) > 0 && name != "" && string(pdk.GetVar(varSharedOff)) != "1" {
+		_ = exportFile(name, []byte(sharedMarker(markerLocked)+string(body)))
+	}
+	for _, k := range []string{varVault, varExports, varChannel, varScreen, varStatus, varLevel, varClusters, varDiscover, varPicked, varFilter, varFrom, varProgress, varError, varSelected, varJob, varExported, varExportName, varSharedOff} {
 		pdk.SetVar(k, nil)
 	}
 	if err := pdk.OutputJSON(map[string]any{}); err != nil {
@@ -164,6 +180,9 @@ func merge() int32 {
 		if err != nil {
 			return fail(err)
 		}
+		if !inShared(raw) {
+			continue // locked, or its switch is off
+		}
 		files[vault] = raw
 	}
 	merged := mergeKubeconfigs(files)
@@ -186,6 +205,11 @@ func handleUI(ev protocol.UIParams) error {
 		return refresh()
 	case protocol.UINotify:
 		return handleNotify(ev)
+	case protocol.UIToggle:
+		if ev.ID == "shared-kube" && ev.On != nil {
+			return setSharedOn(*ev.On)
+		}
+		return nil
 	case protocol.UISelect:
 		raw, _ := json.Marshal(ev.Rows)
 		switch ev.ID {
@@ -215,6 +239,12 @@ func handleClick(id string) error {
 		// k9s is an optional tool of this plugin: the app downloads it,
 		// asks Touch ID, and puts it in the vault, where every shell has it.
 		if err := addTool("k9s"); err != nil {
+			return err
+		}
+		return refresh()
+	case "remove-k9s":
+		// Takes k9s out of the vault (Touch ID); kubectl and clusters stay.
+		if err := toolCall(protocol.MethodRemoveTool, "k9s"); err != nil {
 			return err
 		}
 		return refresh()
@@ -575,7 +605,113 @@ func writeExport() error {
 	if exp.Name == "" {
 		exp.Name = "kube/" + vault + ".config"
 	}
-	return exportFile(exp.Name, []byte(exp.Kubeconfig))
+	pdk.SetVar(varExported, []byte(exp.Kubeconfig))
+	pdk.SetVar(varExportName, []byte(exp.Name))
+	state := markerOpen
+	if string(pdk.GetVar(varSharedOff)) == "1" {
+		state = markerOff
+	}
+	return exportFile(exp.Name, []byte(sharedMarker(state)+exp.Kubeconfig))
+}
+
+// The first line of each vault's kubeconfig says whether the shared
+// kube/config lists its clusters: open (the vault is unlocked and its
+// switch is on), locked, or off (switched off). kubectl reads it as a
+// comment; merge reads it to choose.
+const (
+	markerPrefix = "# cv-shared: "
+	markerOpen   = "open"
+	markerLocked = "locked"
+	markerOff    = "off"
+
+	storeSharedOff = "shared-kubeconfig-off"
+)
+
+func sharedMarker(state string) string { return markerPrefix + state + "\n" }
+
+// inShared reports whether a vault's file belongs in the shared file.
+// Files from before the marker count as open.
+func inShared(raw []byte) bool {
+	first, _, _ := strings.Cut(string(raw), "\n")
+	state, ok := strings.CutPrefix(strings.TrimSpace(first), strings.TrimSpace(markerPrefix))
+	if !ok {
+		return true
+	}
+	return strings.TrimSpace(state) == markerOpen
+}
+
+func setSharedOn(on bool) error {
+	v := "1"
+	if on {
+		v = ""
+	}
+	if err := storeSet(storeSharedOff, v); err != nil {
+		return err
+	}
+	if on {
+		pdk.SetVar(varSharedOff, nil)
+	} else {
+		pdk.SetVar(varSharedOff, []byte("1"))
+	}
+	return writeExport()
+}
+
+func storeGet(key string) (string, error) {
+	id := nextID.Add(1)
+	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodStore, protocol.StoreParams{Op: protocol.StoreGet, Key: key})
+	if err != nil {
+		return "", err
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		return "", err
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return "", err
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return "", err
+	}
+	if resp.Error != nil {
+		return "", nil
+	}
+	var result struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		var s string
+		if err2 := json.Unmarshal(resp.Result, &s); err2 == nil {
+			return s, nil
+		}
+		return "", err
+	}
+	return result.Value, nil
+}
+
+func storeSet(key, value string) error {
+	id := nextID.Add(1)
+	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodStore, protocol.StoreParams{Op: protocol.StoreSet, Key: key, Value: &value})
+	if err != nil {
+		return err
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		return err
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return err
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return fmt.Errorf("store: %s", resp.Error.Message)
+	}
+	return nil
 }
 
 func view() map[string]any {
@@ -643,6 +779,9 @@ func homeView() map[string]any {
 		use = append(use,
 			map[string]any{"text": map[string]any{"value": "k9s is in this vault's shell and reads the same clusters:", "tone": "muted"}},
 			map[string]any{"copyLine": map[string]any{"value": "k9s", "label": "in the vault shell"}},
+			map[string]any{"row": []any{
+				map[string]any{"button": map[string]any{"id": "remove-k9s", "label": "Remove k9s"}},
+			}},
 		)
 	} else {
 		use = append(use, map[string]any{"row": []any{
@@ -1077,6 +1216,20 @@ func useLines(rows []clusterRow) []any {
 		"label": "Kubeconfig",
 		"value": path,
 	}})
+	on := string(pdk.GetVar(varSharedOff)) != "1"
+	hint := "kubectl's shared file has " + vault + "'s clusters while " + vault + " is unlocked, and drops them when it locks. This vault's own file above always has them."
+	if !on {
+		hint = "Off: the shared file never lists " + vault + "'s clusters. Use this vault's own file above."
+	}
+	out = append(out,
+		map[string]any{"switch": map[string]any{
+			"id":    "shared-kube",
+			"label": "List " + vault + " in the shared kubeconfig while unlocked",
+			"value": on,
+			"hint":  hint,
+		}},
+		map[string]any{"copyLine": map[string]any{"label": "Shared kubeconfig", "value": dir + "/kube/config"}},
+	)
 	return out
 }
 
@@ -1161,9 +1314,12 @@ func pickedClusterIDs() []string {
 }
 
 // addTool asks the app to add one of this plugin's optional tools.
-func addTool(name string) error {
+func addTool(name string) error { return toolCall(protocol.MethodAddTool, name) }
+
+// toolCall sends addTool or removeTool for one optional tool.
+func toolCall(method, name string) error {
 	id := nextID.Add(1)
-	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodAddTool, map[string]string{"tool": name})
+	req, err := protocol.NewRequest(protocol.NumberID(id), method, map[string]string{"tool": name})
 	if err != nil {
 		return err
 	}
@@ -1180,7 +1336,7 @@ func addTool(name string) error {
 		return err
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("add %s: %s", name, resp.Error.Message)
+		return fmt.Errorf("%s %s: %s", method, name, resp.Error.Message)
 	}
 	return nil
 }

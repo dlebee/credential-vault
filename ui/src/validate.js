@@ -23,6 +23,7 @@ export const COMPONENTS = [
   "pick",
   "filePick",
   "button",
+  "switch",
   "deviceCode",
   "terminal",
   "log",
@@ -252,6 +253,7 @@ const VALIDATORS = {
       "sortable",
       "searchable",
       "empty",
+      "selected",
     ]);
     requireProps(path, value, ["id", "columns", "rows", "select", "sortable", "searchable"]);
     checkId(path + ".id", value.id);
@@ -296,6 +298,16 @@ const VALIDATORS = {
     checkEnum(path + ".select", value.select, ["none", "single", "many"]);
     checkBool(path + ".sortable", value.sortable);
     checkBool(path + ".searchable", value.searchable);
+    if (value.selected !== undefined) {
+      if (!Array.isArray(value.selected)) fail(path + ".selected", "expected array");
+      if (value.select === "single" && value.selected.length > 1) fail(path + ".selected", "single select takes at most one row");
+      if (value.select === "none" && value.selected.length > 0) fail(path + ".selected", "select none takes no rows");
+      const ids = new Set(value.rows.map((r) => r.id));
+      value.selected.forEach((r, i) => {
+        if (typeof r !== "string") fail(path + ".selected[" + i + "]", "expected row id");
+        if (!ids.has(r)) fail(path + ".selected[" + i + "]", "unknown row");
+      });
+    }
     if (value.empty !== undefined) checkString(path + ".empty", value.empty);
   },
   keyValue(value, path) {
@@ -324,12 +336,26 @@ const VALIDATORS = {
   },
   form(value, path, ctx) {
     if (!isPlainObject(value)) fail(path, "expected props object");
-    unknownProps(path, value, ["id", "children", "submitLabel"]);
+    unknownProps(path, value, ["id", "children", "submitLabel", "cancel"]);
     requireProps(path, value, ["id", "children"]);
     checkId(path + ".id", value.id);
     rememberId(ctx, path + ".id", value.id);
     if (value.submitLabel !== undefined) checkString(path + ".submitLabel", value.submitLabel);
-    checkChildren(path + ".children", value.children, ctx);
+    if (value.cancel !== undefined) {
+      const p = path + ".cancel";
+      if (!isPlainObject(value.cancel)) fail(p, "expected props object");
+      unknownProps(p, value.cancel, ["id", "label"]);
+      requireProps(p, value.cancel, ["id"]);
+      checkId(p + ".id", value.cancel.id);
+      rememberId(ctx, p + ".id", value.cancel.id);
+      if (value.cancel.label !== undefined) checkString(p + ".label", value.cancel.label);
+    }
+    ctx.forms = (ctx.forms || 0) + 1;
+    try {
+      checkChildren(path + ".children", value.children, ctx);
+    } finally {
+      ctx.forms -= 1;
+    }
   },
   field(value, path, ctx) {
     if (!isPlainObject(value)) fail(path, "expected props object");
@@ -420,6 +446,20 @@ const VALIDATORS = {
       checkId(path + ".needs", value.needs);
       ctx.needs.push({ path: path + ".needs", tableId: value.needs });
     }
+  },
+  // An on/off switch. Flipping it sends a toggle event at once, so it is
+  // never inside a form.
+  switch(value, path, ctx) {
+    if (!isPlainObject(value)) fail(path, "expected props object");
+    unknownProps(path, value, ["id", "label", "value", "hint", "disabled"]);
+    requireProps(path, value, ["id", "label", "value"]);
+    if (ctx.forms > 0) fail(path, "a switch acts at once and cannot be inside a form");
+    checkId(path + ".id", value.id);
+    rememberId(ctx, path + ".id", value.id);
+    checkString(path + ".label", value.label);
+    checkBool(path + ".value", value.value);
+    if (value.hint !== undefined) checkString(path + ".hint", value.hint);
+    if (value.disabled !== undefined) checkBool(path + ".disabled", value.disabled);
   },
   deviceCode(value, path) {
     if (!isPlainObject(value)) fail(path, "expected props object");

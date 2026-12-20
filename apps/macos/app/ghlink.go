@@ -131,7 +131,9 @@ func (g *ghLinker) reconcile() error {
 		if n == "" || strings.ContainsAny(n, `/\`) || n == "." || n == ".." {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(g.export(n), "config.yml")); err == nil {
+		// An empty config.yml means GitHub CLI's "gh in Terminal" switch
+		// is off in that vault: gh stays on your own login for it.
+		if fi, err := os.Stat(filepath.Join(g.export(n), "config.yml")); err == nil && fi.Size() > 0 {
 			withGh = append(withGh, n)
 		}
 	}

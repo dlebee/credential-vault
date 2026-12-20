@@ -67,11 +67,11 @@ func TestPluginWasm(t *testing.T) {
 	if err := components.Validate(view); err != nil {
 		t.Fatalf("open tree: %v\n%s", err, view)
 	}
-	if !strings.Contains(string(view), `"Hosts"`) || !strings.Contains(string(view), `"Signing keys"`) || !strings.Contains(string(view), `"Setup"`) {
+	if !strings.Contains(string(view), `"Hosts"`) || !strings.Contains(string(view), `"Signing keys"`) || strings.Contains(string(view), `"Setup"`) || !strings.Contains(string(view), `"id":"use-on-mac"`) {
 		t.Fatalf("tabs missing: %s", view)
 	}
 
-	sel, err := json.Marshal(protocol.UIParams{Kind: protocol.UISelect, ID: "git-hosts", Rows: []string{"github"}})
+	sel, err := json.Marshal(protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestPluginWasm(t *testing.T) {
 		t.Fatalf("asked %q before adding the host", asked)
 	}
 
-	sel, err = json.Marshal(protocol.UIParams{Kind: protocol.UISelect, ID: "git-hosts", Rows: []string{"gitlab"}})
+	sel, err = json.Marshal(protocol.UIParams{Kind: protocol.UIClick, ID: "edit:gitlab"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestPluginWasm(t *testing.T) {
 		t.Fatal("removeHost not called")
 	}
 
-	sel, err = json.Marshal(protocol.UIParams{Kind: protocol.UISelect, ID: "git-hosts", Rows: []string{"github"}})
+	sel, err = json.Marshal(protocol.UIParams{Kind: protocol.UIClick, ID: "edit:github"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,6 +428,7 @@ type fakeHost struct {
 	mu         sync.Mutex
 	calls      []string
 	asked      string
+	hook       string
 	hosts      []map[string]any
 	keys       []map[string]any
 	keyID      string
@@ -482,6 +483,31 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 		h.mu.Unlock()
 		result := h.daemonResult(params.Daemon, params.Call.Method, params.Call.Params)
 		resp, err := protocol.NewResult(got.ID, result)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(resp)
+	case "dropHosts":
+		resp, err := protocol.NewResult(got.ID, map[string]any{"dropped": []string{}})
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(resp)
+	case "macHookup":
+		var p struct {
+			Op string `json:"op"`
+		}
+		_ = json.Unmarshal(got.Params, &p)
+		h.mu.Lock()
+		if p.Op == "on" || p.Op == "off" {
+			h.hook = p.Op
+		}
+		state := h.hook
+		h.mu.Unlock()
+		if state == "" {
+			state = "off"
+		}
+		resp, err := protocol.NewResult(got.ID, map[string]string{"state": state, "file": "~/.gitconfig", "include": "~/.cv/exports/git/config"})
 		if err != nil {
 			return nil, err
 		}

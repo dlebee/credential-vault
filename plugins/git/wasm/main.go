@@ -19,26 +19,28 @@ import (
 )
 
 const (
-	varVault    = "vault"
-	varHelper   = "helper"
-	varGitAddr  = "gitAddr"
-	varSSHAddr  = "sshAddr"
-	varHosts    = "hosts"
-	varKeys     = "keys"
-	varSigning  = "signing"
-	varSelected = "selected"
-	varKeySel   = "keySel"
-	varTab      = "tab"
-	varShowAdd  = "showAdd"
-	varShowMake = "showMake"
-	varGitVer   = "gitVer"
-	varLocal    = "local"
-	varSetup    = "setup"
-	varStatus   = "status"
-	varLevel    = "level"
-	varProgress = "progress"
-	varBusy     = "busy"
-	includeLine = "[include] path = ~/.cv/exports/git/config"
+	varVault       = "vault"
+	varHelper      = "helper"
+	varGitAddr     = "gitAddr"
+	varSSHAddr     = "sshAddr"
+	varHosts       = "hosts"
+	varKeys        = "keys"
+	varSigning     = "signing"
+	varSelected    = "selected"
+	varKeySel      = "keySel"
+	varTab         = "tab"
+	varShowAdd     = "showAdd"
+	varSources     = "sources"
+	varHookFile    = "hookFile"
+	varHookInclude = "hookInclude"
+	varShowMake    = "showMake"
+	varGitVer      = "gitVer"
+	varLocal       = "local"
+	varSetup       = "setup"
+	varStatus      = "status"
+	varLevel       = "level"
+	varProgress    = "progress"
+	varBusy        = "busy"
 )
 
 var nextID atomic.Int64
@@ -49,14 +51,20 @@ func cvHost(offset uint64) uint64
 func main() {}
 
 type hostView struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Patterns []string `json:"patterns"`
-	Token    string   `json:"token"`
-	Push     string   `json:"push"`
-	HasPaste bool     `json:"hasPaste"`
-	Via      string   `json:"via"`
-	Account  string   `json:"account"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Patterns  []string `json:"patterns"`
+	Token     string   `json:"token"`
+	Push      string   `json:"push"`
+	HasPaste  bool     `json:"hasPaste"`
+	Off       bool     `json:"off"`
+	Via       string   `json:"via"`
+	Account   string   `json:"account"`
+	ViaPlugin string   `json:"viaPlugin"`
+	URLs      []struct {
+		Prefix string `json:"prefix"`
+		Host   string `json:"host"`
+	} `json:"urls"`
 }
 
 type keyView struct {
@@ -110,7 +118,7 @@ func start() int32 {
 //
 //go:wasmexport stop
 func stop() int32 {
-	for _, k := range []string{varVault, varHelper, varGitAddr, varSSHAddr, varHosts, varKeys, varSigning, varSelected, varKeySel, varTab, varShowAdd, varShowMake, varGitVer, varLocal, varSetup, varStatus, varLevel, varProgress, varBusy} {
+	for _, k := range []string{varVault, varHelper, varGitAddr, varSSHAddr, varHosts, varKeys, varSigning, varSelected, varKeySel, varTab, varShowAdd, varSources, varShowMake, varGitVer, varLocal, varSetup, varStatus, varLevel, varProgress, varBusy} {
 		pdk.SetVar(k, nil)
 	}
 	if err := pdk.OutputJSON(map[string]any{}); err != nil {
@@ -170,8 +178,13 @@ func handleEvent(ev protocol.UIParams) error {
 		}
 		return writeExport()
 	case protocol.UISelect:
-		if ev.ID == "git-hosts" && len(ev.Rows) > 0 {
-			pdk.SetVar(varSelected, []byte(ev.Rows[0]))
+		if ev.ID == "git-hosts" {
+			if len(ev.Rows) > 0 {
+				pdk.SetVar(varSelected, []byte(ev.Rows[0]))
+				pdk.SetVar(varShowAdd, nil)
+			} else {
+				pdk.SetVar(varSelected, nil)
+			}
 			pdk.SetVar(varTab, []byte("hosts"))
 		}
 		if ev.ID == "ssh-keys" && len(ev.Rows) > 0 {
@@ -185,15 +198,45 @@ func handleEvent(ev protocol.UIParams) error {
 		return handleSubmit(ev)
 	case protocol.UINotify:
 		return handleNotify(ev)
+	case protocol.UIToggle:
+		return handleToggle(ev.ID, ev.On != nil && *ev.On)
 	default:
 		return nil
 	}
 }
 
+// handleToggle: the switches on the Hosts tab.
+func handleToggle(id string, on bool) error {
+	switch {
+	case id == "use-on-mac":
+		if string(pdk.GetVar(varSetup)) == "manual" {
+			return fmt.Errorf("the include was added by hand: remove it from your git config yourself")
+		}
+		op := "off"
+		if on {
+			op = "on"
+		}
+		if err := macHookup(op); err != nil {
+			return err
+		}
+		loadSetup()
+		return nil
+	case strings.HasPrefix(id, "host:"):
+		if _, err := daemon("proxy", "setHostOn", map[string]any{"id": strings.TrimPrefix(id, "host:"), "on": on}); err != nil {
+			return err
+		}
+		if err := refresh(nil); err != nil {
+			return err
+		}
+		return writeExport()
+	}
+	return nil
+}
+
 func handleNotify(ev protocol.UIParams) error {
 	if ev.Name == "hostsChanged" {
-		// A plugin that signs in to git hosts was added or removed: show
-		// its hosts and send git there.
+		// A plugin that signs in to git hosts was added or removed: who
+		// signs in to each host may have changed. Nothing is added for you.
 		if err := refresh(nil); err != nil {
 			return err
 		}
@@ -226,47 +269,63 @@ func handleNotify(ev protocol.UIParams) error {
 }
 
 func handleClick(id string) error {
+	if host, ok := strings.CutPrefix(id, "edit:"); ok {
+		pdk.SetVar(varSelected, []byte(host))
+		pdk.SetVar(varShowAdd, nil)
+		pdk.SetVar(varTab, []byte("hosts"))
+		return nil
+	}
 	switch id {
 	case "git-fix":
-		pdk.SetVar(varTab, []byte("setup"))
-		if err := storeSet("setup", "shown"); err != nil {
-			return err
-		}
-		pdk.SetVar(varSetup, []byte("shown"))
-		pdk.SetVar(varLevel, []byte("warning"))
-		pdk.SetVar(varStatus, []byte("copy the include line into ~/.gitconfig, then Check setup"))
+		pdk.SetVar(varTab, []byte("hosts"))
 		return nil
-	case "git-check":
-		pdk.SetVar(varTab, []byte("setup"))
-		loadSetup()
-		if string(pdk.GetVar(varSetup)) == "ok" {
-			pdk.SetVar(varLevel, []byte("ready"))
-			pdk.SetVar(varStatus, []byte("git config includes the vault"))
-			return nil
+	case "use-on-mac", "stop-on-mac":
+		op := "on"
+		if id == "stop-on-mac" {
+			op = "off"
 		}
-		pdk.SetVar(varLevel, []byte("warning"))
-		pdk.SetVar(varStatus, []byte("git config is missing the vault include line"))
-		return refresh(nil)
-	case "setup-done":
-		if err := storeSet("setup", "ok"); err != nil {
+		pdk.SetVar(varTab, []byte("hosts"))
+		if err := macHookup(op); err != nil {
 			return err
 		}
-		pdk.SetVar(varSetup, []byte("ok"))
-		pdk.SetVar(varLevel, []byte("ready"))
-		pdk.SetVar(varStatus, []byte("git config includes the vault"))
-		pdk.SetVar(varTab, []byte("setup"))
+		loadSetup()
 		return nil
 	case "add-host-btn":
+		raw, err := daemon("proxy", "sources", nil)
+		if err != nil {
+			return err
+		}
+		pdk.SetVar(varSources, raw)
 		pdk.SetVar(varShowAdd, []byte("1"))
 		pdk.SetVar(varTab, []byte("hosts"))
+		return nil
+	case "close-host":
+		pdk.SetVar(varSelected, nil)
+		return nil
+	case "check-setup":
+		return nil
+	case "cancel-add":
+		pdk.SetVar(varShowAdd, nil)
 		return nil
 	case "remove-host":
 		id := string(pdk.GetVar(varSelected))
 		if id == "" {
 			return fmt.Errorf("select a host to remove")
 		}
+		sel := selectedHost()
 		if _, err := daemon("proxy", "removeHost", map[string]string{"id": id}); err != nil {
 			return err
+		}
+		// Give back the addresses Git asked for (only Git's own asks: a host
+		// another plugin declares, like github.com for GitHub CLI, stays).
+		var drop []string
+		for _, p := range sel.Patterns {
+			if !strings.Contains(p, "*") {
+				drop = append(drop, p+":443")
+			}
+		}
+		if len(drop) > 0 {
+			_ = dropHosts(drop)
 		}
 		pdk.SetVar(varSelected, nil)
 		if err := refresh(nil); err != nil {
@@ -334,11 +393,24 @@ func handleSubmit(ev protocol.UIParams) error {
 		if _, err := daemon("proxy", "saveHost", map[string]string{"id": id, "token": token, "push": push}); err != nil {
 			return err
 		}
+		pdk.SetVar(varSelected, nil) // saved: the editor closes
 		if err := refresh(nil); err != nil {
 			return err
 		}
 		return writeExport()
 	case "add-host":
+		pick, _ := ev.Values["add-source"].Text()
+		if pick != "" && pick != "own" {
+			push, _ := ev.Values["add-push"].Text()
+			if err := addSource(pick, push); err != nil {
+				return err
+			}
+			pdk.SetVar(varShowAdd, nil)
+			if err := refresh(nil); err != nil {
+				return err
+			}
+			return writeExport()
+		}
 		custom, _ := ev.Values["custom-pattern"].Text()
 		push, _ := ev.Values["add-push"].Text()
 		pattern := strings.ToLower(strings.TrimSpace(custom))
@@ -451,7 +523,16 @@ func writeExport() error {
 	hosts := loadHosts()
 	cfgHosts := make([]gitconfig.Host, 0, len(hosts))
 	for _, h := range hosts {
-		cfgHosts = append(cfgHosts, gitconfig.Host{Patterns: h.Patterns})
+		if h.Off {
+			continue // turned off: git on the Mac uses its own login there
+		}
+		row := gitconfig.Host{Patterns: h.Patterns}
+		// Remote URL forms the serving plugin listed (Azure DevOps
+		// organizations: https://ORG@dev.azure.com/, https://org.visualstudio.com/).
+		for _, u := range h.URLs {
+			row.URLs = append(row.URLs, gitconfig.URL{Prefix: u.Prefix, Host: u.Host})
+		}
+		cfgHosts = append(cfgHosts, row)
 	}
 	var signing keyView
 	_ = json.Unmarshal(pdk.GetVar(varSigning), &signing)
@@ -494,7 +575,6 @@ func view() map[string]any {
 			"tabs": []any{
 				map[string]any{"id": "hosts", "label": "Hosts", "children": hostsTab()},
 				map[string]any{"id": "keys", "label": "Signing keys", "children": keysTab()},
-				map[string]any{"id": "setup", "label": "Setup", "children": setupTab()},
 			},
 		}},
 	}
@@ -510,43 +590,35 @@ func view() map[string]any {
 
 func hostsTab() []any {
 	hosts := loadHosts()
-	rows := make([]any, 0, len(hosts))
-	for _, h := range hosts {
-		rows = append(rows, map[string]any{
-			"id": h.ID,
-			"cells": map[string]string{
-				"host":    h.Name,
-				"pattern": strings.Join(h.Patterns, ", "),
-				"token":   signedInWith(h),
-				"push":    h.Push,
-			},
-		})
+	out := macSection()
+	out = append(out, map[string]any{"heading": map[string]any{"value": "Hosts", "level": 3}})
+	if len(hosts) == 0 {
+		out = append(out, map[string]any{"text": map[string]any{"value": "No hosts yet. Add a git source below.", "tone": "muted"}})
 	}
-	out := []any{
-		map[string]any{"table": map[string]any{
-			"id": "git-hosts",
-			"columns": []any{
-				map[string]any{"id": "host", "label": "Host"},
-				map[string]any{"id": "pattern", "label": "Pattern"},
-				map[string]any{"id": "token", "label": "Signed in with"},
-				map[string]any{"id": "push", "label": "Push"},
-			},
-			"rows":       rows,
-			"select":     "single",
-			"sortable":   true,
-			"searchable": true,
-			"empty":      "no hosts yet",
-		}},
+	for _, h := range hosts {
+		hint := signedInWith(h) + " · push " + h.Push
+		if h.Off {
+			hint = "off: git on this Mac uses its own login for " + strings.Join(h.Patterns, ", ")
+		}
+		out = append(out, map[string]any{"row": []any{
+			map[string]any{"switch": map[string]any{
+				"id":    "host:" + h.ID,
+				"label": h.Name + " · " + strings.Join(h.Patterns, ", "),
+				"value": !h.Off,
+				"hint":  hint,
+			}},
+			map[string]any{"button": map[string]any{"id": "edit:" + h.ID, "label": "Edit"}},
+		}})
 	}
 	sel := selectedHost()
 	if sel.ID == "" {
-		out = append(out, map[string]any{"text": map[string]any{"value": "Select a host to change its token source or push.", "tone": "muted"}})
 	} else {
 		out = append(out,
 			map[string]any{"heading": map[string]any{"value": sel.Name, "level": 3}},
 			map[string]any{"form": map[string]any{
 				"id":          "edit-host",
 				"submitLabel": "Save host",
+				"cancel":      map[string]any{"id": "close-host", "label": "Cancel"},
 				"children": []any{
 					map[string]any{"select": map[string]any{
 						"id": "host-token", "label": "Token source", "value": sel.Token,
@@ -563,19 +635,23 @@ func hostsTab() []any {
 			}},
 			map[string]any{"text": map[string]any{"value": "A plugin in this vault that signs in to the host (GitHub CLI, Azure CLI) gives the token; the token never leaves the vault. With push denied, git push gets 403 from the vault.", "tone": "muted"}},
 			map[string]any{"row": []any{
-				map[string]any{"button": map[string]any{"id": "remove-host", "label": "Remove host…", "needs": "git-hosts"}},
-				map[string]any{"button": map[string]any{"id": "paste-token", "label": "Paste a token…", "needs": "git-hosts"}},
+				map[string]any{"button": map[string]any{"id": "paste-token", "label": "Paste a token…"}},
+				map[string]any{"button": map[string]any{"id": "remove-host", "label": "Remove " + sel.Name}},
 			}},
 		)
 	}
-	out = append(out, map[string]any{"button": map[string]any{"id": "add-host-btn", "label": "Add a host…"}})
+	if string(pdk.GetVar(varShowAdd)) != "1" {
+		out = append(out, map[string]any{"button": map[string]any{"id": "add-host-btn", "label": "Add a git source…"}})
+	}
 	if string(pdk.GetVar(varShowAdd)) == "1" {
 		out = append(out, map[string]any{"form": map[string]any{
 			"id":          "add-host",
-			"submitLabel": "Add host",
+			"submitLabel": "Add source",
+			"cancel":      map[string]any{"id": "cancel-add", "label": "Cancel"},
 			"children": []any{
-				map[string]any{"text": map[string]any{"value": "For a host no plugin here signs in to, such as your own Git server. GitHub and Azure DevOps come from GitHub CLI and Azure CLI. Adding asks Touch ID; then paste a token for it.", "tone": "muted"}},
-				map[string]any{"field": map[string]any{"id": "custom-pattern", "kind": "text", "label": "Host", "placeholder": "git.example.com"}},
+				map[string]any{"pick": map[string]any{"id": "add-source", "label": "Source", "mode": "single", "value": firstSource(), "options": sourceOptions()}},
+				map[string]any{"text": map[string]any{"value": "A plugin source adds every host that plugin signs in to, with its sign-in. Touch ID is asked for any address the vault can't reach yet. Your own host: type it below, then paste a token for it.", "tone": "muted"}},
+				map[string]any{"field": map[string]any{"id": "custom-pattern", "kind": "text", "label": "Your own host", "placeholder": "git.example.com"}},
 				map[string]any{"select": map[string]any{
 					"id": "add-push", "label": "Push", "value": "denied",
 					"options": []any{
@@ -587,6 +663,14 @@ func hostsTab() []any {
 		}})
 	}
 	return out
+}
+
+// selectedRows is the hosts table's selection as the tab wants it shown.
+func selectedRows() []string {
+	if sel := selectedHost(); sel.ID != "" {
+		return []string{sel.ID}
+	}
+	return []string{}
 }
 
 func keysTab() []any {
@@ -652,43 +736,37 @@ func keysTab() []any {
 	return out
 }
 
-func setupTab() []any {
+// macSection is what used to be the Setup tab: one switch for git on
+// this Mac, and the git in the vault.
+func macSection() []any {
 	vault := string(pdk.GetVar(varVault))
 	ver := string(pdk.GetVar(varGitVer))
-	if ver == "" {
-		ver = "unknown"
+	file := string(pdk.GetVar(varHookFile))
+	if file == "" {
+		file = "~/.gitconfig"
 	}
-	state := "installed"
-	if ver == "unknown" {
-		state = "missing"
+	setup := string(pdk.GetVar(varSetup))
+	sw := map[string]any{
+		"id":    "use-on-mac",
+		"label": "git on this Mac goes through this vault",
+		"value": setup == "on" || setup == "manual",
 	}
-	helper := strings.TrimSpace(string(pdk.GetVar(varHelper)))
-	part := vault + "'s own part: ~/.cv/exports/git/" + vault + ".gitconfig (proxy for exact hosts, signing key). A *.domain pattern cannot be an insteadOf rule: git matches a literal URL prefix, not a glob."
-	if helper != "" && strings.HasPrefix(helper, "/") {
-		part += " After Use to sign commits, git signs through the app helper."
-	} else {
-		part += " Without a helper the export does not set commit.gpgsign, so a plain git commit keeps working. git commit -S needs SSH_AUTH_SOCK set to this vault's ssh socket."
+	switch setup {
+	case "on":
+		sw["hint"] = "Its block is in " + file + ". While the vault is locked those git commands fail instead of using your own login."
+	case "manual":
+		sw["hint"] = file + " includes it by hand; remove that line yourself to stop."
+		sw["disabled"] = true
+	default:
+		sw["hint"] = "Off: git on this Mac works as before. On adds one marked include block to " + file + "."
+	}
+	gitLine := "git " + ver + " is in " + vault + ", and on the path in its shells."
+	if ver == "" || ver == "unknown" {
+		gitLine = "git is missing in " + vault + "."
 	}
 	return []any{
-		map[string]any{"heading": map[string]any{"value": "Your git config", "level": 3}},
-		map[string]any{"text": map[string]any{"value": "Add this include to ~/.gitconfig once. It covers every vault.", "tone": "muted"}},
-		map[string]any{"copyLine": map[string]any{"value": includeLine}},
-		map[string]any{"text": map[string]any{"value": part, "tone": "muted"}},
-		map[string]any{"button": map[string]any{"id": "setup-done", "label": "I added the include"}},
-		map[string]any{"heading": map[string]any{"value": "Tools", "level": 3}},
-		map[string]any{"table": map[string]any{
-			"id": "git-tools",
-			"columns": []any{
-				map[string]any{"id": "tool", "label": "Tool"},
-				map[string]any{"id": "version", "label": "Version"},
-				map[string]any{"id": "state", "label": "State"},
-			},
-			"rows": []any{
-				map[string]any{"id": "git", "cells": map[string]string{"tool": "git", "version": ver, "state": state}},
-			},
-			"select": "none", "sortable": false, "searchable": false,
-		}},
-		map[string]any{"text": map[string]any{"value": "The same git is on the path in this vault's shells.", "tone": "muted"}},
+		map[string]any{"switch": sw},
+		map[string]any{"text": map[string]any{"value": gitLine, "tone": "muted"}},
 	}
 }
 
@@ -753,17 +831,58 @@ func selectedKey() keyView {
 	return keyView{}
 }
 
+// loadSetup reads whether git on this Mac uses the vaults (the app's
+// "Use on this Mac" hookup, off until the person turns it on).
 func loadSetup() {
-	v, err := storeGet("setup")
-	if err != nil || v == "" {
-		pdk.SetVar(varSetup, []byte("missing"))
+	if err := macHookup("get"); err != nil {
+		pdk.SetVar(varSetup, []byte("unknown"))
 		return
 	}
-	pdk.SetVar(varSetup, []byte(v))
-	if v == "ok" {
+	switch string(pdk.GetVar(varSetup)) {
+	case "on", "manual":
 		pdk.SetVar(varLevel, []byte("ready"))
-		pdk.SetVar(varStatus, []byte("git config includes the vault"))
+		pdk.SetVar(varStatus, []byte("git on this Mac goes through your vaults"))
+	default:
+		pdk.SetVar(varLevel, []byte("ready"))
+		pdk.SetVar(varStatus, []byte("ready in the vault; git on this Mac is not using it (switch on Hosts)"))
 	}
+}
+
+// macHookup asks the app to read, add or remove Git's include in
+// ~/.gitconfig. Only the app edits that file.
+func macHookup(op string) error {
+	id := nextID.Add(1)
+	req, err := protocol.NewRequest(protocol.NumberID(id), "macHookup", map[string]string{"op": op})
+	if err != nil {
+		return err
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		return err
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return err
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return fmt.Errorf("git config: %s", resp.Error.Message)
+	}
+	var st struct {
+		State   string `json:"state"`
+		File    string `json:"file"`
+		Include string `json:"include"`
+	}
+	if err := json.Unmarshal(resp.Result, &st); err != nil {
+		return err
+	}
+	pdk.SetVar(varSetup, []byte(st.State))
+	pdk.SetVar(varHookFile, []byte(st.File))
+	pdk.SetVar(varHookInclude, []byte(st.Include))
+	return nil
 }
 
 func daemon(name, method string, params any) (json.RawMessage, error) {
@@ -942,4 +1061,129 @@ func callHost(msg any) (json.RawMessage, error) {
 func fail(err error) int32 {
 	pdk.SetError(err)
 	return 1
+}
+
+// useOnMac is the switch: off by default, saying plainly what turning it on
+// changes on this Mac before the person does it.
+type gitSource struct {
+	Plugin   string   `json:"plugin"`
+	Title    string   `json:"title"`
+	Account  string   `json:"account"`
+	SignedIn bool     `json:"signedIn"`
+	Hosts    []string `json:"hosts"`
+	Ask      []string `json:"ask"`
+	Added    bool     `json:"added"`
+}
+
+func loadSources() []gitSource {
+	var out struct {
+		Sources []gitSource `json:"sources"`
+	}
+	_ = json.Unmarshal(pdk.GetVar(varSources), &out)
+	return out.Sources
+}
+
+// sourceOptions are the plugins that can sign in to git hosts, not yet
+// added, then "Your own host". A source is the whole provider.
+func sourceOptions() []any {
+	var opts []any
+	for _, s := range loadSources() {
+		if s.Added {
+			continue
+		}
+		who := s.Account
+		if !s.SignedIn {
+			who = "not signed in yet"
+		}
+		label := strings.Join(s.Hosts, ", ") + " · " + s.Title
+		if who != "" {
+			label += " · " + who
+		}
+		opts = append(opts, map[string]any{"value": s.Plugin, "label": label})
+	}
+	return append(opts, map[string]any{"value": "own", "label": "Your own host"})
+}
+
+func firstSource() string {
+	for _, s := range loadSources() {
+		if !s.Added {
+			return s.Plugin
+		}
+	}
+	return "own"
+}
+
+// addSource adds a plugin's whole source: the vault is asked, with one
+// Touch ID, for the addresses it can't reach yet (each recorded as added by
+// git, provided by that plugin; github.com, which GitHub CLI declares for
+// gh, does not prompt), then its hosts become Git hosts with push denied.
+// A *.domain pattern cannot be asked; it is covered for tokens only.
+func addSource(plugin, push string) error {
+	var src *gitSource
+	for _, s := range loadSources() {
+		if s.Plugin == plugin {
+			s := s
+			src = &s
+		}
+	}
+	if src == nil {
+		return fmt.Errorf("%s offers no git hosts in this vault", plugin)
+	}
+	if len(src.Ask) > 0 {
+		hosts := make([]string, 0, len(src.Ask))
+		via := map[string]string{}
+		for _, h := range src.Ask {
+			hosts = append(hosts, h+":443")
+			via[h+":443"] = plugin
+		}
+		if err := askHosts(hosts, "Git: add "+strings.Join(src.Ask, ", ")+" from "+src.Title, via); err != nil {
+			return fmt.Errorf("%s was not added: %v", src.Title, err)
+		}
+	}
+	if _, err := daemon("proxy", "addSource", map[string]string{"plugin": plugin, "push": push}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// askHosts asks one Touch ID for every host; via names the plugin that
+// provided each one.
+func askHosts(hosts []string, reason string, via map[string]string) error {
+	id := nextID.Add(1)
+	params := map[string]any{"hosts": hosts, "reason": reason}
+	if len(via) > 0 {
+		params["via"] = via
+	}
+	req, err := protocol.NewRequest(protocol.NumberID(id), "askHosts", params)
+	if err != nil {
+		return err
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		return err
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return err
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return err
+	}
+	if resp.Error != nil {
+		return fmt.Errorf("%s", resp.Error.Message)
+	}
+	return nil
+}
+
+// dropHosts gives back addresses Git asked for. The vault drops only
+// Git's own asks; nothing another plugin declares.
+func dropHosts(hosts []string) error {
+	id := nextID.Add(1)
+	req, err := protocol.NewRequest(protocol.NumberID(id), "dropHosts", map[string]any{"hosts": hosts})
+	if err != nil {
+		return err
+	}
+	_, err = callHost(req)
+	return err
 }

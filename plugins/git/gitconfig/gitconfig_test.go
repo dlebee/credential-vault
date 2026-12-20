@@ -398,3 +398,53 @@ func waitPath(t *testing.T, path string) {
 	}
 	t.Fatalf("timed out waiting for %s", path)
 }
+
+// The URL forms Azure DevOps uses all reach the vault: git itself reads
+// the rendered file and rewrites each. Prefixes for hosts the row does not
+// cover, or that are not plain https://[user@]host/, are not written.
+func TestOrganizationURLsRewrite(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	body := gitconfig.Render(gitconfig.File{
+		Vault: "dev", GitAddr: "127.0.0.1:41000", Local: "lab-local",
+		Hosts: []gitconfig.Host{{
+			Patterns: []string{"dev.azure.com", "*.visualstudio.com"},
+			URLs: []gitconfig.URL{
+				{Prefix: "https://Contoso-Lab@dev.azure.com/", Host: "dev.azure.com"},
+				{Prefix: "https://contoso-lab.visualstudio.com/", Host: "contoso-lab.visualstudio.com"},
+				{Prefix: "https://evil.example.com/", Host: "evil.example.com"},
+				{Prefix: "https://a.b.visualstudio.com/", Host: "a.b.visualstudio.com"},
+				{Prefix: "https://x@dev.azure.com/", Host: "github.com"},
+				{Prefix: "http://dev.azure.com/", Host: "dev.azure.com"},
+				{Prefix: "https://dev.azure.com/org/", Host: "dev.azure.com"},
+			},
+		}},
+	})
+	file := filepath.Join(t.TempDir(), "dev.gitconfig")
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{
+		"https://dev.azure.com/org/proj/_git/repo":            "http://127.0.0.1:41000/dev.azure.com/org/proj/_git/repo",
+		"https://Contoso-Lab@dev.azure.com/org/proj/_git/repo": "http://127.0.0.1:41000/dev.azure.com/org/proj/_git/repo",
+		"https://contoso-lab.visualstudio.com/proj/_git/repo":  "http://127.0.0.1:41000/contoso-lab.visualstudio.com/proj/_git/repo",
+		"https://evil.example.com/x/y":                         "https://evil.example.com/x/y",
+	} {
+		cmd := exec.Command(gitBin, "-c", "include.path="+file, "ls-remote", "--get-url", in)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1"}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("%s -> %s, want %s", in, got, want)
+		}
+	}
+	for _, bad := range []string{"evil.example.com", "a.b.visualstudio.com", "x@dev.azure.com", "http://dev.azure.com/", "dev.azure.com/org/"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("wrote a rule for %s:\n%s", bad, body)
+		}
+	}
+}

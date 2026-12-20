@@ -291,7 +291,7 @@ export function Progress({ value, label }) {
   );
 }
 
-export function Form({ id, submitLabel, children, host }) {
+export function Form({ id, submitLabel, cancel, children, host }) {
   function onSubmit(e) {
     e.preventDefault();
     host.emit({ kind: "submit", id, values: host.collectForm(id) });
@@ -299,10 +299,15 @@ export function Form({ id, submitLabel, children, host }) {
   return (
     <form class="cv-form" data-id={id} onSubmit={onSubmit}>
       {children}
-      <div>
+      <div class="cv-row">
         <button type="submit" class="btn p">
           {submitLabel || "Submit"}
         </button>
+        {cancel ? (
+          <button type="button" class="btn" data-id={cancel.id} onClick={() => host.emit({ kind: "click", id: cancel.id })}>
+            {cancel.label || "Cancel"}
+          </button>
+        ) : null}
       </div>
     </form>
   );
@@ -472,6 +477,34 @@ export function Button({ id, label, needs, host }) {
     >
       {label}
     </button>
+  );
+}
+
+/** Switch is an on/off control. It shows the state the plugin drew;
+ * flipping it sends a toggle event with the new state, and the plugin's
+ * next tree says what is true. */
+export function Switch({ id, label, on, hint, disabled, host }) {
+  return (
+    <label class={"cv-switch" + (disabled ? " off-limits" : "")} data-id={id}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on ? "true" : "false"}
+        aria-label={label}
+        class={"cv-switch-track" + (on ? " on" : "")}
+        disabled={!!disabled}
+        onClick={() => {
+          if (disabled) return;
+          host.emit({ kind: "toggle", id, on: !on });
+        }}
+      >
+        <span class="cv-switch-knob" />
+      </button>
+      <span class="cv-switch-text">
+        <span class="cv-switch-label">{label}</span>
+        {hint ? <span class="cv-switch-hint">{hint}</span> : null}
+      </span>
+    </label>
   );
 }
 

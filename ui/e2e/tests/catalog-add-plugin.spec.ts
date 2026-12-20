@@ -3,7 +3,7 @@ import { shot } from "../helpers/shot";
 
 test.use({ seed: "setup-done" });
 
-test("add a plugin from the catalog with host choices", async ({ page, control }) => {
+test("add a plugin from the catalog", async ({ page, control }) => {
   await main(page).getByRole("button", { name: "+ New vault", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New vault", exact: true });
   await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("prod");
@@ -21,10 +21,11 @@ test("add a plugin from the catalog with host choices", async ({ page, control }
 
   await catalogAddLink(page, "git over HTTPS with tokens only for your hosts, and commit signing").click();
   await expect(page.getByRole("heading", { name: "Add Git", exact: true })).toBeVisible();
-  await expect(page.getByText("Git hosts this vault serves", { exact: true })).toBeVisible();
+  // Git declares no hosts: the plugins that sign in to a git host bring it,
+  // and a host added by hand is asked with Touch ID later.
   await main(page).getByRole("button", { name: /^prod\b/ }).click();
-  await main(page).getByRole("button", { name: "github.com", exact: true }).click();
-  await main(page).getByRole("button", { name: "dev.azure.com", exact: true }).click();
+  await expect(page.getByText("No fixed hosts.", { exact: true })).toBeVisible();
+  await expect(page.getByText("May ask you, with Touch ID, to reach more hosts later.", { exact: true })).toBeVisible();
   await shot(page, "catalog-install");
   await shot(page, "DInstall");
 

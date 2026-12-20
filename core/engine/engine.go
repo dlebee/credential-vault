@@ -143,6 +143,8 @@ type pluginRun struct {
 	record   installer.Record
 	pending  []pendingExport
 	notes    []protocol.Notification
+	// stopped is set once stop ran during a lock.
+	stopped bool
 }
 
 // pendingExport is a per-vault file written while plugin.wasm was inside a

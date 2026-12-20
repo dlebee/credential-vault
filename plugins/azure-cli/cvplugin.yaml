@@ -49,8 +49,7 @@ networkRules:
     - login.microsoftonline.com:443
     - management.azure.com:443
     - graph.microsoft.com:443
-    - dev.azure.com:443        # Azure DevOps git, which this plugin signs in to for Git
-    - "*.visualstudio.com:443"
+    - app.vssps.visualstudio.com:443  # lists your Azure DevOps organizations, for Git's URL rules
   dynamic: false
 
 integrations:
