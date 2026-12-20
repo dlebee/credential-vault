@@ -255,6 +255,10 @@ func runReleaseInstall(t *testing.T, cfg releaseConfig) {
 		tamper := &flipTransport{base: cfg.transport, suffix: "/" + tags[id] + "/plugin.wasm"}
 		src := installer.Source{Repo: cfg.repo(id), Client: cfg.source(tamper), Tag: tags[id]}
 		_, err := h.Engine.Plan(ctx, src, "prod", nil)
+		if errors.Is(err, installer.ErrMutable) {
+			// The installer refuses a mutable release before downloading it.
+			t.Fatalf("%s %s: %v: turn on immutable releases for %s/%s and publish again", id, tags[id], err, cfg.owner, cfg.name)
+		}
 		if tamper.flipped() == 0 {
 			t.Fatalf("%s: the tamper transport never saw plugin.wasm (err %v)", id, err)
 		}
@@ -285,7 +289,7 @@ func installFromRelease(t *testing.T, h *Harness, cfg releaseConfig, id, tag str
 	src := installer.Source{Repo: cfg.repo(id), Client: cfg.source(cfg.transport), Tag: tag}
 	plan, err := h.Engine.Plan(ctx, src, "prod", nil)
 	if errors.Is(err, installer.ErrMutable) {
-		t.Fatalf("%s %s: %v: turn on immutable releases for %s/%s before publishing plugins", id, tag, err, cfg.owner, cfg.name)
+		t.Fatalf("%s %s: %v: turn on immutable releases for %s/%s and publish again", id, tag, err, cfg.owner, cfg.name)
 	}
 	if err != nil {
 		t.Fatalf("plan %s %s: %v", id, tag, err)
