@@ -89,6 +89,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.settingsBuddy(args)
 	case "settings.catalog":
 		return b.settingsCatalog(ctx, args)
+	case "state.trust":
+		return b.stateTrust(ctx, args)
 	case "mcp.state":
 		return b.mcpState(args)
 	case "mcp.setEnabled":
@@ -394,7 +396,7 @@ func (b *Bridge) pluginPlan(ctx context.Context, args json.RawMessage) (any, err
 	if err := checkVault(a.Vault); err != nil {
 		return nil, err
 	}
-	src, err := b.planSource(a)
+	src, err := b.planSource(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +411,7 @@ func (b *Bridge) pluginPlan(ctx context.Context, args json.RawMessage) (any, err
 	return planView(id, plan), nil
 }
 
-func (b *Bridge) planSource(a planArgs) (installer.Source, error) {
+func (b *Bridge) planSource(ctx context.Context, a planArgs) (installer.Source, error) {
 	if err := checkRepoPart(a.Owner, "owner", a.Folder == ""); err != nil {
 		return installer.Source{}, err
 	}
@@ -433,6 +435,14 @@ func (b *Bridge) planSource(a planArgs) (installer.Source, error) {
 		}
 		if !st.Catalog.DeveloperFolder {
 			return installer.Source{}, errf("installing from a folder is off")
+		}
+		// The switch must be authenticated, not just on in the file.
+		if c, ok := b.settings.(interface {
+			CheckDeveloperFolder(context.Context) error
+		}); ok {
+			if err := c.CheckDeveloperFolder(ctx); err != nil {
+				return installer.Source{}, mapUserErr(err)
+			}
 		}
 		if err := checkFolder(a.Folder); err != nil {
 			return installer.Source{}, err
@@ -980,6 +990,28 @@ func (b *Bridge) settingsCatalog(ctx context.Context, args json.RawMessage) (any
 		return nil, err
 	}
 	return s.Catalog, nil
+}
+
+// stateTruster is the engine's way out after a refused file: trust the
+// plugin, rule and settings files as they are now, after Touch ID.
+type stateTruster interface {
+	TrustState(ctx context.Context) ([]string, error)
+}
+
+func (b *Bridge) stateTrust(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct{}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	t, ok := b.core.(stateTruster)
+	if !ok {
+		return nil, errf("trusting files is not available")
+	}
+	files, err := t.TrustState(ctx)
+	if err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{"files": len(files)}, nil
 }
 
 func mapApprove(err error) error {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"io"
 	"strings"
 	"sync"
@@ -469,6 +470,11 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 
 	wctx, cancel := context.WithTimeout(ctx, s.wait)
 	defer cancel()
+	// Before Touch ID the state key may not be in memory, so the pairing
+	// could only be read. The unlock checks it right after Touch ID,
+	// before the vault starts.
+	pairID := pair.ID
+	wctx = statemac.WithGate(wctx, func() error { return s.pairings.Confirm(pairID) })
 	res, err := s.engine.Unlock(wctx, name, pair.Name, reason, window)
 	if err != nil {
 		switch {

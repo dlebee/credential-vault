@@ -59,6 +59,9 @@ func (ins *Installer) AddOptional(ctx context.Context, vault, id, tool string) (
 		return resolver.Locked{}, fmt.Errorf("installer: tool lock: %w", err)
 	}
 	cur.Optional = optionalNames(*next)
+	if err := ins.recordLock(dir, &cur); err != nil {
+		return resolver.Locked{}, err
+	}
 	idx.Plugins[id] = cur
 	if err := ins.saveIndex(vault, idx); err != nil {
 		return resolver.Locked{}, err
@@ -194,6 +197,9 @@ func (ins *Installer) RemoveOptional(ctx context.Context, vault, id, tool string
 		return fmt.Errorf("installer: tool lock: %w", err)
 	}
 	cur.Optional = optionalNames(next)
+	if err := ins.recordLock(dir, &cur); err != nil {
+		return err
+	}
 	idx.Plugins[id] = cur
 	if err := ins.saveIndex(vault, idx); err != nil {
 		return err

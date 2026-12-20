@@ -28,6 +28,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/manifest"
@@ -91,20 +92,32 @@ type Config struct {
 	// ReminderLead is how long before lock the reminder fires. Zero uses
 	// vaults.DefaultReminderLead. A later SetUnlockLimits call may turn it off.
 	ReminderLead time.Duration
+	// BundledPlugins is the folder of plugins built into a dev build of
+	// the app (Resources/dev-plugins). An installed file that differs from
+	// its record but equals the bundled build's file is accepted and
+	// recorded, because dev builds refresh installed plugins from it.
+	// Empty in release builds.
+	BundledPlugins string
 }
 
 // Engine is the running app core. Do not copy it.
 type Engine struct {
-	root       string
-	arch       string
-	approver   biometric.Approver
-	hyper      vm.Hypervisor
-	prompt     prompt.Prompter
-	box        loginbox.Box
-	daemonFile func(plugin, daemon, installedPath string) (string, error)
-	helper     string
-	clock      vaults.Clock
-	sources    *toolsrc.Resolver
+	root     string
+	arch     string
+	approver biometric.Approver
+	// baseApprover is the Touch ID approver as configured; approver asks
+	// it too, but unwraps the master key instead while the state key is
+	// not in memory (core/statemac).
+	baseApprover biometric.Approver
+	keys         *statemac.Keyring
+	bundled      string
+	hyper        vm.Hypervisor
+	prompt       prompt.Prompter
+	box          loginbox.Box
+	daemonFile   func(plugin, daemon, installedPath string) (string, error)
+	helper       string
+	clock        vaults.Clock
+	sources      *toolsrc.Resolver
 
 	vaults    *vaults.Manager
 	rules     *rules.Store
@@ -126,6 +139,9 @@ type Engine struct {
 	closed   bool
 	cancel   context.CancelFunc
 	gen      map[string]uint64
+	// refresh lists vaults whose rules are refreshed from their checked
+	// manifests at the next unlock (dev builds, see RefreshRules).
+	refresh map[string]bool
 }
 
 type session struct {
@@ -201,21 +217,26 @@ func New(cfg Config) (*Engine, error) {
 		return nil, fmt.Errorf("engine: root: %w", err)
 	}
 
+	keys := statemac.New()
 	e := &Engine{
-		root:       cfg.Root,
-		arch:       arch,
-		approver:   cfg.Approver,
-		hyper:      cfg.Hypervisor,
-		prompt:     cfg.Prompt,
-		box:        cfg.LoginBox,
-		daemonFile: cfg.DaemonFile,
-		helper:     cfg.Helper,
-		clock:      clock,
-		sources:    cfg.Sources,
-		open:       map[string]*session{},
-		starting:   map[string]bool{},
-		events:     make(chan Event, eventBuffer),
-		gen:        map[string]uint64{},
+		root:         cfg.Root,
+		arch:         arch,
+		approver:     keys.Approver(cfg.Approver),
+		baseApprover: cfg.Approver,
+		keys:         keys,
+		bundled:      cfg.BundledPlugins,
+		refresh:      map[string]bool{},
+		hyper:        cfg.Hypervisor,
+		prompt:       cfg.Prompt,
+		box:          cfg.LoginBox,
+		daemonFile:   cfg.DaemonFile,
+		helper:       cfg.Helper,
+		clock:        clock,
+		sources:      cfg.Sources,
+		open:         map[string]*session{},
+		starting:     map[string]bool{},
+		events:       make(chan Event, eventBuffer),
+		gen:          map[string]uint64{},
 	}
 
 	// Against the public sites, tool downloads go through the engine's
@@ -236,7 +257,8 @@ func New(cfg Config) (*Engine, error) {
 	mgr, err := vaults.Open(vaults.Config{
 		Root:         cfg.Root,
 		Sealer:       cfg.Sealer,
-		Approver:     cfg.Approver,
+		Approver:     e.approver,
+		Keys:         keys,
 		Clock:        clock,
 		MaxUnlock:    cfg.MaxUnlock,
 		ReminderLead: cfg.ReminderLead,
@@ -245,10 +267,11 @@ func New(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	e.vaults = mgr
+	keys.SetReporter(e.reportRefusal)
 
 	logFn := func(vault string) (*audit.Log, error) { return mgr.Log(vault) }
 
-	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), cfg.Approver, logFn, rules.WithClock(clock.Now))
+	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), e.approver, logFn, rules.WithClock(clock.Now), rules.WithKeys(keys))
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +279,8 @@ func New(cfg Config) (*Engine, error) {
 
 	ins, err := installer.Open(installer.Config{
 		Root:     cfg.Root,
-		Approver: cfg.Approver,
+		Approver: e.approver,
+		Keys:     keys,
 		Rules:    rs,
 		Logs:     logFn,
 		Arch:     arch,

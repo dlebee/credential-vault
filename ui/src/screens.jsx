@@ -1790,7 +1790,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
   );
 }
 
-export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onDestroyAll, error, onDismissError, recovered }) {
+export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onDestroyAll, error, onDismissError, recovered, trusted }) {
   return (
     <main class="page">
       <div class="page-head">
@@ -1808,6 +1808,9 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
       ) : null}
       {recovered != null ? (
         <p role="status">Recovered {recovered} vaults</p>
+      ) : null}
+      {trusted != null ? (
+        <p role="status">Trusted {trusted} files as they are now</p>
       ) : null}
 
       <section>
@@ -1830,6 +1833,15 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
           </div>
           <button type="button" class="btn s" onClick={onNewCode}>
             Make a new code…
+          </button>
+        </div>
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">Trust changed files</div>
+            <div class="mut small">Plugin, network rule and settings files that another program changed are refused until you check them. This trusts them as they are now. Asks for Touch ID.</div>
+          </div>
+          <button type="button" class="btn s" onClick={onTrust} disabled={setup === false}>
+            Trust changed files…
           </button>
         </div>
       </section>

@@ -120,6 +120,12 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// (apps/macos/images/loginbox, make install ROOT=<root>); without it
 	// neither the device-code component nor the token prompt offers it.
 	box := loginbox.New(loginbox.Config{Dir: filepath.Join(root, "loginbox"), Logf: log.Printf})
+	// Dev builds only: installed plugin files that equal the bundled build
+	// are accepted (and recorded) even though they differ from the record.
+	bundled := ""
+	if appVersion == "dev" && lay.Resources != "" {
+		bundled = filepath.Join(lay.Resources, "dev-plugins")
+	}
 	eng, err := engine.New(engine.Config{
 		Root:         root,
 		Approver:     approver,
@@ -134,11 +140,15 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Helper:       helper,
 		MaxUnlock:    maxUnlock,
 		ReminderLead: lead,
+
+		BundledPlugins: bundled,
 	})
 	if err != nil {
 		_ = lock.Close()
 		return nil, err
 	}
+	// The development-folder switch is authenticated with the state key.
+	settings.SetKeys(eng.StateKeys())
 	// Dev builds only: plugins just refreshed from the bundle carry their
 	// new manifests' rules (Kubernetes no longer listing the cloud hosts).
 	if appVersion == "dev" {
@@ -152,7 +162,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		}
 	}
 
-	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: root, Approver: approver})
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: root, Approver: approver, Keys: eng.StateKeys()})
 	if err != nil {
 		_ = eng.Close()
 		_ = lock.Close()

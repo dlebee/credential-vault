@@ -267,6 +267,7 @@ func (m *Manager) Recover(ctx context.Context, code string) error {
 		return fmt.Errorf("vaults: recover: %w", err)
 	}
 	defer wipe(master)
+	m.keepMaster(master)
 
 	ref, err := m.sealer.CreateKey(ctx, SealerLabel)
 	if err != nil {
@@ -358,6 +359,7 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 		return fmt.Errorf("vaults: new recovery code: %w", err)
 	}
 	defer wipe(master)
+	m.keepMaster(master)
 
 	code, rec, err := sealRecovery(m.now(), master)
 	if err != nil {

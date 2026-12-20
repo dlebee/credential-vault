@@ -64,24 +64,33 @@ func Load(path string) (Lock, error) {
 	if int64(len(data)) > maxLockBytes {
 		return Lock{}, fmt.Errorf("resolver: load %s: file is larger than %d bytes", path, maxLockBytes)
 	}
+	lock, err := Parse(data)
+	if err != nil {
+		return Lock{}, fmt.Errorf("resolver: load %s: %w", path, err)
+	}
+	return lock, nil
+}
+
+// Parse reads the bytes of a lock written by [Save], with the same checks
+// as [Load].
+func Parse(data []byte) (Lock, error) {
+	if int64(len(data)) > maxLockBytes {
+		return Lock{}, fmt.Errorf("resolver: lock is larger than %d bytes", maxLockBytes)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var lock Lock
 	if err := dec.Decode(&lock); err != nil {
-		return Lock{}, fmt.Errorf("resolver: load %s: %w", path, err)
+		return Lock{}, err
 	}
 	var extra json.RawMessage
 	if err := dec.Decode(&extra); err != io.EOF {
 		if err == nil {
-			return Lock{}, fmt.Errorf("resolver: load %s: extra data after JSON", path)
+			return Lock{}, errors.New("extra data after JSON")
 		}
-		return Lock{}, fmt.Errorf("resolver: load %s: %w", path, err)
+		return Lock{}, err
 	}
-	cp, err := canonical(lock)
-	if err != nil {
-		return Lock{}, fmt.Errorf("resolver: load %s: %w", path, err)
-	}
-	return cp, nil
+	return canonical(lock)
 }
 
 func canonical(lock Lock) (Lock, error) {

@@ -1,11 +1,15 @@
 package installer
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 // OfficialRepository is the repository reserved for the catalog plugin ids.
@@ -30,6 +34,8 @@ var reservedIDs = map[string]struct{}{
 type publisherFile struct {
 	Version int               `json:"version"`
 	Plugins map[string]string `json:"plugins"`
+	// MAC authenticates the record with the state key (core/statemac).
+	MAC string `json:"mac,omitempty"`
 }
 
 func reservedRepo(id string) (string, bool) {
@@ -43,7 +49,14 @@ func (ins *Installer) publishersPath() string {
 	return filepath.Join(ins.root, "plugins", publishersName)
 }
 
+// loadPublishers reads the record and checks its MAC. Before the state
+// key is in memory the record is read unchecked when advisory is set
+// (planning); writers and Apply always check it.
 func (ins *Installer) loadPublishers() (publisherFile, error) {
+	return ins.loadPublishersAs(false)
+}
+
+func (ins *Installer) loadPublishersAs(advisory bool) (publisherFile, error) {
 	path := ins.publishersPath()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -55,6 +68,15 @@ func (ins *Installer) loadPublishers() (publisherFile, error) {
 	var file publisherFile
 	if err := json.Unmarshal(raw, &file); err != nil {
 		return publisherFile{}, fmt.Errorf("installer: publishers: %w", err)
+	}
+	if ins.keys != nil {
+		err := ins.keys.VerifyJSON("", publishersFile, publishersFile, &file, &file.MAC)
+		if errors.Is(err, statemac.ErrNoKey) && !advisory {
+			return publisherFile{}, fmt.Errorf("installer: publishers: %w", err)
+		}
+		if err != nil && !errors.Is(err, statemac.ErrNoKey) {
+			return publisherFile{}, fmt.Errorf("installer: publishers: %w", err)
+		}
 	}
 	if file.Plugins == nil {
 		file.Plugins = map[string]string{}
@@ -70,6 +92,15 @@ func (ins *Installer) savePublishers(file publisherFile) error {
 		file.Plugins = map[string]string{}
 	}
 	file.Version = 1
+	file.MAC = ""
+	if ins.keys != nil {
+		if ins.keys.Adopted() && !ins.keys.HasKey() {
+			return fmt.Errorf("installer: publishers: %w", statemac.ErrNoKey)
+		}
+		if err := ins.keys.SealJSON(context.Background(), publishersFile, &file, &file.MAC, "Save the plugin publishers"); err != nil {
+			return fmt.Errorf("installer: publishers: %w", err)
+		}
+	}
 	raw, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return fmt.Errorf("installer: publishers: %w", err)
@@ -94,7 +125,7 @@ func (ins *Installer) checkPublisher(id, repository string) error {
 	if want, ok := reservedRepo(id); ok && !strings.EqualFold(repository, want) {
 		return fmt.Errorf("installer: plugin id %s is reserved for %s, not %s: %w", id, want, repository, ErrPublisher)
 	}
-	file, err := ins.loadPublishers()
+	file, err := ins.loadPublishersAs(true)
 	if err != nil {
 		return err
 	}

@@ -265,6 +265,22 @@ describe("screens", () => {
     expect(text(root)).toContain("shown in a native sheet");
   });
 
+  it("trusts changed files from the recovery settings", async () => {
+    const bridge = createFakeBridge();
+    const calls = [];
+    const inner = bridge.call.bind(bridge);
+    bridge.call = async (cmd, args = {}) => {
+      calls.push(cmd);
+      return inner(cmd, args);
+    };
+    const { root } = await mount("#/DSetRecovery", bridge);
+    const btn = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust changed files"));
+    expect(btn).toBeTruthy();
+    btn.click();
+    await waitFor(() => text(root).includes("Trusted 3 files"));
+    expect(calls).toContain("state.trust");
+  });
+
   it("renders secure prompt wait without a token field", async () => {
     const { root } = await mount("#/DSecret/prod");
     await waitFor(() => text(root).includes("Waiting for the secure prompt") || text(root).includes("Linode"));

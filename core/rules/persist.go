@@ -2,15 +2,18 @@ package rules
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -25,7 +28,64 @@ func (s *Store) path(vault string) (string, error) {
 	return filepath.Join(s.dir, name), nil
 }
 
+func stateFile(vault string) string { return "rules/" + vault + ".json" }
+
+// needKey makes sure the state key is in memory before a change is
+// written, asking Touch ID with reason when the file needs a MAC and the
+// key is not there yet. Call it before taking the store lock.
+func (s *Store) needKey(ctx context.Context, vault, reason string) error {
+	if s.keys == nil || s.keys.HasKey() {
+		return nil
+	}
+	if !s.keys.Adopted() {
+		path, err := s.path(vault)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		var peek struct {
+			MAC string `json:"mac"`
+		}
+		if json.Unmarshal(raw, &peek) != nil || peek.MAC == "" {
+			return nil
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.keys.Ensure(ctx, reason); err != nil {
+		return fmt.Errorf("rules: %w", err)
+	}
+	return nil
+}
+
+func saveReason(vault string) string {
+	return "Save the network rules of vault " + vault
+}
+
+// Verify checks the vault's rules file with the state key. A refused file
+// is reported and returned; a vault with no file is fine.
+func (s *Store) Verify(vault string) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	h := s.hold()
+	defer h.unlock()
+	_, err := s.load(vault)
+	return err
+}
+
 func (s *Store) load(vault string) (*fileState, error) {
+	return s.loadAs(vault, true)
+}
+
+// loadAs reads the vault's file. With verify, its MAC must check out
+// (statemac.ErrNoKey when the key is not in memory yet). Without, the
+// file is read for display only.
+func (s *Store) loadAs(vault string, verify bool) (*fileState, error) {
 	path, err := s.path(vault)
 	if err != nil {
 		return nil, err
@@ -45,6 +105,11 @@ func (s *Store) load(vault string) (*fileState, error) {
 	st, err := unmarshalState(raw)
 	if err != nil {
 		return nil, fmt.Errorf("rules: load %s: %w", vault, err)
+	}
+	if verify && s.keys != nil {
+		if err := s.keys.VerifyJSON(vault, stateFile(vault), stateFile(vault), st, &st.MAC); err != nil {
+			return nil, fmt.Errorf("rules: load %s: %w", vault, err)
+		}
 	}
 	if st.Vault != vault {
 		return nil, fmt.Errorf("rules: load %s: file says vault %s", vault, st.Vault)
@@ -75,6 +140,16 @@ func (s *Store) commit(vault string, st *fileState, e audit.Entry) error {
 	st.normalize()
 	if err := st.validate(); err != nil {
 		return fmt.Errorf("rules: save %s: %w", vault, err)
+	}
+	st.MAC = ""
+	if s.keys != nil {
+		// needKey ran before the lock was taken, so this does not prompt.
+		if s.keys.Adopted() && !s.keys.HasKey() {
+			return fmt.Errorf("rules: save %s: %w", vault, statemac.ErrNoKey)
+		}
+		if err := s.keys.SealJSON(context.Background(), stateFile(vault), st, &st.MAC, saveReason(vault)); err != nil {
+			return fmt.Errorf("rules: save %s: %w", vault, err)
+		}
 	}
 	if err := writeAtomic(path, st); err != nil {
 		return fmt.Errorf("rules: save %s: %w", vault, err)
@@ -240,4 +315,53 @@ func (st *fileState) clone() (*fileState, error) {
 	}
 	cp.normalize()
 	return cp, nil
+}
+
+// Adopt writes a MAC for every vault's rules file as it is now and
+// returns their paths. The state key must be in memory. The engine calls
+// it only right after a Touch ID approval that asked to trust the files.
+func (s *Store) Adopt() ([]string, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if s.keys == nil {
+		return nil, nil
+	}
+	if !s.keys.HasKey() {
+		return nil, statemac.ErrNoKey
+	}
+	h := s.hold()
+	defer h.unlock()
+	ents, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, fmt.Errorf("rules: adopt: %w", err)
+	}
+	var done []string
+	for _, ent := range ents {
+		name := ent.Name()
+		if !ent.Type().IsRegular() || filepath.Ext(name) != ".json" {
+			continue
+		}
+		vault := strings.TrimSuffix(name, ".json")
+		if checkVault(vault) != nil {
+			continue
+		}
+		st, err := s.loadAs(vault, false)
+		if err != nil {
+			return done, err
+		}
+		st.MAC = ""
+		if err := s.keys.SealJSON(context.Background(), stateFile(vault), st, &st.MAC, saveReason(vault)); err != nil {
+			return done, err
+		}
+		path, err := s.path(vault)
+		if err != nil {
+			return done, err
+		}
+		if err := writeAtomic(path, st); err != nil {
+			return done, fmt.Errorf("rules: adopt %s: %w", vault, err)
+		}
+		done = append(done, stateFile(vault))
+	}
+	return done, nil
 }

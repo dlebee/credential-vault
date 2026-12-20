@@ -18,6 +18,7 @@ const TOUCH_CMDS = new Set([
   "plugin.update",
   "rules.unblock",
   "settings.catalog",
+  "state.trust",
   "vault.configure",
   "vault.setShells",
   "mcp.setEnabled",

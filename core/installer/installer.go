@@ -29,6 +29,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -121,6 +122,9 @@ type Config struct {
 	QuietUpdates bool
 	// Clock stamps the installed record. Nil uses time.Now.
 	Clock func() time.Time
+	// Keys authenticates the installed lists and the publisher record
+	// (core/statemac). Nil writes and reads them without MACs.
+	Keys *statemac.Keyring
 }
 
 // Installer installs, updates, and removes plugins under one root.
@@ -139,6 +143,7 @@ type Installer struct {
 	releases releases.Source
 	quiet    bool
 	clock    func() time.Time
+	keys     *statemac.Keyring
 }
 
 // Open prepares an installer. Root is created at mode 0700.
@@ -177,6 +182,7 @@ func Open(cfg Config) (*Installer, error) {
 		releases: cfg.Releases,
 		quiet:    cfg.QuietUpdates,
 		clock:    cfg.Clock,
+		keys:     cfg.Keys,
 	}
 	if ins.clock == nil {
 		ins.clock = time.Now

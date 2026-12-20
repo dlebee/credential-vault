@@ -108,6 +108,17 @@ func (m *Manager) Setup(ctx context.Context, show func(code string) error, check
 		return errors.New("vaults: setup: unwrapped master key did not match")
 	}
 	wipe(plain)
+	// A new installation MACs its state files from the start.
+	if err := m.keys.SetMaster(master); err != nil {
+		rollback()
+		return fmt.Errorf("vaults: setup: %w", err)
+	}
+	mark, err := m.keys.AdoptedMark()
+	if err != nil {
+		rollback()
+		return fmt.Errorf("vaults: setup: %w", err)
+	}
+	stored.StateMark = mark
 
 	m.mu.Lock()
 	cur, err := loadIdentity(m.root)
@@ -132,5 +143,6 @@ func (m *Manager) Setup(ctx context.Context, show func(code string) error, check
 		return err
 	}
 	m.mu.Unlock()
+	m.keys.SetAdopted(true)
 	return nil
 }

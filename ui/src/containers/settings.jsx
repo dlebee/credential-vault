@@ -264,6 +264,7 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
   const screen = useScreenState();
   const [shown, setShown] = useState(false);
   const [recovered, setRecovered] = useState(null);
+  const [trusted, setTrusted] = useState(null);
 
   return (
     <SettingsRecovery
@@ -271,6 +272,7 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
       shown={shown}
       setup={setupDone}
       recovered={recovered}
+      trusted={trusted}
       error={screen.error}
       onDismissError={screen.dismiss}
       onRecover={() =>
@@ -287,6 +289,18 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
           async () => {
             await bridge.call("vault.newRecoveryCode", {});
             setShown(true);
+          },
+          { touchId: true, onTouchId }
+        )
+      }
+      onTrust={() =>
+        screen.run(
+          "trust",
+          async () => {
+            const res = await bridge.call("state.trust", {});
+            const n = pick(res, "files", "Files");
+            await refreshVaults();
+            setTrusted(typeof n === "number" ? n : 0);
           },
           { touchId: true, onTouchId }
         )

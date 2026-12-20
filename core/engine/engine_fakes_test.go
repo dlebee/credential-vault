@@ -142,6 +142,8 @@ type harness struct {
 	caFile    string
 	secretOut string
 	box       *loginboxfake.Box
+	enc       *sealfake.Enclave
+	daemon    func(plugin, daemonName, installed string) (string, error)
 }
 
 var (
@@ -240,35 +242,44 @@ func newHarness(t *testing.T) *harness {
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
+	h.enc = enc
+	h.daemon = func(plugin, daemonName, installed string) (string, error) {
+		if plugin == "hello" && daemonName == "hellod" {
+			return daemon, nil
+		}
+		if daemonName == "noopd" {
+			return noopdBin, nil
+		}
+		return installed, nil
+	}
+	h.eng = h.newEngine()
+	return h
+}
+
+// newEngine starts an engine on the harness root, as the app does at
+// launch. A test that restarts closes the previous engine first.
+func (h *harness) newEngine() *engine.Engine {
+	h.t.Helper()
 	eng, err := engine.New(engine.Config{
-		Root:        root,
-		Approver:    bio,
-		Sealer:      enc,
-		Hypervisor:  hyper,
-		Prompt:      pr,
+		Root:        h.root,
+		Approver:    h.bio,
+		Sealer:      h.enc,
+		Hypervisor:  h.hyper,
+		Prompt:      h.prompt,
 		LoginBox:    h.box,
 		DialContext: h.dial,
 		Resolver:    pubDNS{},
-		Clock:       clock,
+		Clock:       h.clock,
 		Arch:        runtime.GOARCH,
 		// Not the public sites: nothing here may download a runtime.
-		Sources: &toolsrc.Resolver{KubeBase: "http://127.0.0.1:1"},
-		DaemonFile: func(plugin, daemonName, installed string) (string, error) {
-			if plugin == "hello" && daemonName == "hellod" {
-				return daemon, nil
-			}
-			if daemonName == "noopd" {
-				return noopdBin, nil
-			}
-			return installed, nil
-		},
+		Sources:    &toolsrc.Resolver{KubeBase: "http://127.0.0.1:1"},
+		DaemonFile: h.daemon,
 	})
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = eng.Close() })
-	h.eng = eng
-	return h
+	h.t.Cleanup(func() { _ = eng.Close() })
+	return eng
 }
 
 func (h *harness) dial(ctx context.Context, network, address string) (net.Conn, error) {

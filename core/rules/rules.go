@@ -14,6 +14,7 @@ import (
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -146,6 +147,15 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// WithKeys authenticates every rules file with the state keyring: each
+// write carries a MAC and each load checks it (core/statemac).
+func WithKeys(k *statemac.Keyring) Option {
+	return func(s *Store) error {
+		s.keys = k
+		return nil
+	}
+}
+
 // Store is the network rules of every vault under one directory.
 //
 // A Store is safe for concurrent use. Methods that ask for Touch ID do
@@ -158,6 +168,7 @@ type Store struct {
 	approver biometric.Approver
 	logs     LogFunc
 	clock    func() time.Time
+	keys     *statemac.Keyring
 }
 
 type hold struct {
@@ -277,6 +288,9 @@ func (s *Store) ApplyInstall(vault string, m *manifest.Manifest, vars map[string
 	classed, err := classify(clone, vars)
 	if err != nil {
 		return fmt.Errorf("rules: install: %w", err)
+	}
+	if err := s.needKey(context.Background(), vault, saveReason(vault)); err != nil {
+		return err
 	}
 	h := s.hold()
 	defer h.unlock()
@@ -446,6 +460,9 @@ func (s *Store) Block(vault, host string) error {
 	if err != nil {
 		return fmt.Errorf("rules: block: %w", err)
 	}
+	if err := s.needKey(context.Background(), vault, saveReason(vault)); err != nil {
+		return err
+	}
 	h := s.hold()
 	defer h.unlock()
 	st, err := s.load(vault)
@@ -495,6 +512,9 @@ func (s *Store) Unblock(ctx context.Context, vault, host string) error {
 	canon, err := canonical(host)
 	if err != nil {
 		return fmt.Errorf("rules: unblock: %w", err)
+	}
+	if err := s.needKey(ctx, vault, saveReason(vault)); err != nil {
+		return err
 	}
 	h := s.hold()
 	defer h.unlock()
@@ -569,6 +589,9 @@ func (s *Store) SetVariable(ctx context.Context, vault, plugin, name string, val
 		return errors.New("rules: variable: name is empty")
 	}
 	nextValues := append([]string{}, values...)
+	if err := s.needKey(ctx, vault, saveReason(vault)); err != nil {
+		return err
+	}
 
 	h := s.hold()
 	defer h.unlock()
@@ -683,6 +706,9 @@ func (s *Store) RemovePlugin(vault, plugin string) error {
 	if err := checkID(plugin); err != nil {
 		return fmt.Errorf("rules: remove: plugin: %w", err)
 	}
+	if err := s.needKey(context.Background(), vault, saveReason(vault)); err != nil {
+		return err
+	}
 	h := s.hold()
 	defer h.unlock()
 	st, err := s.load(vault)
@@ -729,6 +755,9 @@ func (s *Store) DropAsked(vault, plugin string, hosts []string) ([]string, error
 	}
 	if len(want) == 0 {
 		return nil, nil
+	}
+	if err := s.needKey(context.Background(), vault, saveReason(vault)); err != nil {
+		return nil, err
 	}
 	h := s.hold()
 	defer h.unlock()
@@ -807,6 +836,10 @@ func (s *Store) List(vault string) ([]Rule, error) {
 	h := s.hold()
 	defer h.unlock()
 	st, err := s.load(vault)
+	if errors.Is(err, statemac.ErrNoKey) {
+		// Shown only: the file is checked before it decides anything.
+		st, err = s.loadAs(vault, false)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -892,6 +925,9 @@ func (s *Store) Refresh(vault string, m *manifest.Manifest) error {
 	clone, err := cloneManifest(m)
 	if err != nil {
 		return fmt.Errorf("rules: refresh: %w", err)
+	}
+	if err := s.needKey(context.Background(), vault, saveReason(vault)); err != nil {
+		return err
 	}
 	h := s.hold()
 	defer h.unlock()

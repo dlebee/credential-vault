@@ -341,7 +341,7 @@ func waitsOnUser(cmd string) bool {
 		"vault.destroy", "vault.destroyAll",
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
 		"plugin.install", "plugin.remove", "plugin.update",
-		"rules.unblock", "settings.catalog",
+		"rules.unblock", "settings.catalog", "state.trust",
 		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop",
 		"system.setFileLimit":
 		return true

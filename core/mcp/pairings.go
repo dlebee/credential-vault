@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 const (
@@ -47,6 +48,7 @@ type Pairings struct {
 	root     string
 	approver biometric.Approver
 	clock    Clock
+	keys     *statemac.Keyring
 
 	mu sync.Mutex
 }
@@ -59,6 +61,10 @@ type PairingsConfig struct {
 	Approver biometric.Approver
 	// Clock stamps PairedAt and LastUsed. Nil uses WallClock.
 	Clock Clock
+	// Keys authenticates each pairing and MCP being on (core/statemac).
+	// The app passes the engine's keyring. Nil uses a key that lives only
+	// in this process: only pairings made by this process are trusted.
+	Keys *statemac.Keyring
 }
 
 // Pair is one paired app as the settings screen lists it. It holds no code.
@@ -87,11 +93,16 @@ type pairRecord struct {
 	PairedAt       time.Time `json:"pairedAt"`
 	LastUsed       time.Time `json:"lastUsed,omitzero"`
 	LastClientInfo string    `json:"lastClientInfo,omitempty"`
+	// MAC authenticates id, name, code hash, code file and pairing time
+	// with the state key. LastUsed and LastClientInfo are not covered.
+	MAC string `json:"mac,omitempty"`
 }
 
 type mcpSettings struct {
 	Enabled        bool `json:"enabled"`
 	ShowVaultNames bool `json:"showVaultNames"`
+	// EnabledMAC authenticates Enabled being true with the state key.
+	EnabledMAC string `json:"enabledMac,omitempty"`
 }
 
 // OpenPairings opens or creates the pairing store under cfg.Root.
@@ -106,7 +117,12 @@ func OpenPairings(cfg PairingsConfig) (*Pairings, error) {
 	if clock == nil {
 		clock = WallClock
 	}
-	p := &Pairings{root: cfg.Root, approver: cfg.Approver, clock: clock}
+	keys := cfg.Keys
+	if keys == nil {
+		keys = statemac.NewEphemeral()
+	}
+	p := &Pairings{root: cfg.Root, approver: keys.Approver(cfg.Approver), clock: clock, keys: keys}
+	keys.AddAdopter(p.adopt)
 	if err := os.MkdirAll(p.dir(), 0o700); err != nil {
 		return nil, fmt.Errorf("mcp: pairing dir: %w", err)
 	}
@@ -169,6 +185,90 @@ func (p *Pairings) Enabled() bool {
 	return p.loadSettingsLocked().Enabled
 }
 
+const (
+	pairsRel    = "mcp/" + pairsFile
+	settingsRel = "mcp/" + settingsFile
+)
+
+func pairLabel(id string) string { return pairsRel + "#" + id }
+
+func pairData(r pairRecord) []byte {
+	return statemac.Fields(r.ID, r.Name, r.KeyHash, r.TokenFile, r.PairedAt.UTC().Format(time.RFC3339Nano))
+}
+
+func enabledData() []byte { return statemac.Fields("enabled=true") }
+
+// checkRecord reports whether r may be used: nil, statemac.ErrNoKey (not
+// checked yet: the state key is not in memory), or a refusal.
+func (p *Pairings) checkRecord(r pairRecord) error {
+	return p.keys.Verify("", pairsRel+" ("+r.Name+")", pairLabel(r.ID), pairData(r), r.MAC)
+}
+
+// Confirm checks, with the state key, that MCP is on and that pairing id
+// is authentic. The MCP server runs it right after Touch ID for an unlock
+// a pairing asked for: before the key was in memory the pairing could
+// only be read, not checked.
+func (p *Pairings) Confirm(id string) error {
+	if p == nil {
+		return errors.New("mcp: nil pairings")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.keys.HasKey() {
+		return fmt.Errorf("mcp: pairing %s: %w", id, statemac.ErrNoKey)
+	}
+	if !p.loadSettingsLocked().Enabled {
+		return ErrMCPOff
+	}
+	ps, err := p.readPairsLocked()
+	if err != nil {
+		return err
+	}
+	for _, r := range ps {
+		if r.ID == id {
+			return p.checkRecord(r)
+		}
+	}
+	return fmt.Errorf("mcp: pairing %s: %w", id, ErrNotPaired)
+}
+
+// adopt writes MACs for every pairing and MCP being on, as they are now.
+func (p *Pairings) adopt() ([]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var done []string
+	ps, err := p.readPairsLocked()
+	if err != nil {
+		return nil, err
+	}
+	if len(ps) > 0 {
+		for i := range ps {
+			mac, err := p.keys.Sum(pairLabel(ps[i].ID), pairData(ps[i]))
+			if err != nil {
+				return nil, err
+			}
+			ps[i].MAC = mac
+		}
+		if err := p.writePairsLocked(ps); err != nil {
+			return nil, err
+		}
+		done = append(done, pairsRel)
+	}
+	s := p.readSettingsLocked()
+	if s.Enabled {
+		mac, err := p.keys.Sum(settingsRel, enabledData())
+		if err != nil {
+			return done, err
+		}
+		s.EnabledMAC = mac
+		if err := p.saveSettings(s); err != nil {
+			return done, err
+		}
+		done = append(done, settingsRel)
+	}
+	return done, nil
+}
+
 // ShowVaultNames reports whether paired apps may see vault names.
 func (p *Pairings) ShowVaultNames() bool {
 	if p == nil {
@@ -186,7 +286,7 @@ func (p *Pairings) SetShowVaultNames(on bool) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := p.loadSettingsLocked()
+	s := p.readSettingsLocked()
 	s.ShowVaultNames = on
 	return p.saveSettings(s)
 }
@@ -215,6 +315,15 @@ func (p *Pairings) SetEnabled(ctx context.Context, on bool) error {
 	defer p.mu.Unlock()
 	s := p.loadSettingsLocked()
 	s.Enabled = on
+	s.EnabledMAC = ""
+	if on {
+		// The approval above put the state key in memory.
+		mac, err := p.keys.Seal(ctx, settingsRel, enabledData(), enableReason())
+		if err != nil {
+			return fmt.Errorf("mcp: settings: %w", err)
+		}
+		s.EnabledMAC = mac
+	}
 	return p.saveSettings(s)
 }
 
@@ -254,18 +363,27 @@ func (p *Pairings) Pair(ctx context.Context, name string) (PairResult, error) {
 		TokenFile: filepath.Join(p.dir(), slug(n)+".token"),
 		PairedAt:  now,
 	}
+	// The approval above put the state key in memory.
+	mac, err := p.keys.Seal(ctx, pairLabel(rec.ID), pairData(rec), pairReason(n))
+	if err != nil {
+		return PairResult{}, fmt.Errorf("mcp: pairing: %w", err)
+	}
+	rec.MAC = mac
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.loadSettingsLocked().Enabled {
 		return PairResult{}, fmt.Errorf("%w: nothing new can be paired", ErrMCPOff)
 	}
-	ps, err := p.loadPairsLocked()
+	ps, err := p.readPairsLocked()
 	if err != nil {
 		return PairResult{}, err
 	}
 	for _, o := range ps {
 		if nameKey(o.Name) == nameKey(n) || slug(o.Name) == slug(n) {
+			if err := p.checkRecord(o); err != nil && !errors.Is(err, statemac.ErrNoKey) {
+				return PairResult{}, fmt.Errorf("mcp: %q has a pairing record that was changed outside the app: unpair it first", o.Name)
+			}
 			return PairResult{}, fmt.Errorf("mcp: %q is already paired", o.Name)
 		}
 	}
@@ -308,7 +426,7 @@ func (p *Pairings) Unpair(id string) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ps, err := p.loadPairsLocked()
+	ps, err := p.readPairsLocked()
 	if err != nil {
 		return err
 	}
@@ -344,7 +462,7 @@ func (p *Pairings) UnpairName(name string) error {
 		return err
 	}
 	p.mu.Lock()
-	ps, err := p.loadPairsLocked()
+	ps, err := p.readPairsLocked()
 	p.mu.Unlock()
 	if err != nil {
 		return err
@@ -491,7 +609,7 @@ func (p *Pairings) Touch(id, clientInfo string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ps, err := p.loadPairsLocked()
+	ps, err := p.readPairsLocked()
 	if err != nil {
 		return
 	}
@@ -556,7 +674,26 @@ func (r pairRecord) view() Pair {
 	}
 }
 
+// loadPairsLocked returns the pairings that may be used: those whose MAC
+// checks out, or cannot be checked yet because the state key is not in
+// memory (an unlock checks them again, see Confirm). Refused ones are
+// reported and left out.
 func (p *Pairings) loadPairsLocked() ([]pairRecord, error) {
+	all, err := p.readPairsLocked()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]pairRecord, 0, len(all))
+	for _, r := range all {
+		if err := p.checkRecord(r); err != nil && !errors.Is(err, statemac.ErrNoKey) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (p *Pairings) readPairsLocked() ([]pairRecord, error) {
 	b, err := os.ReadFile(p.pairsPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return []pairRecord{}, nil
@@ -575,6 +712,10 @@ func (p *Pairings) loadPairsLocked() ([]pairRecord, error) {
 }
 
 func (p *Pairings) savePairsLocked(ps []pairRecord) error {
+	return p.writePairsLocked(ps)
+}
+
+func (p *Pairings) writePairsLocked(ps []pairRecord) error {
 	if ps == nil {
 		ps = []pairRecord{}
 	}
@@ -588,20 +729,36 @@ func (p *Pairings) savePairsLocked(ps []pairRecord) error {
 	return nil
 }
 
+// loadSettingsLocked returns the settings to use. MCP counts as on only
+// when that is authenticated, or cannot be checked yet because the state
+// key is not in memory (an unlock checks it again, see Confirm).
 func (p *Pairings) loadSettingsLocked() mcpSettings {
+	s := p.readSettingsLocked()
+	if s.Enabled {
+		err := p.keys.Verify("", settingsRel, settingsRel, enabledData(), s.EnabledMAC)
+		if err != nil && !errors.Is(err, statemac.ErrNoKey) {
+			s.Enabled = false
+		}
+	}
+	return s
+}
+
+func (p *Pairings) readSettingsLocked() mcpSettings {
 	s := mcpSettings{Enabled: false, ShowVaultNames: true}
 	b, err := os.ReadFile(p.settingsPath())
 	if err != nil {
 		return s
 	}
 	var raw struct {
-		Enabled        bool  `json:"enabled"`
-		ShowVaultNames *bool `json:"showVaultNames"`
+		Enabled        bool   `json:"enabled"`
+		ShowVaultNames *bool  `json:"showVaultNames"`
+		EnabledMAC     string `json:"enabledMac"`
 	}
 	if json.Unmarshal(b, &raw) != nil {
 		return s
 	}
 	s.Enabled = raw.Enabled
+	s.EnabledMAC = raw.EnabledMAC
 	if raw.ShowVaultNames != nil {
 		s.ShowVaultNames = *raw.ShowVaultNames
 	}

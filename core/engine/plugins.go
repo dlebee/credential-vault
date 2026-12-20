@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -179,14 +178,25 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 	if sess == nil {
 		return fmt.Errorf("engine: vault %s is locked", vault)
 	}
-	m, err := e.loadManifest(vault, rec.ID, rec.Version)
+	// The manifest and plugin.wasm are checked against the installed
+	// record as they are read.
+	pf, err := e.pluginFiles(vault, rec)
 	if err != nil {
 		return err
 	}
-	wasmBytes, err := os.ReadFile(filepath.Join(e.pluginDir(vault, rec.ID, rec.Version), "plugin.wasm"))
+	m, err := pf.manifest()
 	if err != nil {
 		return err
 	}
+	wasmBytes, err := pf.read("plugin.wasm")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil {
+			pf.done()
+		}
+	}()
 	chans, err := e.channels.Start(vault, m)
 	if err != nil {
 		return err
@@ -377,7 +387,11 @@ func (e *Engine) stopPlugin(vault, id string) error {
 }
 
 func (e *Engine) daemonSpecs(vault string, rec installer.Record) ([]map[string]any, error) {
-	m, err := e.loadManifest(vault, rec.ID, rec.Version)
+	pf, err := e.pluginFiles(vault, rec)
+	if err != nil {
+		return nil, err
+	}
+	m, err := pf.manifest()
 	if err != nil {
 		return nil, err
 	}
@@ -586,6 +600,10 @@ func (e *Engine) uninstallHook(ctx context.Context, vault, id string, m *manifes
 // blocks and values. The dev build calls it at start, after it replaced
 // installed plugins with the bundled build, so a manifest that dropped or
 // moved hosts takes effect without removing the plugin.
+//
+// The manifests on disk are trusted only once they are checked against
+// the installed record, which needs the state key: each vault's rules are
+// refreshed at its next unlock.
 func (e *Engine) RefreshRules() {
 	if e == nil {
 		return
@@ -594,18 +612,36 @@ func (e *Engine) RefreshRules() {
 	if err != nil {
 		return
 	}
+	e.mu.Lock()
 	for _, v := range list {
-		recs, err := e.installer.Installed(v.Name)
+		e.refresh[v.Name] = true
+	}
+	e.mu.Unlock()
+}
+
+// refreshChecked runs a pending RefreshRules for vault from the plugins'
+// checked manifests.
+func (e *Engine) refreshChecked(vault string, recs []installer.Record, refused map[string]error) {
+	e.mu.Lock()
+	pending := e.refresh[vault]
+	delete(e.refresh, vault)
+	e.mu.Unlock()
+	if !pending {
+		return
+	}
+	for _, r := range recs {
+		if refused[r.ID] != nil {
+			continue
+		}
+		pf, err := e.pluginFiles(vault, r)
 		if err != nil {
 			continue
 		}
-		for _, r := range recs {
-			m, err := e.loadManifest(v.Name, r.ID, r.Version)
-			if err != nil {
-				continue
-			}
-			_ = e.rules.Refresh(v.Name, m)
+		m, err := pf.manifest()
+		if err != nil {
+			continue
 		}
+		_ = e.rules.Refresh(vault, m)
 	}
 }
 

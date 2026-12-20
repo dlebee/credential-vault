@@ -51,6 +51,7 @@ func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created
 		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
 	}
 	defer wipe(master)
+	m.keepMaster(master)
 
 	sealed, err := newSealedDisk(master, name)
 	if err != nil {
@@ -86,6 +87,9 @@ func (m *Manager) writeVault(name string, opt Options, sealed []byte) error {
 		CPUs:      opt.CPUs,
 		UnlockFor: opt.UnlockFor,
 		DiskKey:   sealed,
+	}
+	if err := m.sealVault(context.Background(), &v, createReason(name)); err != nil {
+		return err
 	}
 	if err := storeVault(m.root, v); err != nil {
 		return err
@@ -219,6 +223,7 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 	if err := os.Remove(identityPath(m.root)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		joined = errors.Join(joined, fmt.Errorf("vaults: destroy all: identity: %w", err))
 	}
+	m.keys.Clear()
 	if err := m.audit(installLog, "", AuditDestroyedAll, map[string]string{
 		"vaults": fmt.Sprintf("%d", len(names)),
 	}); err != nil {
@@ -292,7 +297,13 @@ func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts)
 	}
 	cur.MemoryMB = next.MemoryMB
 	cur.CPUs = next.CPUs
-	cur.UnlockFor = next.UnlockFor
+	if cur.UnlockFor != next.UnlockFor {
+		cur.UnlockFor = next.UnlockFor
+		// The approval above put the state key in memory.
+		if err := m.sealVault(ctx, &cur, configureWindowReason(name, next.UnlockFor)); err != nil {
+			return fmt.Errorf("vaults: configure %s: %w", name, err)
+		}
+	}
 	fields := vaultFields(next)
 	if opt.Label != nil && *opt.Label != cur.Label {
 		cur.Label = *opt.Label

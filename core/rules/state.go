@@ -28,6 +28,8 @@ type fileState struct {
 	Vault   string                  `json:"vault"`
 	Plugins map[string]*pluginState `json:"plugins"`
 	Rules   []storedRule            `json:"rules"`
+	// MAC authenticates the file with the state key (core/statemac).
+	MAC string `json:"mac,omitempty"`
 }
 
 type pluginState struct {

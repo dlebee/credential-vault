@@ -20,6 +20,7 @@ import (
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -315,6 +316,10 @@ type Config struct {
 	// Zero means [DefaultReminderLead]. A lead at least as long as the
 	// window suppresses the reminder for that window.
 	ReminderLead time.Duration
+	// Keys receives the state key each time Touch ID unwraps the master
+	// key, and authenticates each vault's window and shells switch. Nil
+	// makes a private keyring.
+	Keys *statemac.Keyring
 }
 
 // Manager is the vault lifecycle for one root directory.
@@ -335,6 +340,7 @@ type Manager struct {
 	logs      map[string]*audit.Log
 	events    chan Event
 	settingUp bool
+	keys      *statemac.Keyring
 }
 
 type window struct {
@@ -384,10 +390,22 @@ func Open(cfg Config) (*Manager, error) {
 		windows:  map[string]*window{},
 		logs:     map[string]*audit.Log{},
 		events:   make(chan Event, eventBuffer),
+		keys:     cfg.Keys,
+	}
+	if m.keys == nil {
+		m.keys = statemac.New()
 	}
 	if err := ensureTree(m.root); err != nil {
 		return nil, err
 	}
+	id, err := loadIdentity(m.root)
+	if err != nil {
+		return nil, err
+	}
+	if id != nil && id.StateMark != "" {
+		m.keys.SetAdopted(true)
+	}
+	m.keys.SetUnlocker(m.unlockState)
 	return m, nil
 }
 
@@ -520,6 +538,24 @@ func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Durati
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
 	defer wipe(master)
+	m.keepMaster(master)
+
+	// The window and the shells switch decide access: check them now that
+	// the state key is in memory, and take the window from the checked file.
+	m.mu.Lock()
+	checked, err := loadVault(m.root, name)
+	m.mu.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
+	}
+	if err := m.verifyVault(checked); err != nil {
+		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
+	}
+	if checked.UnlockFor != v.UnlockFor {
+		if dur, err = m.chooseWindow(d, checked.UnlockFor); err != nil {
+			return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
+		}
+	}
 
 	disk, err := openAES(master, diskBlob, diskAAD(name))
 	if err != nil {

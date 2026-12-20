@@ -31,6 +31,9 @@ type identityDisk struct {
 	Sealer   keyRefDisk   `json:"sealer"`
 	Master   []byte       `json:"master"`
 	Recovery recoveryDisk `json:"recovery"`
+	// StateMark is set once the installation MACs its state files (see
+	// core/statemac). Absent on an installation made before that.
+	StateMark string `json:"stateMark,omitempty"`
 }
 
 // keyRefDisk mirrors sealer.KeyRef so this file does not need the sealer
@@ -60,6 +63,10 @@ type vaultDisk struct {
 	// vault. Absent means false.
 	Shells  bool   `json:"shells,omitempty"`
 	DiskKey []byte `json:"diskKey"`
+	// WindowMAC authenticates the unlock window; ShellsMAC authenticates
+	// shells being on. Both are made with the state key (core/statemac).
+	WindowMAC string `json:"windowMac,omitempty"`
+	ShellsMAC string `json:"shellsMac,omitempty"`
 }
 
 type storedVault struct {
@@ -71,6 +78,8 @@ type storedVault struct {
 	UnlockFor time.Duration
 	Shells    bool
 	DiskKey   []byte
+	WindowMAC string
+	ShellsMAC string
 }
 
 func ensureTree(root string) error {
@@ -181,6 +190,8 @@ func loadVault(root, name string) (storedVault, error) {
 		UnlockFor: d,
 		Shells:    disk.Shells,
 		DiskKey:   disk.DiskKey,
+		WindowMAC: disk.WindowMAC,
+		ShellsMAC: disk.ShellsMAC,
 	}, nil
 }
 
@@ -198,6 +209,11 @@ func storeVault(root string, v storedVault) error {
 		UnlockFor: v.UnlockFor.String(),
 		Shells:    v.Shells,
 		DiskKey:   v.DiskKey,
+		WindowMAC: v.WindowMAC,
+		ShellsMAC: v.ShellsMAC,
+	}
+	if !v.Shells {
+		disk.ShellsMAC = ""
 	}
 	return writeJSON(vaultPath(root, v.Name), &disk)
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -16,6 +17,7 @@ import (
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/resolver"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
@@ -86,7 +88,7 @@ func (e *Engine) Setup(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return e.vaults.Setup(ctx, func(code string) error {
+	err := e.vaults.Setup(ctx, func(code string) error {
 		buf := []byte(code)
 		defer wipe(buf)
 		return e.prompt.ShowRecoveryCode(ctx, buf)
@@ -95,6 +97,20 @@ func (e *Engine) Setup(ctx context.Context) error {
 		defer wipe(buf)
 		return e.prompt.CheckRecoveryCode(ctx, buf)
 	})
+	if err != nil {
+		return err
+	}
+	// A new installation MACs its state from the start. Files left from an
+	// earlier one (MCP pairings, app settings, the publisher record, after
+	// Destroy all) are trusted under the new key, as setup's Touch ID allowed.
+	files, err := e.sealAll()
+	if err != nil {
+		return fmt.Errorf("engine: setup: %w", err)
+	}
+	if len(files) > 0 {
+		_ = e.vaults.Audit("", statemac.KindAdopted, map[string]string{"files": strings.Join(files, ", "), "cause": "setup"})
+	}
+	return nil
 }
 
 // CreateVault creates a locked vault and an empty disk image file.
@@ -190,6 +206,12 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		return err
 	}
 	defer wipe(key)
+	// The state key is in memory now: check the files that decide what
+	// this vault may do before anything starts.
+	if err := e.checkUnlockState(ctx, vault); err != nil {
+		_ = e.vaults.Lock(vault)
+		return err
+	}
 
 	info, err := e.vaultInfo(vault)
 	if err != nil {
@@ -233,7 +255,8 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	if err := e.agentUnlock(ctx, machine, key); err != nil {
 		return fail(err)
 	}
-	if err := e.pushInstalled(ctx, vault, machine); err != nil {
+	refused, err := e.pushInstalled(ctx, vault, machine)
+	if err != nil {
 		return fail(err)
 	}
 
@@ -285,9 +308,17 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		return err
 	}
 	for _, rec := range recs {
-		e.markStarting(vault, rec.ID, true)
+		if refused[rec.ID] == nil {
+			e.markStarting(vault, rec.ID, true)
+		}
 	}
+	e.refreshChecked(vault, recs, refused)
 	for _, rec := range recs {
+		// A plugin whose files were refused is not started.
+		if err := refused[rec.ID]; err != nil {
+			e.refusePlugin(vault, rec.ID, err)
+			continue
+		}
 		// One plugin that cannot start must not keep the vault locked: it is
 		// recorded and skipped, and the others start.
 		if err := e.startPlugin(ctx, vault, rec); err != nil {
@@ -461,34 +492,63 @@ func (e *Engine) vaultInfo(name string) (vaults.Vault, error) {
 	return vaults.Vault{}, fmt.Errorf("engine: vault %s not found", name)
 }
 
-func (e *Engine) pushInstalled(ctx context.Context, vault string, machine vm.Machine) error {
+// pushInstalled pushes every installed plugin's tools and daemons and
+// starts the daemons. A plugin whose files do not match its checked
+// record is not pushed; it is returned in refused with the reason.
+func (e *Engine) pushInstalled(ctx context.Context, vault string, machine vm.Machine) (map[string]error, error) {
 	recs, err := e.installer.Installed(vault)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	refused := map[string]error{}
 	var start []map[string]any
 	for _, rec := range recs {
 		part, err := e.pushPluginFiles(ctx, vault, machine, rec)
+		if statemac.IsRefused(err) {
+			refused[rec.ID] = err
+			continue
+		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		start = append(start, part...)
 	}
 	if start == nil {
 		start = []map[string]any{}
 	}
-	return e.agentStart(ctx, machine, start)
+	return refused, e.agentStart(ctx, machine, start)
 }
 
+// pushPluginFiles checks and pushes one plugin's tools and daemons. Every
+// file is compared with the checked installed record as it is read, so a
+// file changed on disk is refused before it reaches the vault.
 func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.Machine, rec installer.Record) ([]map[string]any, error) {
 	dir := e.pluginDir(vault, rec.ID, rec.Version)
-	m, err := e.loadManifest(vault, rec.ID, rec.Version)
+	pf, err := e.pluginFiles(vault, rec)
 	if err != nil {
 		return nil, err
 	}
-	lock, err := resolver.Load(filepath.Join(dir, "tools.lock"))
+	m, err := pf.manifest()
 	if err != nil {
 		return nil, err
+	}
+	rawLock, err := pf.read(installer.LockName)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := resolver.Parse(rawLock)
+	if err != nil {
+		return nil, err
+	}
+	// Every daemon is checked before any tool is fetched or pushed.
+	daemonBodies := map[string][]byte{}
+	for name := range m.Daemons {
+		asset := fmt.Sprintf("%s-linux-%s", name, e.arch)
+		body, err := pf.read(asset)
+		if err != nil {
+			return nil, err
+		}
+		daemonBodies[name] = body
 	}
 	if err := e.installRuntimes(ctx, machine, m); err != nil {
 		return nil, err
@@ -502,16 +562,18 @@ func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.M
 	for name, daemon := range m.Daemons {
 		asset := fmt.Sprintf("%s-linux-%s", name, e.arch)
 		path := filepath.Join(dir, asset)
+		body := daemonBodies[name]
 		if e.daemonFile != nil {
+			// Tests only: a host-built daemon replaces the checked asset.
 			alt, err := e.daemonFile(rec.ID, name, path)
 			if err != nil {
 				return nil, err
 			}
-			path = alt
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
+			if alt != path {
+				if body, err = os.ReadFile(alt); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if err := e.agentPush(ctx, machine, "daemon", map[string]any{
 			"plugin": rec.ID,
