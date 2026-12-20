@@ -1,0 +1,60 @@
+# Manual check that the published plugin releases install and run.
+#
+# Installs every official plugin (kubernetes, azure-cli, github-cli, git,
+# digitalocean, linode) from its GitHub release: cvplugin.yaml, plugin.wasm
+# and the linux-amd64 daemons are downloaded from github.com and checked by
+# the installer's own SHA256SUMS and manifest digests, exactly as the
+# release app does. Nothing under test is built here; only the engine and
+# the test harness are compiled. The one difference from a person: Touch ID
+# is scripted (the harness's fake approver), not a real prompt. Tool
+# downloads (kubectl, az, ...) stay on the harness fakes; itest/live covers
+# the real tool sites. See itest/README.md, "Release install".
+name: test-release-install
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Repository to read plugin releases from (owner/name)
+        required: false
+        default: dlebee/credential-vault
+      tags:
+        description: Optional id=tag pairs, comma separated (e.g. git=plugins/git/v0.1.0). Empty means each plugin's latest release.
+        required: false
+        default: ""
+      require:
+        description: Fail when a plugin has no release (instead of skipping it)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-release-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - name: Install plugins from their GitHub releases
+        env:
+          # Inputs reach the test as environment variables only, never as
+          # shell text.
+          CV_RELEASE_REPO: ${{ inputs.repo }}
+          CV_RELEASE_TAGS: ${{ inputs.tags }}
+          CV_RELEASE_REQUIRE: ${{ inputs.require && '1' || '' }}
+          # Read-only token, for the API rate limit; the test sends it to
+          # api.github.com only.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          go test -tags fakes,ghrelease -count=1 -timeout 20m \
+            -run '^TestReleaseInstallGitHub$' -v ./itest/

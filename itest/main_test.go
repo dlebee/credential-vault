@@ -28,6 +28,14 @@ var (
 	toolServers []func()
 )
 
+// buildPluginDists and buildHostDaemons are on for the normal suite. The
+// release-install tier (tag ghrelease) turns them off: it installs the
+// published release files and must not build the plugins under test.
+var (
+	buildPluginDists = true
+	buildHostDaemons = true
+)
+
 var pluginIDs = []string{
 	"hello", "kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode",
 }
@@ -85,6 +93,9 @@ func buildAll() {
 	buildRoot = root
 	repo := repoRootMain()
 	for _, id := range pluginIDs {
+		if !buildPluginDists {
+			break
+		}
 		dist := filepath.Join(root, id)
 		cmd := exec.Command("make", "-C", filepath.Join(repo, "plugins", id), "DIST="+dist)
 		if b, err := cmd.CombinedOutput(); err != nil {
@@ -93,9 +104,11 @@ func buildAll() {
 		}
 		pluginDist[id] = dist
 	}
-	if err := buildDaemons(repo, root); err != nil {
-		buildErr = err
-		return
+	if buildHostDaemons {
+		if err := buildDaemons(repo, root); err != nil {
+			buildErr = err
+			return
+		}
 	}
 	if err := buildStandins(repo, root); err != nil {
 		buildErr = err

@@ -17,6 +17,10 @@ import (
 const (
 	officialOwner = "dlebee"
 	officialName  = "credential-vault"
+	// officialRepoID is GitHub's id for dlebee/credential-vault. Release
+	// lookups refuse a repository whose id is not pinned, so a renamed or
+	// re-created repository under the same name is never trusted.
+	officialRepoID int64 = 1501389013
 )
 
 var devPluginID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
@@ -32,9 +36,15 @@ type devReleases struct {
 
 var _ releases.Source = devReleases{}
 
+// officialGitHub reads releases from GitHub with the official repository's
+// id pinned.
+func officialGitHub() *releases.GitHub {
+	return &releases.GitHub{ExpectedIDs: map[string]int64{officialOwner + "/" + officialName: officialRepoID}}
+}
+
 // pluginSource returns the release source for this build.
 func pluginSource(lay BundleLayout) releases.Source {
-	gh := &releases.GitHub{}
+	gh := officialGitHub()
 	if appVersion != "dev" || lay.Resources == "" {
 		return gh
 	}

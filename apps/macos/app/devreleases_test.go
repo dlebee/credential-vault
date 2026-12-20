@@ -138,3 +138,18 @@ func TestSyncDevPlugins(t *testing.T) {
 		t.Fatal("a release build must never rewrite installed plugins")
 	}
 }
+
+// A release build reads GitHub with the official repository id pinned:
+// without the pin every release lookup is refused.
+func TestReleaseBuildPinsOfficialRepoID(t *testing.T) {
+	old := appVersion
+	appVersion = "0.7.0"
+	t.Cleanup(func() { appVersion = old })
+	gh, ok := pluginSource(BundleLayout{Resources: t.TempDir()}).(*releases.GitHub)
+	if !ok {
+		t.Fatalf("release build source is %T, want *releases.GitHub", gh)
+	}
+	if got := gh.ExpectedIDs["dlebee/credential-vault"]; got != 1501389013 {
+		t.Fatalf("pinned id = %d, want 1501389013", got)
+	}
+}
