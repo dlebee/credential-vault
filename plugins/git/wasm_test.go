@@ -1,6 +1,7 @@
 package git_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/gitconfig"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/components"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -319,12 +321,9 @@ func TestPluginWasm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, err := p.Call(context.Background(), protocol.MethodMerge, merge)
-	if err != nil {
-		t.Fatalf("merge: %v", err)
-	}
-	if !strings.Contains(string(merged), "contentBase64") {
-		t.Fatalf("merge %s", merged)
+	// The app writes Git's shared include itself: plugin.wasm has no merge.
+	if _, err := p.Call(context.Background(), protocol.MethodMerge, merge); err == nil {
+		t.Fatal("plugin.wasm still exports merge")
 	}
 
 	if _, err := p.Call(context.Background(), protocol.MethodStop, json.RawMessage(`{}`)); err != nil {
@@ -344,6 +343,7 @@ func TestPluginWasmSigningHelper(t *testing.T) {
 	t.Cleanup(func() { _ = p.Close() })
 
 	helper := "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"
+	h.helper = helper
 	start, err := json.Marshal(protocol.StartParams{
 		Vault:  "prod",
 		Helper: helper,
@@ -435,6 +435,7 @@ type fakeHost struct {
 	store      map[string]string
 	exportName string
 	exportBody string
+	helper     string
 	askSecret  bool
 }
 
@@ -526,17 +527,34 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 		}
 		return json.Marshal(resp)
 	case protocol.MethodExport:
-		params, err := got.DecodeExport()
-		if err != nil {
-			return nil, err
-		}
-		body, err := protocol.DecodeContent(params.ContentBase64)
-		if err != nil {
+		// The Git plugin never writes git config text itself.
+		return nil, fmt.Errorf("plugin.wasm sent a raw export")
+	case protocol.MethodGitConfig:
+		// Do what the app does: check the data, then render it with the
+		// app's own renderer, using the app's vault, channel and helper.
+		var params protocol.GitConfigParams
+		dec := json.NewDecoder(bytes.NewReader(got.Params))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&params); err != nil {
 			return nil, err
 		}
 		h.mu.Lock()
-		h.exportName = params.Name
-		h.exportBody = string(body)
+		f := gitconfig.File{Vault: "prod", GitAddr: "127.0.0.1:41913", Local: params.Local, Helper: h.helper,
+			Signing: gitconfig.Signing{Public: params.Signing.Public, Sign: params.Signing.Sign}}
+		h.mu.Unlock()
+		for _, row := range params.Hosts {
+			hr := gitconfig.Host{Patterns: row.Patterns}
+			for _, u := range row.URLs {
+				hr.URLs = append(hr.URLs, gitconfig.URL{Prefix: u.Prefix, Host: u.Host})
+			}
+			f.Hosts = append(f.Hosts, hr)
+		}
+		if err := gitconfig.Validate(f); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		h.exportName = "prod.gitconfig"
+		h.exportBody = gitconfig.Render(f)
 		h.mu.Unlock()
 		resp, err := protocol.NewResult(got.ID, map[string]any{})
 		if err != nil {

@@ -148,6 +148,8 @@ type pluginRun struct {
 	wasm     *wasmhost.Plugin
 	manifest *manifest.Manifest
 	record   installer.Record
+	// channels are the channel addresses the app gave this plugin at start.
+	channels map[string]protocol.Channel
 	pending  []pendingExport
 	notes    []protocol.Notification
 	// stopped is set once stop ran during a lock.
