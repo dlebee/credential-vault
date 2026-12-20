@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -17,6 +19,9 @@ import (
 // Mac at the vault. The app does the edit, never plugin.wasm, and only for
 // a fixed hookup tied to one official plugin. Every hookup is off until
 // the person turns it on, and turning it off removes exactly what was added.
+// Turning one on takes the person's Touch ID through the app's own
+// approver: a click is only an event plugin.wasm receives, so plugin.wasm
+// asking for "on" is not the person's consent. Turning one off is free.
 //
 // git: a marked include block in ~/.gitconfig pointing at Git's shared
 // export, which covers every vault with Git.
@@ -43,7 +48,7 @@ func hookupHome() (string, error) {
 	return os.UserHomeDir()
 }
 
-func (e *Engine) hostMacHookup(vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
+func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
 	if m == nil || (m.ID != "git" && m.ID != "kubernetes") || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
 	}
@@ -56,6 +61,11 @@ func (e *Engine) hostMacHookup(vault, plugin string, m *manifest.Manifest, req p
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	if m.ID == "kubernetes" {
+		if p.Op == "on" && e.kubeHookupFor(home).state() == "off" {
+			if err := e.approveHookup(ctx, vault, plugin, m, "kubectl", "~/.kube/config"); err != nil {
+				return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+			}
+		}
 		return e.kubeMacHookup(vault, plugin, home, p.Op, req)
 	}
 	path := filepath.Join(home, ".gitconfig")
@@ -63,6 +73,16 @@ func (e *Engine) hostMacHookup(vault, plugin string, m *manifest.Manifest, req p
 	switch p.Op {
 	case "get":
 	case "on":
+		state, err := gitHookupState(path, include, home)
+		if err != nil {
+			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		}
+		if state != "off" {
+			break // already on, or added by hand: nothing to change
+		}
+		if err := e.approveHookup(ctx, vault, plugin, m, "git", "~/.gitconfig"); err != nil {
+			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		}
 		if err := gitHookupOn(path, include, home); err != nil {
 			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 		}
@@ -80,6 +100,27 @@ func (e *Engine) hostMacHookup(vault, plugin string, m *manifest.Manifest, req p
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	return marshalResp(req.ID, map[string]any{"state": state, "file": tildePath(path, home), "include": tildePath(include, home)}, 0, "")
+}
+
+// approveHookup asks the person, with the app's own Touch ID prompt, to
+// let plugin's exports be used by tool on this Mac. Only Approved passes.
+func (e *Engine) approveHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, tool, file string) error {
+	if e.approver == nil {
+		return errors.New("Use on this Mac needs Touch ID, and no approver is set")
+	}
+	name := m.Name
+	if name == "" {
+		name = plugin
+	}
+	reason := fmt.Sprintf("Let plugin %s (%s) be used by %s on this Mac: the app adds it to %s.", name, plugin, tool, file)
+	res, err := e.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
+	if err != nil {
+		return err
+	}
+	if res != biometric.Approved {
+		return errors.New("Use on this Mac was not approved with Touch ID")
+	}
+	return nil
 }
 
 // gitHookupState is on (our block is there), manual (the include is there

@@ -86,6 +86,8 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 		return e.hostDaemon(ctx, vault, plugin, req)
 	case protocol.MethodExport:
 		return e.hostExport(vault, plugin, m, req)
+	case protocol.MethodGitConfig:
+		return e.hostGitConfig(vault, plugin, m, req)
 	case protocol.MethodAskHost:
 		return e.hostAsk(ctx, vault, plugin, req)
 	case "askHosts":
@@ -101,7 +103,7 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 	case "askSecret":
 		return e.hostSecret(ctx, vault, plugin, m, req)
 	case "macHookup":
-		return e.hostMacHookup(vault, plugin, m, req)
+		return e.hostMacHookup(ctx, vault, plugin, m, req)
 	case "loginBox":
 		// Whether the throwaway login box is installed, so a plugin shows
 		// its "Create one in a throwaway browser" button only when it works.
@@ -149,6 +151,13 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, req prot
 	}
 	body, err := protocol.DecodeContent(params.ContentBase64)
 	if err != nil {
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
+	}
+	if exportFormat(plugin) == formatGitConfig {
+		// Git's config is rendered by the app from data (gitConfig). Text
+		// written by plugin.wasm is never judged or moved into place.
+		err := errors.New("git config text from a plugin is refused: the app writes Git's config from gitConfig data")
+		e.auditExportRefuse(vault, plugin, params.Name, len(body), err)
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
 	}
 	if err := e.filterExport(vault, plugin, m, params.Name, body); err != nil {
@@ -202,7 +211,7 @@ func (e *Engine) holdShared(plugin, name string, files map[string][]byte) ([]byt
 	case formatKubeconfig:
 		return []byte("apiVersion: v1\nkind: Config\n"), nil
 	case formatGitConfig:
-		return []byte("# credential-vault git: include every vault\n"), nil
+		return renderSharedGit(files)
 	}
 	var out []byte
 	for _, body := range files {
@@ -375,6 +384,10 @@ func (e *Engine) agentDropTool(ctx context.Context, m vm.Machine, name string) e
 func (e *Engine) pluginMergeLocked(run *pluginRun, name string, files map[string][]byte) ([]byte, error) {
 	if run == nil || run.wasm == nil {
 		return nil, errors.New("plugin is not running")
+	}
+	if run.manifest != nil && exportFormat(run.manifest.ID) == formatGitConfig {
+		// Git's shared include is the app's own: plugin.wasm is not asked.
+		return renderSharedGit(files)
 	}
 	enc := map[string]string{}
 	for v, b := range files {

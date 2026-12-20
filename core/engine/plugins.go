@@ -197,7 +197,7 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 		_ = e.channels.Stop(vault, rec.ID)
 		return err
 	}
-	run := &pluginRun{wasm: p, manifest: m, record: rec, started: time.Now()}
+	run := &pluginRun{wasm: p, manifest: m, record: rec, channels: chans, started: time.Now()}
 	e.mu.Lock()
 	if sess.plugins == nil {
 		sess.plugins = map[string]*pluginRun{}

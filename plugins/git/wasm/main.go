@@ -1,20 +1,19 @@
 //go:build wasip1
 
 // Command wasm is the Git plugin's plugin.wasm. It draws the Hosts,
-// Signing keys, and Setup tabs and writes the exported gitconfig files.
+// Signing keys, and Setup tabs. It never writes git config text: it hands
+// the app the hosts, the channel token and the signing key (gitConfig),
+// and the app renders and checks the exported files itself.
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"sync/atomic"
 
 	pdk "github.com/extism/go-pdk"
 
-	"github.com/dlebee/credential-vault/plugins/git/gitconfig"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
@@ -140,31 +139,6 @@ func ui() int32 {
 		pdk.SetVar(varStatus, []byte(err.Error()))
 	}
 	if err := pdk.OutputJSON(view()); err != nil {
-		return fail(err)
-	}
-	return 0
-}
-
-// merge builds the shared include from every vault's gitconfig.
-//
-//go:wasmexport merge
-func merge() int32 {
-	var params protocol.MergeParams
-	if err := pdk.InputJSON(&params); err != nil {
-		return fail(fmt.Errorf("merge params: %w", err))
-	}
-	var b strings.Builder
-	b.WriteString("# credential-vault git: include every vault\n")
-	names := make([]string, 0, len(params.Files))
-	for vault := range params.Files {
-		names = append(names, vault)
-	}
-	sort.Strings(names)
-	for _, vault := range names {
-		fmt.Fprintf(&b, "[include]\n\tpath = %s.gitconfig\n", vault)
-	}
-	out := map[string]string{"contentBase64": base64.StdEncoding.EncodeToString([]byte(b.String()))}
-	if err := pdk.OutputJSON(out); err != nil {
 		return fail(err)
 	}
 	return 0
@@ -516,35 +490,29 @@ func refresh(hosts []string) error {
 	return nil
 }
 
+// writeExport hands the app this vault's git data. The app renders
+// <vault>.gitconfig and the shared include from it; the vault, the git
+// channel address and the helper path are the app's own.
 func writeExport() error {
-	vault := string(pdk.GetVar(varVault))
-	addr := string(pdk.GetVar(varGitAddr))
 	local := string(pdk.GetVar(varLocal))
 	hosts := loadHosts()
-	cfgHosts := make([]gitconfig.Host, 0, len(hosts))
+	params := protocol.GitConfigParams{Local: local, Hosts: []protocol.GitConfigHost{}}
 	for _, h := range hosts {
 		if h.Off {
 			continue // turned off: git on the Mac uses its own login there
 		}
-		row := gitconfig.Host{Patterns: h.Patterns}
+		row := protocol.GitConfigHost{Patterns: h.Patterns}
 		// Remote URL forms the serving plugin listed (Azure DevOps
 		// organizations: https://ORG@dev.azure.com/, https://org.visualstudio.com/).
 		for _, u := range h.URLs {
-			row.URLs = append(row.URLs, gitconfig.URL{Prefix: u.Prefix, Host: u.Host})
+			row.URLs = append(row.URLs, protocol.GitConfigURL{Prefix: u.Prefix, Host: u.Host})
 		}
-		cfgHosts = append(cfgHosts, row)
+		params.Hosts = append(params.Hosts, row)
 	}
 	var signing keyView
 	_ = json.Unmarshal(pdk.GetVar(varSigning), &signing)
-	body := gitconfig.Render(gitconfig.File{
-		Vault:   vault,
-		GitAddr: addr,
-		Local:   local,
-		Hosts:   cfgHosts,
-		Signing: gitconfig.Signing{Public: signing.Public, Sign: signing.Sign},
-		Helper:  strings.TrimSpace(string(pdk.GetVar(varHelper))),
-	})
-	return exportFile(vault+".gitconfig", body)
+	params.Signing = protocol.GitConfigSigning{Public: signing.Public, Sign: signing.Sign}
+	return gitConfig(params)
 }
 
 func view() map[string]any {
@@ -921,12 +889,9 @@ func daemon(name, method string, params any) (json.RawMessage, error) {
 	return resp.Result, nil
 }
 
-func exportFile(name, content string) error {
+func gitConfig(params protocol.GitConfigParams) error {
 	id := nextID.Add(1)
-	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodExport, protocol.ExportParams{
-		Name:          name,
-		ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
-	})
+	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodGitConfig, params)
 	if err != nil {
 		return err
 	}
@@ -943,7 +908,7 @@ func exportFile(name, content string) error {
 		return err
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("export: %s", resp.Error.Message)
+		return fmt.Errorf("git config: %s", resp.Error.Message)
 	}
 	return nil
 }

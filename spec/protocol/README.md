@@ -205,6 +205,30 @@ The app passes each vault's copy of a shared export. The plugin returns the merg
 {"jsonrpc": "2.0", "id": 5, "result": {}}
 ```
 
+The app refuses `export` from the Git plugin: Git's config is never plugin-written text.
+
+### gitConfig
+
+Only the official Git plugin may call it. The plugin hands over data, never git config text: the channel token, host rows and the signing key. The app adds the vault, the git channel address and its helper path, checks every value (strict character sets, no line breaks), renders `<vault>.gitconfig` and the shared `config` itself, and checks both again before moving them into place. Unknown fields are refused.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "gitConfig",
+  "params": {
+    "local": "0f3a…",
+    "hosts": [{"patterns": ["github.com", "*.visualstudio.com"],
+               "urls": [{"prefix": "https://org.visualstudio.com/", "host": "org.visualstudio.com"}]}],
+    "signing": {"public": "ssh-ed25519 AAAA… work@prod", "sign": true}
+  }
+}
+```
+
+```json
+{"jsonrpc": "2.0", "id": 7, "result": {}}
+```
+
 ### askHost
 
 The host is a concrete address, not a URL and not a wildcard. `{}` means the user approved it.
