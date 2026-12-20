@@ -945,10 +945,20 @@ func (s *Store) Refresh(vault string, m *manifest.Manifest) error {
 	})
 }
 
-// AskMany approves several new hosts for a dynamic plugin with one Touch ID.
-// Hosts the plugin may already reach are skipped; a blocked host fails the
-// whole call before any prompt. It returns the hosts that were added. An
-// empty list, or every host already allowed, does not prompt.
+// AskMany approves several new hosts for a dynamic plugin with Touch ID.
+// Hosts the plugin may already reach are skipped; a blocked host, or one
+// too long to show in a prompt, fails the whole call before any prompt.
+// An empty list, or every host already allowed, does not prompt.
+//
+// Every prompt names each address it allows. When the list does not fit
+// in one Touch ID text it is split into parts, asked one after another;
+// each approved part adds only its own addresses. The plugin's reason is
+// shown after the addresses, quoted as the plugin's words and cut short
+// when space is tight.
+//
+// It returns the hosts that were added. When a part is refused or fails,
+// the asking stops: the hosts of the parts approved before it stay added
+// and are returned together with the error.
 //
 // via optionally names, per host, the plugin whose integration listed it
 // (Kubernetes adding a cluster Azure CLI listed). Each must be installed
@@ -1012,8 +1022,9 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 		}
 		viaOf[canon] = from
 	}
-	// pending returns the hosts still to approve, after the plugin checks.
-	pending := func(st *fileState) ([]string, error) {
+	// pending returns which of hosts are still to approve, after the
+	// plugin checks.
+	pending := func(st *fileState, hosts []string) ([]string, error) {
 		p := st.Plugins[plugin]
 		if p == nil {
 			return nil, fmt.Errorf("rules: ask %s: %w", plugin, ErrNotInstalled)
@@ -1029,8 +1040,15 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 		if !p.dynamic() {
 			return nil, fmt.Errorf("rules: ask %s: %w", plugin, ErrNotDynamic)
 		}
+		want := map[string]bool{}
+		for _, h := range hosts {
+			want[h] = true
+		}
 		var out []string
 		for _, d := range dests {
+			if hosts != nil && !want[d.canon] {
+				continue
+			}
 			dec := st.decide(plugin, daemon, d.host, d.port)
 			if dec.Allow {
 				continue
@@ -1049,56 +1067,63 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 	if err != nil {
 		return nil, err
 	}
-	todo, err := pending(st)
+	todo, err := pending(st, nil)
 	if err != nil || len(todo) == 0 {
 		return nil, err
 	}
-	what := todo[0]
-	if len(todo) > 1 {
-		what = fmt.Sprintf("%d addresses (%s)", len(todo), strings.Join(todo, ", "))
-	}
-	why := fmt.Sprintf("Allow %s in %s to reach %s%s. %s", st.Plugins[plugin].title(), vault, what, listedBy(st, todo, viaOf), reason)
-	if len(why) > 900 {
-		why = fmt.Sprintf("Allow %s in %s to reach %d new addresses. %s", st.Plugins[plugin].title(), vault, len(todo), reason)
-	}
-	if err := checkReason(why); err != nil {
+	// Every address is named in the prompt that allows it. A list too
+	// long for one Touch ID text is split, and each part is asked and
+	// added on its own.
+	prompts, err := askPrompts(st.Plugins[plugin].title(), vault, todo, func(hs []string) string {
+		return listedBy(st, hs, viaOf)
+	}, reason)
+	if err != nil {
 		return nil, err
 	}
-	h.unlock()
-	if err := s.approve(ctx, vault, why); err != nil {
-		return nil, err
-	}
-	h.lock()
 
-	st, err = s.load(vault)
-	if err != nil {
-		return nil, err
+	var added []string
+	for _, pr := range prompts {
+		h.unlock()
+		err := s.approve(ctx, vault, pr.text)
+		h.lock()
+		if err != nil {
+			return added, err
+		}
+		st, err := s.load(vault)
+		if err != nil {
+			return added, err
+		}
+		// Only this prompt's addresses, and only those still new.
+		got, err := pending(st, pr.hosts)
+		if err != nil {
+			return added, err
+		}
+		if len(got) == 0 {
+			continue
+		}
+		now, err := s.now()
+		if err != nil {
+			return added, err
+		}
+		for _, canon := range got {
+			st.addAsked(plugin, canon, reason, viaOf[canon], now)
+		}
+		if err := s.commit(vault, st, audit.Entry{
+			Vault:  vault,
+			Plugin: plugin,
+			Kind:   EventAsk,
+			Fields: map[string]string{
+				"host":   strings.Join(got, ", "),
+				"daemon": daemon,
+				"reason": reason,
+				"via":    viaList(got, viaOf),
+			},
+		}); err != nil {
+			return added, err
+		}
+		added = append(added, got...)
 	}
-	todo, err = pending(st)
-	if err != nil || len(todo) == 0 {
-		return nil, err
-	}
-	now, err := s.now()
-	if err != nil {
-		return nil, err
-	}
-	for _, canon := range todo {
-		st.addAsked(plugin, canon, reason, viaOf[canon], now)
-	}
-	if err := s.commit(vault, st, audit.Entry{
-		Vault:  vault,
-		Plugin: plugin,
-		Kind:   EventAsk,
-		Fields: map[string]string{
-			"host":   strings.Join(todo, ", "),
-			"daemon": daemon,
-			"reason": reason,
-			"via":    viaList(todo, viaOf),
-		},
-	}); err != nil {
-		return nil, err
-	}
-	return todo, nil
+	return added, nil
 }
 
 // providesTo reports whether from's manifest provides an integration to

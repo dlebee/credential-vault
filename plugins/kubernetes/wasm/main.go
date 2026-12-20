@@ -507,8 +507,10 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 		_ = refresh()
 		return fmt.Errorf("%s", note.Error)
 	}
-	// One Touch ID for every new cluster address. A declined prompt takes
-	// the new clusters out again, so nothing is left half-added.
+	// Touch ID for every new cluster address. The vault names each address
+	// in the prompt that allows it, so a long list may take several
+	// prompts. A cluster whose address was not allowed is taken out again,
+	// so nothing is left half-added.
 	var dropped []string
 	var lastDecline error
 	if len(note.Result.Added) > 0 {
@@ -526,14 +528,23 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 		if len(names) > 1 {
 			reason = fmt.Sprintf("Add %d clusters", len(names))
 		}
-		if err := askHosts(hosts, reason, via); err != nil {
-			_, _ = daemonCall("removeClusters", map[string]any{"names": names})
-			dropped = names
-			lastDecline = err
-		} else {
-			for _, n := range names {
-				_ = audit(auditPrefix+n, map[string]string{"cluster": n})
+		kept := names
+		if allowed, err := askHosts(hosts, reason, via); err != nil {
+			// Some parts may have been approved before one was refused:
+			// keep only the clusters whose address the vault allowed.
+			kept = nil
+			for _, c := range note.Result.Added {
+				if allowed[askKey(c.Host)] {
+					kept = append(kept, c.Name)
+				} else {
+					dropped = append(dropped, c.Name)
+				}
 			}
+			_, _ = daemonCall("removeClusters", map[string]any{"names": dropped})
+			lastDecline = err
+		}
+		for _, n := range kept {
+			_ = audit(auditPrefix+n, map[string]string{"cluster": n})
 		}
 	}
 	if len(note.Result.Failed) > 0 {
@@ -1351,9 +1362,12 @@ func dropHosts(hosts []string) error {
 	return nil
 }
 
-// askHosts asks one Touch ID for every host.
-// via names, per host, the plugin whose integration listed the cluster.
-func askHosts(hosts []string, reason string, via map[string]string) error {
+// askHosts asks the vault to allow hosts, with one Touch ID per part
+// when the list is long. via names, per host, the plugin whose
+// integration listed the cluster. On an error, allowed holds the hosts
+// the vault added from parts approved before one was refused (keys as
+// askKey gives them); they stay allowed.
+func askHosts(hosts []string, reason string, via map[string]string) (allowed map[string]bool, err error) {
 	id := nextID.Add(1)
 	params := map[string]any{"hosts": hosts, "reason": reason}
 	if len(via) > 0 {
@@ -1361,24 +1375,43 @@ func askHosts(hosts []string, reason string, via map[string]string) error {
 	}
 	req, err := protocol.NewRequest(protocol.NumberID(id), "askHosts", params)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	reply, err := callHost(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	msg, err := protocol.Decode(reply)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := msg.Response()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("%s", resp.Error.Message)
+		allowed = map[string]bool{}
+		var data struct {
+			Added []string `json:"added"`
+		}
+		if len(resp.Error.Data) > 0 && json.Unmarshal(resp.Error.Data, &data) == nil {
+			for _, h := range data.Added {
+				allowed[askKey(h)] = true
+			}
+		}
+		return allowed, fmt.Errorf("%s", resp.Error.Message)
 	}
-	return nil
+	return nil, nil
+}
+
+// askKey is the form the vault reports an asked host in: lower case,
+// with :443 when no port is given.
+func askKey(host string) string {
+	host = strings.ToLower(host)
+	if !strings.Contains(host, ":") {
+		host += ":443"
+	}
+	return host
 }
 
 // pickedClusterIDs turns the picked table rows (c<index>) into cluster ids.

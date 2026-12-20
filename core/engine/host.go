@@ -590,8 +590,6 @@ func marshalResp(id protocol.ID, result any, code int, message string) (json.Raw
 	return json.Marshal(resp)
 }
 
-// hostAskMany approves several hosts with one Touch ID, such as the API
-// addresses of every cluster just added.
 // hostDropHosts removes hosts the plugin itself asked for and no longer
 // needs. No prompt: it only takes access away.
 func (e *Engine) hostDropHosts(vault, plugin string, req protocol.Request) (json.RawMessage, error) {
@@ -615,6 +613,12 @@ func (e *Engine) hostDropHosts(vault, plugin string, req protocol.Request) (json
 	return marshalResp(req.ID, map[string]any{"dropped": dropped}, 0, "")
 }
 
+// hostAskMany approves several hosts with Touch ID, such as the API
+// addresses of every cluster just added. A long list is asked in parts,
+// each naming its own addresses. The result lists the hosts added. When a
+// part is refused after earlier parts were approved, the reply is an
+// error whose data is {"added": [...]}: those hosts stay allowed, and the
+// plugin can keep or give them back.
 func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req protocol.Request) (json.RawMessage, error) {
 	var params struct {
 		Hosts  []string `json:"hosts"`
@@ -630,11 +634,25 @@ func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req prot
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, "plugin has no daemon")
 	}
 	added, err := e.rules.AskMany(ctx, vault, plugin, daemon, params.Hosts, params.Reason, params.Via)
-	if err != nil {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	if err == nil || len(added) > 0 {
+		e.bump(vault)
+		_ = e.egress.Recheck(vault)
 	}
-	e.bump(vault)
-	_ = e.egress.Recheck(vault)
+	if err != nil {
+		if len(added) == 0 {
+			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		}
+		msg := fmt.Sprintf("only %s allowed: %v", strings.Join(added, ", "), err)
+		perr, perrErr := protocol.NewError(protocol.CodeInternalError, msg, map[string]any{"added": added})
+		if perrErr != nil {
+			return nil, perrErr
+		}
+		resp, rerr := protocol.NewErrorResponse(req.ID, perr)
+		if rerr != nil {
+			return nil, rerr
+		}
+		return json.Marshal(resp)
+	}
 	if added == nil {
 		added = []string{}
 	}

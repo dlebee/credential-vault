@@ -1136,7 +1136,13 @@ func addSource(plugin, push string) error {
 			hosts = append(hosts, h+":443")
 			via[h+":443"] = plugin
 		}
-		if err := askHosts(hosts, "Git: add "+strings.Join(src.Ask, ", ")+" from "+src.Title, via); err != nil {
+		if allowed, err := askHosts(hosts, "Git: add "+strings.Join(src.Ask, ", ")+" from "+src.Title, via); err != nil {
+			// A long list is asked in parts. If a later part was refused,
+			// give back what the earlier parts allowed: the source is
+			// added whole or not at all.
+			if len(allowed) > 0 {
+				_ = dropHosts(allowed)
+			}
 			return fmt.Errorf("%s was not added: %v", src.Title, err)
 		}
 	}
@@ -1146,9 +1152,11 @@ func addSource(plugin, push string) error {
 	return nil
 }
 
-// askHosts asks one Touch ID for every host; via names the plugin that
-// provided each one.
-func askHosts(hosts []string, reason string, via map[string]string) error {
+// askHosts asks the vault to allow hosts, with one Touch ID per part
+// when the list is long; via names the plugin that provided each one. On
+// an error, allowed lists the hosts that parts approved before the
+// refusal added; they stay allowed until given back.
+func askHosts(hosts []string, reason string, via map[string]string) (allowed []string, err error) {
 	id := nextID.Add(1)
 	params := map[string]any{"hosts": hosts, "reason": reason}
 	if len(via) > 0 {
@@ -1156,24 +1164,30 @@ func askHosts(hosts []string, reason string, via map[string]string) error {
 	}
 	req, err := protocol.NewRequest(protocol.NumberID(id), "askHosts", params)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	reply, err := callHost(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	msg, err := protocol.Decode(reply)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := msg.Response()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("%s", resp.Error.Message)
+		var data struct {
+			Added []string `json:"added"`
+		}
+		if len(resp.Error.Data) > 0 {
+			_ = json.Unmarshal(resp.Error.Data, &data)
+		}
+		return data.Added, fmt.Errorf("%s", resp.Error.Message)
 	}
-	return nil
+	return nil, nil
 }
 
 // dropHosts gives back addresses Git asked for. The vault drops only
