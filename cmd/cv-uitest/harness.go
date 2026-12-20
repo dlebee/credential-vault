@@ -22,7 +22,6 @@ import (
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
 	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
 	"github.com/dlebee/credential-vault/core/mcp"
-	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/guest/agent"
 	"github.com/dlebee/credential-vault/guest/supervisor"
 )
@@ -310,15 +309,6 @@ func openHarness(opt harnessOpts) (*harness, error) {
 		warmed = true
 		if err != nil {
 			return nil, err
-		}
-		// The copy moved paths and retargeted tool locks, so the files no
-		// longer match their MACs: trust them as they are now, as a person
-		// would with Settings, Recovery, Trust changed files.
-		if err := h.Bio.Script(biometric.Approved); err != nil {
-			return nil, err
-		}
-		if _, err := h.Engine.TrustState(context.Background()); err != nil {
-			return nil, fmt.Errorf("cv-uitest: trust restored files: %w", err)
 		}
 		if err := restoreSnapshot(h, meta); err != nil {
 			return nil, err

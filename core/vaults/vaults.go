@@ -398,11 +398,8 @@ func Open(cfg Config) (*Manager, error) {
 	if err := ensureTree(m.root); err != nil {
 		return nil, err
 	}
-	id, err := loadIdentity(m.root)
-	if err != nil {
-		return nil, err
-	}
-	if id != nil && id.StateMark != "" {
+	// A damaged identity is reported by the calls that need it, as before.
+	if id, err := loadIdentity(m.root); err == nil && id != nil && id.StateMark != "" {
 		m.keys.SetAdopted(true)
 	}
 	m.keys.SetUnlocker(m.unlockState)
