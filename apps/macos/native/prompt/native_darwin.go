@@ -9,7 +9,7 @@ package prompt
 int cv_prompt_ask_secret(const char *vault, const char *plugin, const char *reason, const char *label, int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_show_recovery(const char *code, int64_t token, char **err);
 int cv_prompt_ask_recovery(int64_t token, uint8_t **out, long *outLen, char **err);
-int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
+int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, const char *skipLabel, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
 int cv_prompt_show_pairing(const char *name, const char *code, int64_t token, char **err);
 int cv_prompt_review_hosts(const char *vault, const char *plugin, const char *hosts, const char *reason, const char *fingerprint, int64_t token, char **err);
 int cv_prompt_ask_pin(const char *reason, int32_t retries, int64_t token, uint8_t **out, long *outLen, char **err);
@@ -118,9 +118,19 @@ func (nativeUI) checkRecovery(ctx context.Context, groupA, groupB int) ([]byte, 
 	var outA, outB *C.uint8_t
 	var lenA, lenB C.long
 	var cerr *C.char
-	rc := C.cv_prompt_check_recovery(C.int32_t(groupA), C.int32_t(groupB), C.int64_t(token), &outA, &lenA, &outB, &lenB, &cerr)
+	var cskip *C.char
+	if l := skipCheckLabel.Load(); l != nil && *l != "" {
+		cskip = C.CString(*l)
+		defer C.free(unsafe.Pointer(cskip))
+	}
+	rc := C.cv_prompt_check_recovery(C.int32_t(groupA), C.int32_t(groupB), cskip, C.int64_t(token), &outA, &lenA, &outB, &lenB, &cerr)
 	stop()
 	detail := takeErr(cerr)
+	if int32(rc) == codeSkipped {
+		freeBuf(outA, lenA)
+		freeBuf(outB, lenB)
+		return nil, nil, errCheckSkipped
+	}
 	a, err := finishBytes(ctx, rc, outA, lenA, detail)
 	if err != nil {
 		freeBuf(outB, lenB)

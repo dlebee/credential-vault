@@ -116,21 +116,6 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
           }
         });
       }}
-      onSkip={() =>
-        busy(async () => {
-          // Test builds only: the recovery code is made and sealed as usual,
-          // just not shown or checked.
-          setStep(1);
-          try {
-            setOptions(await bridge.call("setup.skipRecovery", {}));
-            setStep(2);
-          } catch (err) {
-            setStep(0);
-            screen.fail(err);
-            loadOptions();
-          }
-        })
-      }
       onCheckAgain={loadOptions}
       onOpenVaults={onOpenVaults}
       onRecover={() =>

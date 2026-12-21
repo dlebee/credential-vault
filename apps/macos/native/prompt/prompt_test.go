@@ -400,3 +400,17 @@ func TestConfirmApproval(t *testing.T) {
 		t.Fatalf("an invalid request reached the window: %+v", ui.lastConf)
 	}
 }
+
+// With the skip button (test builds), choosing it counts as a passed check;
+// any other failure of the window is still a failure.
+func TestCheckRecoverySkippedPasses(t *testing.T) {
+	ui := &fakeUI{checkErr: errCheckSkipped}
+	p := newWith(ui)
+	if err := p.CheckRecoveryCode(context.Background(), []byte("legal winner thank year wave sausage worth useful legal winner thank yellow")); err != nil {
+		t.Fatalf("a skipped check: %v", err)
+	}
+	ui.checkErr = errors.New("window failed")
+	if err := p.CheckRecoveryCode(context.Background(), []byte("legal winner thank year wave sausage worth useful legal winner thank yellow")); err == nil {
+		t.Fatal("another failure passed")
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
+	"sync/atomic"
 
 	port "github.com/dlebee/credential-vault/core/ports/prompt"
 )
@@ -170,6 +171,18 @@ func (p *Prompter) AskRecoveryCode(ctx context.Context) ([]byte, error) {
 	return cloneAndWipe(got), nil
 }
 
+// errCheckSkipped means the recovery check was skipped with the button a
+// build asked for with [AllowSkippingRecoveryCheck].
+var errCheckSkipped = errors.New("prompt: the recovery check was skipped")
+
+var skipCheckLabel atomic.Pointer[string]
+
+// AllowSkippingRecoveryCheck adds a quiet skip button, labelled label, at the
+// left of the "Check your backup" window; choosing it counts as a passed
+// check. Only test builds call it (with their own label); without it the
+// window has no such button.
+func AllowSkippingRecoveryCheck(label string) { skipCheckLabel.Store(&label) }
+
 // CheckRecoveryCode implements core/ports/prompt.Prompter. Two groups are
 // chosen at random. Both typed groups must match in constant time.
 func (p *Prompter) CheckRecoveryCode(ctx context.Context, code []byte) error {
@@ -190,6 +203,9 @@ func (p *Prompter) CheckRecoveryCode(ctx context.Context, code []byte) error {
 	typedA, typedB, err := p.ui.checkRecovery(ctx, groupA, groupB)
 	defer wipe(typedA)
 	defer wipe(typedB)
+	if errors.Is(err, errCheckSkipped) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

@@ -184,26 +184,6 @@ describe("first-run setup", () => {
     }
   }, 20000);
 
-  it("shows Skip (test build) only when the core says it is a test build, and goes straight to the methods", async () => {
-    const plain = fresh();
-    const a = await mount("#/DVaults", plain.bridge);
-    await waitFor(() => !!button(a.root, "Get started"));
-    expect(button(a.root, "Skip (test build)")).toBeFalsy();
-    document.body.innerHTML = "";
-    const { bridge, calls } = fresh();
-    const call = bridge.call.bind(bridge);
-    bridge.call = async (cmd, args) => {
-      if (cmd === "setup.methods") return { ...(await call(cmd, args)), testBuild: true };
-      if (cmd === "setup.skipRecovery") return call("setup.recovery", args);
-      return call(cmd, args);
-    };
-    const { root } = await mount("#/DVaults", bridge);
-    await waitFor(() => !!button(root, "Skip (test build)"));
-    button(root, "Skip (test build)").click();
-    await waitFor(() => text(root).includes("Choose how to unlock"));
-    expect(calls.map((c) => c[0])).not.toContain("setup.start");
-  });
-
   it("offers one backup key in setup, as an add that meets the first key, and no more", async () => {
     const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });
     const call = bridge.call.bind(bridge);

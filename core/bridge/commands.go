@@ -29,9 +29,6 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	if h, ok := testCommands[cmd]; ok {
-		return h(b, ctx, args)
-	}
 	switch cmd {
 	case "vault.list":
 		return b.vaultList(args)
@@ -1407,7 +1404,3 @@ func chosenOptional(m map[string]bool) []string {
 	sort.Strings(out)
 	return out
 }
-
-// testCommands are commands that exist only in test builds (tag fakes); a
-// release build has none, so they are unknown commands there.
-var testCommands = map[string]func(*Bridge, context.Context, json.RawMessage) (any, error){}

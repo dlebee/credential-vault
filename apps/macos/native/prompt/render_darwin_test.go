@@ -43,6 +43,7 @@ var windows = []struct {
 	{"confirm", 460},
 	{"recovery-show", 560},
 	{"recovery-check", 520},
+	{"recovery-check-skip", 520},
 	{"recovery-ask", 520},
 	{"pairing", 560},
 	{"hosts", 560},

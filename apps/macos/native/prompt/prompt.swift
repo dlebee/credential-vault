@@ -451,7 +451,7 @@ private final class ThemeSheet {
 
     // footer is a rule, the lock and provenance line, and the buttons,
     // right-aligned in the order given.
-    func footer(_ buttons: [ThemeButton], provenance: String = "Drawn by Credential Vault") {
+    func footer(_ buttons: [ThemeButton], provenance: String = "Drawn by Credential Vault", leading: ThemeButton? = nil) {
         let pad = ThemeSheet.pad
         y += 8
         let rule = ThemeBox(frame: NSRect(x: 0, y: y, width: width, height: 1))
@@ -466,6 +466,14 @@ private final class ThemeSheet {
             b.setFrameOrigin(NSPoint(x: x, y: y))
             root.addSubview(b)
             x -= 8
+        }
+        if let lead = leading {
+            // An extra button at the left of the same row; the provenance
+            // line then sits on its own row below.
+            lead.setFrameOrigin(NSPoint(x: pad, y: y))
+            root.addSubview(lead)
+            y += ThemeButton.height + 12
+            x = width - pad
         }
         let noteX = pad + 19
         let note = themedLabel(provenance, font: Theme.sans(11.5, .regular), color: Theme.inkMuted, width: max(120, x - noteX))
@@ -873,10 +881,14 @@ private final class RecoveryCheckPanel: NSPanel, NSWindowDelegate {
     let fieldA = NSTextField(frame: .zero)
     let fieldB = NSTextField(frame: .zero)
     var accepted = false
+    var skipped = false
     private var secure = SecureInput()
     private var themeSheet: ThemeSheet?
 
-    init(groupA: Int, groupB: Int) {
+    // skipLabel, when not empty, adds a quiet button at the left of the
+    // button row that skips the check (the caller decides what that means:
+    // only test builds pass a label).
+    init(groupA: Int, groupB: Int, skipLabel: String = "") {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 520, height: 300), styleMask: themeStyle, backing: .buffered, defer: false)
         themePanel(self, title: "Check your backup")
         delegate = self
@@ -889,7 +901,11 @@ private final class RecoveryCheckPanel: NSPanel, NSWindowDelegate {
         cancel.keyEquivalent = "\u{1b}"
         let ok = ThemeButton("Confirm", .primary, target: self, action: #selector(onOK))
         ok.keyEquivalent = "\r"
-        s.footer([cancel, ok])
+        var lead: ThemeButton? = nil
+        if !skipLabel.isEmpty {
+            lead = ThemeButton(skipLabel, .quiet, target: self, action: #selector(onSkip))
+        }
+        s.footer([cancel, ok], leading: lead)
         s.install(in: self)
         themeSheet = s
         initialFirstResponder = fieldA
@@ -911,6 +927,13 @@ private final class RecoveryCheckPanel: NSPanel, NSWindowDelegate {
 
     @objc func onOK() {
         accepted = true
+        NSApp.stopModal(withCode: .OK)
+        close()
+    }
+
+    @objc func onSkip() {
+        accepted = false
+        skipped = true
         NSApp.stopModal(withCode: .OK)
         close()
     }
@@ -1123,6 +1146,8 @@ public func cv_prompt_snapshot(
             panel = RecoveryShowPanel(code: "legal winner thank year wave sausage worth useful legal winner thank yellow")
         case "recovery-check":
             panel = RecoveryCheckPanel(groupA: 3, groupB: 9)
+        case "recovery-check-skip":
+            panel = RecoveryCheckPanel(groupA: 3, groupB: 9, skipLabel: "Skip")
         case "recovery-ask":
             panel = RecoveryAskPanel()
         case "pairing":
@@ -1321,6 +1346,7 @@ public func cv_prompt_show_recovery(
 public func cv_prompt_check_recovery(
     _ groupA: Int32,
     _ groupB: Int32,
+    _ skipLabel: UnsafePointer<CChar>?,
     _ token: Int64,
     _ outA: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>,
     _ outALen: UnsafeMutablePointer<Int>,
@@ -1330,7 +1356,7 @@ public func cv_prompt_check_recovery(
 ) -> Int32 {
     var rc: Int32 = 1
     onMain {
-        let panel = RecoveryCheckPanel(groupA: Int(groupA), groupB: Int(groupB))
+        let panel = RecoveryCheckPanel(groupA: Int(groupA), groupB: Int(groupB), skipLabel: skipLabel.map { String(cString: $0) } ?? "")
         guard register(token, panel) else {
             rc = 3
             err.pointee = cstr("withdrawn")
@@ -1342,6 +1368,13 @@ public func cv_prompt_check_recovery(
             panel.fieldB.stringValue = ""
             rc = 3
             err.pointee = cstr("withdrawn")
+            return
+        }
+        if panel.skipped {
+            panel.fieldA.stringValue = ""
+            panel.fieldB.stringValue = ""
+            rc = 4
+            err.pointee = cstr("skipped")
             return
         }
         if !panel.accepted {

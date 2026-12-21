@@ -172,27 +172,3 @@ func TestPacedAddWaitsForTheGoAhead(t *testing.T) {
 		t.Fatalf("touches %d, want 2", key.Touches)
 	}
 }
-
-// Test builds can skip showing the recovery code: setup still has a pending
-// code and finishes normally.
-func TestSetupRecoverySkipStillSealsACode(t *testing.T) {
-	h := newHarness(t)
-	ctx := context.Background()
-	if !h.eng.SetupOptions(ctx).TestBuild {
-		t.Fatal("a test build does not say so")
-	}
-	if err := h.eng.SetupRecoverySkip(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if !h.eng.SetupPending() {
-		t.Fatal("no recovery code is pending after the skip")
-	}
-	h.approve(1)
-	if err := h.eng.SetupFinish(ctx, vaults.MethodTouchID); err != nil {
-		t.Fatal(err)
-	}
-	st, err := h.eng.UnlockSettings(ctx)
-	if err != nil || !st.RuleFormat {
-		t.Fatalf("setup did not finish: %v %+v", err, st)
-	}
-}

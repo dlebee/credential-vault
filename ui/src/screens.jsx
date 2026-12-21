@@ -111,7 +111,7 @@ const METHOD_SUMMARY = {
 export const MAC_PASSWORD_WARNING =
   "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
 
-export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, onSkip }) {
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo }) {
   const current = step;
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
@@ -294,11 +294,6 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             <button type="button" class="btn q" onClick={onRecover}>
               Recover vaults…
             </button>
-            {options && pick(options, "testBuild", "TestBuild") && onSkip ? (
-              <button type="button" class="btn q" onClick={onSkip} disabled={pending || !canFinish}>
-                Skip (test build)
-              </button>
-            ) : null}
           </div>
         ) : null}
         {current === 2 && !anyOk ? (

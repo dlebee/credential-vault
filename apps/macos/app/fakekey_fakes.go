@@ -19,9 +19,14 @@ import (
 	"path/filepath"
 
 	"github.com/dlebee/credential-vault/apps/macos/native/fido2"
+	"github.com/dlebee/credential-vault/apps/macos/native/prompt"
 )
 
 func init() {
+	// Test builds: the "Check your backup" window gets a quiet skip button
+	// at the left of its button row. Release builds never call this, and the
+	// label does not exist in them (check-nofakes looks for it).
+	prompt.AllowSkippingRecoveryCheck("Skip (test build)")
 	// CV_FAKE_KEY_SOCKET=<path>: a software key reached over a Unix socket
 	// (the fido2-simulator, or anything carrying 64-byte CTAPHID reports).
 	// The key is plugged in while something listens there.
