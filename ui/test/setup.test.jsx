@@ -155,7 +155,11 @@ describe("first-run setup", () => {
     const bridge = createFakeBridge();
     bridge.state.unlock = { ...bridge.state.unlock, touchID: "not-available" };
     const { root } = await mount("#/DUnlock", bridge);
-    await waitFor(() => text(root).includes("Touch ID isn't available on this Mac right now"));
+    // The row says it short; its (i) tells the sensor apart from the key.
+    await waitFor(() => text(root).includes("not available on this Mac now"));
+    root.querySelector("button.info-btn[aria-label='About Touch ID']").click();
+    await waitFor(() => text(root).includes("Its key is intact on this Mac"));
+    expect(text(root)).toContain("Touch ID isn't available on this Mac right now");
     expect(text(root)).toContain("Its key is intact on this Mac");
   });
 });

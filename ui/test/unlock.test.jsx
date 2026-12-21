@@ -70,32 +70,58 @@ describe("unlock settings", () => {
     expect(tabs.join(" ")).not.toContain("Unlock");
   });
 
-  it("lists methods like the catalog: Touch ID enabled, recovery always on, the rest not available and not offered", async () => {
+  it("lists methods compactly: Touch ID enabled and primary, no recovery row, the rest in one muted line", async () => {
     const { root } = await mount("#/DUnlock");
     await waitFor(() => !!root.querySelector("[aria-label='Unlock methods'][role='list']"));
-    const cards = [...root.querySelectorAll("[role='list'] [role='listitem']")];
-    const by = (n) => cards.find((c) => c.getAttribute("aria-label") === n);
+    const items = [...root.querySelectorAll("[role='list'] [role='listitem']")];
+    const by = (n) => items.find((c) => c.getAttribute("aria-label") === n);
     expect(by("Touch ID").textContent).toContain("Enabled");
-    expect(by("Touch ID").textContent).toContain("In the rule");
-    expect(by("Recovery code").textContent).toContain("Always on");
-    expect(by("Recovery code").getAttribute("aria-disabled")).toBeNull();
+    expect(by("Touch ID").textContent).toContain("Primary");
+    expect(await openInfo(by("Touch ID"))).toContain("In the rule");
+    // The recovery code is not a method: no row, one line to Settings › Recovery.
+    expect(by("Recovery code")).toBeUndefined();
+    expect(text(root)).toContain("Lost access? Use your recovery code in Settings › Recovery");
+    expect(root.querySelector("main a[href='#/DSetRecovery']")).toBeTruthy();
     for (const n of ["Mac password", "Security key", "iPhone passkey"]) {
-      const c = by(n);
-      expect(c.getAttribute("aria-disabled")).toBe("true");
-      expect(c.textContent).toContain("Not available yet");
-      expect(c.textContent).not.toContain("Enabled");
-      expect(c.querySelectorAll("button, a, input, select").length).toBe(0);
+      expect(by(n)).toBeUndefined();
     }
+    const later = root.querySelector("[aria-label='Not available yet']");
+    expect(later.textContent).toContain("Mac password, Security key, iPhone passkey");
     // Nothing on the page enables or enrols a method.
-    const labels = [...root.querySelectorAll("main button")].map((b) => b.textContent);
+    const labels = actions(root.querySelector("main")).map((b) => b.textContent);
     expect(labels.filter((l) => /enable|set up|add|enrol/i.test(l))).toEqual([]);
-    const note = root.querySelector("[role='note']");
-    expect(note && note.textContent).toContain("Touch ID is the only unlock method in your rule");
-    expect(note.textContent).toContain("Add another");
+    const note = root.querySelector("main p[role='note']");
+    expect(note && note.textContent).toContain("Only one method opens your vaults");
+  });
+
+  it("keeps details behind an (i) that the keyboard reaches, closed by default", async () => {
+    const { root } = await mount("#/DUnlock");
+    await waitFor(() => cards(root).length > 0);
+    const info = root.querySelector("button.info-btn[aria-label='About unlock methods']");
+    expect(info).toBeTruthy();
+    expect(info.getAttribute("aria-expanded")).toBe("false");
+    expect(text(root)).not.toContain("one master key");
+    info.click();
+    await waitFor(() => info.getAttribute("aria-expanded") === "true");
+    expect(text(root)).toContain("Your methods open one master key; each vault still has its own key and lock.");
+    // No diagram of vaults on the page.
+    expect(root.querySelector("[aria-label='How vaults open']")).toBeNull();
+    expect(text(root)).not.toContain("Own key · own lock");
   });
 
   function cards(root) {
     return [...root.querySelectorAll("[role='list'] [role='listitem']")];
+  }
+  // The action buttons of a row, not its (i).
+  function actions(el) {
+    return [...el.querySelectorAll("button")].filter((b) => !b.classList.contains("info-btn"));
+  }
+  // Opens a row's (i) and returns the row's text with the details.
+  async function openInfo(el) {
+    const b = el.querySelector("button.info-btn");
+    if (b.getAttribute("aria-expanded") !== "true") b.click();
+    await waitFor(() => !!el.querySelector(".info-body"));
+    return el.textContent;
   }
 
   it("takes each method's state from the configuration and this Mac, not from its kind", async () => {
@@ -118,18 +144,19 @@ describe("unlock settings", () => {
       const c = cards(root).find((x) => x.getAttribute("aria-label") === "Touch ID");
       expect(c.dataset.state).toBe(key);
       expect(c.textContent).toContain(badge);
-      expect(c.textContent).toContain(device);
+      expect(await openInfo(c)).toContain(device);
     }
   });
 
-  it("counts only methods the rule uses, plus the recovery code", async () => {
+  it("never offers the recovery code as a method", async () => {
     const bridge = createFakeBridge({
       unlock: { ruleFormat: true, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", usable: false }], otherMethods: false },
     });
     const { root } = await mount("#/DUnlock", bridge);
     await waitFor(() => cards(root).length > 0);
-    // Touch ID needs recovery, so only the recovery code counts as enabled.
-    expect(root.querySelector(".seg .on").textContent).toBe("Enabled 1");
+    expect(cards(root).map((c) => c.getAttribute("aria-label"))).toEqual(["Touch ID"]);
+    expect(cards(root)[0].textContent).toContain("Needs recovery");
+    expect(actions(root.querySelector("main")).some((b) => /recovery/i.test(b.textContent))).toBe(false);
   });
 
   it("on the earlier format shows the rule it really has, Touch ID alone", async () => {
@@ -137,36 +164,20 @@ describe("unlock settings", () => {
     const { root } = await mount("#/DUnlock", bridge);
     await waitFor(() => cards(root).length > 0);
     expect(cards(root)[0].dataset.state).toBe("enabled");
-    expect(root.querySelector("[aria-label='How vaults open']").textContent).toContain("Touch ID alone");
+    expect(root.querySelector("[aria-label='Unlock rule']").textContent).toContain("Touch ID alone");
   });
 
-  it("says what each method protects with, and what is not checked, without scores", async () => {
+  it("says what each method protects with, and what is not checked, without scores, in its (i)", async () => {
     const { root } = await mount("#/DUnlock");
     await waitFor(() => cards(root).length > 0);
     for (const c of cards(root)) {
-      expect(c.textContent).toContain("Protects with:");
-      expect(c.textContent).not.toMatch(/\b\d+\s*\/\s*\d+\b|score|rating|level \d|stars?/i);
+      const t = await openInfo(c);
+      expect(t).toContain("Protects with:");
+      expect(t).not.toMatch(/\b\d+\s*\/\s*\d+\b|score|rating|level \d|stars?/i);
     }
-    const by = (n) => cards(root).find((c) => c.getAttribute("aria-label") === n).textContent;
-    expect(by("Touch ID")).toContain("Secure Enclave");
-    expect(by("Touch ID")).toContain("Not checked here");
-    expect(by("Recovery code")).toContain("keep them offline");
-    expect(by("Mac password")).toContain("Not checked here: whether changing your login password");
-  });
-
-  it("shows how methods open every vault, each with its own key and lock", async () => {
-    const { root } = await mount("#/DUnlock");
-    await waitFor(() => !!root.querySelector("[aria-label='How vaults open']"));
-    const graph = root.querySelector("[aria-label='How vaults open']");
-    expect(graph.textContent).toContain("Touch ID alone");
-    expect(graph.textContent).toContain("or the recovery code");
-    expect(graph.textContent).toContain("Master key");
-    const items = [...graph.querySelectorAll("[aria-label='Vaults'] li")].map((n) => n.textContent);
-    expect(items.length).toBe(3);
-    expect(items.every((t) => t.includes("Own key · own lock"))).toBe(true);
-    expect(items.some((t) => t.includes("locked"))).toBe(true);
-    expect(items.some((t) => t.includes("open"))).toBe(true);
-    expect(text(root)).toContain("opening one vault does not open the others");
+    const t = cards(root).find((c) => c.getAttribute("aria-label") === "Touch ID").textContent;
+    expect(t).toContain("Secure Enclave");
+    expect(t).toContain("Not checked here");
   });
 
   it("no longer shows the unlock setup on Settings › Recovery, but links to it", async () => {
@@ -193,7 +204,7 @@ describe("unlock settings", () => {
     const bridge = createFakeBridge({ unlock: { ...earlier, moveOffered: false, moveDisabled: true } });
     const { root } = await mount("#/DUnlock", bridge);
     await waitFor(() => text(root).includes("CV_NO_MIGRATE"));
-    expect(text(root)).toContain("Vaults open with Touch ID as before");
+    expect(text(root)).toContain("Vaults open as before");
     expect(button(root, "Move now")).toBeFalsy();
     expect(text(root)).not.toContain("Move to the new unlock settings");
   });
@@ -240,7 +251,7 @@ describe("unlock settings", () => {
       expect(c.getAttribute("aria-disabled")).toBeNull();
       expect(c.textContent).toContain("anyone who controls that account");
       expect(c.textContent).toContain("Your recovery code stays");
-      expect([...c.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Add…"]);
+      expect(actions(c).map((b) => b.textContent)).toEqual(["Add…"]);
     });
 
     it("says why a kind cannot be added in this build, with no button", async () => {
@@ -250,7 +261,7 @@ describe("unlock settings", () => {
       const c = by(root, "iPhone passkey");
       expect(c.textContent).toContain("Not set up here");
       expect(c.textContent).toContain("this build is not signed for passkeys");
-      expect(c.querySelectorAll("button").length).toBe(0);
+      expect(actions(c).length).toBe(0);
       expect(c.dataset.state).toBe("unavailable");
     });
 
@@ -262,9 +273,9 @@ describe("unlock settings", () => {
       button(by(root, "iPhone passkey"), "Add").click();
       await waitFor(() => by(root, "iPhone passkey").textContent.includes("Enabled"));
       expect(calls).toContain("unlock.add");
-      expect(root.querySelector("[aria-label='How vaults open']").textContent).toContain("Touch ID or iPhone passkey alone");
+      expect(root.querySelector("[aria-label='Unlock rule']").textContent).toContain("Touch ID or iPhone passkey alone");
       // Touch ID has no Stop button, the passkey does.
-      expect(by(root, "Touch ID").querySelectorAll("button").length).toBe(0);
+      expect(actions(by(root, "Touch ID")).length).toBe(0);
       button(by(root, "iPhone passkey"), "Stop using").click();
       await waitFor(() => by(root, "iPhone passkey").textContent.includes("Not in the rule"));
       expect(calls).toContain("unlock.stop");
@@ -279,7 +290,7 @@ describe("unlock settings", () => {
       });
       const { root } = await mount("#/DUnlock", bridge);
       await waitFor(() => cards(root).length > 0);
-      expect(by(root, "iPhone passkey").querySelectorAll("button").length).toBe(0);
+      expect(actions(by(root, "iPhone passkey")).length).toBe(0);
     });
 
     it("offers the Mac password with its every-vault warning, and adds it through unlock.add", async () => {
@@ -294,9 +305,9 @@ describe("unlock settings", () => {
       button(c, "Add").click();
       await waitFor(() => by(root, "Mac password").textContent.includes("Enabled"));
       expect(calls).toContain("unlock.add");
-      // Enabled, it keeps the warning and can be stopped and used again.
-      expect(by(root, "Mac password").textContent).toContain("can then unlock every vault");
-      expect(root.querySelector("[aria-label='How vaults open']").textContent).toContain("Touch ID or Mac password alone");
+      // Enabled, it keeps the warning (in its (i)) and can be stopped and used again.
+      expect(await openInfo(by(root, "Mac password"))).toContain("can then unlock every vault");
+      expect(root.querySelector("[aria-label='Unlock rule']").textContent).toContain("Touch ID or Mac password alone");
       button(by(root, "Mac password"), "Stop using").click();
       await waitFor(() => by(root, "Mac password").textContent.includes("Not in the rule"));
       button(by(root, "Mac password"), "Use again").click();
@@ -309,9 +320,8 @@ describe("unlock settings", () => {
       const bridge = createFakeBridge({ unlock: { ...base, enrollable: { passkey: "" } } });
       const { root } = await mount("#/DUnlock", bridge);
       await waitFor(() => cards(root).length > 0);
-      const c = by(root, "Mac password");
-      expect(c.textContent).toContain("Not available yet");
-      expect(c.querySelectorAll("button").length).toBe(0);
+      expect(by(root, "Mac password")).toBeUndefined();
+      expect(root.querySelector("[aria-label='Not available yet']").textContent).toContain("Mac password");
     });
 
     it("says why the Mac password cannot be added on this Mac, with no button", async () => {
@@ -320,7 +330,7 @@ describe("unlock settings", () => {
       await waitFor(() => cards(root).length > 0);
       const c = by(root, "Mac password");
       expect(c.textContent).toContain("no login password");
-      expect(c.querySelectorAll("button").length).toBe(0);
+      expect(actions(c).length).toBe(0);
     });
 
     it("shows a refused add as an error without touching the list", async () => {

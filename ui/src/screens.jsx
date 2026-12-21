@@ -2167,19 +2167,38 @@ export function methodState(m, inRule) {
 }
 
 /**
- * UnlockScreen lists the unlock methods for the whole app, like the plugin
- * catalog lists plugins: the enabled ones, the recovery code (always on), and
- * the ones not available yet. Under it, a small picture of how they open
- * vaults: methods, through one rule, open the master key, which opens every
- * vault. Each vault keeps its own key and its own lock.
+ * InfoToggle is a small (i) button that shows details inline under its row.
+ * Closed by default; reachable with the keyboard.
  */
-export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, error, onDismissError }) {
+export function InfoToggle({ label, children }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" class="info-btn" aria-label={label} aria-expanded={open ? "true" : "false"} onClick={() => setOpen(!open)}>
+        i
+      </button>
+      {open ? (
+        <div class="info-body mut small" role="note" aria-label={label}>
+          {children}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * UnlockScreen is a compact list of the app's unlock methods: one row per
+ * method with a one-line summary, its actions, and an (i) for the details.
+ * Methods that can be added sit in one "Add a method" group; those not
+ * available yet in one muted line. The recovery code is not a method here:
+ * it lives in Settings › Recovery.
+ */
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, error, onDismissError }) {
   // No primary set means the rule's order: its first method is asked first,
   // so that is the one shown as primary.
   const primary = pick(unlock, "primary", "Primary") || (asArray(pick(unlock, "slots", "Slots"))[0] || [])[0] || "";
   const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
   const offered = !!pick(unlock, "moveOffered", "MoveOffered");
-  const other = !!pick(unlock, "otherMethods", "OtherMethods");
   const methods = asArray(pick(unlock, "methods", "Methods"));
   const kinds = methods.map((m) => pick(m, "kind", "Kind"));
   // A kind the core can register reports "" (ready) or why not in
@@ -2194,185 +2213,133 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
   const slots = asArray(pick(unlock, "slots", "Slots"));
   const inRule = new Set(slots.flatMap((sl) => asArray(sl)));
   const ruleCount = methods.filter((m) => inRule.has(pick(m, "id", "ID"))).length;
-  const enabled = methods.filter((m) => methodState(m, inRule).key === "enabled").length;
   const rule = unlockRuleText(unlock);
-  const list = asArray(vaults);
-  // The sensor right now, apart from whether the key is intact.
+  const touch = pick(unlock, "touchID", "TouchID");
+  const touchShort = { available: "works on this Mac", "not-available": "not available on this Mac now", "locked-out": "locked after too many tries" }[touch];
   const touchNow = {
     available: "Touch ID can be used on this Mac now",
     "not-available": "Touch ID isn't available on this Mac right now",
     "locked-out": "Touch ID is locked after too many tries; unlock your Mac with its password",
-  }[pick(unlock, "touchID", "TouchID")];
+  }[touch];
   return (
-    <main class="page">
+    <main class="page unlock-page">
       <div class="page-head">
         <div>
           <h1 class="h">Unlock methods</h1>
-          <p>The ways to open your vaults. One setup for the whole app: an enabled method opens every vault, never just one.</p>
+          {unlock ? (
+            <p class="unlock-rule">
+              <span aria-label="Unlock rule">{rule}</span>{" "}
+              <InfoToggle label="About unlock methods">
+                One setup for the whole app: a method in the rule opens every vault, never just one. Your methods open one master key; each
+                vault still has its own key and lock. A request asks your primary method; you can pick another for one unlock.
+              </InfoToggle>
+            </p>
+          ) : null}
         </div>
       </div>
       {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
       {loading && !unlock ? <Loading /> : null}
       {unlock ? (
         <>
-          <div class="seg">
-            <span class="on">Enabled {enabled + 1}</span>
-            <span>{addable.length ? "Can be added " + addable.length + " · " : ""}Not available yet {later.length}</span>
-          </div>
-          <div class="catalog-grid" aria-label="Unlock methods" role="list">
+          {!ruleFormat ? (
+            <div class="setting-row">
+              <div class="copy">
+                <div class="body-strong">New unlock settings</div>
+                <div class="mut small">
+                  {offered
+                    ? "Moves to the new unlock settings with one approval with " + (authName() || "your unlock method") + ". Vaults and the recovery code stay as they are."
+                    : "Turned off on this Mac (CV_NO_MIGRATE). Vaults open as before."}
+                </div>
+              </div>
+              {offered ? (
+                <button type="button" class="btn s" onClick={onMove} disabled={pending === "move"}>
+                  {pending === "move" ? waitingFor() : "Move now…"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <ul class="unlock-list" aria-label="Unlock methods" role="list">
             {methods.map((m) => {
               const id = pick(m, "id", "ID");
               const kind = pick(m, "kind", "Kind");
               const st = methodState(m, inRule);
+              const name = title(methodName(id, methods));
+              const summary = [primary === id && inRule.has(id) ? "Primary" : "", st.badge, kind === "touchid" ? touchShort : ""].filter(Boolean).join(" · ");
               return (
-                <div class="catalog-card" key={id} role="listitem" aria-label={title(methodName(id, methods))} data-state={st.key}>
-                  <div class="card-top">
-                    <span class="h" style={{ fontSize: "15px" }}>
-                      {title(methodName(id, methods))}
-                    </span>
-                    <span class={"badge" + (st.tone ? " " + st.tone : "")}>{st.badge}</span>
-                    {primary === id ? <span class="badge ok">Primary</span> : null}
-                  </div>
-                  <MethodNotes kind={kind} />
-                  <span class="mut small">{st.config}</span>
-                  <span class="mut small">{st.device}</span>
-                  {kind === "touchid" && touchNow ? <span class="mut small">{touchNow}</span> : null}
-                  {kind === "macpassword" ? (
-                    <span class="small" role="note">
-                      {MAC_PASSWORD_WARNING}
-                    </span>
-                  ) : null}
-                  {canEnrol(kind) && inRule.has(id) && ruleCount > 1 ? (
-                    <button type="button" class="btn s" onClick={() => onStop && onStop(id)} disabled={!!pending}>
-                      {pending === "stop:" + id ? waitingFor() : "Stop using"}
-                    </button>
-                  ) : null}
-                  {ruleFormat && inRule.has(id) && ruleCount > 1 && primary !== id && onPrimary ? (
-                    <button type="button" class="btn s" onClick={() => onPrimary(id)} disabled={!!pending}>
-                      {pending === "primary:" + id ? waitingFor() : "Make primary"}
-                    </button>
-                  ) : null}
-                  {canEnrol(kind) && !inRule.has(id) ? (
-                    <button type="button" class="btn s" onClick={() => onUse && onUse(id)} disabled={!!pending}>
-                      {pending === "use:" + id ? waitingFor() : "Use again"}
-                    </button>
-                  ) : null}
-                </div>
+                <li class="unlock-row" key={id} role="listitem" aria-label={name} data-state={st.key}>
+                  <span class="um-name body-strong">{name}</span>
+                  <span class={"um-sum small" + (st.tone === "w" ? " warn" : " mut")}>{summary}</span>
+                  <InfoToggle label={"About " + name}>
+                    <MethodNotes kind={kind} />
+                    <div>{st.config}. {st.device}.</div>
+                    {kind === "touchid" && touchNow ? <div>{touchNow}.</div> : null}
+                    {kind === "macpassword" ? <div>{MAC_PASSWORD_WARNING}</div> : null}
+                  </InfoToggle>
+                  <span class="um-actions">
+                    {ruleFormat && inRule.has(id) && ruleCount > 1 && primary !== id && onPrimary ? (
+                      <button type="button" class="btn s" onClick={() => onPrimary(id)} disabled={!!pending}>
+                        {pending === "primary:" + id ? waitingFor() : "Make primary"}
+                      </button>
+                    ) : null}
+                    {canEnrol(kind) && inRule.has(id) && ruleCount > 1 ? (
+                      <button type="button" class="btn s" onClick={() => onStop && onStop(id)} disabled={!!pending}>
+                        {pending === "stop:" + id ? waitingFor() : "Stop using"}
+                      </button>
+                    ) : null}
+                    {canEnrol(kind) && !inRule.has(id) ? (
+                      <button type="button" class="btn s" onClick={() => onUse && onUse(id)} disabled={!!pending}>
+                        {pending === "use:" + id ? waitingFor() : "Use again"}
+                      </button>
+                    ) : null}
+                  </span>
+                </li>
               );
             })}
-            <div class="catalog-card unlock-recovery" role="listitem" aria-label="Recovery code">
-              <div class="card-top">
-                <span class="h" style={{ fontSize: "15px" }}>
-                  Recovery code
-                </span>
-                <span class="badge r">Always on</span>
-              </div>
-              <MethodNotes kind="recovery" />
-              <span class="mut small">
-                Show a new one or set your unlock method up again on <a href={href("DSetRecovery")}>Settings › Recovery</a>
-              </span>
-            </div>
             {addable.map((l) => {
               const why = enrollable[l.kind];
               return (
-                <div class="catalog-card" key={l.kind} role="listitem" aria-label={l.name} data-state={why ? "unavailable" : "addable"}>
-                  <div class="card-top">
-                    <span class="h" style={{ fontSize: "15px" }}>
-                      {l.name}
-                    </span>
-                    <span class="badge">{why ? "Not set up here" : "Not added"}</span>
-                  </div>
-                  <MethodNotes kind={l.kind} />
-                  {why ? (
-                    <span class="mut small">Can't be added on this Mac now: {why}</span>
-                  ) : (
-                    <>
-                      {l.kind === "macpassword" ? (
-                        <>
-                          <span class="small" role="note">
-                            {MAC_PASSWORD_WARNING}
-                          </span>
-                          <span class="mut small">One approval with your current method, then your Mac password in the system window. Your recovery code stays.</span>
-                        </>
-                      ) : (
-                        <span class="mut small">One approval by your current unlock rule, then this method's own. Your recovery code stays.</span>
-                      )}
+                <li class="unlock-row um-add" key={l.kind} role="listitem" aria-label={l.name} data-state={why ? "unavailable" : "addable"}>
+                  <span class="um-name">{l.name}</span>
+                  <span class="um-sum mut small">{why ? "Not set up here: " + why : "Not added"}</span>
+                  <InfoToggle label={"About " + l.name}>
+                    <MethodNotes kind={l.kind} />
+                    {l.kind === "macpassword" ? <div>{MAC_PASSWORD_WARNING}</div> : null}
+                    <div>Adding asks your current method once, then this method's own. Your recovery code stays.</div>
+                  </InfoToggle>
+                  <span class="um-actions">
+                    {why ? null : (
                       <button type="button" class="btn s" onClick={() => onAdd && onAdd(l.kind)} disabled={!!pending}>
                         {pending === "add:" + l.kind ? waitingFor() : "Add…"}
                       </button>
-                    </>
-                  )}
-                </div>
+                    )}
+                  </span>
+                  {!why && l.kind === "passkey" ? (
+                    <span class="um-warn small" role="note">
+                      Syncs through iCloud Keychain: anyone who controls that account, or any device signed in to it, can approve. Your recovery code stays.
+                    </span>
+                  ) : null}
+                  {!why && l.kind === "macpassword" ? (
+                    <span class="um-warn small" role="note">
+                      {MAC_PASSWORD_WARNING}
+                    </span>
+                  ) : null}
+                </li>
               );
             })}
-            {later.map((l) => (
-              <div class="catalog-card unlock-later" key={l.kind} role="listitem" aria-label={l.name} aria-disabled="true">
-                <div class="card-top">
-                  <span class="h" style={{ fontSize: "15px" }}>
-                    {l.name}
-                  </span>
-                  <span class="badge">Not available yet</span>
-                </div>
-                <MethodNotes kind={l.kind} />
-                <span class="mut small">Comes in a later update. Nothing to set up now.</span>
-              </div>
-            ))}
-          </div>
-
-          {!other ? (
-            <p class="mut small" role="note">
-              {title(methodName(asArray(asArray(pick(unlock, "slots", "Slots"))[0])[0] || "", methods)) || "One method"} is the only unlock method in
-              your rule. Add another so losing it (a new fingerprint, a closed lid, a lost key) never leaves you with only the recovery code.
+          </ul>
+          {later.length ? (
+            <p class="mut small" aria-label="Not available yet">
+              Not available yet: {later.map((l) => l.name).join(", ")}.
             </p>
           ) : null}
-
-          <section>
-            <h2 class="h" style={{ fontSize: "16px" }}>
-              How vaults open
-            </h2>
-            <div class="unlock-graph" role="group" aria-label="How vaults open">
-              <div class="ug-node ug-rule">
-                <span class="body-strong">{rule}</span>
-                <small class="mut">or the recovery code</small>
-              </div>
-              <div class="ug-arrow" aria-hidden="true">→</div>
-              <div class="ug-node">
-                <span class="body-strong">Master key</span>
-                <small class="mut">One for the app</small>
-              </div>
-              <div class="ug-arrow" aria-hidden="true">→</div>
-              <ul class="ug-list" aria-label="Vaults">
-                {list.length === 0 ? <li class="ug-node mut">No vaults yet</li> : null}
-                {list.map((v) => (
-                  <li key={vaultName(v)} class="ug-node ug-vault">
-                    <Ring vault={v} now={now} size={18} />
-                    <span class="vault-meta">
-                      <span>{vaultLabel(v)}</span>
-                      <small class="mut">Own key · own lock · {vaultState(v) === "open" ? "open" : "locked"}</small>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <p class="mut small">Each vault still has its own key and its own lock: opening one vault does not open the others.</p>
-            {!ruleFormat ? (
-              <div class="setting-row">
-                <div class="copy">
-                  <div class="body-strong">New unlock settings</div>
-                  <div class="mut small">
-                    {offered
-                      ? "Moves to the new unlock settings with one approval with " + (authName() || "your unlock method") + ". Vaults and the recovery code stay as they are."
-                      : "Turned off on this Mac (CV_NO_MIGRATE). Vaults open with Touch ID as before."}
-                  </div>
-                </div>
-                {offered ? (
-                  <button type="button" class="btn s" onClick={onMove} disabled={pending === "move"}>
-                    {pending === "move" ? waitingFor() : "Move now…"}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
+          {ruleFormat && ruleCount === 1 ? (
+            <p class="mut small" role="note">
+              Only one method opens your vaults. Add another so losing it never leaves you with only the recovery code.
+            </p>
+          ) : null}
+          <p class="mut small">
+            Lost access? Use your recovery code in <a href={href("DSetRecovery")}>Settings › Recovery</a>.
+          </p>
         </>
       ) : null}
     </main>

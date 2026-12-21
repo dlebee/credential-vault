@@ -499,3 +499,18 @@ main.page { padding: 14px 20px; gap: 10px; }
 @keyframes ask-pulse { 50% { background: color-mix(in srgb, var(--accent) 30%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .dial-in.ask { animation: none; } }
 .dial-in.ask svg { width: 20px; height: 20px; stroke-width: 2.4; }
+
+/* Unlock methods: a compact list. */
+.unlock-rule { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 0; }
+.unlock-list { list-style: none; margin: 8px 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.unlock-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.unlock-row:first-child { border-top: 0; }
+.unlock-row .um-name { min-width: 120px; }
+.unlock-row .um-sum { flex: 1 1 auto; }
+.unlock-row .um-sum.warn { color: var(--warning); }
+.unlock-row .um-actions { display: flex; gap: 6px; margin-left: auto; }
+.unlock-row .um-warn { flex-basis: 100%; color: var(--ink-muted); }
+.info-btn { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); background: transparent; color: var(--ink-muted); font: italic 600 11px/16px Georgia, serif; padding: 0; cursor: pointer; flex: 0 0 auto; }
+.info-btn[aria-expanded="true"] { color: var(--ink); border-color: var(--ink-muted); }
+.info-body { flex-basis: 100%; margin: 2px 0 4px; }
+.info-body .card-about { margin: 0 0 4px; }
