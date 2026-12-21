@@ -175,6 +175,9 @@ func TestStateRulesEditIsRefusedAndTrustRestores(t *testing.T) {
 	if len(h.refusals("prod")) == 0 {
 		t.Fatal("no state.refused audit entry")
 	}
+	if got := h.eng.RefusedFiles(); !contains(got, "rules/prod.json") {
+		t.Fatalf("refused files %v do not include the rules", got)
+	}
 	// The way out: trust the files as they are, with Touch ID.
 	h.approve(1)
 	files, err := h.eng.TrustState(context.Background())
@@ -183,6 +186,9 @@ func TestStateRulesEditIsRefusedAndTrustRestores(t *testing.T) {
 	}
 	if !contains(files, "rules/prod.json") {
 		t.Fatalf("trusted files %v do not include the rules", files)
+	}
+	if got := h.eng.RefusedFiles(); len(got) != 0 {
+		t.Fatalf("refused files after trusting: %v", got)
 	}
 	if err := h.unlockWith(1); err != nil {
 		t.Fatalf("unlock after trusting: %v", err)

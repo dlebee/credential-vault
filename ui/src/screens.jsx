@@ -1801,7 +1801,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
   );
 }
 
-export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onDestroyAll, error, onDismissError, recovered, trusted }) {
+export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onConfirmTrust, onCancelTrust, refused, onDestroyAll, error, onDismissError, recovered, trusted }) {
   return (
     <main class="page">
       <div class="page-head">
@@ -1851,9 +1851,36 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
             <div class="body-strong">Trust changed files</div>
             <div class="mut small">Plugin, network rule and settings files that another program changed are refused until you check them. This trusts them as they are now. Asks for Touch ID.</div>
           </div>
-          <button type="button" class="btn s" onClick={onTrust} disabled={setup === false}>
+          <button type="button" class="btn s" onClick={onTrust} disabled={setup === false || refused != null}>
             Trust changed files…
           </button>
+          {refused != null ? (
+            <div class="trust-check" role="group" aria-label="Files to trust">
+              {refused.length > 0 ? (
+                <>
+                  <div class="body-strong">Changed outside Credential Vault</div>
+                  <ul class="trust-files">
+                    {refused.map((f) => (
+                      <li class="mono" key={f}>
+                        {f}
+                      </li>
+                    ))}
+                  </ul>
+                  <div class="mut small">Trust these only if you changed them yourself.</div>
+                </>
+              ) : (
+                <div class="mut small">No file has been refused since Credential Vault started. Unlock the vault that failed first to see which files changed.</div>
+              )}
+              <div class="trust-act">
+                <button type="button" class="btn q s" onClick={onCancelTrust} disabled={pending === "trust"}>
+                  Cancel
+                </button>
+                <button type="button" class="btn p s" onClick={onConfirmTrust} disabled={refused.length === 0 || pending === "trust"}>
+                  {pending === "trust" ? "Waiting for Touch ID" : "Trust these files"}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
       <section class="careful">

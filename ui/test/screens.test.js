@@ -277,8 +277,22 @@ describe("screens", () => {
     const btn = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust changed files"));
     expect(btn).toBeTruthy();
     btn.click();
+    // The files come first; Touch ID only after the person confirms.
+    await waitFor(() => text(root).includes("rules/prod.json"));
+    expect(calls).not.toContain("state.trust");
+    [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust these files")).click();
     await waitFor(() => text(root).includes("Trusted 3 files"));
     expect(calls).toContain("state.trust");
+  });
+
+  it("does not offer to trust when no file was refused", async () => {
+    const bridge = createFakeBridge();
+    bridge.state.refused = [];
+    const { root } = await mount("#/DSetRecovery", bridge);
+    [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust changed files")).click();
+    await waitFor(() => text(root).includes("No file has been refused"));
+    const confirm = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust these files"));
+    expect(confirm.disabled).toBe(true);
   });
 
   it("renders secure prompt wait without a token field", async () => {
@@ -782,6 +796,25 @@ describe("all vaults launcher", () => {
     await waitFor(() => location.hash.includes("DVault/research"));
     expect(location.hash).toContain("DVault/research");
     release();
+  });
+
+  it("shows an unlock that fails after Touch ID on the vault page", async () => {
+    const bridge = createFakeBridge();
+    const orig = bridge.call.bind(bridge);
+    let fail;
+    bridge.call = (cmd, args) => {
+      if (cmd === "vault.unlock") {
+        bridge.emit("vault.changed", { vault: args.vault, state: "open" });
+        return new Promise((_, rej) => (fail = rej));
+      }
+      return orig(cmd, args);
+    };
+    const { root } = await mount("#/DVaults", bridge);
+    const row = [...root.querySelectorAll("li.vrow")].find((r) => r.textContent.includes("research"));
+    [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock").click();
+    await waitFor(() => location.hash.includes("DVault/research"));
+    fail(new Error("rules/research.json was changed outside Credential Vault, so it is not used"));
+    await waitFor(() => text(root).includes("rules/research.json was changed outside Credential Vault"));
   });
 
   it("offers Open and Lock on an open vault", async () => {

@@ -91,6 +91,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.settingsCatalog(ctx, args)
 	case "state.trust":
 		return b.stateTrust(ctx, args)
+	case "state.refused":
+		return b.stateRefused(args)
 	case "mcp.state":
 		return b.mcpState(args)
 	case "mcp.setEnabled":
@@ -1011,7 +1013,26 @@ func (b *Bridge) stateTrust(ctx context.Context, args json.RawMessage) (any, err
 	if err != nil {
 		return nil, mapApprove(err)
 	}
-	return map[string]any{"files": len(files)}, nil
+	if files == nil {
+		files = []string{}
+	}
+	return map[string]any{"files": len(files), "list": files}, nil
+}
+
+// stateRefuser lists the files refused since the app started.
+type stateRefuser interface {
+	RefusedFiles() []string
+}
+
+func (b *Bridge) stateRefused(args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	files := []string{}
+	if r, ok := b.core.(stateRefuser); ok {
+		files = append(files, r.RefusedFiles()...)
+	}
+	return map[string]any{"files": files}, nil
 }
 
 func mapApprove(err error) error {

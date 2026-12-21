@@ -12,7 +12,7 @@ import {
   VaultSettingsScreen,
   ShellsScreen,
 } from "../screens.jsx";
-import { useScreenState } from "./state.js";
+import { onVaultErrorHanded, takeVaultError, useScreenState } from "./state.js";
 import { ShellsContainer } from "./shells.jsx";
 import { ProcessesScreen } from "../processes.jsx";
 import { VaultProblem } from "../ui.jsx";
@@ -36,6 +36,18 @@ export function VaultContainer({
 }) {
   const screen = useScreenState();
   const vault = findVault(vaults, route.vault);
+  // An unlock started on the All vaults list that failed after it brought
+  // us here: show its error on this page.
+  useEffect(() => {
+    const show = () => {
+      const text = takeVaultError(route.vault);
+      if (text) screen.setError(text);
+    };
+    show();
+    return onVaultErrorHanded((n) => {
+      if (n === route.vault) show();
+    });
+  }, [route.vault]);
   const [view, setView] = useState(null);
   const [viewError, setViewError] = useState("");
   const [pluginViews, setPluginViews] = useState({});

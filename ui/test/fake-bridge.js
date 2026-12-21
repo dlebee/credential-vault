@@ -273,6 +273,8 @@ export function createFakeBridge(overrides = {}) {
         return { recovered: true, vaults: state.vaults.length };
       case "vault.newRecoveryCode":
         return { shown: true };
+      case "state.refused":
+        return { files: state.refused || ["rules/prod.json"] };
       case "state.trust":
         return { files: 3 };
       case "plugin.catalog":

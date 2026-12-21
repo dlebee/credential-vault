@@ -41,3 +41,30 @@ export function useScreenState() {
     dismiss: () => setError(""),
   };
 }
+
+// Unlock errors handed from one screen to another. The All vaults list goes
+// to the vault page as soon as Touch ID approves; an unlock that fails after
+// that (a refused file, a VM that does not start) would otherwise be shown on
+// a screen that is gone. The vault page takes it from here.
+const handed = new Map();
+const handedListeners = new Set();
+
+/** handVaultError leaves an error for the vault page of name. */
+export function handVaultError(name, text) {
+  handed.set(name, text);
+  for (const fn of handedListeners) fn(name);
+}
+
+/** takeVaultError returns and clears the error left for name, if any. */
+export function takeVaultError(name) {
+  const text = handed.get(name) || "";
+  handed.delete(name);
+  return text;
+}
+
+/** onVaultErrorHanded calls fn(name) whenever an error is handed; returns the
+ * function that stops it. */
+export function onVaultErrorHanded(fn) {
+  handedListeners.add(fn);
+  return () => handedListeners.delete(fn);
+}

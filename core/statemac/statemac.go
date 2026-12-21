@@ -91,7 +91,7 @@ func (e *RefusedError) Error() string {
 	if errors.Is(e.cause, ErrMissing) {
 		what = "has no integrity check"
 	}
-	return fmt.Sprintf("%s %s, so it is not used. If you did not change it, another program on this Mac did. Reinstall or remove what it belongs to, or use Trust changed files in Settings, Recovery once you have checked it", e.File, what)
+	return fmt.Sprintf("%s %s, so it is not used. If you did not change it, another program on this Mac did. Reinstall or remove what it belongs to, or use Trust changed files in Settings, Recovery once you have checked it.", e.File, what)
 }
 
 // Unwrap returns ErrMissing or ErrMismatch.
@@ -403,6 +403,14 @@ func (k *Keyring) Refused() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ClearRefused drops files from the refused list once they were trusted
+// (sealed as they are now) by a path other than Verify or the adopters.
+func (k *Keyring) ClearRefused(files []string) {
+	for _, f := range files {
+		k.clearReport(f)
+	}
 }
 
 func (k *Keyring) clearReport(file string) {

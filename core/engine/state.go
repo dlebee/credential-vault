@@ -112,6 +112,7 @@ func (e *Engine) TrustState(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.keys.ClearRefused(files)
 	if !e.keys.Adopted() {
 		if err := e.vaults.MarkAdopted(); err != nil {
 			return nil, err
@@ -124,6 +125,16 @@ func (e *Engine) TrustState(ctx context.Context) ([]string, error) {
 		_ = e.vaults.Audit(v.Name, statemac.KindTrusted, fields)
 	}
 	return files, nil
+}
+
+// RefusedFiles lists the state files refused since the app started and
+// not trusted or restored since, sorted. Settings, Recovery shows them
+// before Trust changed files asks for Touch ID.
+func (e *Engine) RefusedFiles() []string {
+	if e == nil || e.keys == nil {
+		return nil
+	}
+	return e.keys.Refused()
 }
 
 // sealAll writes MACs for every state file as it is now. The key must be

@@ -265,6 +265,9 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
   const [shown, setShown] = useState(false);
   const [recovered, setRecovered] = useState(null);
   const [trusted, setTrusted] = useState(null);
+  // The files Trust changed files would trust, shown before Touch ID. Null
+  // until the person asks.
+  const [refused, setRefused] = useState(null);
 
   return (
     <SettingsRecovery
@@ -273,6 +276,8 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
       setup={setupDone}
       recovered={recovered}
       trusted={trusted}
+      refused={refused}
+      onCancelTrust={() => setRefused(null)}
       error={screen.error}
       onDismissError={screen.dismiss}
       onRecover={() =>
@@ -294,11 +299,20 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
         )
       }
       onTrust={() =>
+        screen.run("refused", async () => {
+          setTrusted(null);
+          const res = await bridge.call("state.refused", {});
+          const list = pick(res, "files", "Files");
+          setRefused(Array.isArray(list) ? list : []);
+        })
+      }
+      onConfirmTrust={() =>
         screen.run(
           "trust",
           async () => {
             const res = await bridge.call("state.trust", {});
             const n = pick(res, "files", "Files");
+            setRefused(null);
             await refreshVaults();
             setTrusted(typeof n === "number" ? n : 0);
           },

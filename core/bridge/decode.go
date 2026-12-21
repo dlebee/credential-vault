@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"unicode/utf8"
+
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 var (
@@ -183,11 +185,22 @@ func userError(err error) string {
 	}
 }
 
+// maxErrorBytes caps an error shown to the page. Long enough for a whole
+// sentence of advice; anything longer is cut on a character boundary.
+const maxErrorBytes = 400
+
 func shortError(err error) string {
 	if err == nil {
 		return ""
 	}
 	msg := err.Error()
+	// A refused state file says what to do about it; the wrapping
+	// ("unlock prod: rules: load prod: ") only pushes that out of the
+	// message.
+	var refused *statemac.RefusedError
+	if errors.As(err, &refused) {
+		msg = refused.Error()
+	}
 	if msg == "" {
 		return "request failed"
 	}
@@ -198,8 +211,12 @@ func shortError(err error) string {
 			break
 		}
 	}
-	if len(msg) > 180 {
-		msg = msg[:180]
+	if len(msg) > maxErrorBytes {
+		cut := maxErrorBytes
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut] + "…"
 	}
 	return msg
 }

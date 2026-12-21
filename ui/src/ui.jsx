@@ -371,14 +371,16 @@ export function Loading({ text = "Loading…" }) {
 export function ErrorBox({ text, onDismiss, recovery }) {
   const [closed, setClosed] = useState("");
   if (!text || closed === text) return null;
+  // A refused state file points at Trust changed files: link to it.
+  const link = recovery || /so it is not used/.test(text);
   return (
     <div class="banner error dismissable" role="alert">
       <span class="banner-text">
         {text}
-        {recovery ? (
+        {link ? (
           <>
             {" "}
-            <a href="#/DSetRecovery">Settings, Recovery</a>
+            <a href="#/DSetRecovery">{recovery ? "Settings, Recovery" : "Open Settings, Recovery"}</a>
           </>
         ) : null}
       </span>
