@@ -208,7 +208,7 @@ export function useStepFlow(bridge) {
           let steps = f.steps;
           if (!Object.values(steps).includes("failed")) {
             const order = ["approve", "swap", "pin", "register", "seal"].filter((k) => k !== "swap" || f.backup).filter((k) => (k !== "pin" || f.kind === "fido2") && (k !== "approve" || !f.noApprove));
-            const at = order.find((k) => steps[k] === "active" || steps[k] === "pace" || steps[k] === "holding") || order.find((k) => steps[k] === "wait");
+            const at = order.find((k) => steps[k] === "active" || steps[k] === "pace" || steps[k] === "holding") || order.find((k) => steps[k] === "wait") || order[order.length - 1];
             if (at) steps = { ...steps, [at]: "failed" };
           }
           return { ...f, phase: "failed", steps, pinAsked: false, error: f.error || msg, message: msg };
