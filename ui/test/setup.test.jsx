@@ -204,7 +204,7 @@ describe("first-run setup", () => {
     expect(text(root)).toContain("Confirm it's you with your current security key")
     expect(text(root)).toContain("Adding a key changes who can open your vaults, so Credential Vault checks it's you first.");
     expect(text(root)).toContain("Unplug your current key and plug in your backup key");
-    expect(text(root)).toContain("Enter your backup key's PIN");
+    expect(text(root)).toContain("Enter the PIN of your new backup key");
     expect(text(root)).toContain("Add a backup security key");
     expect(text(root)).toContain("Use a different key from your first one.");
     button(root, "Start").click();

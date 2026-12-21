@@ -147,7 +147,7 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 	if cur.Rule.K != 1 || len(from) != 1 {
 		return errors.New("vaults: unlock rule: this rule asks for several methods; change it with the full rule editor")
 	}
-	ctx, forgetPIN := WithKeyPINMemo(ctx)
+	ctx, forgetPIN := WithKeyPINMemo(withRegisteredKeys(ctx, cur.Methods))
 	defer forgetPIN()
 
 	saved := *cur

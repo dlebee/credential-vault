@@ -94,3 +94,22 @@ func KeyName(ctx context.Context) string {
 	n, _ := ctx.Value(keyNameKey{}).(string)
 	return n
 }
+
+type keyRoleKey struct{}
+
+// Roles of the key a PIN is asked for.
+const (
+	RoleCurrent = "current" // a key already added, approving or unlocking
+	RoleBackup  = "backup"  // a new key being added next to one already added
+)
+
+// WithKeyRole says which key a PIN is for: [RoleCurrent] or [RoleBackup].
+func WithKeyRole(ctx context.Context, role string) context.Context {
+	return context.WithValue(ctx, keyRoleKey{}, role)
+}
+
+// KeyRole is the role given with [WithKeyRole], or "".
+func KeyRole(ctx context.Context) string {
+	r, _ := ctx.Value(keyRoleKey{}).(string)
+	return r
+}

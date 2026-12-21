@@ -91,7 +91,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
           if (id === "approve" && approveLabel) label = approveLabel;
           // The approving key's PIN, then its confirmation.
           const approvePin = id === "approve" ? steps["approve-pin"] : "";
-          if (id === "pin" && backup) label = "Enter your backup key's PIN";
+          if (id === "pin" && backup) label = "Enter the PIN of your new backup key";
           const notNeeded = id === "pin" && st === "done" && (steps.pin || "wait") === "wait";
           const cls = st === "pace" || st === "holding" ? "active" : st;
           return (
@@ -102,7 +102,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
                 {st === "pace" && onGo ? <Countdown step={id} onGo={onGo} /> : null}
                 {why ? <span class="lg-sub">{why}</span> : null}
                 {approvePin === "done" ? <span class="lg-sub">PIN accepted ✓</span> : null}
-                {approvePin === "active" ? <span class="lg-sub" role="status">Enter your current key's PIN in the window that opened.</span> : null}
+                {approvePin === "active" ? <span class="lg-sub" role="status">Enter the PIN of your current security key in the window that opened.</span> : null}
                 {notNeeded ? <span class="lg-sub">Not needed</span> : null}
                 {st === "holding" ? <span class="lg-sub" role="status">{hint}</span> : null}
                 {st === "active" ? <span class="lg-sub" role="status">{hint}</span> : null}

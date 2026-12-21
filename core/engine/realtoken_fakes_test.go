@@ -3,9 +3,10 @@
 package engine_test
 
 import (
+	"bufio"
 	"context"
 	"fmt"
-	"net/http"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,48 +115,33 @@ func startBench(t *testing.T) (dir string, plug func(id string, on bool)) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(d) })
-	cmd := exec.Command(bin, "-dir", d, "-presence", "always", "-ui", "127.0.0.1:0")
-	out, err := cmd.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	cmd := exec.Command(bin, "-dir", d, "-presence", "always")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	urlc := make(chan string, 1)
-	go func() {
-		buf := make([]byte, 4096)
-		var all string
-		for {
-			n, err := out.Read(buf)
-			all += string(buf[:n])
-			if i := strings.Index(all, "control page "); i >= 0 {
-				rest := all[i+len("control page "):]
-				if j := strings.IndexByte(rest, '\n'); j >= 0 {
-					urlc <- rest[:j]
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
+	ctl := filepath.Join(d, "control.ctl")
+	for i := 0; i < 100; i++ {
+		if _, err := os.Stat(ctl); err == nil {
+			break
 		}
-	}()
-	var base string
-	select {
-	case base = <-urlc:
-	case <-time.After(10 * time.Second):
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, err := os.Stat(ctl); err != nil {
 		t.Fatal("the simulator did not start")
 	}
 	plug = func(id string, on bool) {
 		t.Helper()
-		body := fmt.Sprintf(`{"id":%q,"on":%v}`, id, on)
-		res, err := http.Post(base+"api/plug", "application/json", strings.NewReader(body))
-		if err != nil || res.StatusCode != 200 {
-			t.Fatalf("plug %s %v: %v", id, on, err)
+		c, err := net.Dial("unix", ctl)
+		if err != nil {
+			t.Fatal(err)
 		}
-		res.Body.Close()
+		defer c.Close()
+		fmt.Fprintf(c, "{\"action\":\"plug\",\"id\":%q,\"on\":%v}\n", id, on)
+		line, err := bufio.NewReader(c).ReadString('\n')
+		if err != nil || !strings.Contains(line, `"ok":true`) {
+			t.Fatalf("plug %s %v: %q %v", id, on, line, err)
+		}
 	}
 	return d, plug
 }
@@ -230,7 +216,7 @@ func TestTwoKeysFullPath(t *testing.T) {
 	}
 	// With both keys plugged in, each PIN window names its key.
 	rs := h.prompt.PINRequests()[before:]
-	if !strings.Contains(rs[0].Reason, "“Security key”") || !strings.Contains(rs[1].Reason, "“Security key 2”") {
+	if !strings.Contains(rs[0].Reason, "current security key “Security key”") || !strings.Contains(rs[1].Reason, "new backup key “Security key 2”") {
 		t.Fatalf("PIN windows do not name their keys: %q / %q", rs[0].Reason, rs[1].Reason)
 	}
 

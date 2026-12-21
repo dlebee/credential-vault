@@ -21,9 +21,22 @@ const pinReason = "Credential Vault needs it to use your security key."
 func pinFromPrompt(a prompt.PINAsker) fido2.PINFunc {
 	return func(ctx context.Context, retries int) (string, error) {
 		reason := pinReason
-		if n := fido2.KeyName(ctx); n != "" {
-			// Several keys can be plugged in: say which one this is for.
-			reason = "Credential Vault needs it to use your security key “" + n + "”."
+		// Several keys can be plugged in, and adding a backup asks two PINs:
+		// say whose PIN this is.
+		n := fido2.KeyName(ctx)
+		q := ""
+		if n != "" {
+			q = " “" + n + "”"
+		}
+		switch fido2.KeyRole(ctx) {
+		case fido2.RoleCurrent:
+			reason = "Enter the PIN of your current security key" + q + "."
+		case fido2.RoleBackup:
+			reason = "Enter the PIN of your new backup key" + q + "."
+		default:
+			if n != "" {
+				reason = "Credential Vault needs the PIN of your security key" + q + "."
+			}
 		}
 		b, err := a.AskPIN(ctx, prompt.PINRequest{Reason: reason, Retries: max(retries, 0)})
 		defer wipeBytes(b)

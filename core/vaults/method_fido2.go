@@ -66,7 +66,7 @@ func EnrollSecurityKey(ctx context.Context, tok fido2.Token, ask fido2.PINFunc, 
 	}
 	var c fido2.Credential
 	var err error
-	ctx = fido2.WithKeyName(ctx, label)
+	ctx = newKeyCtx(ctx, label)
 	if ex, ok := tok.(fido2.Excluder); ok && len(registeredKeys(ctx)) > 0 {
 		// A key already added is not registered a second time.
 		c, err = ex.EnrollExcluding(ctx, fido2RP, ask, registeredKeys(ctx))
@@ -131,7 +131,7 @@ func (s securityKey) Wrap(ctx context.Context, rec MethodRecord, share []byte) (
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	secret, err := s.tok.Secret(fido2.WithKeyName(ctx, rec.Key.Label), fido2RP, c, memoAsk(ctx, s.ask, StepSeal), salt)
+	secret, err := s.tok.Secret(newKeyCtx(ctx, rec.Key.Label), fido2RP, c, memoAsk(ctx, s.ask, StepSeal), salt)
 	if err != nil {
 		return nil, mapSecurityKeyErr(err)
 	}
@@ -161,7 +161,7 @@ func (s securityKey) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte
 	}
 	salt := sealed[len(fido2Magic) : len(fido2Magic)+fido2.SaltLen]
 	nonce := sealed[len(fido2Magic)+fido2.SaltLen : head]
-	secret, err := s.tok.Secret(fido2.WithKeyName(ctx, rec.Key.Label), fido2RP, c, plainAsk(s.ask), salt)
+	secret, err := s.tok.Secret(fido2.WithKeyRole(fido2.WithKeyName(ctx, rec.Key.Label), fido2.RoleCurrent), fido2RP, c, plainAsk(s.ask), salt)
 	if err != nil {
 		return nil, mapSecurityKeyErr(err)
 	}
@@ -255,4 +255,14 @@ func withRegisteredKeys(ctx context.Context, recs []MethodRecord) context.Contex
 func registeredKeys(ctx context.Context) []fido2.Credential {
 	cs, _ := ctx.Value(registeredKeysKey{}).([]fido2.Credential)
 	return cs
+}
+
+// newKeyCtx names the key being registered or sealed, and says it is a backup
+// when other keys are already added.
+func newKeyCtx(ctx context.Context, name string) context.Context {
+	ctx = fido2.WithKeyName(ctx, name)
+	if len(registeredKeys(ctx)) > 0 {
+		ctx = fido2.WithKeyRole(ctx, fido2.RoleBackup)
+	}
+	return ctx
 }
