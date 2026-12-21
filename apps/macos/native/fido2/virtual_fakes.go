@@ -30,26 +30,10 @@ var (
 // NewVirtual returns a token over software keys, in order. A key whose
 // pointer is not in the list is "unplugged".
 func NewVirtual(keys ...*virt.Device) *Token {
-	return newVirtualList(func() []*virt.Device { return keys })
-}
-
-// newVirtualFrom is a token over whichever key current returns at each
-// call; nil means none is plugged in.
-func newVirtualFrom(current func() *virt.Device) *Token {
-	return newVirtualList(func() []*virt.Device {
-		if d := current(); d != nil {
-			return []*virt.Device{d}
-		}
-		return nil
-	})
-}
-
-func newVirtualList(keysNow func() []*virt.Device) *Token {
 	initOnceDo()
 	t := &Token{}
 	t.list = func() ([]source, error) {
 		var out []source
-		keys := keysNow()
 		for i, k := range keys {
 			if k == nil {
 				continue

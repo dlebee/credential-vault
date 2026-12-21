@@ -142,7 +142,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		// Security keys through libfido2. A key's PIN is asked in the
 		// native prompt's PIN window (Prompt below), with secure keyboard
 		// entry.
-		SecurityKeys: securityKeys(root),
+		SecurityKeys: fido2.New(),
 		MacPassword:  macPw,
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),
@@ -300,7 +300,3 @@ func (a *App) Shutdown() error {
 	}
 	return first
 }
-
-// securityKeys is the FIDO2 port the app uses: real security keys through
-// libfido2. A test build (tag fakes) may replace it with a software key.
-var securityKeys = func(string) *fido2.Token { return fido2.New() }
