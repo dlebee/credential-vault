@@ -100,7 +100,7 @@ describe("first-run setup", () => {
     button(item("Security key"), "Use security key").click();
     // A key is a step view: the steps first (no approval step in setup), then Start.
     await waitFor(() => text(root).includes("Set up your first security key"));
-    expect(root.querySelectorAll(".um-step").length).toBe(2);
+    expect(root.querySelectorAll(".um-step").length).toBe(3);
     expect(calls.find((c) => c[0] === "setup.finish")).toBeUndefined();
     button(root, "Start").click();
     // The first key is in: one backup is offered, then setup finishes.
@@ -125,7 +125,7 @@ describe("first-run setup", () => {
     button(root, "Start").click();
     await waitFor(() => !!button(root, "Add a backup key"));
     button(root, "Add a backup key").click();
-    await waitFor(() => root.querySelectorAll(".um-step").length === 3);
+    await waitFor(() => root.querySelectorAll(".um-step").length === 4);
     expect(text(root)).toContain("Approve with your current method");
     button(root, "Start").click();
     await waitFor(() => !!button(root, "Finish"));

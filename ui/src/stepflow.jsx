@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 const WORDS = {
   fido2: {
     approve: ["Approve with your current method", "Confirm it's you with the way you unlock now."],
-    register: ["Touch your key to register it", "If the key has a PIN, you enter it first."],
+    pin: ["Enter the key's PIN (if it has one)", "Type it in the window that opened. It is asked once for this whole step list."],
+    register: ["Touch your key to register it", "The key blinks: touch it."],
     seal: ["Touch your key again to finish", "This ties your unlock to the key."],
   },
   generic: {
@@ -30,7 +31,8 @@ const MARK = { wait: "", active: "…", done: "✓", failed: "!" };
  */
 export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, note, withApprove = true }) {
   const words = stepWords(kind);
-  const ids = withApprove ? ["approve", "register", "seal"] : ["register", "seal"];
+  const base = kind === "fido2" ? ["pin", "register", "seal"] : ["register", "seal"];
+  const ids = withApprove ? ["approve", ...base] : base;
   const running = phase === "running";
   return (
     <section class="um-flow" aria-label={heading} data-phase={phase}>
@@ -38,7 +40,9 @@ export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, i
       {intro ? <p class="mut small">{intro}</p> : null}
       <ol class="um-steps" aria-label={"Steps to add " + name}>
         {ids.map((id, i) => {
-          const st = steps[id] || "wait";
+          let st = steps[id] || "wait";
+          // The PIN is asked at most once, and only by a key that has one.
+          if (id === "pin" && st === "wait" && (steps.register === "done" || steps.seal === "active" || steps.seal === "done")) st = "done";
           const [label, hint] = words[id];
           return (
             <li key={id} class={"um-step " + st} aria-current={st === "active" ? "step" : undefined}>
@@ -47,7 +51,7 @@ export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, i
                 <span class="body-strong">{label}</span>
                 {st === "active" ? (
                   <span class="small" role="status">
-                    {id === "register" && pinAsked ? "Enter the key's PIN in the window that opened, then touch the key." : hint}
+                    {hint}
                   </span>
                 ) : null}
                 {st === "failed" && error ? <span class="small um-step-err">{error}</span> : null}
@@ -96,7 +100,7 @@ export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, i
   );
 }
 
-const FRESH = { approve: "wait", register: "wait", seal: "wait" };
+const FRESH = { approve: "wait", pin: "wait", register: "wait", seal: "wait" };
 
 /**
  * useStepFlow keeps the state of one add flow and follows the core's step
@@ -111,7 +115,6 @@ export function useStepFlow(bridge) {
     return bridge.on("unlock.step", (d) => {
       setFlow((f) => {
         if (!f || f.phase !== "running") return f;
-        if (d.step === "pin") return { ...f, pinAsked: d.state === "active" };
         return { ...f, steps: { ...f.steps, [d.step]: d.state }, error: d.state === "failed" ? d.error || "" : f.error };
       });
     });
