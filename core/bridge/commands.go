@@ -41,7 +41,7 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 	case "vault.newRecoveryCode":
 		return b.vaultNewCode(ctx, args)
 	case "unlock.settings":
-		return b.unlockSettings(args)
+		return b.unlockSettings(ctx, args)
 	case "unlock.adopt":
 		return b.unlockAdopt(ctx, args)
 	case "vault.configure":
@@ -316,11 +316,11 @@ func (b *Bridge) vaultRecover(ctx context.Context, args json.RawMessage) (any, e
 	return map[string]any{"recovered": true, "vaults": n}, nil
 }
 
-func (b *Bridge) unlockSettings(args json.RawMessage) (any, error) {
+func (b *Bridge) unlockSettings(ctx context.Context, args json.RawMessage) (any, error) {
 	if err := emptyArgs(args); err != nil {
 		return nil, err
 	}
-	return b.core.UnlockSettings()
+	return b.core.UnlockSettings(ctx)
 }
 
 func (b *Bridge) unlockAdopt(ctx context.Context, args json.RawMessage) (any, error) {
@@ -333,7 +333,7 @@ func (b *Bridge) unlockAdopt(ctx context.Context, args json.RawMessage) (any, er
 		}
 		return nil, mapApprove(err)
 	}
-	return b.core.UnlockSettings()
+	return b.core.UnlockSettings(ctx)
 }
 
 func (b *Bridge) vaultNewCode(ctx context.Context, args json.RawMessage) (any, error) {
@@ -1067,6 +1067,9 @@ func mapApprove(err error) error {
 func mapUserErr(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrEnclave) {
+		return err // userError words these; never relabel them "not approved"
 	}
 	if errors.Is(err, sealer.ErrKeyInvalidated) {
 		return errf("Your fingerprints changed, so Touch ID can no longer open your vaults. Use Recover vaults with your recovery code (Settings, Recovery).")

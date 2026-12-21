@@ -65,6 +65,42 @@ func (m *Manager) UnlockRule() (RuleInfo, bool, error) {
 	return ruleInfo(id), true, nil
 }
 
+// MethodsUsable reports, per registered method id, whether its key still
+// works on this Mac (Method.Usable): it asks nothing and shows no prompt. A
+// Touch ID key is not usable after the fingerprints changed or once the key
+// is gone. A method that is only out of reach for now (a security key not
+// plugged in) reports usable, so this never tells lost from absent.
+// A version-1 installation reports its one Touch ID key as "touchid".
+// A method whose kind this app does not know is left out.
+func (m *Manager) MethodsUsable(ctx context.Context) (map[string]bool, error) {
+	m.mu.Lock()
+	id, err := loadIdentity(m.root)
+	m.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if id == nil {
+		return nil, ErrNoInstallation
+	}
+	recs := id.Methods
+	if !id.ruled() {
+		recs = []MethodRecord{{ID: MethodTouchID, Kind: MethodTouchID, Key: id.Sealer}}
+	}
+	impl := m.methods()
+	out := make(map[string]bool, len(recs))
+	for _, r := range recs {
+		meth, ok := impl[r.Kind]
+		if !ok {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		out[r.ID] = meth.Usable(ctx, r)
+	}
+	return out, nil
+}
+
 // AdoptUnlockRule moves a version-1 installation to the unlock rule format
 // with the rule "Touch ID alone": what opens the vaults does not change.
 // One Touch ID prompt opens the master key; the same Touch ID key then

@@ -778,10 +778,20 @@ const NoMigrateEnv = "CV_NO_MIGRATE"
 
 func moveDisabled() bool { return os.Getenv(NoMigrateEnv) != "" }
 
-// UnlockMethod is a registered unlock method.
+// UnlockMethod is a registered unlock method. Being registered, being in
+// the rule and working on this Mac are three separate facts.
 type UnlockMethod struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
+	// InRule is true when some slot of the rule names this method, so it
+	// takes part in opening the vaults.
+	InRule bool `json:"inRule"`
+	// Usable is the method's own prompt-free check (vaults.Method.Usable):
+	// false once its key no longer works on this Mac (a Touch ID key after
+	// the fingerprints changed, or a key that is gone). A method only out
+	// of reach for now (a security key not plugged in) reports true. Nil
+	// when the check could not be made.
+	Usable *bool `json:"usable,omitempty"`
 }
 
 // UnlockSettings describes how every vault is opened. The rule is global:
@@ -806,8 +816,10 @@ type UnlockSettings struct {
 	OtherMethods bool `json:"otherMethods"`
 }
 
-// UnlockSettings reports the installation's unlock rule. It asks nothing.
-func (e *Engine) UnlockSettings() (UnlockSettings, error) {
+// UnlockSettings reports the installation's unlock rule and, per method,
+// whether it is in the rule and whether its key still works on this Mac.
+// It asks nothing and shows no prompt.
+func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 	if e == nil {
 		return UnlockSettings{}, errors.New("engine: nil engine")
 	}
@@ -823,15 +835,31 @@ func (e *Engine) UnlockSettings() (UnlockSettings, error) {
 		out.MoveOffered = !out.MoveDisabled
 		out.K = 1
 		out.Slots = [][]string{{vaults.MethodTouchID}}
-		out.Methods = []UnlockMethod{{ID: vaults.MethodTouchID, Kind: vaults.MethodTouchID}}
-		return out, nil
+		out.Methods = []UnlockMethod{{ID: vaults.MethodTouchID, Kind: vaults.MethodTouchID, InRule: true}}
+	} else {
+		out.RuleFormat = true
+		out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
+		inRule := map[string]bool{}
+		for _, slot := range inst.Rule.Slots {
+			for _, id := range slot {
+				inRule[id] = true
+			}
+		}
+		for _, m := range inst.Rule.Methods {
+			out.Methods = append(out.Methods, UnlockMethod{ID: m.ID, Kind: m.Kind, InRule: inRule[m.ID]})
+			if m.Kind != vaults.MethodTouchID {
+				out.OtherMethods = true
+			}
+		}
 	}
-	out.RuleFormat = true
-	out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
-	for _, m := range inst.Rule.Methods {
-		out.Methods = append(out.Methods, UnlockMethod{ID: m.ID, Kind: m.Kind})
-		if m.Kind != vaults.MethodTouchID {
-			out.OtherMethods = true
+	// The usability check never fails the settings: without it the page
+	// says the state is unknown rather than guessing.
+	if usable, err := e.vaults.MethodsUsable(ctx); err == nil {
+		for i := range out.Methods {
+			if u, ok := usable[out.Methods[i].ID]; ok {
+				u := u
+				out.Methods[i].Usable = &u
+			}
 		}
 	}
 	return out, nil

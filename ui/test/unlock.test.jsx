@@ -57,19 +57,139 @@ describe("unlock settings", () => {
     expect(text(root)).not.toContain("Move to the new unlock settings");
   });
 
-  it("shows the global rule and says plainly what recovery cannot do yet", async () => {
-    const { root } = await mount("#/DSetRecovery");
-    await waitFor(() => text(root).includes("Touch ID alone"));
-    expect(text(root)).toContain("Opens every vault");
-    expect(text(root)).toContain("each vault still has its own key and its own lock");
-    expect(text(root)).toContain("The recovery code always opens every vault on its own");
+  it("has its own Unlock methods screen beside Plugin catalog, not in Settings", async () => {
+    const { root } = await mount("#/DVaults");
+    await waitFor(() => text(root).includes("Plugin catalog"));
+    const links = [...root.querySelectorAll("nav.nav a")].map((a) => a.textContent.trim());
+    const i = links.indexOf("Plugin catalog");
+    expect(i).toBeGreaterThan(-1);
+    expect(links[i + 1]).toBe("Unlock methods");
+    expect(root.querySelector("nav.nav a[href='#/DUnlock']")).toBeTruthy();
+    const tabs = [...root.querySelectorAll("[role='tab']")].map((t) => t.textContent);
+    expect(tabs.join(" ")).not.toContain("Unlock");
+  });
+
+  it("lists methods like the catalog: Touch ID enabled, recovery always on, the rest not available and not offered", async () => {
+    const { root } = await mount("#/DUnlock");
+    await waitFor(() => !!root.querySelector("[aria-label='Unlock methods'][role='list']"));
+    const cards = [...root.querySelectorAll("[role='list'] [role='listitem']")];
+    const by = (n) => cards.find((c) => c.getAttribute("aria-label") === n);
+    expect(by("Touch ID").textContent).toContain("Enabled");
+    expect(by("Touch ID").textContent).toContain("In the rule");
+    expect(by("Recovery code").textContent).toContain("Always on");
+    expect(by("Recovery code").getAttribute("aria-disabled")).toBeNull();
+    for (const n of ["Mac password", "Security key", "iPhone passkey"]) {
+      const c = by(n);
+      expect(c.getAttribute("aria-disabled")).toBe("true");
+      expect(c.textContent).toContain("Not available yet");
+      expect(c.textContent).not.toContain("Enabled");
+      expect(c.querySelectorAll("button, a, input, select").length).toBe(0);
+    }
+    // Nothing on the page enables or enrols a method.
+    const labels = [...root.querySelectorAll("main button")].map((b) => b.textContent);
+    expect(labels.filter((l) => /enable|set up|add|enrol/i.test(l))).toEqual([]);
     const note = root.querySelector("[role='note']");
     expect(note && note.textContent).toContain("there is no other method to switch to yet");
   });
 
+  function cards(root) {
+    return [...root.querySelectorAll("[role='list'] [role='listitem']")];
+  }
+
+  it("takes each method's state from the configuration and this Mac, not from its kind", async () => {
+    const touch = (extra) => ({ id: "touchid", kind: "touchid", ...extra });
+    const cases = [
+      // In the rule and working.
+      [{ slots: [["touchid"]], methods: [touch({ usable: true })] }, "enabled", "Enabled", "Its key is intact on this Mac"],
+      // In the rule, but its key no longer works (fingerprints changed).
+      [{ slots: [["touchid"]], methods: [touch({ usable: false })] }, "broken", "Needs recovery", "Use the recovery code"],
+      // In the rule, device not reported: no claim either way.
+      [{ slots: [["touchid"]], methods: [touch({})] }, "enabled", "Enabled", "Not checked on this Mac"],
+      // Registered, but the rule does not use it.
+      [{ k: 1, slots: [["keyA"]], methods: [touch({ usable: true }), { id: "keyA", kind: "fido2", usable: true }], otherMethods: true }, "registered", "Not in the rule", "Its key is intact on this Mac"],
+    ];
+    for (const [over, key, badge, device] of cases) {
+      document.body.innerHTML = "";
+      const bridge = createFakeBridge({ unlock: { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, otherMethods: false, ...over } });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      const c = cards(root).find((x) => x.getAttribute("aria-label") === "Touch ID");
+      expect(c.dataset.state).toBe(key);
+      expect(c.textContent).toContain(badge);
+      expect(c.textContent).toContain(device);
+    }
+  });
+
+  it("counts only methods the rule uses, plus the recovery code", async () => {
+    const bridge = createFakeBridge({
+      unlock: { ruleFormat: true, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", usable: false }], otherMethods: false },
+    });
+    const { root } = await mount("#/DUnlock", bridge);
+    await waitFor(() => cards(root).length > 0);
+    // Touch ID needs recovery, so only the recovery code counts as enabled.
+    expect(root.querySelector(".seg .on").textContent).toBe("Enabled 1");
+  });
+
+  it("on the earlier format shows the rule it really has, Touch ID alone", async () => {
+    const bridge = createFakeBridge({ unlock: { ...earlier, methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }] } });
+    const { root } = await mount("#/DUnlock", bridge);
+    await waitFor(() => cards(root).length > 0);
+    expect(cards(root)[0].dataset.state).toBe("enabled");
+    expect(root.querySelector("[aria-label='How vaults open']").textContent).toContain("Touch ID alone");
+  });
+
+  it("says what each method protects with, and what is not checked, without scores", async () => {
+    const { root } = await mount("#/DUnlock");
+    await waitFor(() => cards(root).length > 0);
+    for (const c of cards(root)) {
+      expect(c.textContent).toContain("Protects with:");
+      expect(c.textContent).not.toMatch(/\b\d+\s*\/\s*\d+\b|score|rating|level \d|stars?/i);
+    }
+    const by = (n) => cards(root).find((c) => c.getAttribute("aria-label") === n).textContent;
+    expect(by("Touch ID")).toContain("Secure Enclave");
+    expect(by("Touch ID")).toContain("Not checked here");
+    expect(by("Recovery code")).toContain("keep them offline");
+    expect(by("Mac password")).toContain("Not built yet");
+  });
+
+  it("shows how methods open every vault, each with its own key and lock", async () => {
+    const { root } = await mount("#/DUnlock");
+    await waitFor(() => !!root.querySelector("[aria-label='How vaults open']"));
+    const graph = root.querySelector("[aria-label='How vaults open']");
+    expect(graph.textContent).toContain("Touch ID alone");
+    expect(graph.textContent).toContain("or the recovery code");
+    expect(graph.textContent).toContain("Master key");
+    const items = [...graph.querySelectorAll("[aria-label='Vaults'] li")].map((n) => n.textContent);
+    expect(items.length).toBe(3);
+    expect(items.every((t) => t.includes("Own key · own lock"))).toBe(true);
+    expect(items.some((t) => t.includes("locked"))).toBe(true);
+    expect(items.some((t) => t.includes("open"))).toBe(true);
+    expect(text(root)).toContain("opening one vault does not open the others");
+  });
+
+  it("no longer shows the unlock setup on Settings › Recovery, but links to it", async () => {
+    const { root } = await mount("#/DSetRecovery");
+    await waitFor(() => text(root).includes("backed by one recovery code"));
+    expect(text(root)).not.toContain("Opens every vault");
+    expect(root.querySelector("main a[href='#/DUnlock']")).toBeTruthy();
+  });
+
+  it("moves from the Unlock screen, and the banner goes too", async () => {
+    const bridge = createFakeBridge({ unlock: { ...earlier } });
+    const calls = recording(bridge);
+    const { root } = await mount("#/DUnlock", bridge);
+    await waitFor(() => !!button(root, "Move now…"));
+    expect(text(root)).toContain("Move to the new unlock settings");
+    button(root, "Move now…").click();
+    await waitFor(() => !button(root, "Move now…"));
+    expect(calls).toContain("unlock.adopt");
+    await waitFor(() => !text(root).includes("Move to the new unlock settings"));
+    expect(bridge.state.unlock.ruleFormat).toBe(true);
+  });
+
   it("says the move is turned off with CV_NO_MIGRATE", async () => {
     const bridge = createFakeBridge({ unlock: { ...earlier, moveOffered: false, moveDisabled: true } });
-    const { root } = await mount("#/DSetRecovery", bridge);
+    const { root } = await mount("#/DUnlock", bridge);
     await waitFor(() => text(root).includes("CV_NO_MIGRATE"));
     expect(text(root)).toContain("Vaults open with Touch ID as before");
     expect(button(root, "Move now")).toBeFalsy();

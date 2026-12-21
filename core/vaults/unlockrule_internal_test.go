@@ -731,3 +731,148 @@ func TestRecoveryPartialFailureKeepsEverything(t *testing.T) {
 		t.Fatal("dev after the retried recovery")
 	}
 }
+
+// MethodsUsable reports each registered method's own prompt-free check:
+// configuration (registered, in the rule) is not the same as working on
+// this Mac, and an unplugged key is not reported lost.
+func TestMethodsUsableIsSeparateFromTheRule(t *testing.T) {
+	// Version 1: the one Touch ID key, reported as "touchid".
+	r := newRig(t)
+	r.setupV1()
+	got, err := r.m.MethodsUsable(ctxb)
+	if err != nil || len(got) != 1 || !got[MethodTouchID] {
+		t.Fatalf("version 1: %v %v", got, err)
+	}
+	r.enc.SimulateEnrollmentChange()
+	if got, _ := r.m.MethodsUsable(ctxb); got[MethodTouchID] {
+		t.Fatal("version 1 after a fingerprint change still usable")
+	}
+
+	// Version 2: a key registered but not in the rule is reported too, and
+	// unplugging it does not make it "lost".
+	r = newRig(t)
+	r.setupV2()
+	r.addKey("keyA")
+	before := r.touch.count()
+	got, err = r.m.MethodsUsable(ctxb)
+	if err != nil || len(got) != 2 || !got[MethodTouchID] || !got["keyA"] {
+		t.Fatalf("version 2: %v %v", got, err)
+	}
+	r.keys.plug("keyA", false)
+	if got, _ := r.m.MethodsUsable(ctxb); !got["keyA"] {
+		t.Fatal("an unplugged key was reported lost")
+	}
+	if info, _, _ := r.m.UnlockRule(); len(info.Slots) != 1 || info.Slots[0][0] != MethodTouchID {
+		t.Fatalf("rule changed: %v", info)
+	}
+	r.enc.SimulateEnrollmentChange()
+	if got, _ := r.m.MethodsUsable(ctxb); got[MethodTouchID] || !got["keyA"] {
+		t.Fatalf("after a fingerprint change: %v", got)
+	}
+	if r.touch.count() != before {
+		t.Fatal("MethodsUsable showed a Touch ID prompt")
+	}
+
+	// No installation.
+	if _, err := newRig(t).m.MethodsUsable(ctxb); !errors.Is(err, ErrNoInstallation) {
+		t.Fatalf("no installation: %v", err)
+	}
+}
+
+// A Mac with no usable Touch ID (no sensor, none paired, none enrolled):
+// setup stops before anything is written or shown, with ErrNoBiometry, not
+// "not approved" and not an OS code.
+func TestSetupWithoutTouchID(t *testing.T) {
+	r := newRig(t)
+	r.enc.SimulateNoBiometry(true)
+	shown := false
+	err := r.m.Setup(ctxb, func(string) error { shown = true; return nil }, func(string) error { return nil })
+	if !errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrNotApproved) {
+		t.Fatalf("setup without Touch ID: %v", err)
+	}
+	if shown {
+		t.Fatal("a recovery code was shown for an installation that was not made")
+	}
+	if _, err := os.Stat(filepath.Join(r.root, "identity.json")); !os.IsNotExist(err) {
+		t.Fatalf("identity.json written: %v", err)
+	}
+	if r.enc.Keys() != 0 || r.touch.count() != 0 {
+		t.Fatalf("keys %d prompts %d", r.enc.Keys(), r.touch.count())
+	}
+	// Once Touch ID works, setup goes through.
+	r.enc.SimulateNoBiometry(false)
+	r.setupV2()
+}
+
+// Touch ID out of reach for now (the lid closed, the keyboard unpaired):
+// unlock says so, nothing is recovered or rewritten, and the same key
+// works again once Touch ID is back. Both file versions.
+func TestUnlockWhileTouchIDUnavailable(t *testing.T) {
+	for _, v := range []string{"v1", "v2"} {
+		r := newRig(t)
+		if v == "v1" {
+			r.setupV1()
+		} else {
+			r.setupV2()
+		}
+		r.create("dev")
+		dev := r.mustUnlock("dev")
+		before := r.read("identity.json")
+		r.enc.SimulateNoBiometry(true)
+		_, err := r.unlock("dev")
+		if !errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrNotApproved) {
+			t.Fatalf("%s unlock without Touch ID: %v", v, err)
+		}
+		// The key still works, so recovery does not start over it.
+		if err := r.m.Recover(ctxb, r.code); !errors.Is(err, ErrSealerKeyUsable) {
+			t.Fatalf("%s recover while Touch ID is only out of reach: %v", v, err)
+		}
+		if !bytes.Equal(r.read("identity.json"), before) {
+			t.Fatalf("%s identity.json changed", v)
+		}
+		r.enc.SimulateNoBiometry(false)
+		if !bytes.Equal(r.mustUnlock("dev"), dev) {
+			t.Fatalf("%s dev after Touch ID came back", v)
+		}
+	}
+}
+
+// The recovery boundary on a Mac where Touch ID is gone (the key was
+// invalidated) and cannot be set up again. The 12 words are right, but
+// with Touch ID the only method there is nothing to save a replacement to:
+// Recover and ResetUnlockRule fail with nothing written, and the vaults
+// stay closed. This is the limitation, not a restoration. Once Touch ID
+// can be set up again, the same words recover the same vaults.
+func TestRecoveryWithoutTouchIDCannotFinish(t *testing.T) {
+	r := newRig(t)
+	r.setupV2()
+	r.create("dev")
+	dev := r.mustUnlock("dev")
+	r.enc.SimulateEnrollmentChange()
+	r.enc.SimulateNoBiometry(true)
+	before := r.read("identity.json")
+	keys := r.enc.Keys()
+
+	if err := r.m.Recover(ctxb, r.code); !errors.Is(err, sealer.ErrNoBiometry) {
+		t.Fatalf("recover without Touch ID: %v", err)
+	}
+	if err := r.m.ResetUnlockRule(ctxb, r.code, 1, touchIDOnly()); err == nil {
+		t.Fatal("reset to Touch ID alone succeeded on a Mac without Touch ID")
+	}
+	if _, err := r.unlock("dev"); err == nil {
+		t.Fatal("dev opened with no working method")
+	}
+	if !bytes.Equal(r.read("identity.json"), before) {
+		t.Fatal("identity.json changed")
+	}
+	if r.enc.Keys() != keys {
+		t.Fatalf("enclave keys %d, want %d", r.enc.Keys(), keys)
+	}
+	r.enc.SimulateNoBiometry(false)
+	if err := r.m.Recover(ctxb, r.code); err != nil {
+		t.Fatalf("recover once Touch ID is back: %v", err)
+	}
+	if !bytes.Equal(r.mustUnlock("dev"), dev) {
+		t.Fatal("dev after recovery")
+	}
+}

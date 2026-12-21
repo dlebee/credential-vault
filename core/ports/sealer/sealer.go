@@ -55,3 +55,15 @@ var ErrKeyInvalidated = errors.New("sealer: key invalidated because biometric en
 
 // ErrUnknownKey means the sealer holds no key for that reference.
 var ErrUnknownKey = errors.New("sealer: unknown key")
+
+// ErrNoBiometry means this Mac cannot use Touch ID right now: it has no
+// sensor (or none paired, such as a Magic Keyboard without Touch ID), or no
+// fingerprint is enrolled. It is only returned for those causes: a
+// cancelled prompt stays ErrNotApproved, and an enclave failure is
+// ErrEnclave. CreateKey and Unwrap can return it; nothing was changed.
+var ErrNoBiometry = errors.New("sealer: Touch ID is not available on this Mac")
+
+// ErrEnclave wraps any other failure the Secure Enclave or the OS reported
+// (no Secure Enclave, a key that could not be made or loaded). The wrapped
+// text carries the OS detail.
+var ErrEnclave = errors.New("sealer: the Secure Enclave reported an error")

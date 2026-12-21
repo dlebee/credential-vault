@@ -8,8 +8,15 @@ import (
 	"io"
 	"unicode/utf8"
 
+	"github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/statemac"
 )
+
+// NoTouchIDMessage is what the page shows when this Mac has no usable Touch
+// ID (sealer.ErrNoBiometry). It names the cause and does not promise that
+// recovery can finish: with Touch ID the only method, it cannot here.
+const NoTouchIDMessage = "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. " +
+	"Touch ID is the only unlock method for now, so this can't finish on this Mac until Touch ID works. Your recovery code stays valid."
 
 var (
 	errTooLarge  = errors.New("message too large")
@@ -180,6 +187,10 @@ func userError(err error) string {
 		return "message too nested"
 	case errors.Is(err, errBadJSON), errors.Is(err, errBadUTF8), errors.Is(err, errTrailing):
 		return "invalid message"
+	case errors.Is(err, sealer.ErrNoBiometry):
+		return NoTouchIDMessage
+	case errors.Is(err, sealer.ErrEnclave):
+		return shortError(fmt.Errorf("The Secure Enclave on this Mac reported an error, and nothing was changed (%w)", err))
 	default:
 		return shortError(err)
 	}

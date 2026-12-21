@@ -9,7 +9,8 @@
 //
 // Return codes match codes.go:
 //   0 ok, 1 error, 2 unknown key, 3 not approved, 4 invalidated,
-//   5 withdrawn, 6 unavailable.
+//   5 withdrawn, 6 unavailable (enclave), 7 no Touch ID (no sensor, none
+//   paired, none enrolled; only those LAError codes).
 
 import CryptoKit
 import Foundation
@@ -63,6 +64,21 @@ private func isInvalidated(_ error: Error?) -> Bool {
     return false
 }
 
+// noBiometry is true only for "this Mac has no usable Touch ID": no sensor,
+// none paired, or no fingerprint enrolled. Lockout, cancel and every other
+// error are not this.
+private func noBiometry(_ error: Error?) -> Bool {
+    guard let ns = error as NSError?, ns.domain == LAErrorDomain else { return false }
+    switch ns.code {
+    case LAError.biometryNotAvailable.rawValue,
+         LAError.biometryNotEnrolled.rawValue,
+         LAError.biometryNotPaired.rawValue:
+        return true
+    default:
+        return false
+    }
+}
+
 @_cdecl("cv_sealer_create")
 public func cv_sealer_create(
     _ handle: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ handleLen: UnsafeMutablePointer<Int>,
@@ -72,6 +88,13 @@ public func cv_sealer_create(
     guard SecureEnclave.isAvailable else {
         err.pointee = cstr("no Secure Enclave")
         return 6
+    }
+    // A biometryCurrentSet key cannot be made without Touch ID; check first
+    // (no prompt) so the caller gets a plain answer, not an OS status.
+    var canErr: NSError?
+    if !LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canErr), noBiometry(canErr) {
+        err.pointee = cstr(canErr?.localizedDescription ?? "Touch ID not available")
+        return 7
     }
     var cfErr: Unmanaged<CFError>?
     guard let ac = SecAccessControlCreateWithFlags(
@@ -144,6 +167,10 @@ public func cv_sealer_agree(
         if e.code == .invalidContext {
             err.pointee = cstr("withdrawn")
             return 5
+        }
+        if noBiometry(e) {
+            err.pointee = cstr(e.localizedDescription)
+            return 7
         }
         err.pointee = cstr(e.localizedDescription)
         return 3

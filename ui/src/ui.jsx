@@ -115,6 +115,15 @@ function CatalogIcon() {
   );
 }
 
+function UnlockIcon() {
+  return (
+    <svg {...NAV_ICON}>
+      <circle cx="7.5" cy="15.5" r="4" />
+      <path d="M10.5 12.5 20 3M16 7l3 3M14 9l2 2" />
+    </svg>
+  );
+}
+
 /**
  * titlebarMouseDown makes the top bar act as the macOS title bar: a press on
  * an empty part drags the window, a double-click zooms or minimizes. Links,
@@ -191,6 +200,10 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
           <a href={href("DCatalog")} class={route.screen === "DCatalog" ? "on" : ""}>
             <CatalogIcon />
             <span>Plugin catalog</span>
+          </a>
+          <a href={href("DUnlock")} class={route.screen === "DUnlock" ? "on" : ""}>
+            <UnlockIcon />
+            <span>Unlock methods</span>
           </a>
         </nav>
         {children}

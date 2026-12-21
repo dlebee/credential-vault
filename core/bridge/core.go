@@ -31,7 +31,7 @@ type Core interface {
 	NewRecoveryCode(ctx context.Context, reason string) error
 	// UnlockSettings reports the global unlock rule; AdoptUnlockRule moves
 	// an installation from the earlier Touch ID format to it.
-	UnlockSettings() (engine.UnlockSettings, error)
+	UnlockSettings(ctx context.Context) (engine.UnlockSettings, error)
 	AdoptUnlockRule(ctx context.Context) error
 	Configure(ctx context.Context, vault string, opt vaults.ConfigureOpts) error
 	SetUnlockLimits(maxUnlock, reminderLead time.Duration) error

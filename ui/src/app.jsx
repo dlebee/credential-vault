@@ -6,6 +6,7 @@ import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog, UnlockMoveB
 import { ErrorBox, Loading, setShellVaults, Shell, titlebarMouseDown } from "./ui.jsx";
 import { BuddyContainer } from "./containers/buddy.jsx";
 import { CatalogContainer } from "./containers/catalog.jsx";
+import { UnlockContainer } from "./containers/unlock.jsx";
 import { InstallContainer } from "./containers/install.jsx";
 import { SettingsAboutContainer, SettingsBuddyContainer, SettingsGeneralContainer, SettingsPairedContainer, SettingsRecoveryContainer } from "./containers/settings.jsx";
 import { SetupContainer } from "./containers/setup.jsx";
@@ -283,6 +284,16 @@ export function App({ bridge }) {
     );
   } else if (route.screen === "DCatalog") {
     page = <CatalogContainer bridge={bridge} pluginsByVault={pluginsByVault} settings={settings} setSettings={setSettings} onTouchId={onTouchId} />;
+  } else if (route.screen === "DUnlock") {
+    page = (
+      <UnlockContainer
+        bridge={bridge}
+        vaults={vaults}
+        now={now}
+        onTouchId={onTouchId}
+        onMoved={(u) => setMoveOffered(!!pick(u, "moveOffered", "MoveOffered"))}
+      />
+    );
   } else if (route.screen === "DInstall") {
     page = <InstallContainer bridge={bridge} route={route} vaults={vaults} pluginsByVault={pluginsByVault} refreshVaults={refreshVaults} onTouchId={onTouchId} />;
   } else if (route.screen === "DSettings") {

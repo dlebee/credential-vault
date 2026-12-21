@@ -1867,7 +1867,7 @@ export function UnlockMoveBanner({ pending, onMove, onLater, error, onDismissErr
         <div class="body-strong">Move to the new unlock settings</div>
         <div class="mut small">
           One Touch ID. Every vault keeps its own key and its own lock, and your recovery code stays the same. A copy of the
-          earlier sign-in is kept so the move can be undone.
+          earlier sign-in is kept so the move can be undone. <a href={href("DUnlock")}>How vaults open</a>
         </div>
         {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
       </div>
@@ -1883,59 +1883,229 @@ export function UnlockMoveBanner({ pending, onMove, onLater, error, onDismissErr
   );
 }
 
-function UnlockSection({ unlock, pending, onMove }) {
-  if (!unlock) return null;
+/**
+ * What each method is and what it guards against, from how it works. No
+ * scores or rankings: the notes state the mechanism, and "Not checked here"
+ * names what this app has not verified. Whether to use a method stays the
+ * person's choice.
+ */
+const METHOD_NOTES = {
+  touchid: {
+    about: "Your fingerprint on this Mac.",
+    guards: "Needs this Mac and one of its enrolled fingerprints. The key is made in the Secure Enclave and cannot be copied off this Mac.",
+    unknown: "Not checked here: how hard the fingerprint sensor is to fool (that is Apple's hardware).",
+  },
+  recovery: {
+    about: "12 words that open every vault on their own, without the rule. They cannot be turned off.",
+    guards: "Lets you back in when every other method is gone. Anyone who has the words and your files can open every vault, so keep them offline.",
+    unknown: "",
+  },
+  macpassword: {
+    about: "The password you sign in to this Mac with.",
+    guards: "Works without Touch ID. It is only as strong as the password: someone who sees or guesses it can open the vaults on this Mac.",
+    unknown: "Not built yet, so nothing about it is checked here.",
+  },
+  fido2: {
+    about: "A FIDO2 key such as a YubiKey. A spare key counts as the same key.",
+    guards: "Needs the physical key to be plugged in. Its secret stays on the key.",
+    unknown: "Not built yet, so nothing about it is checked here.",
+  },
+  passkey: {
+    about: "Face ID on an iPhone signed in to the same account.",
+    guards: "Needs your iPhone, unlocked by Face ID, and a connection to it.",
+    unknown: "Not built yet, so nothing about it is checked here.",
+  },
+};
+
+function MethodNotes({ kind }) {
+  const n = METHOD_NOTES[kind];
+  if (!n) return <p class="mut card-about">No notes for this method yet.</p>;
+  return (
+    <>
+      <p class="mut card-about">{n.about}</p>
+      <p class="small card-guards">
+        <span class="body-strong">Protects with: </span>
+        {n.guards}
+      </p>
+      {n.unknown ? <p class="mut small card-guards">{n.unknown}</p> : null}
+    </>
+  );
+}
+
+/**
+ * The unlock methods still to come. They are listed so the page says what
+ * is planned, never offered: no button, nothing to set up.
+ */
+const LATER_METHODS = [
+  { kind: "macpassword", name: "Mac password" },
+  { kind: "fido2", name: "Security key" },
+  { kind: "passkey", name: "iPhone passkey" },
+];
+
+/**
+ * methodState says what the configuration and this Mac report for one
+ * registered method, kept apart: in the rule or not (from the rule's slots),
+ * and whether its key is still intact here (the engine's prompt-free check;
+ * unknown when not reported). That check does not say whether the sensor
+ * can be used right now (a closed lid): the app has no such data yet.
+ * Nothing is assumed from the method's kind.
+ */
+export function methodState(m, inRule) {
+  const id = pick(m, "id", "ID");
+  const usable = pick(m, "usable", "Usable");
+  const ruled = inRule.has(id);
+  const device =
+    usable === true
+      ? "Its key is intact on this Mac"
+      : usable === false
+        ? "Its key no longer works on this Mac. Use the recovery code."
+        : "Not checked on this Mac";
+  if (!ruled) return { key: "registered", badge: "Not in the rule", tone: "", config: "Registered, but the rule does not use it", device };
+  if (usable === false) return { key: "broken", badge: "Needs recovery", tone: "w", config: "In the rule", device };
+  return { key: "enabled", badge: "Enabled", tone: "r", config: "In the rule", device };
+}
+
+/**
+ * UnlockScreen lists the unlock methods for the whole app, like the plugin
+ * catalog lists plugins: the enabled ones, the recovery code (always on), and
+ * the ones not available yet. Under it, a small picture of how they open
+ * vaults: methods, through one rule, open the master key, which opens every
+ * vault. Each vault keeps its own key and its own lock.
+ */
+export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, error, onDismissError }) {
   const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
   const offered = !!pick(unlock, "moveOffered", "MoveOffered");
   const other = !!pick(unlock, "otherMethods", "OtherMethods");
   const methods = asArray(pick(unlock, "methods", "Methods"));
+  const kinds = methods.map((m) => pick(m, "kind", "Kind"));
+  const later = LATER_METHODS.filter((l) => !kinds.includes(l.kind));
+  const slots = asArray(pick(unlock, "slots", "Slots"));
+  const inRule = new Set(slots.flatMap((sl) => asArray(sl)));
+  const enabled = methods.filter((m) => methodState(m, inRule).key === "enabled").length;
+  const rule = unlockRuleText(unlock);
+  const list = asArray(vaults);
   return (
-    <section>
-      <h2 class="h" style={{ fontSize: "16px" }}>
-        Unlock
-      </h2>
-      <div class="setting-row">
-        <div class="copy">
-          <div class="body-strong">Opens every vault</div>
-          <div class="mut small">
-            {unlockRuleText(unlock)}. One setting for the whole app: each vault still has its own key and its own lock.
-          </div>
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Unlock methods</h1>
+          <p>The ways to open your vaults. One setup for the whole app: an enabled method opens every vault, never just one.</p>
         </div>
       </div>
-      <div class="setting-row">
-        <div class="copy">
-          <div class="body-strong">Unlock methods on this Mac</div>
-          <div class="mut small">{methods.map((m) => methodName(pick(m, "id", "ID"), methods)).join(", ")}. The recovery code always opens every vault on its own.</div>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+      {loading && !unlock ? <Loading /> : null}
+      {unlock ? (
+        <>
+          <div class="seg">
+            <span class="on">Enabled {enabled + 1}</span>
+            <span>Not available yet {later.length}</span>
+          </div>
+          <div class="catalog-grid" aria-label="Unlock methods" role="list">
+            {methods.map((m) => {
+              const id = pick(m, "id", "ID");
+              const kind = pick(m, "kind", "Kind");
+              const st = methodState(m, inRule);
+              return (
+                <div class="catalog-card" key={id} role="listitem" aria-label={methodName(id, methods)} data-state={st.key}>
+                  <div class="card-top">
+                    <span class="h" style={{ fontSize: "15px" }}>
+                      {methodName(id, methods)}
+                    </span>
+                    <span class={"badge" + (st.tone ? " " + st.tone : "")}>{st.badge}</span>
+                  </div>
+                  <MethodNotes kind={kind} />
+                  <span class="mut small">{st.config}</span>
+                  <span class="mut small">{st.device}</span>
+                </div>
+              );
+            })}
+            <div class="catalog-card unlock-recovery" role="listitem" aria-label="Recovery code">
+              <div class="card-top">
+                <span class="h" style={{ fontSize: "15px" }}>
+                  Recovery code
+                </span>
+                <span class="badge r">Always on</span>
+              </div>
+              <MethodNotes kind="recovery" />
+              <span class="mut small">
+                Show a new one or set Touch ID up again on <a href={href("DSetRecovery")}>Settings › Recovery</a>
+              </span>
+            </div>
+            {later.map((l) => (
+              <div class="catalog-card unlock-later" key={l.kind} role="listitem" aria-label={l.name} aria-disabled="true">
+                <div class="card-top">
+                  <span class="h" style={{ fontSize: "15px" }}>
+                    {l.name}
+                  </span>
+                  <span class="badge">Not available yet</span>
+                </div>
+                <MethodNotes kind={l.kind} />
+                <span class="mut small">Comes in a later update. Nothing to set up now.</span>
+              </div>
+            ))}
+          </div>
+
           {!other ? (
-            <div class="mut small" role="note">
-              Touch ID is the only unlock method for now. The recovery code can set Touch ID up again after your fingerprints change, but on a Mac where
-              Touch ID cannot be set up there is no other method to switch to yet.
-            </div>
+            <p class="mut small" role="note">
+              Touch ID is the only unlock method for now. The recovery code can set Touch ID up again after your fingerprints change, but on a Mac
+              where Touch ID cannot be set up there is no other method to switch to yet.
+            </p>
           ) : null}
-        </div>
-      </div>
-      {!ruleFormat ? (
-        <div class="setting-row">
-          <div class="copy">
-            <div class="body-strong">New unlock settings</div>
-            <div class="mut small">
-              {offered
-                ? "Moves to the new unlock settings with one Touch ID. Vaults and the recovery code stay as they are."
-                : "Turned off on this Mac (CV_NO_MIGRATE). Vaults open with Touch ID as before."}
+
+          <section>
+            <h2 class="h" style={{ fontSize: "16px" }}>
+              How vaults open
+            </h2>
+            <div class="unlock-graph" role="group" aria-label="How vaults open">
+              <div class="ug-node ug-rule">
+                <span class="body-strong">{rule}</span>
+                <small class="mut">or the recovery code</small>
+              </div>
+              <div class="ug-arrow" aria-hidden="true">→</div>
+              <div class="ug-node">
+                <span class="body-strong">Master key</span>
+                <small class="mut">One for the app</small>
+              </div>
+              <div class="ug-arrow" aria-hidden="true">→</div>
+              <ul class="ug-list" aria-label="Vaults">
+                {list.length === 0 ? <li class="ug-node mut">No vaults yet</li> : null}
+                {list.map((v) => (
+                  <li key={vaultName(v)} class="ug-node ug-vault">
+                    <Ring vault={v} now={now} size={18} />
+                    <span class="vault-meta">
+                      <span>{vaultLabel(v)}</span>
+                      <small class="mut">Own key · own lock · {vaultState(v) === "open" ? "open" : "locked"}</small>
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
-          </div>
-          {offered ? (
-            <button type="button" class="btn s" onClick={onMove} disabled={pending === "move"}>
-              {pending === "move" ? "Waiting for Touch ID" : "Move now…"}
-            </button>
-          ) : null}
-        </div>
+            <p class="mut small">Each vault still has its own key and its own lock: opening one vault does not open the others.</p>
+            {!ruleFormat ? (
+              <div class="setting-row">
+                <div class="copy">
+                  <div class="body-strong">New unlock settings</div>
+                  <div class="mut small">
+                    {offered
+                      ? "Moves to the new unlock settings with one Touch ID. Vaults and the recovery code stay as they are."
+                      : "Turned off on this Mac (CV_NO_MIGRATE). Vaults open with Touch ID as before."}
+                  </div>
+                </div>
+                {offered ? (
+                  <button type="button" class="btn s" onClick={onMove} disabled={pending === "move"}>
+                    {pending === "move" ? "Waiting for Touch ID" : "Move now…"}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+        </>
       ) : null}
-    </section>
+    </main>
   );
 }
 
-export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onConfirmTrust, onCancelTrust, refused, onDestroyAll, error, onDismissError, recovered, trusted, unlock, onMove }) {
+export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onConfirmTrust, onCancelTrust, refused, onDestroyAll, error, onDismissError, recovered, trusted }) {
   return (
     <main class="page">
       <div class="page-head">
@@ -1946,7 +2116,9 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
       </div>
       <SettingsTabs screen="DSetRecovery" />
       <TabPanel labelledBy={settingsTabId("DSetRecovery")}>
-      <p>Every vault shares one sign-in, backed by one recovery code.</p>
+      <p>
+        Every vault shares one sign-in, backed by one recovery code. The ways to open them are on <a href={href("DUnlock")}>Unlock methods</a>.
+      </p>
       {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
       {shown ? (
         <p role="status">The recovery code is shown in a native sheet.</p>
@@ -1957,8 +2129,6 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
       {trusted != null ? (
         <p role="status">Trusted {trusted} files as they are now</p>
       ) : null}
-
-      <UnlockSection unlock={unlock} pending={pending} onMove={onMove} />
 
       <section>
         <h2 class="h" style={{ fontSize: "16px" }}>

@@ -86,7 +86,13 @@ Methods are built into the app (`Method` in `method.go`): Touch ID today, throug
 - `Recover` runs only when the Touch ID key is gone for good (the Secure Enclave says so). It makes a new Touch ID key and rebuilds the person's rule as it was. It never changes the rule.
 - `ResetUnlockRule` replaces the rule with the recovery code as proof: the explicit, audited (`by=recovery-code`) way to drop a method that is lost for good. The app cannot tell a lost security key from an unplugged one, so it never decides that by itself.
 
-Every rule change writes `identity.json` once; a failure leaves the previous rule and the recovery code as they were. Limitation: with Touch ID the only built-in method, a Mac where no Touch ID key can be made has no method to recover to; the code still opens the master key, and the next method (Mac password) is the way out.
+- `MethodsUsable` reports, per registered method, its own prompt-free check (`Method.Usable`): whether its key is still intact. It does not say whether a sensor can be used right now, and an unplugged key reports usable.
+
+Every rule change writes `identity.json` once; a failure leaves the previous rule and the recovery code as they were.
+
+A Mac with no usable Touch ID (no sensor, none paired, no fingerprint enrolled) gets `sealer.ErrNoBiometry`, never `ErrNotApproved` or an OS status: setup stops before anything is written or shown; unlock fails and nothing is recovered while the key itself is intact, so it works again once Touch ID is back.
+
+Limitation: with Touch ID the only built-in method, a Mac where the Touch ID key is gone and no new one can be made cannot finish recovery. The 12 words are still right, but `Recover` and `ResetUnlockRule` have no method to save a replacement to; they fail with nothing written, and the vaults stay closed on that Mac until Touch ID can be set up again. The next method (Mac password) is the way out.
 
 ## Recovery code
 

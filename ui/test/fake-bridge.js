@@ -202,7 +202,7 @@ function defaultState() {
       ],
     },
     updateAsks: { newHosts: [], newTools: [] },
-    unlock: { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid" }], otherMethods: false },
+    unlock: { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }], otherMethods: false },
     fail: {},
     delay: 0,
   };

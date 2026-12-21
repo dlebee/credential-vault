@@ -853,6 +853,15 @@ func TestEngineUnlockSettings(t *testing.T) {
 	if len(slots) != 1 || slots[0].([]any)[0] != "touchid" {
 		t.Fatalf("slots: %v", slots)
 	}
+	// Each method says whether it is in the rule and whether its key still
+	// works on this Mac (the fake enclave's key does).
+	ms := res["methods"].([]any)
+	if len(ms) != 1 {
+		t.Fatalf("methods: %v", ms)
+	}
+	if m := ms[0].(map[string]any); m["id"] != "touchid" || m["inRule"] != true || m["usable"] != true {
+		t.Fatalf("touchid method: %v", m)
+	}
 	// Moving an installation already on the rule format asks nothing.
 	if got := h.call("u2", "unlock.adopt", "{}"); got["ok"] != true {
 		t.Fatalf("adopt on a new installation: %v", got)

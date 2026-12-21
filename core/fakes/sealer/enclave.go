@@ -25,6 +25,7 @@ type Enclave struct {
 	approver port.Approver
 	gen      uint64
 	keys     map[string]*record
+	noBio    bool
 }
 
 type record struct {
@@ -52,6 +53,12 @@ func (e *Enclave) CreateKey(ctx context.Context, label string) (port.KeyRef, err
 	}
 	if label == "" {
 		return port.KeyRef{}, errors.New("sealer: empty key label")
+	}
+	e.mu.Lock()
+	noBio := e.noBio
+	e.mu.Unlock()
+	if noBio {
+		return port.KeyRef{}, port.ErrNoBiometry
 	}
 	priv, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
@@ -138,7 +145,11 @@ func (e *Enclave) Unwrap(ctx context.Context, key port.KeyRef, wrapped []byte, r
 		return nil, err
 	}
 	label := rec.label
+	noBio := e.noBio
 	e.mu.Unlock()
+	if noBio {
+		return nil, port.ErrNoBiometry
+	}
 
 	eph, nonce, ct, err := parse(wrapped)
 	if err != nil {
@@ -200,6 +211,23 @@ func (e *Enclave) Keys() int {
 // the enrolled biometrics does. Keys created after the call are usable.
 // Wrap and Unwrap of an invalidated key return ErrKeyInvalidated until Delete.
 func (e *Enclave) SimulateEnrollmentChange() {
+	e.simulateEnrollmentChange()
+}
+
+// SimulateNoBiometry makes the enclave behave like a Mac with no usable
+// Touch ID (no sensor, or no fingerprint enrolled): CreateKey and Unwrap
+// return ErrNoBiometry without prompting. Wrap and Delete, which need no
+// Touch ID, still work. Off again with false.
+func (e *Enclave) SimulateNoBiometry(on bool) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.noBio = on
+	e.mu.Unlock()
+}
+
+func (e *Enclave) simulateEnrollmentChange() {
 	if e == nil {
 		return
 	}
