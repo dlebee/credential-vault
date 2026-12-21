@@ -28,28 +28,30 @@ function button(root, label) {
 }
 
 describe("unlock settings", () => {
-  it("offers the move on the earlier format, and Not now hides it without moving", async () => {
+  it("requires the move on the earlier format: the hero replaces the page, with no later", async () => {
     const bridge = createFakeBridge({ unlock: { ...earlier } });
     const calls = recording(bridge);
     const { root } = await mount("#/DVaults", bridge);
     await waitFor(() => text(root).includes("Move to the new unlock settings"));
     expect(text(root)).toContain("Every vault keeps its own key and its own lock");
     expect(text(root)).toContain("recovery code stays the same");
-    button(root, "Not now").click();
-    await waitFor(() => !text(root).includes("Move to the new unlock settings"));
-    expect(text(root)).not.toContain("Move to the new unlock settings");
+    expect(root.querySelector(".unlock-card .unlock-big")).toBeTruthy();
+    expect(button(root, "Not now")).toBeFalsy();
+    // The page under it is not shown until the move is done.
+    expect(root.querySelector("main .page-head")).toBeFalsy();
     expect(calls).not.toContain("unlock.adopt");
   });
 
-  it("moves with Move now and stops offering", async () => {
+  it("moves with the hero's button and shows the page again", async () => {
     const bridge = createFakeBridge({ unlock: { ...earlier } });
     const calls = recording(bridge);
     const { root } = await mount("#/DVaults", bridge);
-    await waitFor(() => !!button(root, "Move now"));
-    button(root, "Move now").click();
+    await waitFor(() => !!button(root, "Move with"));
+    button(root, "Move with").click();
     await waitFor(() => !text(root).includes("Move to the new unlock settings"));
     expect(calls).toContain("unlock.adopt");
     expect(bridge.state.unlock.ruleFormat).toBe(true);
+    await waitFor(() => text(root).includes("All vaults"));
   });
 
   it("does not offer the move once on the rule format", async () => {
@@ -165,8 +167,10 @@ describe("unlock settings", () => {
     }
   });
 
-  it("on the earlier format shows the rule it really has, Touch ID alone", async () => {
-    const bridge = createFakeBridge({ unlock: { ...earlier, methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }] } });
+  it("on the earlier format with the move turned off shows the rule it really has, Touch ID alone", async () => {
+    const bridge = createFakeBridge({
+      unlock: { ...earlier, moveOffered: false, moveDisabled: true, methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }] },
+    });
     const { root } = await mount("#/DUnlock", bridge);
     await waitFor(() => mine(root).length > 0);
     expect(mine(root)[0].dataset.state).toBe("enabled");
@@ -193,16 +197,15 @@ describe("unlock settings", () => {
     expect(root.querySelector("main a[href='#/DUnlock']")).toBeTruthy();
   });
 
-  it("moves from the Unlock screen, and the banner goes too", async () => {
+  it("shows the move hero on the Unlock screen too, and moves from it", async () => {
     const bridge = createFakeBridge({ unlock: { ...earlier } });
     const calls = recording(bridge);
     const { root } = await mount("#/DUnlock", bridge);
-    await waitFor(() => !!button(root, "Move now…"));
+    await waitFor(() => !!button(root, "Move with"));
     expect(text(root)).toContain("Move to the new unlock settings");
-    button(root, "Move now…").click();
-    await waitFor(() => !button(root, "Move now…"));
-    expect(calls).toContain("unlock.adopt");
+    button(root, "Move with").click();
     await waitFor(() => !text(root).includes("Move to the new unlock settings"));
+    expect(calls).toContain("unlock.adopt");
     expect(bridge.state.unlock.ruleFormat).toBe(true);
   });
 
