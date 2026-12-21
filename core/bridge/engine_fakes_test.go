@@ -1008,6 +1008,62 @@ func TestEngineSecurityKeyPIN(t *testing.T) {
 	}
 }
 
+// The primary method and a backup chosen for one request, end to end: the
+// security key becomes the primary (Touch ID approves the change), so the
+// next approval asks the key, not Touch ID; useMethod picks Touch ID for one
+// request; an unknown method is refused before any prompt.
+func TestEnginePrimaryMethodAndUseMethod(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	h.approve(1)
+	if got := h.call("u1", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`); got["ok"] != true {
+		t.Fatalf("add key: %v", got)
+	}
+	h.approve(1)
+	got := h.call("u2", "unlock.primary", `{"id":"fido2"}`)
+	if got["ok"] != true || got["result"].(map[string]any)["primary"] != "fido2" {
+		t.Fatalf("make the key primary: %v", got)
+	}
+	// Touch ID is not scripted: only the key may answer now.
+	touches := h.key.Touches
+	got = h.call("u3", "unlock.primary", `{"id":""}`)
+	if got["ok"] != true {
+		t.Fatalf("approval by the primary key: %v", got)
+	}
+	if h.key.Touches-touches != 1 {
+		t.Fatalf("the primary key was touched %d times", h.key.Touches-touches)
+	}
+	if len(h.prompt.ConfirmRequests()) == 0 {
+		t.Fatal("the key approved without showing the action")
+	}
+	// Back to fido2 as primary (the rule's order asks Touch ID first now),
+	// then Touch ID chosen for one request.
+	h.approve(1)
+	got = h.call("u4", "unlock.primary", `{"id":"fido2"}`)
+	if got["ok"] != true {
+		t.Fatalf("primary again: %v", got)
+	}
+	touches = h.key.Touches
+	h.approve(1)
+	got = h.call("u5", "unlock.primary", `{"id":"fido2","useMethod":"touchid"}`)
+	if got["ok"] != true {
+		t.Fatalf("approval with Touch ID chosen: %v", got)
+	}
+	if h.key.Touches != touches {
+		t.Fatal("the key was asked although Touch ID was chosen")
+	}
+	for _, bad := range []string{`"nope"`, `"bad id"`, `7`} {
+		touches = h.key.Touches
+		got = h.call("u6", "unlock.primary", `{"id":"fido2","useMethod":`+bad+`}`)
+		if got["ok"] != false || h.key.Touches != touches {
+			t.Fatalf("useMethod %s: %v (key touched %d)", bad, got, h.key.Touches-touches)
+		}
+	}
+}
+
 func TestEngineAddPasskeyMethod(t *testing.T) {
 	h := newHarness(t)
 	h.approve(1)

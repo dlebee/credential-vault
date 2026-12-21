@@ -126,7 +126,12 @@ func (m *Manager) approveMaster(ctx context.Context, id *identityDisk, vault, re
 			impl[kind] = confirmFirst{Method: meth, confirm: m.confirm, vault: vault}
 		}
 	}
-	return openRuleWith(ctx, impl, id.Methods, id.Rule, masterCheckLabel, id.Check, reason, ruleAsk{stopOnDecline: true})
+	ask, err := m.askFor(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	ask.stopOnDecline = true
+	return openRuleWith(ctx, impl, id.Methods, id.Rule, masterCheckLabel, id.Check, reason, ask)
 }
 
 // AuditApproved records an approval: fields vault (the action's target,

@@ -914,6 +914,9 @@ type UnlockSettings struct {
 	// can be registered now, or why not. A kind missing here cannot be
 	// registered from the app at all.
 	Enrollable map[string]string `json:"enrollable"`
+	// Primary is the method asked by default ("" means the rule's order);
+	// another can be chosen for one request.
+	Primary string `json:"primary"`
 }
 
 // UnlockSettings reports the installation's unlock rule and, per method,
@@ -939,6 +942,7 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 	} else {
 		out.RuleFormat = true
 		out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
+		out.Primary = inst.Rule.Primary
 		inRule := map[string]bool{}
 		for _, slot := range inst.Rule.Slots {
 			for _, id := range slot {
@@ -1042,6 +1046,22 @@ func hasMethod(ms []UnlockMethod, id string) bool {
 		}
 	}
 	return false
+}
+
+// SetPrimaryMethod makes a method of the rule the one asked by default
+// ("" for the rule's order). It is approved like any change, and audited.
+func (e *Engine) SetPrimaryMethod(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reason := "Ask the rule's methods in order"
+	if id != "" {
+		reason = "Make " + id + " the unlock method Credential Vault asks first"
+	}
+	return e.vaults.SetPrimary(ctx, reason, id)
 }
 
 // UseUnlockMethod re-adds a registered method to the rule.

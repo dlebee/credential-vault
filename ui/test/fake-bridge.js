@@ -328,6 +328,9 @@ export function createFakeBridge(overrides = {}) {
           slots: [[...state.unlock.slots[0], args.id]],
         };
         return state.unlock;
+      case "unlock.primary":
+        state.unlock = { ...state.unlock, primary: args.id || "" };
+        return state.unlock;
       case "unlock.adopt":
         state.unlock = { ...state.unlock, ruleFormat: true, moveOffered: false };
         return state.unlock;

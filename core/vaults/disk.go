@@ -53,6 +53,11 @@ type identityDisk struct {
 	Methods []MethodRecord `json:"methods,omitempty"`
 	Rule    *ruleDisk      `json:"rule,omitempty"`
 	Check   []byte         `json:"check,omitempty"`
+	// Primary is the method id asked by default (see [Manager.SetPrimary]).
+	// It is a preference, not part of the rule: it never changes K or
+	// which methods can answer, only which one is asked first. Empty means
+	// the rule's own order.
+	Primary string `json:"primary,omitempty"`
 }
 
 func (id *identityDisk) ruled() bool { return id != nil && id.Version == ruleVersion }

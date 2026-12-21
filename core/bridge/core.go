@@ -45,6 +45,9 @@ type Core interface {
 	AddUnlockMethod(ctx context.Context, kind, label string) error
 	StopUnlockMethod(ctx context.Context, id string) error
 	UseUnlockMethod(ctx context.Context, id string) error
+	// SetPrimaryMethod makes a method of the rule the one asked by default
+	// ("" for the rule's order).
+	SetPrimaryMethod(ctx context.Context, id string) error
 	Configure(ctx context.Context, vault string, opt vaults.ConfigureOpts) error
 	SetUnlockLimits(maxUnlock, reminderLead time.Duration) error
 	Approve(ctx context.Context, vault, reason string) error

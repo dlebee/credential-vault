@@ -183,3 +183,19 @@ func clampWindow(d time.Duration) time.Duration {
 	}
 	return 0
 }
+
+// UnlockMethods implements mcp.UnlockMethodLister: the methods of the
+// unlock rule and the primary one. Ids and kinds only.
+func (m *MCPEngine) UnlockMethods(ctx context.Context) (mcp.UnlockMethods, error) {
+	st, err := m.eng.UnlockSettings(ctx)
+	if err != nil {
+		return mcp.UnlockMethods{}, err
+	}
+	out := mcp.UnlockMethods{Primary: st.Primary, Methods: []mcp.UnlockMethodInfo{}}
+	for _, um := range st.Methods {
+		if um.InRule {
+			out.Methods = append(out.Methods, mcp.UnlockMethodInfo{ID: um.ID, Kind: um.Kind})
+		}
+	}
+	return out, nil
+}

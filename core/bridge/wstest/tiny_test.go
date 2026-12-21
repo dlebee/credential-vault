@@ -91,3 +91,5 @@ func (s *tinyCore) SetupOptions(context.Context) engine.SetupOptions {
 }
 func (s *tinyCore) SetupRecovery(context.Context) error       { return nil }
 func (s *tinyCore) SetupFinish(context.Context, string) error { return nil }
+
+func (s *tinyCore) SetPrimaryMethod(context.Context, string) error { return nil }

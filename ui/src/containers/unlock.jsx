@@ -51,6 +51,9 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
       onUse={(id) =>
         screen.run("use:" + id, async () => setUnlock(await bridge.call("unlock.use", { id })), { touchId: true, onTouchId })
       }
+      onPrimary={(id) =>
+        screen.run("primary:" + id, async () => setUnlock(await bridge.call("unlock.primary", { id })), { touchId: true, onTouchId })
+      }
       onMove={() =>
         screen.run(
           "move",

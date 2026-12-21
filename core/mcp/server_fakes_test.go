@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
 	"io"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ type unlockCall struct {
 	App    string
 	Reason string
 	Window time.Duration
+	Method string // the unlock method chosen for the request, if any
 }
 
 func newFakeEngine(a biometric.Approver) *fakeEngine {
@@ -86,7 +88,7 @@ func (f *fakeEngine) DescribeVault(_ context.Context, name string) (VaultInfo, e
 
 func (f *fakeEngine) Unlock(ctx context.Context, vault, app, reason string, window time.Duration) (UnlockResult, error) {
 	f.mu.Lock()
-	f.unlocks = append(f.unlocks, unlockCall{Vault: vault, App: app, Reason: reason, Window: window})
+	f.unlocks = append(f.unlocks, unlockCall{Vault: vault, App: app, Reason: reason, Window: window, Method: unlockchoice.From(ctx)})
 	v, ok := f.vaults[vault]
 	f.mu.Unlock()
 	if !ok {
@@ -521,5 +523,63 @@ func TestToolsNeverReturnSecrets(t *testing.T) {
 		if strings.Contains(out, bad) {
 			t.Errorf("output contains %q", bad)
 		}
+	}
+}
+
+// methodsEngine is the fake engine that also lists unlock methods.
+type methodsEngine struct{ *fakeEngine }
+
+func (methodsEngine) UnlockMethods(context.Context) (UnlockMethods, error) {
+	return UnlockMethods{Primary: "touchid", Methods: []UnlockMethodInfo{{ID: "touchid", Kind: "touchid"}, {ID: "fido2", Kind: "fido2"}}}, nil
+}
+
+// unlock_vault may name the unlock method for the request; it reaches the
+// engine on the request's context. A malformed one is refused before the
+// engine is asked. whoami lists the methods when the engine can.
+func TestUnlockVaultMethod(t *testing.T) {
+	srv, _, eng, approver, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	c.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "1"}})
+
+	approver.Script(biometric.Approved)
+	text, isErr, _ := c.call("unlock_vault", map[string]any{"vault": "prod", "reason": "run kubectl get pods", "method": "fido2"})
+	if isErr || !strings.Contains(text, `"result":"unlocked"`) {
+		t.Fatalf("unlock with a method: %s", text)
+	}
+	eng.mu.Lock()
+	last := eng.unlocks[len(eng.unlocks)-1]
+	n := len(eng.unlocks)
+	eng.mu.Unlock()
+	if last.Method != "fido2" {
+		t.Fatalf("method on the request: %q", last.Method)
+	}
+	for _, bad := range []any{"", "two words", 7, strings.Repeat("a", 65)} {
+		text, isErr, _ = c.call("unlock_vault", map[string]any{"vault": "prod", "reason": "x", "method": bad})
+		if !isErr {
+			t.Fatalf("method %v accepted: %s", bad, text)
+		}
+	}
+	eng.mu.Lock()
+	if len(eng.unlocks) != n {
+		t.Fatal("a malformed method reached the engine")
+	}
+	eng.mu.Unlock()
+
+	// Without a lister, whoami says nothing of methods.
+	text, _, _ = c.call("whoami", nil)
+	if strings.Contains(text, "unlockMethods") {
+		t.Fatalf("whoami listed methods without a lister: %s", text)
+	}
+}
+
+func TestWhoamiListsUnlockMethods(t *testing.T) {
+	srv, pairs, eng, _, paired := setupMCP(t)
+	_ = srv
+	srv2 := NewServerConfig(methodsEngine{eng}, pairs, ServerConfig{})
+	c := startSession(t, srv2, paired.Code)
+	c.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "1"}})
+	text, isErr, _ := c.call("whoami", nil)
+	if isErr || !strings.Contains(text, `"unlockMethods"`) || !strings.Contains(text, `"primary":"touchid"`) || !strings.Contains(text, `"id":"fido2"`) {
+		t.Fatalf("whoami: %s", text)
 	}
 }

@@ -8,6 +8,7 @@ const TOUCH_CMDS = new Set([
   "setup.start",
   "vault.create",
   "vault.unlock",
+  "unlock.primary",
   "vault.keepOpen",
   "vault.destroy",
   "vault.destroyAll",

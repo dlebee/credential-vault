@@ -13,7 +13,11 @@ import (
 // what one approval can open is the same as before rules existed.
 func (m *Manager) unwrapMaster(ctx context.Context, id *identityDisk, reason string) ([]byte, error) {
 	if id.ruled() {
-		master, _, err := openRule(ctx, m.methods(), id.Methods, id.Rule, masterCheckLabel, id.Check, reason)
+		ask, err := m.askFor(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		master, _, err := openRuleWith(ctx, m.methods(), id.Methods, id.Rule, masterCheckLabel, id.Check, reason, ask)
 		if err != nil {
 			return nil, err
 		}
@@ -108,6 +112,9 @@ func (m *Manager) ruleIdentity(ctx context.Context, id identityDisk, recs []Meth
 	id.Methods = append([]MethodRecord(nil), recs...)
 	id.Rule = rule
 	id.Check = checkOf(master, masterCheckLabel)
+	if !inSlots(slots, id.Primary) {
+		id.Primary = ""
+	}
 	return &id, nil
 }
 

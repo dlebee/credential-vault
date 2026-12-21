@@ -50,6 +50,7 @@ func TestToolSchemasMatchOldServer(t *testing.T) {
 		if err := json.Unmarshal(exp, &expV); err != nil {
 			t.Fatal(err)
 		}
+		gotV = withoutAddedOptional(t, tool.Name, gotV)
 		if !jsonEqual(gotV, expV) {
 			t.Errorf("%s schema\n got %s\nwant %s", tool.Name, got, exp)
 		}
@@ -148,4 +149,47 @@ func TestOldSourceStillHasSchemaLiterals(t *testing.T) {
 			t.Errorf("old server no longer contains %s", lit)
 		}
 	}
+}
+
+// addedSinceOld lists, per tool, the input properties added after the old
+// server. Old clients never send them, so each must stay optional. Nothing
+// else may differ from the old schemas.
+var addedSinceOld = map[string][]string{
+	// The unlock method to ask instead of the user's primary one.
+	"unlock_vault": {"method"},
+}
+
+func withoutAddedOptional(t *testing.T, tool string, schema any) any {
+	t.Helper()
+	added := addedSinceOld[tool]
+	if len(added) == 0 {
+		return schema
+	}
+	m, ok := schema.(map[string]any)
+	if !ok {
+		t.Fatalf("%s: schema is not an object", tool)
+	}
+	props, _ := m["properties"].(map[string]any)
+	req, _ := m["required"].([]any)
+	out := map[string]any{}
+	for k, v := range m {
+		out[k] = v
+	}
+	kept := map[string]any{}
+	for k, v := range props {
+		kept[k] = v
+	}
+	for _, name := range added {
+		if _, ok := kept[name]; !ok {
+			t.Errorf("%s: added property %q is missing", tool, name)
+		}
+		for _, r := range req {
+			if r == name {
+				t.Errorf("%s: added property %q must stay optional for old clients", tool, name)
+			}
+		}
+		delete(kept, name)
+	}
+	out["properties"] = kept
+	return out
 }

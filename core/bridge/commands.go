@@ -1,9 +1,11 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
 	"strings"
 	"time"
 
@@ -19,6 +21,13 @@ import (
 )
 
 func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any, error) {
+	// Any command may carry useMethod: the unlock method to ask for this one
+	// request instead of the primary (the person picked a backup). It is
+	// taken off before the command's own strict decoding.
+	ctx, args, err := takeUseMethod(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	switch cmd {
 	case "vault.list":
 		return b.vaultList(args)
@@ -56,6 +65,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockStop(ctx, args)
 	case "unlock.use":
 		return b.unlockUse(ctx, args)
+	case "unlock.primary":
+		return b.unlockPrimary(ctx, args)
 	case "vault.configure":
 		return b.vaultConfigure(ctx, args)
 	case "vault.setShells":
@@ -431,6 +442,64 @@ func (b *Bridge) unlockUse(ctx context.Context, args json.RawMessage) (any, erro
 		return nil, mapMethodErr(err)
 	}
 	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockPrimary(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.ID != "" {
+		if err := checkMethodID(a.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := b.core.SetPrimaryMethod(ctx, a.ID); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+// takeUseMethod moves an optional top-level "useMethod" from args onto ctx.
+func takeUseMethod(ctx context.Context, args json.RawMessage) (context.Context, json.RawMessage, error) {
+	if len(args) == 0 || !bytes.Contains(args, []byte(`"useMethod"`)) {
+		return ctx, args, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(args, &m); err != nil {
+		return ctx, args, nil // not an object: the command's own decoding reports it
+	}
+	raw, ok := m["useMethod"]
+	if !ok {
+		return ctx, args, nil
+	}
+	var id string
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return ctx, nil, errors.New("useMethod must be a method id")
+	}
+	if err := checkMethodID(id); err != nil {
+		return ctx, nil, err
+	}
+	delete(m, "useMethod")
+	rest, err := json.Marshal(m)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return unlockchoice.With(ctx, id), rest, nil
+}
+
+// checkMethodID accepts the method ids the app makes and the ones set up
+// elsewhere: 1 to 64 of a-z, A-Z, 0-9, '-' and '_'.
+func checkMethodID(id string) error {
+	if id == "" || len(id) > 64 {
+		return errors.New("a method id has 1 to 64 characters")
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return errors.New("a method id has only letters, digits, '-' and '_'")
+		}
+	}
+	return nil
 }
 
 // mapMethodErr words errors of the method flows without naming Touch ID:

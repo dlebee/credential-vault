@@ -11,6 +11,7 @@ import {
   RulesScreen,
   VaultSettingsScreen,
   ShellsScreen,
+  UnlockChoices,
 } from "../screens.jsx";
 import { onVaultErrorHanded, takeVaultError, useScreenState } from "./state.js";
 import { ShellsContainer } from "./shells.jsx";
@@ -190,6 +191,29 @@ export function VaultContainer({
     }
   }, [route.screen, route.vault, route.extra, selectedPlugin, vault && vaultState(vault), installedPlugins.length]);
 
+  // Before any early return: hooks keep their order on every render.
+  const lockedForChoices = !!vault && vaultState(vault) !== "open";
+  // The unlock settings for the locked card: the primary method, and the
+  // rule's others for "Use another method" (one request only).
+  const [choices, setChoices] = useState(null);
+  useEffect(() => {
+    if (!lockedForChoices) return undefined;
+    let live = true;
+    bridge
+      .call("unlock.settings", {})
+      .then((u) => {
+        if (!live || !u || !u.ruleFormat) return;
+        const inRule = new Set(asArray(u.slots).flat());
+        const methods = asArray(u.methods)
+          .filter((m) => inRule.has(pick(m, "id", "ID")))
+          .map((m) => ({ id: pick(m, "id", "ID"), kind: pick(m, "kind", "Kind") }));
+        setChoices({ primary: u.primary || "", methods });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [bridge, lockedForChoices]);
   if (!vault) return <MissingVault />;
 
   const name = vaultName(vault);
@@ -225,11 +249,13 @@ export function VaultContainer({
   const procProblem = !locked && procs ? pick(procs, "problem", "Problem") : "";
   const pluginScreen = PLUGIN_SCREENS.includes(route.screen);
 
-  const onUnlock = () =>
+  const onUnlock = (method) =>
     screen.run(
       "unlock",
       async () => {
-        await bridge.call("vault.unlock", { vault: name, reason: "unlock " + name });
+        const args = { vault: name, reason: "unlock " + name };
+        if (typeof method === "string" && method) args.useMethod = method;
+        await bridge.call("vault.unlock", args);
         await refreshVaults();
       },
       { touchId: true, onTouchId }
@@ -436,7 +462,9 @@ export function VaultContainer({
 
   return (
     <>
-      <VaultProblem.Provider value={route.screen !== "DProcesses" ? procProblem : ""}>{page}</VaultProblem.Provider>
+      <UnlockChoices.Provider value={choices}>
+        <VaultProblem.Provider value={route.screen !== "DProcesses" ? procProblem : ""}>{page}</VaultProblem.Provider>
+      </UnlockChoices.Provider>
       {confirm && confirm.kind === "destroy" ? (
         <ConfirmDialog
           title={"Destroy vault " + name + "?"}

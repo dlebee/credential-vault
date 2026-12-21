@@ -224,6 +224,10 @@ func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add boo
 	out := saved
 	out.Rule = next
 	out.StateMark = now.StateMark
+	out.Primary = now.Primary
+	if !inSlots(next.methodIDs(), out.Primary) {
+		out.Primary = ""
+	}
 	if err := m.writeIdentity(&out); err != nil {
 		return err
 	}

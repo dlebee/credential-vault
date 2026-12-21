@@ -1,5 +1,6 @@
 import { SecretWait } from "./components/components.jsx";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { PluginScreen } from "./components/render.jsx";
 import {
   asArray,
@@ -305,24 +306,53 @@ function FingerprintIcon() {
   );
 }
 
+/**
+ * UnlockChoices is the unlock settings a locked vault's card needs: the
+ * primary method and the rule's methods ({ primary, methods: [{ id, kind }] }).
+ * Without it the card asks Touch ID, as before.
+ */
+export const UnlockChoices = createContext(null);
+
 /** UnlockCard fills the tab area of a locked vault: one large round
- * fingerprint button in the middle. */
+ * button in the middle that asks the primary method. When the rule has
+ * other methods, "Use another method" asks one of them for this unlock. */
 export function UnlockCard({ vault, pending, onUnlock }) {
-  const name = vaultName(vault);
+  const choices = useContext(UnlockChoices);
+  const [picking, setPicking] = useState(false);
+  const methods = asArray(choices && choices.methods);
+  const primary = (choices && choices.primary) || (methods[0] && methods[0].id) || "";
+  const primaryName = primary ? methodName(primary, methods) : "Touch ID";
+  const others = methods.filter((m) => m.id !== primary);
+  const unlock = (id) => onUnlock && (id ? onUnlock(id) : onUnlock());
   return (
     <div class={"unlock-card" + (pending ? " waiting" : "")}>
-      <button type="button" class="unlock-big" onClick={onUnlock} disabled={pending} aria-label="Unlock with Touch ID">
+      <button type="button" class="unlock-big" onClick={() => unlock("")} disabled={pending} aria-label={"Unlock with " + primaryName}>
         <span class="unlock-ring">
           <FingerprintIcon />
         </span>
-        <span class="unlock-label">Unlock with Touch ID</span>
+        <span class="unlock-label">{"Unlock with " + primaryName}</span>
       </button>
       <h2 class="h">{vaultLabel(vault)} is locked</h2>
       {pending ? (
-        <p role="status">Waiting for Touch ID</p>
+        <p role="status">{"Waiting for " + primaryName}</p>
       ) : (
         <p class="mut">Its plugins, tools and rules are sealed until you unlock it.</p>
       )}
+      {others.length && !pending ? (
+        picking ? (
+          <div class="unlock-others" role="group" aria-label="Other unlock methods">
+            {others.map((m) => (
+              <button type="button" class="btn s" key={m.id} onClick={() => unlock(m.id)}>
+                {"Use " + methodName(m.id, methods)}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <button type="button" class="btn s ghost" onClick={() => setPicking(true)}>
+            Use another method
+          </button>
+        )
+      ) : null}
     </div>
   );
 }
@@ -2058,7 +2088,10 @@ export function methodState(m, inRule) {
  * vaults: methods, through one rule, open the master key, which opens every
  * vault. Each vault keeps its own key and its own lock.
  */
-export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, onAdd, onStop, onUse, error, onDismissError }) {
+export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, error, onDismissError }) {
+  // No primary set means the rule's order: its first method is asked first,
+  // so that is the one shown as primary.
+  const primary = pick(unlock, "primary", "Primary") || (asArray(pick(unlock, "slots", "Slots"))[0] || [])[0] || "";
   const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
   const offered = !!pick(unlock, "moveOffered", "MoveOffered");
   const other = !!pick(unlock, "otherMethods", "OtherMethods");
@@ -2110,6 +2143,7 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                       {methodName(id, methods)}
                     </span>
                     <span class={"badge" + (st.tone ? " " + st.tone : "")}>{st.badge}</span>
+                    {primary === id ? <span class="badge ok">Primary</span> : null}
                   </div>
                   <MethodNotes kind={kind} />
                   <span class="mut small">{st.config}</span>
@@ -2118,6 +2152,11 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                   {canEnrol(kind) && inRule.has(id) && ruleCount > 1 ? (
                     <button type="button" class="btn s" onClick={() => onStop && onStop(id)} disabled={!!pending}>
                       {pending === "stop:" + id ? "Waiting for approval" : "Stop using"}
+                    </button>
+                  ) : null}
+                  {ruleFormat && inRule.has(id) && ruleCount > 1 && primary !== id && onPrimary ? (
+                    <button type="button" class="btn s" onClick={() => onPrimary(id)} disabled={!!pending}>
+                      {pending === "primary:" + id ? "Waiting for approval" : "Make primary"}
                     </button>
                   ) : null}
                   {canEnrol(kind) && !inRule.has(id) ? (

@@ -164,3 +164,5 @@ func (s *stubCore) SetupOptions(context.Context) engine.SetupOptions {
 }
 func (s *stubCore) SetupRecovery(context.Context) error       { return nil }
 func (s *stubCore) SetupFinish(context.Context, string) error { return nil }
+
+func (s *stubCore) SetPrimaryMethod(context.Context, string) error { return nil }

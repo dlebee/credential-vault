@@ -293,3 +293,79 @@ describe("unlock settings", () => {
     });
   });
 });
+
+describe("primary method and a backup for one request", () => {
+  const two = {
+    ruleFormat: true,
+    moveOffered: false,
+    moveDisabled: false,
+    k: 1,
+    slots: [["touchid", "fido2"]],
+    methods: [
+      { id: "touchid", kind: "touchid", inRule: true, usable: true },
+      { id: "fido2", kind: "fido2", inRule: true, usable: true },
+    ],
+    otherMethods: true,
+    enrollable: {},
+  };
+  const cards = (root) => [...root.querySelectorAll("[role='list'] [role='listitem']")];
+  function withArgs(bridge) {
+    const calls = [];
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      calls.push({ cmd, args });
+      return call(cmd, args);
+    };
+    return calls;
+  }
+
+  it("marks the primary and makes another primary through unlock.primary", async () => {
+    const bridge = createFakeBridge({ unlock: { ...two, primary: "touchid" } });
+    const calls = withArgs(bridge);
+    const { root } = await mount("#/DUnlock", bridge);
+    await waitFor(() => cards(root).length > 0);
+    const card = (n) => cards(root).find((c) => c.getAttribute("aria-label") === n);
+    expect(card("Touch ID").textContent).toContain("Primary");
+    expect(button(card("Touch ID"), "Make primary")).toBeUndefined();
+    button(card("Security key"), "Make primary").click();
+    await waitFor(() => card("Security key").textContent.includes("Primary"));
+    expect(calls.find((c) => c.cmd === "unlock.primary").args).toEqual({ id: "fido2" });
+    expect(button(card("Security key"), "Make primary")).toBeUndefined();
+  });
+
+  it("shows the rule's first method as primary when none is set", async () => {
+    const bridge = createFakeBridge({ unlock: { ...two } });
+    const { root } = await mount("#/DUnlock", bridge);
+    await waitFor(() => cards(root).length > 0);
+    const card = (n) => cards(root).find((c) => c.getAttribute("aria-label") === n);
+    expect(card("Touch ID").textContent).toContain("Primary");
+    expect(card("Security key").textContent).not.toContain("Primary");
+    expect(button(card("Security key"), "Make primary")).toBeDefined();
+  });
+
+  it("asks only the primary on a locked vault, and a backup chosen by hand for one unlock", async () => {
+    const bridge = createFakeBridge({ unlock: { ...two, primary: "fido2" } });
+    const calls = withArgs(bridge);
+    const { root } = await mount("#/DVault/research", bridge);
+    await waitFor(() => !!button(root, "Unlock with Security key"));
+    expect(button(root, "Unlock with Touch ID")).toBeUndefined();
+    button(root, "Use another method").click();
+    await waitFor(() => !!button(root, "Use Touch ID"));
+    expect(button(root, "Use Security key")).toBeUndefined();
+    button(root, "Use Touch ID").click();
+    await waitFor(() => calls.some((c) => c.cmd === "vault.unlock"));
+    const unlock = calls.find((c) => c.cmd === "vault.unlock");
+    expect(unlock.args.useMethod).toBe("touchid");
+    expect(unlock.args.vault).toBe("research");
+  });
+
+  it("unlocks with the primary when no backup is chosen", async () => {
+    const bridge = createFakeBridge({ unlock: { ...two, primary: "fido2" } });
+    const calls = withArgs(bridge);
+    const { root } = await mount("#/DVault/research", bridge);
+    await waitFor(() => !!button(root, "Unlock with Security key"));
+    button(root, "Unlock with Security key").click();
+    await waitFor(() => calls.some((c) => c.cmd === "vault.unlock"));
+    expect(calls.find((c) => c.cmd === "vault.unlock").args.useMethod).toBeUndefined();
+  });
+});

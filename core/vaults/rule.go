@@ -155,6 +155,12 @@ type ruleAsk struct {
 	// person said no, so no later method is asked. Approvals use it.
 	// Unlocking does not: there a cancel moves on to the next option.
 	stopOnDecline bool
+	// only, when set, is the one method asked for its slot: the person's
+	// choice for this request, or the primary method. Its slot is asked
+	// first; if that method does not answer, the request ends there (no
+	// other method is tried in its place: a backup is chosen by hand).
+	// Other slots are still asked, in order, when K needs them.
+	only string
 }
 
 // unavailable reports a method that cannot answer at all right now: no
@@ -201,14 +207,38 @@ func openRuleWith(ctx context.Context, impl map[string]Method, recs []MethodReco
 		}
 		return ErrRuleNotMet
 	}
-	for i, s := range r.Slots {
+	slots := r.Slots
+	first := -1
+	if ask.only != "" {
+		for i, s := range r.Slots {
+			for _, o := range s.Options {
+				if o.Method == ask.only {
+					first = i
+				}
+			}
+		}
+		if first < 0 {
+			return nil, nil, fmt.Errorf("vaults: unlock method %q: %w", ask.only, ErrNotInRule)
+		}
+		slots = append([]slotDisk{r.Slots[first]}, append(append([]slotDisk{}, r.Slots[:first]...), r.Slots[first+1:]...)...)
+	}
+	for i, s := range slots {
 		if len(got) == r.K {
 			break
 		}
-		if len(got)+len(r.Slots)-i < r.K {
+		if len(got)+len(slots)-i < r.K {
 			break // the slots left cannot reach K: ask no one in vain
 		}
-		for _, o := range s.Options {
+		options := s.Options
+		if i == 0 && first >= 0 {
+			for _, o := range s.Options {
+				if o.Method == ask.only {
+					options = []optionDisk{o}
+				}
+			}
+		}
+		answered := len(got)
+		for _, o := range options {
 			rec, ok := findMethod(recs, o.Method)
 			if !ok {
 				continue
@@ -247,6 +277,11 @@ func openRuleWith(ctx context.Context, impl map[string]Method, recs []MethodReco
 			got = append(got, shamir.Share{X: s.X, Y: y})
 			used = append(used, o.Method)
 			break
+		}
+		if i == 0 && first >= 0 && len(got) == answered {
+			// The chosen method did not answer: no other is tried in its
+			// place.
+			return nil, used, fmt.Errorf("%w: %w", ErrChosenMethod, notMet())
 		}
 	}
 	if len(got) < r.K {
