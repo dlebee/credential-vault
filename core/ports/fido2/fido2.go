@@ -79,3 +79,18 @@ type Excluder interface {
 	// registered now.
 	PresentOther(ctx context.Context, rpID string, exclude []Credential) bool
 }
+
+type keyNameKey struct{}
+
+// WithKeyName tells a PIN function which key it is asking for (the name the
+// person gave it), so the PIN window can name it when several keys are
+// plugged in.
+func WithKeyName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, keyNameKey{}, name)
+}
+
+// KeyName is the name given with [WithKeyName], or "".
+func KeyName(ctx context.Context) string {
+	n, _ := ctx.Value(keyNameKey{}).(string)
+	return n
+}

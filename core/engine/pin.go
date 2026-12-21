@@ -20,7 +20,12 @@ const pinReason = "Credential Vault needs it to use your security key."
 // reported as the key needing a PIN, so the method counts as not approved.
 func pinFromPrompt(a prompt.PINAsker) fido2.PINFunc {
 	return func(ctx context.Context, retries int) (string, error) {
-		b, err := a.AskPIN(ctx, prompt.PINRequest{Reason: pinReason, Retries: max(retries, 0)})
+		reason := pinReason
+		if n := fido2.KeyName(ctx); n != "" {
+			// Several keys can be plugged in: say which one this is for.
+			reason = "Credential Vault needs it to use your security key “" + n + "”."
+		}
+		b, err := a.AskPIN(ctx, prompt.PINRequest{Reason: reason, Retries: max(retries, 0)})
 		defer wipeBytes(b)
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", fido2.ErrPINNeeded, err)

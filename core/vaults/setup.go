@@ -191,6 +191,9 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 		if method == MethodMacPassword {
 			label = ""
 		}
+		if method == MethodFIDO2 {
+			label = "Security key" // the name the person sees; Rename changes it
+		}
 		err = stepped(ctx, StepRegister, func() (e error) {
 			rec, e = pw.Enroll(ctx, method, label)
 			return e

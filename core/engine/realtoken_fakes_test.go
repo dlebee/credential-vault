@@ -228,6 +228,21 @@ func TestTwoKeysFullPath(t *testing.T) {
 	if len(ms) != 2 {
 		t.Fatalf("%d keys after the backup", len(ms))
 	}
+	// With both keys plugged in, each PIN window names its key.
+	rs := h.prompt.PINRequests()[before:]
+	if !strings.Contains(rs[0].Reason, "“Security key”") || !strings.Contains(rs[1].Reason, "“Security key 2”") {
+		t.Fatalf("PIN windows do not name their keys: %q / %q", rs[0].Reason, rs[1].Reason)
+	}
+
+	// 4a. Both keys plugged in: the first one in the rule answers, and the PIN
+	// window is for that key.
+	pins("1234", "1234", "1234", "1234")
+	if _, err := h.eng.CreateVault(ctx, "both", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatalf("create a vault with both keys plugged in: %v", err)
+	}
+	if err := h.eng.Lock("both"); err != nil {
+		t.Fatal(err)
+	}
 
 	// 4. A vault opens with A alone, then with B alone.
 	plug("b", false)
