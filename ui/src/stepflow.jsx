@@ -76,7 +76,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
   const words = stepWords(kind);
   const base = kind === "fido2" ? ["pin", "register", "seal"] : ["register", "seal"];
   // A backup key: after the current key approves, swap it for the backup.
-  const ids = withApprove ? ["approve", ...(kind === "fido2" && backup ? ["swap"] : []), ...base] : base;
+  const ids = [...(withApprove ? ["approve"] : []), ...(kind === "fido2" && backup ? ["swap"] : []), ...base];
   const running = phase === "running";
   return (
     <section class="um-flow" aria-label={heading} data-phase={phase}>

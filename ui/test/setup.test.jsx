@@ -200,9 +200,9 @@ describe("first-run setup", () => {
     button(root, "Start").click();
     await waitFor(() => !!button(root, "Add a backup key"));
     button(root, "Add a backup key").click();
-    await waitFor(() => root.querySelectorAll(".um-step").length === 5);
-    expect(text(root)).toContain("Confirm it's you with your current security key")
-    expect(text(root)).toContain("Adding a key changes who can open your vaults, so Credential Vault checks it's you first.");
+    // The wizard's backup does not ask the first key again: no approve step.
+    await waitFor(() => root.querySelectorAll(".um-step").length === 4);
+    expect(text(root)).not.toContain("Confirm it's you");
     expect(text(root)).toContain("Unplug your current key and plug in your backup key");
     expect(text(root)).toContain("Enter the PIN of your new backup key");
     expect(text(root)).toContain("Add a backup security key");
@@ -210,7 +210,7 @@ describe("first-run setup", () => {
     button(root, "Start").click();
     await waitFor(() => !!button(root, "Finish"));
     expect(button(root, "Add a backup key")).toBeFalsy();
-    expect(calls.find((c) => c[0] === "unlock.add")[1]).toEqual({ kind: "fido2", label: "", paced: true });
+    expect(calls.find((c) => c[0] === "unlock.add")[1]).toEqual({ kind: "fido2", label: "", paced: true, afterSetup: true });
     button(root, "Finish").click();
     await waitFor(() => text(root).includes("You're set up"));
   });

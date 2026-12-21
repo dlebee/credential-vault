@@ -1179,6 +1179,17 @@ func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), 
 	}, nil
 }
 
+// WithAfterSetup marks an add as part of the setup wizard: it uses the master
+// key setup kept in memory and does not ask the first key again.
+func WithAfterSetup(ctx context.Context) context.Context { return vaults.WithAfterSetup(ctx) }
+
+// EndSetupBackup wipes what the wizard kept for adding a backup key.
+func (e *Engine) EndSetupBackup() {
+	if e != nil {
+		e.vaults.EndSetupBackup()
+	}
+}
+
 type pacingKey struct{}
 
 // WithPacing asks the add-method and setup flows run under ctx to wait for

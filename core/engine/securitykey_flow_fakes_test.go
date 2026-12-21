@@ -10,6 +10,7 @@ import (
 
 	"github.com/dlebee/credential-vault/core/engine"
 	keyfake "github.com/dlebee/credential-vault/core/fakes/fido2"
+	portfido2 "github.com/dlebee/credential-vault/core/ports/fido2"
 	"github.com/dlebee/credential-vault/core/vaults"
 )
 
@@ -237,5 +238,49 @@ func TestBackupWaitsForTheOtherKey(t *testing.T) {
 	err := <-res
 	if err == nil || !strings.Contains(err.Error(), "already added") {
 		t.Fatalf("continue with only known keys: %v", err)
+	}
+}
+
+// In the setup wizard the backup key skips the first key's approval: setup kept
+// the master key in memory. After the wizard ends (EndSetupBackup) the approval
+// is asked again, and the master key is gone.
+func TestWizardBackupSkipsTheApproval(t *testing.T) {
+	a, b := keyfake.NewKey(), keyfake.NewKey()
+	a.SetPIN("1111")
+	b.SetPIN("2222")
+	b.Plugged = false
+	h := newHarness(t, func(cfg *engine.Config) {
+		cfg.SecurityKeys = keyfake.New(a, b)
+		cfg.SecurityKeyPIN = func(ctx context.Context, _ int) (string, error) {
+			if portfido2.KeyName(ctx) == "Security key" {
+				return "1111", nil
+			}
+			return "2222", nil
+		}
+	})
+	ctx := context.Background()
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.SetupFinish(ctx, vaults.MethodFIDO2); err != nil {
+		t.Fatal(err)
+	}
+	touchesA := a.Touches
+	b.Plugged = true
+	if err := h.eng.AddUnlockMethod(engine.WithAfterSetup(ctx), vaults.MethodFIDO2, ""); err != nil {
+		t.Fatalf("the wizard's backup: %v", err)
+	}
+	if a.Touches != touchesA {
+		t.Fatalf("key A was asked again (%d touches, was %d)", a.Touches, touchesA)
+	}
+	if b.Touches == 0 {
+		t.Fatal("key B was not registered")
+	}
+	// Outside the wizard (or after it ends) the current key approves again.
+	h.eng.EndSetupBackup()
+	before := a.Touches + b.Touches
+	_ = h.eng.AddUnlockMethod(engine.WithAfterSetup(ctx), vaults.MethodFIDO2, "")
+	if a.Touches+b.Touches == before {
+		t.Fatal("an add after the wizard ended did not ask a key to approve")
 	}
 }

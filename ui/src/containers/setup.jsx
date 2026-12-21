@@ -79,7 +79,7 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
         steps.start(async () => {
           // The first key finishes setup; the one backup offered here is an
           // ordinary add (it meets the rule, which is the first key).
-          if (steps.flow.backup) await bridge.call("unlock.add", { kind: "fido2", label: "", paced: true });
+          if (steps.flow.backup) await bridge.call("unlock.add", { kind: "fido2", label: "", paced: true, afterSetup: true });
           else await bridge.call("setup.finish", { method: steps.flow.kind, paced: true });
           setKeys((n) => n + 1);
         })
@@ -92,6 +92,8 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
       onFlowCancel={() => steps.cancel()}
       onFlowGo={(step) => steps.go(step)}
       onFlowFinish={() => {
+        // The wizard is over: the master key it kept for a backup key is wiped.
+        bridge.call("setup.end", {}).catch(() => {});
         steps.close();
         setStep(3);
       }}

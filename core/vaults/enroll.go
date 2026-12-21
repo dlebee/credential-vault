@@ -152,7 +152,11 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 
 	saved := *cur
 	var master []byte
-	if err := stepped(ctx, StepApprove, func() error {
+	if kept := m.setupMaster(ctx); kept != nil {
+		// The setup wizard: the first key just approved everything, and its
+		// master key is still in memory. No second approval.
+		master = kept
+	} else if err := stepped(ctx, StepApprove, func() error {
 		var err error
 		master, _, err = m.approveMaster(ctx, &saved, "", reason)
 		if err != nil {

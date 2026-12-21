@@ -403,7 +403,11 @@ type Manager struct {
 	settingUp bool
 	// pending is a begun setup waiting for FinishSetup (setup.go).
 	pending *pendingSetup
-	keys    *statemac.Keyring
+	// setupKeep is the master key kept after setup for the wizard's backup key.
+	setupKeepMu    sync.Mutex
+	setupKeep      []byte
+	setupKeepTimer *time.Timer
+	keys           *statemac.Keyring
 
 	// testMethods adds method kinds in this package's tests only.
 	testMethods map[string]Method

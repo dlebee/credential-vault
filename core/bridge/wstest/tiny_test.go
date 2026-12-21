@@ -50,6 +50,7 @@ func (s *tinyCore) AddUnlockMethod(context.Context, string, string) error    { r
 func (s *tinyCore) RemoveUnlockMethod(context.Context, string) error         { return nil }
 func (s *tinyCore) RenameUnlockMethod(context.Context, string, string) error { return nil }
 func (s *tinyCore) ContinueUnlockFlow()                                      {}
+func (s *tinyCore) EndSetupBackup()                                          {}
 func (s *tinyCore) CancelUnlockFlow()                                        {}
 func (s *tinyCore) StopUnlockMethod(context.Context, string) error           { return nil }
 func (s *tinyCore) UseUnlockMethod(context.Context, string) error            { return nil }

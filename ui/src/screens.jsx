@@ -198,9 +198,8 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             <StepFlow
               name="security key"
               kind={flow.kind}
-              withApprove={!!flow.backup}
+              withApprove={false}
               backup={!!flow.backup}
-              approveLabel={approveTitle(flow.backup ? "security key" : authName())}
               heading={flow.phase === "done" ? "Security key added" : flow.backup ? "Add a backup security key" : "Set up your first security key"}
               intro={(flow.backup && flow.phase !== "done" ? "Use a different key from your first one. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : "")}
               steps={flow.steps}

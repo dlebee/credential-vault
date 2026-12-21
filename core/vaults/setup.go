@@ -284,7 +284,66 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	}
 	m.pending = nil
 	m.mu.Unlock()
+	if method == MethodFIDO2 {
+		// The wizard may add a backup key right away: keep the master key in
+		// memory for that, a short while, and never ask the first key again.
+		m.keepSetupMaster(p.master)
+	}
 	p.wipe()
 	m.keys.SetAdopted(true)
 	return nil
+}
+
+// setupKeepTTL is how long the wizard can still add a backup key without
+// approving again.
+const setupKeepTTL = 10 * time.Minute
+
+func (m *Manager) keepSetupMaster(master []byte) {
+	m.setupKeepMu.Lock()
+	defer m.setupKeepMu.Unlock()
+	if m.setupKeep != nil {
+		wipe(m.setupKeep)
+	}
+	if m.setupKeepTimer != nil {
+		m.setupKeepTimer.Stop()
+	}
+	m.setupKeep = append([]byte(nil), master...)
+	m.setupKeepTimer = time.AfterFunc(setupKeepTTL, m.EndSetupBackup)
+}
+
+// EndSetupBackup wipes the master key the wizard kept for adding a backup
+// key. The wizard calls it when it ends (finished or left); it also happens
+// on its own after ten minutes.
+func (m *Manager) EndSetupBackup() {
+	m.setupKeepMu.Lock()
+	defer m.setupKeepMu.Unlock()
+	if m.setupKeep != nil {
+		wipe(m.setupKeep)
+		m.setupKeep = nil
+	}
+	if m.setupKeepTimer != nil {
+		m.setupKeepTimer.Stop()
+		m.setupKeepTimer = nil
+	}
+}
+
+type afterSetupKey struct{}
+
+// WithAfterSetup marks an add that is part of the setup wizard: it uses the
+// master key setup kept in memory instead of asking the current method again.
+func WithAfterSetup(ctx context.Context) context.Context {
+	return context.WithValue(ctx, afterSetupKey{}, true)
+}
+
+// setupMaster is a copy of the kept master key when ctx is the wizard's.
+func (m *Manager) setupMaster(ctx context.Context) []byte {
+	if ok, _ := ctx.Value(afterSetupKey{}).(bool); !ok {
+		return nil
+	}
+	m.setupKeepMu.Lock()
+	defer m.setupKeepMu.Unlock()
+	if m.setupKeep == nil {
+		return nil
+	}
+	return append([]byte(nil), m.setupKeep...)
 }

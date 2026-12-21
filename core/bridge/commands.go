@@ -66,6 +66,9 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockRemove(ctx, args)
 	case "unlock.rename":
 		return b.unlockRename(ctx, args)
+	case "setup.end":
+		b.core.EndSetupBackup()
+		return map[string]bool{"ok": true}, nil
 	case "unlock.go":
 		b.core.ContinueUnlockFlow()
 		return map[string]bool{"ok": true}, nil
@@ -428,6 +431,8 @@ type unlockAddArgs struct {
 	Label string `json:"label"`
 	// Paced: the screen counts down before each touch and sends unlock.go.
 	Paced bool `json:"paced"`
+	// AfterSetup: this add is the setup wizard's backup key.
+	AfterSetup bool `json:"afterSetup"`
 }
 
 // pacing marks ctx so the flow waits for the screen's go-ahead, when the
@@ -453,7 +458,7 @@ func (b *Bridge) unlockAdd(ctx context.Context, args json.RawMessage) (any, erro
 	if a.Kind == "" || len(a.Kind) > 32 || len(a.Label) > 64 {
 		return nil, errf("Choose a method to add.")
 	}
-	if err := b.core.AddUnlockMethod(pacing(ctx, a.Paced), a.Kind, a.Label); err != nil {
+	if err := b.core.AddUnlockMethod(afterSetup(pacing(ctx, a.Paced), a.AfterSetup), a.Kind, a.Label); err != nil {
 		return nil, mapMethodErr(err)
 	}
 	return b.core.UnlockSettings(ctx)
@@ -1403,4 +1408,11 @@ func chosenOptional(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func afterSetup(ctx context.Context, on bool) context.Context {
+	if on {
+		return engine.WithAfterSetup(ctx)
+	}
+	return ctx
 }
