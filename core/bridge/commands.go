@@ -77,6 +77,14 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 	case "unlock.go":
 		b.core.ContinueUnlockFlow()
 		return map[string]bool{"ok": true}, nil
+	case "securitykey.add":
+		return b.securityKeyAdd(ctx, args)
+	case "securitykey.go":
+		b.core.ContinueUnlockFlow()
+		return map[string]bool{"ok": true}, nil
+	case "securitykey.cancel":
+		b.core.CancelUnlockFlow()
+		return map[string]bool{"ok": true}, nil
 	case "unlock.cancel":
 		b.core.CancelUnlockFlow()
 		return map[string]bool{"ok": true}, nil
@@ -1437,4 +1445,26 @@ func deferSetup(ctx context.Context, on bool) context.Context {
 		return vaults.WithDeferredSetup(ctx)
 	}
 	return ctx
+}
+
+type securityKeyAddArgs struct {
+	Label string `json:"label"`
+	// Paced: the screen counts down before each confirmation and sends
+	// securitykey.go.
+	Paced bool `json:"paced"`
+}
+
+// securityKeyAdd is the add-a-security-key flow, apart from setup.
+func (b *Bridge) securityKeyAdd(ctx context.Context, args json.RawMessage) (any, error) {
+	var a securityKeyAddArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if len(a.Label) > 64 {
+		return nil, errf("A name is up to 64 characters.")
+	}
+	if err := b.core.AddSecurityKey(pacing(ctx, a.Paced), a.Label); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
 }

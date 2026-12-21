@@ -45,6 +45,8 @@ type Core interface {
 	AddUnlockMethod(ctx context.Context, kind, label string) error
 	// CancelUnlockFlow cancels the add-method or setup flow in progress.
 	CancelUnlockFlow()
+	// AddSecurityKey adds one more security key (its own flow, not setup).
+	AddSecurityKey(ctx context.Context, label string) error
 	// ContinueUnlockFlow is the screen's go-ahead after its countdown.
 	ContinueUnlockFlow()
 	// SetupCommit writes what the wizard built; SetupAbort throws it away.

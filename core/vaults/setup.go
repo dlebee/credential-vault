@@ -389,7 +389,7 @@ func (m *Manager) AddToSetupDraft(ctx context.Context, kind, id, label string) e
 	defer forgetPIN()
 	if ex, ok := m.secKeys.(fido2.Excluder); ok && kind == MethodFIDO2 {
 		if existing := registeredKeys(ctx); len(existing) > 0 {
-			if err := awaitOtherKey(ctx, ex, existing); err != nil {
+			if err := awaitOtherKey(ctx, StepSwap, ex, existing); err != nil {
 				return err
 			}
 		}

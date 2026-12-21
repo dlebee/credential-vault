@@ -25,6 +25,10 @@ const (
 	// Reason is the step ("approve", "register", "seal", "pin"), State is
 	// active, done or failed, Error is a plain reason when it failed.
 	EventUnlockStep EventKind = "unlock.step"
+	// EventSecurityKeyStep is one step of adding a security key to an
+	// installation that is set up (its own flow, apart from setup): Reason is
+	// the step (approve, approve-pin, plug, pin, register, seal).
+	EventSecurityKeyStep EventKind = "securitykey.step"
 )
 
 // Event is one UI notification.

@@ -116,6 +116,7 @@ func (s *stubCore) ContinueUnlockFlow()                                      {}
 func (s *stubCore) SetupCommit(context.Context) error                        { return nil }
 func (s *stubCore) SetupAbort()                                              {}
 func (s *stubCore) CancelUnlockFlow()                                        {}
+func (s *stubCore) AddSecurityKey(context.Context, string) error             { return nil }
 func (s *stubCore) StopUnlockMethod(context.Context, string) error           { return nil }
 func (s *stubCore) UseUnlockMethod(context.Context, string) error            { return nil }
 func (s *stubCore) Configure(context.Context, string, vaults.ConfigureOpts) error {

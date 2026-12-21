@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { UnlockScreen } from "../screens.jsx";
 import { useScreenState } from "./state.js";
 import { useStepFlow } from "../stepflow.jsx";
+import { useAddKey } from "../addkey.jsx";
 
 /**
  * UnlockContainer loads the global unlock settings for the Unlock screen and
@@ -13,6 +14,7 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
   const screen = useScreenState();
   const [unlock, setUnlock] = useState(null);
   const steps = useStepFlow(bridge);
+  const addKey = useAddKey(bridge);
 
   useEffect(() => {
     let live = true;
@@ -37,7 +39,23 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
       error={screen.error}
       onDismissError={screen.dismiss}
       flow={steps.flow}
-      onAdd={(kind) => steps.open(kind)}
+      onAdd={(kind) => (kind === "fido2" ? addKey.open() : steps.open(kind))}
+      keyFlow={{
+        flow: addKey.flow,
+        onStart: () =>
+          addKey.start(async () => {
+            const u = await bridge.call("securitykey.add", { label: "", paced: true });
+            setUnlock(u);
+            if (onMoved) onMoved(u);
+          }),
+        onBack: async () => {
+          if (addKey.flow && addKey.flow.phase === "running") await addKey.cancel();
+          addKey.close();
+        },
+        onCancel: () => addKey.cancel(),
+        onGo: (step) => addKey.go(step),
+        onDone: () => addKey.close(),
+      }}
       onFlowStart={() =>
         steps.start(async () => {
           const u = await bridge.call("unlock.add", { kind: steps.flow.kind, label: "Credential Vault", paced: true });
@@ -52,8 +70,7 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
       onFlowCancel={() => steps.cancel()}
       onFlowGo={(step) => steps.go(step)}
       onFlowFinish={() => steps.close()}
-      onFlowAnother={() => steps.open(steps.flow.kind)}
-      onStop={(id) =>
+            onStop={(id) =>
         screen.run("stop:" + id, async () => setUnlock(await bridge.call("unlock.stop", { id })), { touchId: true, onTouchId })
       }
       onUse={(id) =>

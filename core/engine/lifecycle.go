@@ -1138,6 +1138,13 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 		defer done()
 		return e.vaults.AddToSetupDraft(fctx, kind, "", label)
 	}
+	if kind == vaults.MethodFIDO2 {
+		// A security key has its own flow, apart from the other methods.
+		if label == "Credential Vault" {
+			label = ""
+		}
+		return e.AddSecurityKey(ctx, label)
+	}
 	st, err := e.UnlockSettings(ctx)
 	if err != nil {
 		return err
@@ -1187,6 +1194,11 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 // a time: its context can be cancelled with [Engine.CancelUnlockFlow], and
 // its steps are published as [EventUnlockStep].
 func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), error) {
+	return e.beginFlow(ctx, EventUnlockStep)
+}
+
+// beginFlow is beginUnlockFlow for a flow with its own event kind.
+func (e *Engine) beginFlow(ctx context.Context, kind EventKind) (context.Context, func(), error) {
 	e.flowMu.Lock()
 	defer e.flowMu.Unlock()
 	if e.flowCancel != nil {
@@ -1194,7 +1206,7 @@ func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), 
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	ctx = vaults.WithProgress(ctx, func(p vaults.Progress) {
-		e.emit(Event{Kind: EventUnlockStep, Reason: p.Step, State: p.State, Error: p.Err})
+		e.emit(Event{Kind: kind, Reason: p.Step, State: p.State, Error: p.Err})
 	})
 	if paced, _ := ctx.Value(pacingKey{}).(bool); paced {
 		// The screen counts down before each touch and sends the go-ahead
@@ -1220,6 +1232,25 @@ func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), 
 		e.flowMu.Unlock()
 		cancel()
 	}, nil
+}
+
+// AddSecurityKey adds one more security key to a set-up installation: its own
+// flow (confirm with the current method, plug in the new key, its PIN, two
+// confirmations), published as [EventSecurityKeyStep] and cancellable. It is
+// not part of setup.
+func (e *Engine) AddSecurityKey(ctx context.Context, label string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fctx, done, err := e.beginFlow(ctx, EventSecurityKeyStep)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return e.vaults.AddSecurityKey(fctx, label)
 }
 
 // WithAfterSetup marks an add as part of the setup wizard: it uses the master

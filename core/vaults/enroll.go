@@ -173,7 +173,7 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 	// person to swap it for the backup (a screen only).
 	if ex, ok := m.secKeys.(fido2.Excluder); ok && kind == MethodFIDO2 {
 		if existing := registeredKeys(withRegisteredKeys(ctx, cur.Methods)); len(existing) > 0 {
-			if err := awaitOtherKey(ctx, ex, existing); err != nil {
+			if err := awaitOtherKey(ctx, StepSwap, ex, existing); err != nil {
 				return err
 			}
 		}

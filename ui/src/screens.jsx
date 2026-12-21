@@ -1,4 +1,5 @@
 import { StepFlow, approveTitle } from "./stepflow.jsx";
+import { AddSecurityKey } from "./addkey.jsx";
 import { SecretWait } from "./components/components.jsx";
 import { createContext } from "preact";
 import { authName, waitingFor, withMethod } from "./authname.js";
@@ -226,7 +227,6 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
               kind={flow.kind}
               withApprove={false}
               backup={!!flow.backup}
-              wizard
               heading={flow.phase === "done" ? "Security key added" : flow.backup ? "Add a backup security key" : "Set up your first security key"}
               intro={(flow.backup && flow.phase !== "done" ? "Use a different key from your first one. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : "")}
               steps={flow.steps}
@@ -2337,7 +2337,7 @@ function addWarning(kind) {
  * A state shows only when something is wrong. Details sit behind each (i).
  * The recovery code is not a method here: it lives in Settings › Recovery.
  */
-export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo }) {
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, keyFlow }) {
   const [confirm, setConfirm] = useState("");
   const [renaming, setRenaming] = useState("");
   const [renameTo, setRenameTo] = useState("");
@@ -2375,31 +2375,43 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
     return "";
   };
   const keyCount = methods.filter((m) => pick(m, "kind", "Kind") === "fido2").length;
+  // Adding a security key is its own flow, apart from setup and other methods.
+  if (keyFlow && keyFlow.flow) {
+    return (
+      <main class="page unlock-page flow-page">
+        <AddSecurityKey
+          flow={keyFlow.flow}
+          approveLabel={approveTitle(asks || authName())}
+          alone={keyCount === 1}
+          onStart={keyFlow.onStart}
+          onBack={keyFlow.onBack}
+          onCancel={keyFlow.onCancel}
+          onDone={keyFlow.onDone}
+          onGo={keyFlow.onGo}
+        />
+      </main>
+    );
+  }
   if (flow) {
     const fk = flow.kind;
     const nm = title(kindNames[fk] || (fk === "fido2" ? "security key" : fk));
-    // Adding a key from Unlock methods is not the setup wizard: no first-key or
-    // backup wording, no offer of another, just add it and be done.
-    const heading = fk === "fido2" ? (flow.phase === "done" ? "Security key added" : "Add a security key") : "Add " + nm;
-    const note = fk === "fido2" && keyCount === 1 && flow.phase === "done" ? "With only one key, losing it means using another method." : "";
+    const heading = "Add " + nm;
     return (
       <main class="page unlock-page flow-page">
         <StepFlow
           name={nm}
           kind={fk}
           heading={heading}
-          intro={(fk === "fido2" && keyCount > 0 && flow.phase !== "done" ? "Use a different key from the ones you added. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : "")}
+          intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : ""}
           steps={flow.steps}
           phase={flow.phase}
           error={flow.error}
-          backup={fk === "fido2" && keyCount > 0}
           approveLabel={approveTitle(asks || authName())}
-          note={note}
-          finishLabel="Done"
           onStart={onFlowStart}
           onBack={onFlowBack}
           onCancel={onFlowCancel}
           onFinish={onFlowFinish}
+          onAnother={undefined}
           onGo={onFlowGo}
         />
       </main>

@@ -118,7 +118,7 @@ func gateOf(ctx context.Context) <-chan struct{} {
 // awaitOtherKey holds, for a screen that can say Continue, until a key that is
 // not yet added is plugged in (checked twice a second) or Continue is pressed.
 // Without a gate (no screen) it does not wait: registering then says so.
-func awaitOtherKey(ctx context.Context, ex interface {
+func awaitOtherKey(ctx context.Context, step string, ex interface {
 	PresentOther(ctx context.Context, rp string, exclude []fido2.Credential) bool
 }, exclude []fido2.Credential) error {
 	gate := gateOf(ctx)
@@ -126,24 +126,24 @@ func awaitOtherKey(ctx context.Context, ex interface {
 		return nil
 	}
 	if ex.PresentOther(ctx, fido2RP, exclude) {
-		report(ctx, StepSwap, StateDone, "")
+		report(ctx, step, StateDone, "")
 		return nil
 	}
-	report(ctx, StepSwap, StateWait, "")
+	report(ctx, step, StateWait, "")
 	t := time.NewTicker(400 * time.Millisecond)
 	defer t.Stop()
 	for {
 		select {
 		case <-t.C:
 			if ex.PresentOther(ctx, fido2RP, exclude) {
-				report(ctx, StepSwap, StateDone, "")
+				report(ctx, step, StateDone, "")
 				return nil
 			}
 		case <-gate:
-			report(ctx, StepSwap, StateDone, "")
+			report(ctx, step, StateDone, "")
 			return nil
 		case <-ctx.Done():
-			report(ctx, StepSwap, StateFailed, ctx.Err().Error())
+			report(ctx, step, StateFailed, ctx.Err().Error())
 			return ctx.Err()
 		}
 	}

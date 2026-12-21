@@ -404,7 +404,7 @@ func waitsOnUser(cmd string) bool {
 		"vault.create", "vault.unlock", "vault.keepOpen",
 		"vault.destroy", "vault.destroyAll",
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
-		"unlock.adopt", "unlock.add", "unlock.remove", "unlock.stop", "unlock.use", "unlock.primary",
+		"unlock.adopt", "unlock.add", "securitykey.add", "unlock.remove", "unlock.stop", "unlock.use", "unlock.primary",
 		"plugin.install", "plugin.remove", "plugin.update",
 		"rules.unblock", "settings.catalog", "state.trust",
 		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop",
@@ -508,6 +508,12 @@ func (b *Bridge) pushEngine(ev engine.Event) {
 			"vault":  ev.Vault,
 			"app":    ev.App,
 			"reason": ev.Reason,
+		}})
+	case engine.EventSecurityKeyStep:
+		b.send(Event{Event: "securitykey.step", Data: map[string]any{
+			"step":  ev.Reason,
+			"state": ev.State,
+			"error": ev.Error,
 		}})
 	case engine.EventUnlockStep:
 		b.send(Event{Event: "unlock.step", Data: map[string]any{

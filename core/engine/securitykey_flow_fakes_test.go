@@ -58,7 +58,7 @@ func TestAddSecurityKeyPublishesSteps(t *testing.T) {
 	for done := false; !done; {
 		select {
 		case ev := <-h.eng.Events():
-			if ev.Kind == engine.EventUnlockStep {
+			if ev.Kind == engine.EventSecurityKeyStep {
 				got = append(got, ev.Reason+":"+ev.State)
 			}
 		default:
@@ -142,7 +142,7 @@ func TestPacedAddWaitsForTheGoAhead(t *testing.T) {
 		for {
 			select {
 			case ev := <-h.eng.Events():
-				if ev.Kind == engine.EventUnlockStep && ev.Reason == step && ev.State == vaults.StatePace {
+				if ev.Kind == engine.EventSecurityKeyStep && ev.Reason == step && ev.State == vaults.StatePace {
 					return
 				}
 			case <-deadline:
@@ -200,7 +200,7 @@ func TestBackupWaitsForTheOtherKey(t *testing.T) {
 		for {
 			select {
 			case ev := <-h.eng.Events():
-				if ev.Kind == engine.EventUnlockStep && ev.Reason == step && ev.State == state {
+				if ev.Kind == engine.EventSecurityKeyStep && ev.Reason == step && ev.State == state {
 					return
 				}
 			case <-deadline:
@@ -213,7 +213,7 @@ func TestBackupWaitsForTheOtherKey(t *testing.T) {
 	h.approve(1)
 	res := make(chan error, 1)
 	go func() { res <- h.eng.AddUnlockMethod(ctx, vaults.MethodFIDO2, "Key B") }()
-	waitFor("swap", vaults.StateWait)
+	waitFor("plug", vaults.StateWait)
 	if b.Touches != 0 {
 		t.Fatal("key B was used before it was plugged in")
 	}
@@ -233,7 +233,7 @@ func TestBackupWaitsForTheOtherKey(t *testing.T) {
 	// the add says the key is already added.
 	h.approve(1)
 	go func() { res <- h.eng.AddUnlockMethod(ctx, vaults.MethodFIDO2, "again") }()
-	waitFor("swap", vaults.StateWait)
+	waitFor("plug", vaults.StateWait)
 	h.eng.ContinueUnlockFlow()
 	err := <-res
 	if err == nil || !strings.Contains(err.Error(), "already added") {
