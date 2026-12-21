@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dlebee/credential-vault/core/boximage"
 	"github.com/dlebee/credential-vault/core/bridge"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/ports/loginbox"
@@ -213,111 +212,5 @@ func TestLoginBoxSecondOpenReplaces(t *testing.T) {
 	r := call(t, mem, "3", "loginbox.state", "")
 	if r["result"].(map[string]any)["open"] != true {
 		t.Fatalf("state = %v", r)
-	}
-}
-
-// fakeImage "downloads" in steps; installing makes the box available.
-type fakeImage struct {
-	box   *fakeBox
-	fail  error
-	gate  chan struct{}
-	calls int
-	mu    sync.Mutex
-}
-
-func (f *fakeImage) Installed() bool { return f.box.Available() }
-func (f *fakeImage) Fetch(ctx context.Context, progress func(boximage.Progress)) error {
-	f.mu.Lock()
-	f.calls++
-	fail := f.fail
-	f.mu.Unlock()
-	progress(boximage.Progress{Done: 0, Total: 1000})
-	<-f.gate
-	progress(boximage.Progress{Done: 500, Total: 1000})
-	if fail != nil {
-		return fail
-	}
-	progress(boximage.Progress{Done: 1000, Total: 1000})
-	f.box.mu.Lock()
-	f.box.avail = true
-	f.box.mu.Unlock()
-	return nil
-}
-
-func waitView(t *testing.T, mem *bridge.Memory, ok func(map[string]any) bool) map[string]any {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		sent := mem.Sent()
-		for i := len(sent) - 1; i >= 0; i-- {
-			var msg map[string]any
-			if json.Unmarshal(sent[i], &msg) == nil && msg["event"] == "loginbox.changed" {
-				if d, _ := msg["data"].(map[string]any); d != nil && ok(d) {
-					return d
-				}
-				break
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("no matching loginbox.changed")
-	return nil
-}
-
-// The image is fetched on first use: progress is pushed, then the box is
-// available. A failed download says so plainly and can be started again.
-func TestLoginBoxGetsItsImage(t *testing.T) {
-	box := &fakeBox{}
-	img := &fakeImage{box: box, gate: make(chan struct{}), fail: errors.New("boximage: release loginbox/v0.1.0: connection reset")}
-	core := &viewCore{stubCore: newStub(), view: codeView}
-	b, err := bridge.New(bridge.Config{Core: core, ActivityEvery: -1, LoginBox: box, BoxImage: img})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = b.Close() })
-	mem := bridge.NewMemory()
-	t.Cleanup(mem.Close)
-	if err := b.Attach(mem); err != nil {
-		t.Fatal(err)
-	}
-	st := call(t, mem, "1", "loginbox.state", "")["result"].(map[string]any)
-	if st["available"] != false || st["canGet"] != true {
-		t.Fatalf("state %v", st)
-	}
-	r := call(t, mem, "2", "loginbox.get", "")
-	if r["ok"] != true || r["result"].(map[string]any)["getting"] != true {
-		t.Fatalf("get %v", r)
-	}
-	// A second get while one runs starts nothing new.
-	call(t, mem, "3", "loginbox.get", "")
-	img.gate <- struct{}{}
-	d := waitView(t, mem, func(d map[string]any) bool { return d["getting"] != true && d["getError"] != nil })
-	if !strings.Contains(d["getError"].(string), "try again") || d["available"] != false {
-		t.Fatalf("after a failure %v", d)
-	}
-	if img.calls != 1 {
-		t.Fatalf("fetches %d", img.calls)
-	}
-	// Retry, and it works.
-	img.mu.Lock()
-	img.fail = nil
-	img.mu.Unlock()
-	call(t, mem, "4", "loginbox.get", "")
-	waitView(t, mem, func(d map[string]any) bool { return d["getting"] == true && d["total"] == float64(1000) })
-	img.gate <- struct{}{}
-	d = waitView(t, mem, func(d map[string]any) bool { return d["getting"] != true })
-	if d["available"] != true || d["getError"] != nil || d["done"] != float64(1000) {
-		t.Fatalf("after the download %v", d)
-	}
-}
-
-// Without an image source (a dev build), get says so; nothing starts.
-func TestLoginBoxGetWithoutASource(t *testing.T) {
-	_, mem := startBoxBridge(t, &fakeBox{})
-	if st := call(t, mem, "1", "loginbox.state", "")["result"].(map[string]any); st["canGet"] != false {
-		t.Fatalf("state %v", st)
-	}
-	if r := call(t, mem, "2", "loginbox.get", ""); r["ok"] != false {
-		t.Fatalf("get %v", r)
 	}
 }

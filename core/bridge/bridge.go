@@ -51,9 +51,6 @@ type Config struct {
 	// LoginBox is the throwaway login box. Nil makes loginbox.open fail
 	// and loginbox.state report it unavailable.
 	LoginBox loginbox.Box
-	// BoxImage downloads the login box's image on first use. Nil means the
-	// image comes from elsewhere (a dev build's local image).
-	BoxImage BoxImage
 	// ClaudeCode adds a pairing to Claude Code. Nil makes
 	// mcp.addClaudeCode fail; mcp.state still lists the command.
 	ClaudeCode ClaudeCodeAdder
@@ -121,7 +118,6 @@ type Bridge struct {
 	prompt    prompt.Prompter
 	wait      time.Duration
 	box       loginbox.Box
-	boxImage  BoxImage
 	claude    ClaudeCodeAdder
 	claudeCmd func(string) string
 	desktop   ClaudeDesktopInstaller
@@ -136,7 +132,6 @@ type Bridge struct {
 	// boxOpen is what the open login box is for; boxGen counts boxes.
 	boxOpen *boxState
 	boxGen  uint64
-	boxGet  boxGet
 	jobs    chan []byte
 
 	// inflight is every command being run, by request id, with the timer
@@ -191,7 +186,6 @@ func New(cfg Config) (*Bridge, error) {
 		prompt:    cfg.Prompt,
 		wait:      wait,
 		box:       cfg.LoginBox,
-		boxImage:  cfg.BoxImage,
 		plans:     map[string]installer.InstallPlan{},
 		jobs:      make(chan []byte, MaxQueued),
 	}
