@@ -411,6 +411,11 @@ func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add boo
 	case !add && len(from[0]) == 1:
 		return errors.New("vaults: unlock rule: the rule must keep at least one method")
 	}
+	if !add {
+		if err := checkDefaultRemoval(cur, id); err != nil {
+			return err
+		}
+	}
 	var impl Method
 	if add {
 		if impl, ok = m.methods()[rec.Kind]; !ok {
@@ -530,6 +535,9 @@ func (m *Manager) RemoveMethod(ctx context.Context, reason, id string) error {
 		return fmt.Errorf("vaults: unlock rule: no method called %q", id)
 	}
 	if err := checkKeyRemoval(cur, id); err != nil {
+		return err
+	}
+	if err := checkDefaultRemoval(cur, id); err != nil {
 		return err
 	}
 	from := cur.Rule.methodIDs()

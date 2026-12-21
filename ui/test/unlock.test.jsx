@@ -571,6 +571,27 @@ describe("unlock settings", () => {
       await tipOf(row, "To remove this key, add another unlock method and make it the default first.");
     });
 
+    it("the default method cannot be removed (tooltip), and a default the app picked is said once", async () => {
+      const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" } };
+      u.methods = [
+        { id: "touchid", kind: "touchid", inRule: true, usable: true },
+        { id: "macpassword", kind: "macpassword", inRule: true, usable: true },
+      ];
+      u.slots = [["touchid", "macpassword"]];
+      u.primary = "touchid";
+      u.defaultPicked = "Touch ID";
+      const bridge = createFakeBridge({ unlock: u });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!set(root, "Touch ID") && !!set(root, "Mac password"));
+      expect(text(root)).toContain("No default was set, so Touch ID is now the default.");
+      expect(button(set(root, "Touch ID"), "Remove").disabled).toBe(true);
+      expect(button(set(root, "Mac password"), "Remove").disabled).toBe(false);
+      const tip = set(root, "Touch ID").querySelector(".info.tip");
+      tip.dispatchEvent(new Event("mouseenter"));
+      await waitFor(() => !!set(root, "Touch ID").querySelector(".tip-pop"));
+      expect(set(root, "Touch ID").querySelector(".tip-pop").textContent).toBe("Make another method the default first.");
+    });
+
     it("disables Add another key at the ceiling, with the core's reason", async () => {
       const bridge = createFakeBridge({ unlock: withKeys(3, { fido2: "Up to 32 security keys" }) });
       const { root } = await mount("#/DUnlock", bridge);
@@ -674,7 +695,10 @@ describe("unlock settings", () => {
       await waitFor(() => mine(root).length > 0);
       const r = button(set(root, "iPhone passkey"), "Remove");
       expect(r.disabled).toBe(true);
-      expect(r.getAttribute("title")).toContain("can't be removed");
+      expect(r.getAttribute("title")).toBeNull();
+      set(root, "iPhone passkey").querySelector(".info.tip").dispatchEvent(new Event("mouseenter"));
+      await waitFor(() => !!set(root, "iPhone passkey").querySelector(".tip-pop"));
+      expect(set(root, "iPhone passkey").querySelector(".tip-pop").textContent).toContain("can't be removed");
     });
 
     it("warns about the Mac password before adding it, and adds it through unlock.add", async () => {

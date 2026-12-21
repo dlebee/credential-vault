@@ -226,3 +226,53 @@ func TestTouchIDNotOfferedWithoutASensor(t *testing.T) {
 		t.Fatal("added Touch ID on a Mac without it")
 	}
 }
+
+// A state with several methods and no default is repaired (the first method
+// becomes the default, once); the default method cannot be removed or stopped;
+// after another becomes the default, the old one can go.
+func TestTheDefaultMethodCannotBeRemoved(t *testing.T) {
+	h := newPwHarness(t, biometric.Available)
+	ctx := context.Background()
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.SetupFinish(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodTouchID, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Two methods and no default was ever set: the first, the Mac password, is picked, and said once.
+	st, _ := h.eng.UnlockSettings(ctx)
+	if st.Primary != vaults.MethodMacPassword {
+		t.Fatalf("default after the repair %q, want the first method", st.Primary)
+	}
+	if st.DefaultPicked == "" {
+		t.Fatal("the repair was not reported")
+	}
+	if st, _ = h.eng.UnlockSettings(ctx); st.DefaultPicked != "" {
+		t.Fatalf("the repair was reported again: %q", st.DefaultPicked)
+	}
+	// The default can be neither removed nor stopped.
+	if err := h.eng.RemoveUnlockMethod(ctx, vaults.MethodMacPassword); !errors.Is(err, vaults.ErrDefaultMethod) {
+		t.Fatalf("removing the default: %v, want ErrDefaultMethod", err)
+	}
+	if err := h.eng.StopUnlockMethod(ctx, vaults.MethodMacPassword); !errors.Is(err, vaults.ErrDefaultMethod) {
+		t.Fatalf("stopping the default: %v, want ErrDefaultMethod", err)
+	}
+	// Another becomes the default; the old one can go, and a default stays.
+	h.approve(1)
+	if err := h.eng.SetPrimaryMethod(ctx, vaults.MethodTouchID); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.RemoveUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatalf("removing a method that is not the default: %v", err)
+	}
+	st, _ = h.eng.UnlockSettings(ctx)
+	if st.Primary != vaults.MethodTouchID || len(st.Methods) != 1 {
+		t.Fatalf("after: primary %q, %d methods", st.Primary, len(st.Methods))
+	}
+}

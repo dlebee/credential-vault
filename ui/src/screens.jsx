@@ -2371,8 +2371,14 @@ function addWarning(kind) {
  */
 export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, keyFlow, onPreferred }) {
   const [confirm, setConfirm] = useState("");
+  const [pickedNote, setPickedNote] = useState("");
   const [renaming, setRenaming] = useState("");
   const [renameTo, setRenameTo] = useState("");
+  // The app made a default because none was set: said once, kept on screen until the page is left.
+  const pickedNow = pick(unlock, "defaultPicked", "DefaultPicked") || "";
+  useEffect(() => {
+    if (pickedNow) setPickedNote(pickedNow);
+  }, [pickedNow]);
   const slots = asArray(pick(unlock, "slots", "Slots"));
   const primary = pick(unlock, "primary", "Primary") || (asArray(slots[0])[0] || "");
   const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
@@ -2661,21 +2667,22 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                         </button>
                       ) : null}
                       {inRule.has(id) && canEnrol(kind) ? (
-                        <button
-                          type="button"
-                          class="btn q s"
-                          onClick={() => onStop && onStop(id)}
-                          disabled={!!pending || last}
-                          title={last ? "Your only method can't be removed. Add another first." : undefined}
-                        >
-                          {pending === "stop:" + id ? waitingFor() : "Remove"}
-                        </button>
+                        <HoverTip text={last ? "Your only method can't be removed. Add another first." : isDefault ? "Make another method the default first." : ""}>
+                          <button type="button" class="btn q s" onClick={() => onStop && onStop(id)} disabled={!!pending || last || isDefault}>
+                            {pending === "stop:" + id ? waitingFor() : "Remove"}
+                          </button>
+                        </HoverTip>
                       ) : null}
                     </span>
                   </li>
                 );
               })}
             </ul>
+            {pickedNote ? (
+              <p class="small mut" role="status">
+                No default was set, so {pickedNote} is now the default.
+              </p>
+            ) : null}
             {ruleFormat && ruleCount === 1 ? (
               <p class="um-warn small" role="note">
                 Only one method opens your vaults. Add another so losing it never leaves you with only the recovery code.

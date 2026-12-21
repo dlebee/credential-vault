@@ -1037,6 +1037,9 @@ type UnlockSettings struct {
 	Primary string `json:"primary"`
 	// PreferredKey is the security key asked first ("" when there are none).
 	PreferredKey string `json:"preferredKey"`
+	// DefaultPicked names the method the app made the default in this call,
+	// because none was set (shown once).
+	DefaultPicked string `json:"defaultPicked,omitempty"`
 	// Asks names the method a request asks by default ("Touch ID", "Mac
 	// password"): the primary, else the rule's first. Empty when the rule
 	// needs several methods, so no single one answers: say "authentication".
@@ -1065,6 +1068,15 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 	for _, k := range []string{vaults.MethodTouchID, vaults.MethodMacPassword, vaults.MethodFIDO2, vaults.MethodPasskey} {
 		out.KindNames[k] = e.vaults.MethodName(k)
 	}
+	picked := ""
+	if inst.UnlockRule {
+		if id, err := e.vaults.EnsureDefault(ctx); err == nil && id != "" {
+			picked = id
+			if again, ok, err := e.vaults.Installation(); err == nil && ok {
+				inst = again
+			}
+		}
+	}
 	if !inst.UnlockRule {
 		out.MoveOffered = !out.MoveDisabled
 		out.K = 1
@@ -1091,6 +1103,16 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 			out.Methods = append(out.Methods, um)
 			if m.Kind != vaults.MethodTouchID {
 				out.OtherMethods = true
+			}
+		}
+	}
+	if picked != "" {
+		for _, m := range out.Methods {
+			if m.ID == picked {
+				out.DefaultPicked = e.vaults.MethodName(m.Kind)
+				if m.Label != "" {
+					out.DefaultPicked = m.Label
+				}
 			}
 		}
 	}

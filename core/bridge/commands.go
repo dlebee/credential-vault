@@ -1363,6 +1363,9 @@ func mapUserErr(err error) error {
 	if errors.Is(err, vaults.ErrPreferredKey) {
 		return errf("Set another key as preferred first.")
 	}
+	if errors.Is(err, vaults.ErrDefaultMethod) {
+		return errf("Make another method the default first.")
+	}
 	if errors.Is(err, vaults.ErrLastKeyDefault) {
 		return errf("Add another unlock method and make it the default first.")
 	}
