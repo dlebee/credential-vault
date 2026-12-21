@@ -22,7 +22,7 @@ import (
 
 // nativeOps is the Secure Enclave and keychain surface. Tests fake it.
 type nativeOps interface {
-	create(id, label string) error
+	create(id, label string, policy Policy) error
 	wrap(id, label string, plaintext []byte) ([]byte, int32, string)
 	unwrap(ctx context.Context, id, label string, wrapped []byte, reason string) ([]byte, int32, string)
 	delete(id, label string) (int32, string)
@@ -66,10 +66,20 @@ func (s *Sealer) ready(ctx context.Context) error {
 	return nil
 }
 
-// CreateKey implements core/ports/sealer.Sealer. It does not prompt.
+// CreateKey implements core/ports/sealer.Sealer. It does not prompt. The key
+// is a Touch ID key; use CreateKeyWithPolicy for the Mac password.
 func (s *Sealer) CreateKey(ctx context.Context, label string) (port.KeyRef, error) {
+	return s.CreateKeyWithPolicy(ctx, label, PolicyTouchID)
+}
+
+// CreateKeyWithPolicy is CreateKey with a choice of what the Secure Enclave
+// demands on use. It does not prompt, and the key never leaves the enclave.
+func (s *Sealer) CreateKeyWithPolicy(ctx context.Context, label string, policy Policy) (port.KeyRef, error) {
 	if err := s.ready(ctx); err != nil {
 		return port.KeyRef{}, err
+	}
+	if !policy.valid() {
+		return port.KeyRef{}, fmt.Errorf("sealer: unknown key policy %q", string(policy))
 	}
 	if err := checkLabel(label); err != nil {
 		return port.KeyRef{}, err
@@ -83,7 +93,7 @@ func (s *Sealer) CreateKey(ctx context.Context, label string) (port.KeyRef, erro
 	if err := ctx.Err(); err != nil {
 		return port.KeyRef{}, fmt.Errorf("sealer: %w", err)
 	}
-	if err := s.native.create(id, label); err != nil {
+	if err := s.native.create(id, label, policy); err != nil {
 		return port.KeyRef{}, err
 	}
 	return port.KeyRef{ID: id, Label: label}, nil

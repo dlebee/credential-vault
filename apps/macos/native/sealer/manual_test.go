@@ -68,3 +68,33 @@ func TestManualCreateWrapUnwrapDelete(t *testing.T) {
 		t.Fatalf("key file still present: %v", err)
 	}
 }
+
+// TestManualPasswordPolicies shows one system sheet per policy. The owner
+// runs it and answers each "LAB TEST" sheet. For the two password keys the
+// sheet must offer "Use Password…" and accept the Mac password:
+//
+//	go test -tags manual -count=1 -timeout 5m ./apps/macos/native/sealer -run ManualPasswordPolicies
+func TestManualPasswordPolicies(t *testing.T) {
+	t.Setenv("CV_HOME", t.TempDir())
+	s := New(natbio.New()).(*Sealer)
+	ctx := context.Background()
+	for _, p := range []Policy{PolicyTouchIDOrPassword, PolicyPassword} {
+		ref, err := s.CreateKeyWithPolicy(ctx, "lab-test-"+string(p), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret := []byte("lab-test-secret-bytes-32-chars!!")
+		blob, err := s.Wrap(ctx, ref, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Unwrap(ctx, ref, blob, "LAB TEST: please click Use Password and type your Mac password ("+string(p)+")")
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if !bytes.Equal(got, secret) {
+			t.Fatalf("%s: wrong plaintext", p)
+		}
+		_ = s.Delete(ctx, ref)
+	}
+}

@@ -59,3 +59,10 @@ already done never shows a dialog. One prompt is shown at a time.
 
 - A Mac with Touch ID hardware but a closed lid uses the paired
   keyboard's sensor when one is present; that is left to the OS.
+
+## Mac password
+
+`Approve` is biometry only. `ApproveOrPassword` (not in the port) accepts
+Touch ID or the Mac login password, shows "Use Mac password", and appends
+"Touch ID or your Mac password." to the reason. Callers pick it from the
+vault's unlock methods.

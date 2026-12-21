@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	port "github.com/dlebee/credential-vault/core/ports/biometric"
@@ -18,7 +19,7 @@ import (
 
 // evaluator is the native Touch ID call. Tests substitute a fake.
 type evaluator interface {
-	evaluate(ctx context.Context, reason string) (code int32, detail string, err error)
+	evaluate(ctx context.Context, reason string, allowPassword bool) (code int32, detail string, err error)
 }
 
 // Approver asks for Touch ID. Construct with New. Do not copy.
@@ -41,6 +42,32 @@ func newWith(native evaluator) *Approver {
 
 // Approve implements core/ports/biometric.Approver.
 func (a *Approver) Approve(ctx context.Context, req port.Request) (port.Result, error) {
+	return a.approve(ctx, req, false)
+}
+
+// ApproveOrPassword is Approve for a vault whose rule allows the Mac
+// password: the dialog accepts Touch ID or the login password and shows a
+// "Use Mac password" button. The reason gains a sentence saying so
+// (see PasswordReason). It is not part of the port; the caller picks it
+// from the vault's methods.
+func (a *Approver) ApproveOrPassword(ctx context.Context, req port.Request) (port.Result, error) {
+	// Check the caller's text before adding ours, so an empty reason is
+	// refused instead of becoming a prompt that only says "Touch ID or your
+	// Mac password".
+	if err := req.Validate(); err != nil {
+		return "", fmt.Errorf("approve: %w", err)
+	}
+	req.Reason = PasswordReason(req.Reason)
+	return a.approve(ctx, req, true)
+}
+
+// PasswordReason is the dialog text when the Mac password is allowed.
+func PasswordReason(reason string) string {
+	reason = strings.TrimRight(strings.TrimSpace(reason), ".")
+	return reason + ". Touch ID or your Mac password."
+}
+
+func (a *Approver) approve(ctx context.Context, req port.Request, allowPassword bool) (port.Result, error) {
 	if a == nil {
 		return "", errors.New("biometric: approve: nil approver")
 	}
@@ -63,7 +90,7 @@ func (a *Approver) Approve(ctx context.Context, req port.Request) (port.Result, 
 		return "", fmt.Errorf("biometric: approve: %w", err)
 	}
 
-	code, detail, err := a.native.evaluate(ctx, req.Reason)
+	code, detail, err := a.native.evaluate(ctx, req.Reason, allowPassword)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("biometric: approve: %w", ctx.Err())

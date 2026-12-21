@@ -13,7 +13,7 @@ func TestKeyFileRoundTrip(t *testing.T) {
 	handle := []byte("enclave-handle-bytes")
 	pub := make([]byte, wrapPubLen)
 	pub[0] = 0x04
-	if err := writeKeyFile(id, "credential-vault", handle, pub); err != nil {
+	if err := writeKeyFile(id, "credential-vault", PolicyTouchID, handle, pub); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "sealer", id)

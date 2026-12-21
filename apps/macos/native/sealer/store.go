@@ -18,6 +18,8 @@ type keyFile struct {
 	Label     string `json:"label"`
 	Handle    string `json:"handle"`
 	PublicKey string `json:"publicKey"`
+	// Policy is empty for a Touch ID key (every key made before policies).
+	Policy string `json:"policy,omitempty"`
 }
 
 func appRoot() (string, error) {
@@ -77,7 +79,7 @@ func checkID(id string) error {
 
 var errUnknownFile = errors.New("unknown key")
 
-func writeKeyFile(id, label string, handle, pub []byte) error {
+func writeKeyFile(id, label string, policy Policy, handle, pub []byte) error {
 	path, err := keyPath(id)
 	if err != nil {
 		return err
@@ -86,6 +88,9 @@ func writeKeyFile(id, label string, handle, pub []byte) error {
 		Label:     label,
 		Handle:    base64.StdEncoding.EncodeToString(handle),
 		PublicKey: base64.StdEncoding.EncodeToString(pub),
+	}
+	if policy != PolicyTouchID {
+		rec.Policy = string(policy)
 	}
 	body, err := json.Marshal(rec)
 	if err != nil {
@@ -113,44 +118,58 @@ func writeKeyFile(id, label string, handle, pub []byte) error {
 }
 
 func readKeyFile(id, label string) (handle, pub []byte, err error) {
+	handle, pub, _, err = readKeyRecord(id, label)
+	return handle, pub, err
+}
+
+// readKeyRecord is readKeyFile plus the key's policy.
+func readKeyRecord(id, label string) (handle, pub []byte, policy Policy, err error) {
 	path, err := keyPath(id)
 	if err != nil {
-		return nil, nil, errUnknownFile
+		return nil, nil, "", errUnknownFile
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil, errUnknownFile
+			return nil, nil, "", errUnknownFile
 		}
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, nil, errUnknownFile
+		return nil, nil, "", errUnknownFile
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil, errUnknownFile
+			return nil, nil, "", errUnknownFile
 		}
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	var rec keyFile
 	if err := json.Unmarshal(body, &rec); err != nil {
-		return nil, nil, errUnknownFile
+		return nil, nil, "", errUnknownFile
 	}
 	if rec.Label != label {
-		return nil, nil, errUnknownFile
+		return nil, nil, "", errUnknownFile
 	}
 	handle, err = base64.StdEncoding.DecodeString(rec.Handle)
 	if err != nil || len(handle) == 0 {
-		return nil, nil, errUnknownFile
+		return nil, nil, "", errUnknownFile
 	}
 	pub, err = base64.StdEncoding.DecodeString(rec.PublicKey)
 	if err != nil || len(pub) != wrapPubLen {
 		wipe(handle)
-		return nil, nil, errUnknownFile
+		return nil, nil, "", errUnknownFile
 	}
-	return handle, pub, nil
+	policy = Policy(rec.Policy)
+	if policy == "" {
+		policy = PolicyTouchID
+	}
+	if !policy.valid() {
+		wipe(handle)
+		return nil, nil, "", errUnknownFile
+	}
+	return handle, pub, policy, nil
 }
 
 func removeKeyFile(id, label string) error {

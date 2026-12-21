@@ -9,7 +9,7 @@ import (
 
 type nativeEvaluator struct{}
 
-func (nativeEvaluator) evaluate(context.Context, string) (int32, string, error) {
+func (nativeEvaluator) evaluate(context.Context, string, bool) (int32, string, error) {
 	return 0, "", errors.New("biometric: Touch ID requires darwin with cgo")
 }
 

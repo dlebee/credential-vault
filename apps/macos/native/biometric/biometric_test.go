@@ -20,7 +20,7 @@ type fakeEval struct {
 	started chan struct{}
 }
 
-func (f *fakeEval) evaluate(ctx context.Context, reason string) (int32, string, error) {
+func (f *fakeEval) evaluate(ctx context.Context, reason string, _ bool) (int32, string, error) {
 	f.mu.Lock()
 	f.reasons = append(f.reasons, reason)
 	code, detail, err := f.code, f.detail, f.err
@@ -130,5 +130,49 @@ func TestNewReturnsApprover(t *testing.T) {
 	var a port.Approver = New()
 	if a == nil {
 		t.Fatal("nil")
+	}
+}
+
+type allowFake struct {
+	fakeEval
+	allowed []bool
+}
+
+func (f *allowFake) evaluate(ctx context.Context, reason string, allow bool) (int32, string, error) {
+	f.mu.Lock()
+	f.allowed = append(f.allowed, allow)
+	f.mu.Unlock()
+	return f.fakeEval.evaluate(ctx, reason, allow)
+}
+
+func TestApproveHidesThePasswordAndOrPasswordShowsIt(t *testing.T) {
+	fake := &allowFake{fakeEval: fakeEval{code: codeApproved}}
+	a := newWith(fake)
+	ctx := context.Background()
+	if _, err := a.Approve(ctx, port.Request{Vault: "dev", Reason: "unlock dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ApproveOrPassword(ctx, port.Request{Vault: "dev", Reason: "unlock dev."}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.allowed) != 2 || fake.allowed[0] || !fake.allowed[1] {
+		t.Fatalf("allowPassword calls %v", fake.allowed)
+	}
+	if fake.reasons[0] != "unlock dev" {
+		t.Fatalf("Touch ID prompt text changed: %q", fake.reasons[0])
+	}
+	if fake.reasons[1] != "unlock dev. Touch ID or your Mac password." {
+		t.Fatalf("password prompt text: %q", fake.reasons[1])
+	}
+}
+
+func TestPasswordReasonStillValidatedAndNeverEmpty(t *testing.T) {
+	fake := &allowFake{fakeEval: fakeEval{code: codeApproved}}
+	a := newWith(fake)
+	if _, err := a.ApproveOrPassword(context.Background(), port.Request{Vault: "dev", Reason: ""}); err == nil {
+		t.Fatal("empty reason accepted")
+	}
+	if len(fake.reasons) != 0 {
+		t.Fatalf("a prompt was shown: %q", fake.reasons)
 	}
 }

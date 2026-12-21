@@ -79,8 +79,22 @@ private func noBiometry(_ error: Error?) -> Bool {
     }
 }
 
+// Key policies, same numbers as policy.go:
+//   0 touchid: biometryCurrentSet (today)
+//   1 touchid-or-password: biometryCurrentSet OR devicePasscode
+//   2 password: devicePasscode only
+private func accessFlags(_ policy: Int32) -> SecAccessControlCreateFlags? {
+    switch policy {
+    case 0: return [.privateKeyUsage, .biometryCurrentSet]
+    case 1: return [.privateKeyUsage, .biometryCurrentSet, .or, .devicePasscode]
+    case 2: return [.privateKeyUsage, .devicePasscode]
+    default: return nil
+    }
+}
+
 @_cdecl("cv_sealer_create")
 public func cv_sealer_create(
+    _ policy: Int32,
     _ handle: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ handleLen: UnsafeMutablePointer<Int>,
     _ pub: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ pubLen: UnsafeMutablePointer<Int>,
     _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
@@ -89,10 +103,15 @@ public func cv_sealer_create(
         err.pointee = cstr("no Secure Enclave")
         return 6
     }
+    guard let flags = accessFlags(policy) else {
+        err.pointee = cstr("unknown key policy \(policy)")
+        return 1
+    }
     // A biometryCurrentSet key cannot be made without Touch ID; check first
     // (no prompt) so the caller gets a plain answer, not an OS status.
+    // Only the Touch ID policy needs this; a password key does not.
     var canErr: NSError?
-    if !LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canErr), noBiometry(canErr) {
+    if policy == 0, !LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canErr), noBiometry(canErr) {
         err.pointee = cstr(canErr?.localizedDescription ?? "Touch ID not available")
         return 7
     }
@@ -100,7 +119,7 @@ public func cv_sealer_create(
     guard let ac = SecAccessControlCreateWithFlags(
         nil,
         kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        [.privateKeyUsage, .biometryCurrentSet],
+        flags,
         &cfErr
     ) else {
         err.pointee = cstr("access control failed")
@@ -123,13 +142,16 @@ public func cv_sealer_agree(
     _ handle: UnsafePointer<UInt8>, _ handleLen: Int,
     _ peer: UnsafePointer<UInt8>, _ peerLen: Int,
     _ reason: UnsafePointer<CChar>,
+    _ allowPassword: Int32,
     _ token: Int64,
     _ out: UnsafeMutablePointer<UInt8>,
     _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
 ) -> Int32 {
     let ctx = LAContext()
     ctx.localizedReason = String(cString: reason)
-    ctx.localizedFallbackTitle = ""
+    // A key that allows the Mac password must show the "Use Password…"
+    // button; a Touch ID only key keeps it hidden.
+    if allowPassword == 0 { ctx.localizedFallbackTitle = "" }
     ctx.touchIDAuthenticationAllowableReuseDuration = 0
     guard register(token, ctx) else {
         _ = finish(token)
@@ -186,4 +208,30 @@ public func cv_sealer_agree(
         err.pointee = cstr("agree: \(error)")
         return 3
     }
+}
+
+// cv_auth_capabilities reports what this Mac can do, without any prompt.
+// out[0] secure enclave available (0/1)
+// out[1] biometry type: 0 none, 1 touchID, 2 faceID, 3 opticID, 4 unknown
+// out[2] canEvaluate biometrics: 0 ok, else LAError code (positive)
+// out[3] canEvaluate deviceOwnerAuthentication: 0 ok, else LAError code
+// LAError codes are negative in Swift; they are negated here.
+@_cdecl("cv_auth_capabilities")
+public func cv_auth_capabilities(_ out: UnsafeMutablePointer<Int32>) {
+    out[0] = SecureEnclave.isAvailable ? 1 : 0
+    let bio = LAContext()
+    var e1: NSError?
+    let okBio = bio.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &e1)
+    switch bio.biometryType {
+    case .touchID: out[1] = 1
+    case .faceID: out[1] = 2
+    case .opticID: out[1] = 3
+    case .none: out[1] = 0
+    @unknown default: out[1] = 4
+    }
+    out[2] = okBio ? 0 : Int32(-(e1?.code ?? -1))
+    let any = LAContext()
+    var e2: NSError?
+    let okAny = any.canEvaluatePolicy(.deviceOwnerAuthentication, error: &e2)
+    out[3] = okAny ? 0 : Int32(-(e2?.code ?? -1))
 }

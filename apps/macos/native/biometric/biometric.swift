@@ -89,18 +89,24 @@ private func mapCanEvaluate(_ error: NSError?) -> Int32 {
 @_cdecl("cv_biometric_evaluate")
 public func cv_biometric_evaluate(
     _ reason: UnsafePointer<CChar>,
+    _ allowPassword: Int32,
     _ token: Int64,
     _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
 ) -> Int32 {
+    let policy: LAPolicy = allowPassword == 0 ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
     let text = String(cString: reason)
     let ctx = LAContext()
     ctx.localizedReason = text
-    ctx.localizedFallbackTitle = ""
+    if allowPassword == 0 {
+        ctx.localizedFallbackTitle = ""
+    } else {
+        ctx.localizedFallbackTitle = "Use Mac password"
+    }
     ctx.touchIDAuthenticationAllowableReuseDuration = 0
     ctx.localizedCancelTitle = "Cancel"
 
     var canErr: NSError?
-    guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canErr) else {
+    guard ctx.canEvaluatePolicy(policy, error: &canErr) else {
         err.pointee = cstr(canErr?.localizedDescription ?? "biometry unavailable")
         return mapCanEvaluate(canErr)
     }
@@ -113,7 +119,7 @@ public func cv_biometric_evaluate(
     let done = DispatchSemaphore(value: 0)
     var ok = false
     var evalErr: Error?
-    ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: text) { success, e in
+    ctx.evaluatePolicy(policy, localizedReason: text) { success, e in
         ok = success
         evalErr = e
         done.signal()

@@ -6,8 +6,8 @@ package sealer
 #cgo LDFLAGS: -L${SRCDIR} -lcvsealer -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -framework Foundation -framework CryptoKit -framework LocalAuthentication -framework Security
 #include <stdint.h>
 #include <stdlib.h>
-int cv_sealer_create(uint8_t **handle, long *hlen, uint8_t **pub, long *plen, char **err);
-int cv_sealer_agree(const uint8_t *handle, long hlen, const uint8_t *peer, long plen, const char *reason, int64_t token, uint8_t *out, char **err);
+int cv_sealer_create(int32_t policy, uint8_t **handle, long *hlen, uint8_t **pub, long *plen, char **err);
+int cv_sealer_agree(const uint8_t *handle, long hlen, const uint8_t *peer, long plen, const char *reason, int32_t allowPassword, int64_t token, uint8_t *out, char **err);
 void cv_sealer_cancel(int64_t token);
 */
 import "C"
@@ -24,11 +24,15 @@ type realNative struct{}
 
 var nextToken atomic.Int64
 
-func (realNative) create(id, label string) error {
+func (realNative) create(id, label string, policy Policy) error {
+	np, err := policy.native()
+	if err != nil {
+		return err
+	}
 	var h, p *C.uint8_t
 	var hl, pl C.long
 	var cerr *C.char
-	rc := C.cv_sealer_create(&h, &hl, &p, &pl, &cerr)
+	rc := C.cv_sealer_create(C.int32_t(np), &h, &hl, &p, &pl, &cerr)
 	if rc != 0 {
 		return fmt.Errorf("sealer: create: %s", takeErr(cerr))
 	}
@@ -40,7 +44,7 @@ func (realNative) create(id, label string) error {
 	if len(pub) != wrapPubLen {
 		return errors.New("sealer: create: bad public key")
 	}
-	if err := writeKeyFile(id, label, handle, pub); err != nil {
+	if err := writeKeyFile(id, label, policy, handle, pub); err != nil {
 		return err
 	}
 	return nil
@@ -62,7 +66,7 @@ func (realNative) wrap(id, label string, plaintext []byte) ([]byte, int32, strin
 }
 
 func (realNative) unwrap(ctx context.Context, id, label string, wrapped []byte, reason string) ([]byte, int32, string) {
-	handle, pub, err := readKeyFile(id, label)
+	handle, pub, policy, err := readKeyRecord(id, label)
 	if err != nil {
 		if errors.Is(err, errUnknownFile) {
 			return nil, codeUnknownKey, "unknown key"
@@ -74,7 +78,7 @@ func (realNative) unwrap(ctx context.Context, id, label string, wrapped []byte, 
 	if err != nil {
 		return nil, codeError, err.Error()
 	}
-	shared, code, detail := agree(ctx, handle, eph, reason)
+	shared, code, detail := agree(ctx, handle, eph, reason, policy.AllowsPassword())
 	if code != codeOK {
 		wipe(shared)
 		return nil, code, detail
@@ -97,12 +101,16 @@ func (realNative) delete(id, label string) (int32, string) {
 	return codeOK, ""
 }
 
-func agree(ctx context.Context, handle, peer []byte, reason string) ([]byte, int32, string) {
+func agree(ctx context.Context, handle, peer []byte, reason string, allowPassword bool) ([]byte, int32, string) {
 	if len(handle) == 0 || len(peer) == 0 {
 		return nil, codeError, "empty key"
 	}
 	creason := C.CString(reason)
 	defer C.free(unsafe.Pointer(creason))
+	allow := C.int32_t(0)
+	if allowPassword {
+		allow = 1
+	}
 	token := nextToken.Add(1)
 	stop := withdrawOnDone(ctx, token)
 	out := make([]byte, 32)
@@ -110,7 +118,7 @@ func agree(ctx context.Context, handle, peer []byte, reason string) ([]byte, int
 	rc := C.cv_sealer_agree(
 		(*C.uint8_t)(unsafe.Pointer(&handle[0])), C.long(len(handle)),
 		(*C.uint8_t)(unsafe.Pointer(&peer[0])), C.long(len(peer)),
-		creason, C.int64_t(token),
+		creason, allow, C.int64_t(token),
 		(*C.uint8_t)(unsafe.Pointer(&out[0])),
 		&cerr,
 	)

@@ -27,7 +27,7 @@ func newFake() *fakeNative {
 	return &fakeNative{keys: map[string]fakeKey{}, plain: map[string][]byte{}}
 }
 
-func (f *fakeNative) create(id, label string) error {
+func (f *fakeNative) create(id, label string, _ Policy) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys[id] = fakeKey{label: label}
