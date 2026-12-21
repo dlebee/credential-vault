@@ -1439,6 +1439,12 @@ const IconFinger = () => (
     <path d="M7 10a5 5 0 0 1 10 0M8.5 15a5 5 0 0 1-1-3M16.8 11c0 3-.6 5.6-1.8 8M12 10c0 4-.8 7.3-2.4 10M9.8 12c0 2.4-.4 4.4-1.2 6" />
   </svg>
 );
+const IconAsk = () => (
+  <svg {...BI}>
+    <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" />
+    <path d="M12 17h.01" />
+  </svg>
+);
 const IconKey = () => (
   <svg {...BI}>
     <circle cx="8" cy="15" r="4" />
@@ -1448,7 +1454,7 @@ const IconKey = () => (
 /** BuddyDial is one vault: its name above, a ring that drains with the
  * time left, and the action inside. Locking soon splits the inside into
  * Keep open (left) and Lock (right). */
-function BuddyDial({ v, now, soon, working, onLock, onUnlock, onKeep, onOpen }) {
+function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, onOpen }) {
   const name = vaultName(v);
   const open = vaultState(v) === "open";
   const size = 56;
@@ -1471,7 +1477,11 @@ function BuddyDial({ v, now, soon, working, onLock, onUnlock, onKeep, onOpen }) 
             <circle cx="28" cy="28" r={r} fill="none" class="fill" stroke-width="4" stroke-linecap="round" stroke-dasharray={frac * c + " " + c} transform="rotate(-90 28 28)" />
           ) : null}
         </svg>
-        {busy ? (
+        {asking ? (
+          <span class="dial-in ask" role="status" aria-label={"Asking to unlock " + name} title="Waiting for Touch ID">
+            <IconAsk />
+          </span>
+        ) : busy ? (
           <span class="dial-in wait" role="status" aria-label={"Waiting for " + name}>
             …
           </span>
@@ -1494,7 +1504,7 @@ function BuddyDial({ v, now, soon, working, onLock, onUnlock, onKeep, onOpen }) 
           </button>
         )}
       </div>
-      <span class="dial-time mono">{busy ? "waiting" : open ? left : "locked"}</span>
+      <span class="dial-time mono">{asking ? "asking" : busy ? "waiting" : open ? left : "locked"}</span>
       <span class="sr-only">{status}</span>
     </div>
   );
@@ -1521,7 +1531,32 @@ function BuddyBubble({ v, now, side, working, keepOpenAdds, onKeep, onDismiss })
   );
 }
 
-export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote }) {
+/** AskBubble is the speech bubble beside the pill while an app asks to
+ * unlock a vault: who asks, for which vault, and why. Touch ID answers. */
+function AskBubble({ approval, side }) {
+  const app = approval.app || "An app";
+  const vault = approval.vault || "a vault";
+  // The reason is the Touch ID text: "unlock vault “dev” for 7 minutes
+  // because Claude Desktop asked: “push the branch”". Show the parts.
+  const reason = String(approval.reason || "");
+  const asked = reason.match(/asked: “([^]*)”\s*$/);
+  const why = asked ? asked[1] : reason;
+  const span = reason.match(/ for (\d+ (?:minutes?|hours?))/);
+  return (
+    <div class={"bud-bubble bud-ask " + (side === "left" ? "to-right" : "to-left")} role="status" aria-label={app + " asks to unlock " + vault}>
+      <div class="bub-top">
+        <span>
+          <b>{app}</b> asks to unlock <b>{vault}</b>
+          {span ? " for " + span[1] : ""}
+        </span>
+      </div>
+      {why ? <div class="bub-why">“{why}”</div> : null}
+      <div class="bub-hint">Answer with Touch ID</div>
+    </div>
+  );
+}
+
+export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote, approval }) {
   const anyOpen = vaults.some((v) => vaultState(v) === "open");
   const soonOf = (v) => {
     const open = vaultState(v) === "open";
@@ -1535,10 +1570,14 @@ export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, re
     .sort((a, b) => remainingMs(pick(a, "openUntil", "OpenUntil"), now) - remainingMs(pick(b, "openUntil", "OpenUntil"), now))[0];
   // A short note from the app (such as which sign-in gh uses) shows in the
   // same place when no vault is about to lock.
-  const showNote = !bubble && note;
+  // An app asking to unlock comes first: it waits on the person now.
+  const ask = approval && (approval.vault || approval.app) ? approval : null;
+  const showBubble = !ask && bubble;
+  const showNote = !ask && !bubble && note;
   return (
-    <div class={"buddy-wrap" + (bubble || showNote ? " has-bubble" : "") + (side === "left" ? " side-left" : "")} ref={cardRef}>
-      {bubble ? <BuddyBubble v={bubble} now={now} side={side} working={working} keepOpenAdds={keepOpenAdds} onKeep={onKeep} onDismiss={onDismissBubble} /> : null}
+    <div class={"buddy-wrap" + (ask || bubble || showNote ? " has-bubble" : "") + (side === "left" ? " side-left" : "")} ref={cardRef}>
+      {ask ? <AskBubble approval={ask} side={side} /> : null}
+      {showBubble ? <BuddyBubble v={bubble} now={now} side={side} working={working} keepOpenAdds={keepOpenAdds} onKeep={onKeep} onDismiss={onDismissBubble} /> : null}
       {showNote ? (
         <div class={"bud-bubble bud-note " + (side === "left" ? "to-right" : "to-left")} role="status">
           <div class="bub-top">
@@ -1572,7 +1611,7 @@ export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, re
         {vaults.map((v) => {
           const name = vaultName(v);
           const soon = soonOf(v);
-          return <BuddyDial key={name} v={v} now={now} soon={soon} working={working} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
+          return <BuddyDial key={name} v={v} now={now} soon={soon} working={working} asking={!!ask && ask.vault === name} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
         })}
         <div class="bud-foot">
           <button

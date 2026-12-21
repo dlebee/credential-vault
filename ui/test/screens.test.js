@@ -416,6 +416,28 @@ describe("screens", () => {
     expect(text(root)).toContain("TICKED-RULE.example:443");
   });
 
+  it("shows an app asking to unlock as a bubble, with a question mark on the dial", async () => {
+    const { root, bridge } = await mount("#/buddy");
+    await waitFor(() => !!root.querySelector(".dial"));
+    bridge.emit("approval.pending", {
+      vault: "git",
+      app: "Claude Code",
+      reason: "unlock vault “git” for 7 minutes because Claude Code asked: “push the branch”",
+    });
+    await waitFor(() => !!root.querySelector(".bud-ask"));
+    const bubble = root.querySelector(".bud-ask");
+    expect(bubble.textContent).toContain("Claude Code asks to unlock git for 7 minutes");
+    expect(bubble.textContent).toContain("“push the branch”");
+    // No toast banner inside the buddy window.
+    expect(root.querySelector(".toasts .banner")).toBeFalsy();
+    const dial = [...root.querySelectorAll(".dial")].find((d) => d.textContent.includes("git"));
+    expect(dial.querySelector('.dial-in.ask[aria-label="Asking to unlock git"]')).toBeTruthy();
+    expect(dial.querySelector('button[aria-label="Lock"], button[aria-label="Unlock"]')).toBeFalsy();
+    bridge.emit("approval.done", { vault: "git" });
+    await waitFor(() => !root.querySelector(".bud-ask"));
+    expect(root.querySelector(".dial-in.ask")).toBeFalsy();
+  });
+
   it("shows a vault.reminder inside the buddy row, with no separate card", async () => {
     const { root, bridge } = await mount("#/buddy");
     bridge.emit("vault.reminder", { vault: "git" });

@@ -28,6 +28,7 @@ func (h *harness) controlHandler() http.Handler {
 	mux.HandleFunc("/__test/channels", h.handleChannels)
 	mux.HandleFunc("/__test/github/approve", h.handleGitHubApprove)
 	mux.HandleFunc("/__test/entra/approve", h.handleEntraApprove)
+	mux.HandleFunc("/__test/approval", h.handleApproval)
 	return mux
 }
 
@@ -269,4 +270,29 @@ func loopbackRequest(r *http.Request) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
+}
+
+// handleApproval raises or ends the "an app asks to unlock" state an MCP
+// unlock shows while its Touch ID prompt is up, without an MCP client.
+func (h *harness) handleApproval(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Vault  string `json:"vault"`
+		App    string `json:"app"`
+		Reason string `json:"reason"`
+		Done   bool   `json:"done"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if body.Done {
+		h.Engine.ApprovalDone(body.Vault)
+	} else {
+		h.Engine.ApprovalPending(body.Vault, body.App, body.Reason)
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }

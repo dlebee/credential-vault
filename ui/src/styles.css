@@ -472,3 +472,11 @@ main.page { padding: 14px 20px; gap: 10px; }
 .trust-check { flex: 1 1 100%; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .trust-files { margin: 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
 .trust-act { display: flex; justify-content: flex-end; gap: 8px; }
+.bud-ask, .bud-ask::before { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.bud-ask .bub-top { padding-right: 0; }
+.bub-why { margin-top: 6px; color: var(--ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.bub-hint { margin-top: 6px; color: var(--ink-muted); font-size: 11px; }
+.dial .dial-in.ask, .dial.locked .dial-in.ask { cursor: default; color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); animation: ask-pulse 1.4s ease-in-out infinite; }
+@keyframes ask-pulse { 50% { background: color-mix(in srgb, var(--accent) 30%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .dial-in.ask { animation: none; } }
+.dial-in.ask svg { width: 20px; height: 20px; stroke-width: 2.4; }

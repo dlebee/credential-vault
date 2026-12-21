@@ -302,6 +302,7 @@ export function App({ bridge }) {
         settings={settings}
         reminder={reminderVault}
         onDismissReminder={() => setReminder(null)}
+        approval={approval}
         bridge={bridge}
         refreshVaults={refreshVaults}
         onTouchId={onTouchId}
@@ -340,7 +341,7 @@ export function App({ bridge }) {
   return (
     <>
       <div class="toasts">
-        {approval ? <ApprovalBanner app={approval.app || ""} vault={approval.vault || ""} reason={approval.reason || ""} /> : null}
+        {approval && route.screen !== "buddy" ? <ApprovalBanner app={approval.app || ""} vault={approval.vault || ""} reason={approval.reason || ""} /> : null}
         {reminderVault && route.screen !== "buddy" ? (
           <MainReminder
             name={vaultLabel(reminderVault)}
