@@ -1,3 +1,4 @@
+import { withMethod } from "../authname.js";
 import { useEffect, useState } from "preact/hooks";
 import { asArray, pick } from "../format.js";
 import { href } from "../routes.js";
@@ -220,7 +221,7 @@ export function SettingsPairedContainer({ bridge, onTouchId, sub }) {
           pending={screen.busy === "pair"}
           touchId
           error={screen.error}
-          confirmLabel="Pair"
+          confirmLabel={withMethod("Pair")}
           onClose={() => setPairOpen(false)}
           onConfirm={(typed) =>
             screen.run(

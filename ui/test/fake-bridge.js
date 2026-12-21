@@ -228,11 +228,25 @@ export function createFakeBridge(overrides = {}) {
     if (st === "available") return { kind, built: true, availability: "available" };
     return { kind, built: true, availability: "not-available", reason: st };
   }
+  // The core names every method (from the method itself); the fake does the
+  // same, and says which one a request asks by default.
+  const KIND_NAMES = { touchid: "Touch ID", macpassword: "Mac password", fido2: "security key", passkey: "iPhone passkey" };
+  function withNames(u) {
+    if (!u) return u;
+    const methods = (u.methods || []).map((m) => ({ ...m, name: m.name || KIND_NAMES[m.kind] || m.kind }));
+    let asks = "";
+    if ((u.k || 1) === 1) {
+      const first = u.primary || ((u.slots || [])[0] || [])[0] || "";
+      const m = methods.find((x) => x.id === first);
+      asks = m ? m.name : "";
+    }
+    return { ...u, methods, asks: u.asks !== undefined ? u.asks : asks, kindNames: { ...KIND_NAMES } };
+  }
   function setupOptions() {
     const t = state.touchID || "available";
     const pw = state.macPassword ? { kind: "macpassword", built: true, availability: state.macPassword } : { kind: "macpassword", built: false };
     return {
-      methods: [{ kind: "touchid", built: true, availability: t }, pw, extraMethod("fido2", state.securityKey), extraMethod("passkey", state.passkey)],
+      methods: [{ kind: "touchid", built: true, availability: t }, pw, extraMethod("fido2", state.securityKey), extraMethod("passkey", state.passkey)].map((m) => ({ ...m, name: KIND_NAMES[m.kind] })),
       canFinish: t !== "not-available" || state.macPassword === "available" || state.securityKey === "available" || state.passkey === "available",
       pending: !!state.setupPending,
     };
@@ -320,7 +334,7 @@ export function createFakeBridge(overrides = {}) {
       case "vault.newRecoveryCode":
         return { shown: true };
       case "unlock.settings":
-        return state.unlock;
+        return withNames(state.unlock);
       case "unlock.add": {
         // Mirrors the core: refused with its reason, else registered and put
         // in the rule's first slot.
@@ -333,7 +347,7 @@ export function createFakeBridge(overrides = {}) {
           methods: [...state.unlock.methods, { id, kind: args.kind, inRule: true, usable: true }],
           slots: [[...state.unlock.slots[0], id], ...state.unlock.slots.slice(1)],
         };
-        return state.unlock;
+        return withNames(state.unlock);
       }
       case "unlock.stop":
         state.unlock = {
@@ -341,20 +355,20 @@ export function createFakeBridge(overrides = {}) {
           methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: false } : m)),
           slots: [state.unlock.slots[0].filter((x) => x !== args.id)],
         };
-        return state.unlock;
+        return withNames(state.unlock);
       case "unlock.use":
         state.unlock = {
           ...state.unlock,
           methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: true } : m)),
           slots: [[...state.unlock.slots[0], args.id]],
         };
-        return state.unlock;
+        return withNames(state.unlock);
       case "unlock.primary":
         state.unlock = { ...state.unlock, primary: args.id || "" };
-        return state.unlock;
+        return withNames(state.unlock);
       case "unlock.adopt":
         state.unlock = { ...state.unlock, ruleFormat: true, moveOffered: false };
-        return state.unlock;
+        return withNames(state.unlock);
       case "state.refused":
         return { files: state.refused || ["rules/prod.json"] };
       case "state.trust":

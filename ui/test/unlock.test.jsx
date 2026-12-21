@@ -199,9 +199,9 @@ describe("unlock settings", () => {
 
   it("describes rules with several methods and a spare", () => {
     const methods = [
-      { id: "touchid", kind: "touchid" },
-      { id: "keyA", kind: "fido2" },
-      { id: "keyB", kind: "fido2" },
+      { id: "touchid", kind: "touchid", name: "Touch ID" },
+      { id: "keyA", kind: "fido2", name: "security key" },
+      { id: "keyB", kind: "fido2", name: "security key" },
     ];
     expect(unlockRuleText({ k: 1, slots: [["touchid"]], methods })).toBe("Touch ID alone");
     expect(unlockRuleText({ k: 2, slots: [["touchid"], ["keyA", "keyB"]], methods })).toBe("all of: Touch ID; keyA or keyB");
@@ -210,13 +210,13 @@ describe("unlock settings", () => {
 
   it("names security keys, and tells a second one of a kind apart", () => {
     const methods = [
-      { id: "touchid", kind: "touchid" },
-      { id: "fido2", kind: "fido2" },
-      { id: "fido2-2", kind: "fido2" },
-      { id: "passkey-2", kind: "passkey" },
+      { id: "touchid", kind: "touchid", name: "Touch ID" },
+      { id: "fido2", kind: "fido2", name: "security key" },
+      { id: "fido2-2", kind: "fido2", name: "security key" },
+      { id: "passkey-2", kind: "passkey", name: "iPhone passkey" },
     ];
-    expect(unlockRuleText({ k: 1, slots: [["touchid", "fido2", "fido2-2"]], methods })).toBe("Touch ID or Security key or Security key 2 alone");
-    expect(unlockRuleText({ k: 2, slots: [["touchid"], ["fido2", "fido2-2"]], methods })).toBe("all of: Touch ID; Security key or Security key 2");
+    expect(unlockRuleText({ k: 1, slots: [["touchid", "fido2", "fido2-2"]], methods })).toBe("Touch ID or security key or security key 2 alone");
+    expect(unlockRuleText({ k: 2, slots: [["touchid"], ["fido2", "fido2-2"]], methods })).toBe("all of: Touch ID; security key or security key 2");
     expect(unlockRuleText({ k: 1, slots: [["passkey-2"]], methods })).toBe("iPhone passkey 2 alone");
   });
 
@@ -388,7 +388,7 @@ describe("primary method and a backup for one request", () => {
     const bridge = createFakeBridge({ unlock: { ...two, primary: "fido2" } });
     const calls = withArgs(bridge);
     const { root } = await mount("#/DVault/research", bridge);
-    await waitFor(() => !!button(root, "Unlock with Security key"));
+    await waitFor(() => !!button(root, "Unlock with security key"));
     expect(button(root, "Unlock with Touch ID")).toBeUndefined();
     button(root, "Use another method").click();
     await waitFor(() => !!button(root, "Use Touch ID"));
@@ -413,9 +413,52 @@ describe("primary method and a backup for one request", () => {
     const bridge = createFakeBridge({ unlock: { ...two, primary: "fido2" } });
     const calls = withArgs(bridge);
     const { root } = await mount("#/DVault/research", bridge);
-    await waitFor(() => !!button(root, "Unlock with Security key"));
-    button(root, "Unlock with Security key").click();
+    await waitFor(() => !!button(root, "Unlock with security key"));
+    button(root, "Unlock with security key").click();
     await waitFor(() => calls.some((c) => c.cmd === "vault.unlock"));
     expect(calls.find((c) => c.cmd === "vault.unlock").args.useMethod).toBeUndefined();
+  });
+});
+
+describe("labels name the method that will be asked", () => {
+  it("names the method, or says authentication when none is known", async () => {
+    const { setAuthName, waitingFor, withMethod } = await import("../src/authname.js");
+    setAuthName("Mac password");
+    expect(waitingFor()).toBe("Waiting for Mac password");
+    expect(withMethod("Add")).toBe("Add with Mac password");
+    expect(waitingFor("security key")).toBe("Waiting for security key");
+    setAuthName("");
+    expect(waitingFor()).toBe("Waiting for authentication");
+    expect(withMethod("Create")).toBe("Create with authentication");
+  });
+
+  it("takes the name from the core's unlock settings (Mac password as primary)", async () => {
+    const bridge = createFakeBridge({
+      unlock: {
+        ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1,
+        slots: [["touchid", "macpassword"]], primary: "macpassword",
+        methods: [{ id: "touchid", kind: "touchid", inRule: true }, { id: "macpassword", kind: "macpassword", inRule: true }],
+        otherMethods: true, enrollable: {},
+      },
+    });
+    const { root } = await mount("#/DVaults", bridge);
+    const has = () => [...root.querySelectorAll("li.vrow button")].some((b) => b.textContent.trim() === "Unlock with Mac password");
+    await waitFor(has);
+    expect(has()).toBe(true);
+  });
+
+  it("says authentication when the rule needs several methods", async () => {
+    const bridge = createFakeBridge({
+      unlock: {
+        ruleFormat: true, moveOffered: false, moveDisabled: false, k: 2,
+        slots: [["touchid"], ["macpassword"]],
+        methods: [{ id: "touchid", kind: "touchid", inRule: true }, { id: "macpassword", kind: "macpassword", inRule: true }],
+        otherMethods: true, enrollable: {},
+      },
+    });
+    const { root } = await mount("#/DVaults", bridge);
+    const has = () => [...root.querySelectorAll("li.vrow button")].some((b) => b.textContent.trim() === "Unlock with authentication");
+    await waitFor(has);
+    expect(has()).toBe(true);
   });
 });

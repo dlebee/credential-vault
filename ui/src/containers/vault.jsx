@@ -1,3 +1,4 @@
+import { withMethod } from "../authname.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { asArray, pick, pluginId, pluginName, vaultName, vaultState } from "../format.js";
 import { href, resolveSelectedPlugin } from "../routes.js";
@@ -206,7 +207,7 @@ export function VaultContainer({
         const inRule = new Set(asArray(u.slots).flat());
         const methods = asArray(u.methods)
           .filter((m) => inRule.has(pick(m, "id", "ID")))
-          .map((m) => ({ id: pick(m, "id", "ID"), kind: pick(m, "kind", "Kind") }));
+          .map((m) => ({ id: pick(m, "id", "ID"), kind: pick(m, "kind", "Kind"), name: pick(m, "name", "Name") }));
         setChoices({ primary: u.primary || "", methods });
       })
       .catch(() => {});
@@ -521,7 +522,7 @@ export function VaultContainer({
               {updateAsk.tools.length ? <p>New tools: {updateAsk.tools.join(", ")}</p> : null}
             </>
           }
-          confirmLabel="Update"
+          confirmLabel={withMethod("Update")}
           pending={screen.busy === "update"}
           touchId
           onClose={() => setUpdateAsk(null)}

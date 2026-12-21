@@ -27,7 +27,7 @@ func (macPassword) Kind() string { return MethodMacPassword }
 
 // Prompt keeps the system's "Use Password…" and shows the reason.
 func (macPassword) Prompt() PromptOptions {
-	return PromptOptions{PasswordFallback: true, ShowsReason: true}
+	return PromptOptions{PasswordFallback: true, ShowsReason: true, Name: "Mac password"}
 }
 
 func (p macPassword) Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error) {

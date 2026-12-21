@@ -1,3 +1,4 @@
+import { setAuthName } from "../src/authname.js";
 import { describe, expect, it, beforeEach } from "vitest";
 import { mount, text, waitFor } from "./helpers.jsx";
 import { createFakeBridge } from "./fake-bridge.js";
@@ -193,8 +194,8 @@ describe("screens", () => {
     const inst = await mount("#/DInstall/git");
     await waitFor(() => text(inst.root).includes("Add Git") || text(inst.root).includes("Which vault"));
     expect(text(inst.root)).toContain("Which vault");
-    expect(text(inst.root)).not.toMatch(/Touch ID/);
-    expect([...inst.root.querySelectorAll("button")].some((b) => /^(Add|Unlock .+ and add)$/.test(b.textContent.trim()))).toBe(true);
+    // The button names the method that will be asked (Touch ID here).
+    expect([...inst.root.querySelectorAll("button")].some((b) => /^(Add with Touch ID|Unlock .+ and add with Touch ID)$/.test(b.textContent.trim()))).toBe(true);
     document.body.innerHTML = "";
     const needsHosts = createFakeBridge();
     const inner = needsHosts.call.bind(needsHosts);
@@ -649,7 +650,7 @@ describe("screens", () => {
     input.value = "Zed";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    const confirm = [...root.querySelectorAll("[role=dialog] button")].find((b) => b.textContent.trim() === "Pair");
+    const confirm = [...root.querySelectorAll("[role=dialog] button")].find((b) => b.textContent.trim() === "Pair with Touch ID");
     confirm.click();
     await waitFor(() => text(root).includes("native window") && bridge.state.mcp.apps.some((a) => a.name === "Zed"));
     expect(text(root)).toContain("The pairing code is shown in a native window.");
@@ -670,8 +671,7 @@ describe("screens", () => {
     const { root, bridge } = await mount("#/DVaults");
     bridge.emit("approval.pending", { vault: "prod", app: "Cursor", reason: "kubectl get pods" });
     await waitFor(() => text(root).includes("Cursor is asking to unlock prod: kubectl get pods"));
-    expect(text(root)).toContain("Waiting for approval");
-    expect(text(root)).not.toContain("Touch ID");
+    expect(text(root)).toContain("Waiting for Touch ID");
     bridge.emit("approval.done", { vault: "prod" });
     await waitFor(() => !text(root).includes("Cursor is asking to unlock prod"));
     expect(text(root)).not.toContain("Cursor is asking to unlock prod");
@@ -797,7 +797,7 @@ describe("all vaults launcher", () => {
     const { root } = await mount("#/DVaults");
     const row = [...root.querySelectorAll("li.vrow")].find((r) => r.textContent.includes("research"));
     expect(row).toBeTruthy();
-    const unlock = [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock");
+    const unlock = [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock with Touch ID");
     unlock.click();
     await waitFor(() => location.hash.includes("DVault/research"));
     expect(location.hash).toContain("DVault/research");
@@ -817,7 +817,7 @@ describe("all vaults launcher", () => {
     };
     const { root } = await mount("#/DVaults", bridge);
     const row = [...root.querySelectorAll("li.vrow")].find((r) => r.textContent.includes("research"));
-    [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock").click();
+    [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock with Touch ID").click();
     await waitFor(() => location.hash.includes("DVault/research"));
     expect(location.hash).toContain("DVault/research");
     release();
@@ -836,7 +836,7 @@ describe("all vaults launcher", () => {
     };
     const { root } = await mount("#/DVaults", bridge);
     const row = [...root.querySelectorAll("li.vrow")].find((r) => r.textContent.includes("research"));
-    [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock").click();
+    [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock with Touch ID").click();
     await waitFor(() => location.hash.includes("DVault/research"));
     fail(new Error("rules/research.json was changed outside Credential Vault, so it is not used"));
     await waitFor(() => text(root).includes("rules/research.json was changed outside Credential Vault"));
@@ -926,8 +926,10 @@ describe("install progress", () => {
     const bar = root.querySelector("progress");
     expect(bar.max).toBe(52428800);
     expect(bar.value).toBe(26214400);
+    // No method known (the name is reset): the neutral word.
+    setAuthName("");
     render(h(InstallProgress, { progress: { phase: "approve" } }), root);
-    expect(text(root)).toContain("Downloads done and checked. Waiting for approval");
+    expect(text(root)).toContain("Downloads done and checked. Waiting for authentication");
     render(h(InstallProgress, { progress: { phase: "transfer" } }), root);
     expect(text(root)).toContain("Installing in the vault");
     render(h(InstallProgress, { progress: null, fallback: "Preparing the install…" }), root);

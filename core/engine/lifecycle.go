@@ -840,6 +840,8 @@ func (e *Engine) TouchIDAvailability(ctx context.Context) biometric.Availability
 // SetupMethod is one unlock method the first-run setup lists.
 type SetupMethod struct {
 	Kind string `json:"kind"`
+	// Name is how the app names it, from the method itself when built.
+	Name string `json:"name"`
 	// Built is false for a method this app does not have yet: listed so
 	// the page is honest about what is planned, never offered.
 	Built bool `json:"built"`
@@ -904,6 +906,11 @@ func (e *Engine) SetupOptions(ctx context.Context) SetupOptions {
 		}
 		out.Methods = append(out.Methods, m)
 	}
+	for i := range out.Methods {
+		if e != nil && e.vaults != nil {
+			out.Methods[i].Name = e.vaults.MethodName(out.Methods[i].Kind)
+		}
+	}
 	return out
 }
 
@@ -924,6 +931,9 @@ func (e *Engine) macPasswordAvailable(ctx context.Context) error {
 type UnlockMethod struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
+	// Name is how the app names it ("Touch ID", "Mac password"), from the
+	// method's own implementation.
+	Name string `json:"name"`
 	// InRule is true when some slot of the rule names this method, so it
 	// takes part in opening the vaults.
 	InRule bool `json:"inRule"`
@@ -966,6 +976,14 @@ type UnlockSettings struct {
 	// Primary is the method asked by default ("" means the rule's order);
 	// another can be chosen for one request.
 	Primary string `json:"primary"`
+	// Asks names the method a request asks by default ("Touch ID", "Mac
+	// password"): the primary, else the rule's first. Empty when the rule
+	// needs several methods, so no single one answers: say "authentication".
+	Asks string `json:"asks"`
+	// KindNames names every method kind the app knows, from the methods
+	// themselves (or the core's names for kinds this build lacks), so the
+	// UI never names a method on its own.
+	KindNames map[string]string `json:"kindNames"`
 }
 
 // UnlockSettings reports the installation's unlock rule and, per method,
@@ -982,16 +1000,31 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 	if !ok {
 		return UnlockSettings{}, vaults.ErrNoInstallation
 	}
-	out := UnlockSettings{MoveDisabled: moveDisabled(), TouchID: string(e.TouchIDAvailability(ctx))}
+	out := UnlockSettings{MoveDisabled: moveDisabled(), TouchID: string(e.TouchIDAvailability(ctx)), KindNames: map[string]string{}}
+	for _, k := range []string{vaults.MethodTouchID, vaults.MethodMacPassword, vaults.MethodFIDO2, vaults.MethodPasskey} {
+		out.KindNames[k] = e.vaults.MethodName(k)
+	}
 	if !inst.UnlockRule {
 		out.MoveOffered = !out.MoveDisabled
 		out.K = 1
 		out.Slots = [][]string{{vaults.MethodTouchID}}
-		out.Methods = []UnlockMethod{{ID: vaults.MethodTouchID, Kind: vaults.MethodTouchID, InRule: true}}
+		out.Methods = []UnlockMethod{{ID: vaults.MethodTouchID, Kind: vaults.MethodTouchID, Name: e.vaults.MethodName(vaults.MethodTouchID), InRule: true}}
+		out.Asks = e.vaults.MethodName(vaults.MethodTouchID)
 	} else {
 		out.RuleFormat = true
 		out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
 		out.Primary = inst.Rule.Primary
+		if inst.Rule.K == 1 {
+			first := inst.Rule.Primary
+			if first == "" && len(inst.Rule.Slots) > 0 && len(inst.Rule.Slots[0]) > 0 {
+				first = inst.Rule.Slots[0][0]
+			}
+			for _, m := range inst.Rule.Methods {
+				if m.ID == first {
+					out.Asks = e.vaults.MethodName(m.Kind)
+				}
+			}
+		}
 		inRule := map[string]bool{}
 		for _, slot := range inst.Rule.Slots {
 			for _, id := range slot {
@@ -999,7 +1032,7 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 			}
 		}
 		for _, m := range inst.Rule.Methods {
-			out.Methods = append(out.Methods, UnlockMethod{ID: m.ID, Kind: m.Kind, InRule: inRule[m.ID]})
+			out.Methods = append(out.Methods, UnlockMethod{ID: m.ID, Kind: m.Kind, Name: e.vaults.MethodName(m.Kind), InRule: inRule[m.ID]})
 			if m.Kind != vaults.MethodTouchID {
 				out.OtherMethods = true
 			}

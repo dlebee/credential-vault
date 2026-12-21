@@ -1036,9 +1036,26 @@ func TestEnginePrimaryMethodAndUseMethod(t *testing.T) {
 		t.Fatalf("add key: %v", got)
 	}
 	h.approve(1)
+	before := h.call("u1b", "unlock.settings", "{}")["result"].(map[string]any)
+	if before["asks"] != "Touch ID" {
+		t.Fatalf("asks before: %v", before["asks"])
+	}
 	got := h.call("u2", "unlock.primary", `{"id":"fido2"}`)
 	if got["ok"] != true || got["result"].(map[string]any)["primary"] != "fido2" {
 		t.Fatalf("make the key primary: %v", got)
+	}
+	// The names come from the methods themselves.
+	res := got["result"].(map[string]any)
+	if res["asks"] != "security key" {
+		t.Fatalf("asks with the key primary: %v", res["asks"])
+	}
+	if kn := res["kindNames"].(map[string]any); kn["macpassword"] != "Mac password" || kn["passkey"] != "iPhone passkey" || kn["touchid"] != "Touch ID" {
+		t.Fatalf("kind names: %v", kn)
+	}
+	for _, m := range res["methods"].([]any) {
+		if mm := m.(map[string]any); mm["name"] == "" || mm["name"] == nil {
+			t.Fatalf("a method without a name: %v", mm)
+		}
 	}
 	// Touch ID is not scripted: only the key may answer now.
 	touches := h.key.Touches

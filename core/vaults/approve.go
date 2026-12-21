@@ -164,7 +164,7 @@ func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byt
 			return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
 		}
 	}
-	if err := c.confirm(ctx, c.vault, reason, methodLabel(rec.Kind)); err != nil {
+	if err := c.confirm(ctx, c.vault, reason, kindName(map[string]Method{rec.Kind: c.Method}, rec.Kind)); err != nil {
 		if errors.Is(err, sealer.ErrNotApproved) {
 			return nil, err
 		}
@@ -177,14 +177,29 @@ func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byt
 }
 
 // methodLabel is how a confirmation names a method.
-func methodLabel(kind string) string {
-	switch kind {
-	case MethodFIDO2:
-		return "security key"
-	case MethodPasskey:
-		return "iPhone passkey"
-	case MethodTouchID:
-		return "Touch ID"
+func methodLabel(kind string) string { return kindName(nil, kind) }
+
+// notBuiltNames name the kinds this build may lack, so a page can still say
+// what is planned. A built method names itself (PromptOptions.Name).
+var notBuiltNames = map[string]string{
+	MethodTouchID:     "Touch ID",
+	MethodMacPassword: "Mac password",
+	MethodFIDO2:       "security key",
+	MethodPasskey:     "iPhone passkey",
+}
+
+func kindName(impl map[string]Method, kind string) string {
+	if meth, ok := impl[kind]; ok {
+		if n := meth.Prompt().Name; n != "" {
+			return n
+		}
+	}
+	if n, ok := notBuiltNames[kind]; ok {
+		return n
 	}
 	return kind
 }
+
+// MethodName is the name the app shows for a method kind, from the
+// method's own implementation when this build has it.
+func (m *Manager) MethodName(kind string) string { return kindName(m.methods(), kind) }

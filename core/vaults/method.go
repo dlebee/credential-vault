@@ -48,6 +48,10 @@ type PromptOptions struct {
 	// has no screen; the passkey sheet shows only the site) is preceded by
 	// a native confirmation that shows it when it approves an action.
 	ShowsReason bool
+	// Name is how the app names the method to the person, in a sentence:
+	// "Waiting for Touch ID", "Unlock with Mac password", "Add with
+	// security key". The UI takes it from here; it has no names of its own.
+	Name string
 }
 
 // MethodRecord is a method registered for this installation, stored in
@@ -67,7 +71,7 @@ type touchID struct{ s sealer.Sealer }
 
 func (touchID) Kind() string { return MethodTouchID }
 func (touchID) Prompt() PromptOptions {
-	return PromptOptions{PasswordFallback: false, ShowsReason: true}
+	return PromptOptions{PasswordFallback: false, ShowsReason: true, Name: "Touch ID"}
 }
 
 func (t touchID) Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error) {

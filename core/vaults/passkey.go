@@ -46,8 +46,10 @@ type passkeyMethod struct {
 	rp string
 }
 
-func (passkeyMethod) Kind() string          { return MethodPasskey }
-func (passkeyMethod) Prompt() PromptOptions { return PromptOptions{PasswordFallback: true} }
+func (passkeyMethod) Kind() string { return MethodPasskey }
+func (passkeyMethod) Prompt() PromptOptions {
+	return PromptOptions{PasswordFallback: true, Name: "iPhone passkey"}
+}
 
 // parsePasskey reads the credential out of a record: "passkey:v1:<rp>:<id>".
 func parsePasskey(rec MethodRecord) (passkey.Credential, error) {

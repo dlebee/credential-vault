@@ -1,5 +1,6 @@
 import { SecretWait } from "./components/components.jsx";
 import { createContext } from "preact";
+import { authName, waitingFor, withMethod } from "./authname.js";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { PluginScreen } from "./components/render.jsx";
 import {
@@ -83,7 +84,12 @@ function touchIdNow(availability) {
   }
 }
 
-const SETUP_LATER = { macpassword: "Mac password", fido2: "Security key", passkey: "iPhone passkey" };
+/** title capitalises a method's name for a heading: "security key" →
+ * "Security key". The name itself comes from the core. */
+export function title(name) {
+  if (!name || name.length < 2 || name[1] !== name[1].toLowerCase()) return name; // "iPhone passkey" stays
+  return name[0].toUpperCase() + name.slice(1);
+}
 
 /** What first-run setup says about the Mac password on this Mac. */
 function macPasswordNow(availability) {
@@ -101,6 +107,11 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
   const touch = methods.find((m) => pick(m, "kind", "Kind") === "touchid");
+  // Every method's name comes from the core (the method itself).
+  const nameOf = (kind) => {
+    const m = methods.find((x) => pick(x, "kind", "Kind") === kind);
+    return (m && pick(m, "name", "Name")) || kind;
+  };
   const touchState = touchIdNow(touch ? pick(touch, "availability", "Availability") : "");
   const pw = methods.find((m) => pick(m, "kind", "Kind") === "macpassword" && pick(m, "built", "Built"));
   const pwState = pw ? macPasswordNow(pick(pw, "availability", "Availability")) : null;
@@ -166,35 +177,35 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
               recovery code always works too.
             </p>
             <ul class="setup-methods" role="list" aria-label="Unlock methods">
-              <li class={"setup-method" + (touchState.ok ? "" : " off")} role="listitem" aria-label="Touch ID" aria-disabled={touchState.ok ? undefined : "true"}>
+              <li class={"setup-method" + (touchState.ok ? "" : " off")} role="listitem" aria-label={title(nameOf("touchid"))} aria-disabled={touchState.ok ? undefined : "true"}>
                 <div class="copy">
-                  <div class="body-strong">Touch ID</div>
+                  <div class="body-strong">{title(nameOf("touchid"))}</div>
                   <div class="mut small">{touchState.text}</div>
                 </div>
                 <button type="button" class="btn p s" onClick={() => choose("touchid")} disabled={pending || !touchState.ok}>
-                  {pending && chosen === "touchid" ? "Waiting for Touch ID" : "Use Touch ID"}
+                  {pending && chosen === "touchid" ? waitingFor(nameOf("touchid")) : "Use " + nameOf("touchid")}
                 </button>
               </li>
               {pwState ? (
-                <li class={"setup-method" + (pwState.ok ? "" : " off")} role="listitem" aria-label="Mac password" aria-disabled={pwState.ok ? undefined : "true"}>
+                <li class={"setup-method" + (pwState.ok ? "" : " off")} role="listitem" aria-label={title(nameOf("macpassword"))} aria-disabled={pwState.ok ? undefined : "true"}>
                   <div class="copy">
-                    <div class="body-strong">Mac password</div>
+                    <div class="body-strong">{title(nameOf("macpassword"))}</div>
                     <div class="mut small">{pwState.text}</div>
                     {pwState.ok ? <div class="mut small">{MAC_PASSWORD_WARNING}</div> : null}
                   </div>
                   <button type="button" class={"btn s " + (touchState.ok ? "q" : "p")} onClick={() => choose("macpassword")} disabled={pending || !pwState.ok}>
-                    {pending && chosen === "macpassword" ? "Waiting for your Mac password" : "Use Mac password"}
+                    {pending && chosen === "macpassword" ? waitingFor(nameOf("macpassword")) : "Use " + nameOf("macpassword")}
                   </button>
                 </li>
               ) : null}
               {extra.map((x) => (
-                <li key={x.kind} class={"setup-method" + (x.ok ? "" : " off")} role="listitem" aria-label={SETUP_LATER[x.kind]} aria-disabled={x.ok ? undefined : "true"}>
+                <li key={x.kind} class={"setup-method" + (x.ok ? "" : " off")} role="listitem" aria-label={title(nameOf(x.kind))} aria-disabled={x.ok ? undefined : "true"}>
                   <div class="copy">
-                    <div class="body-strong">{SETUP_LATER[x.kind]}</div>
+                    <div class="body-strong">{title(nameOf(x.kind))}</div>
                     <div class="mut small">{x.text}</div>
                   </div>
                   <button type="button" class="btn q s" onClick={() => choose(x.kind)} disabled={pending || !x.ok}>
-                    {pending && chosen === x.kind ? (x.kind === "fido2" ? "Touch your security key" : "Waiting for your passkey") : x.kind === "fido2" ? "Use security key" : "Use iPhone passkey"}
+                    {pending && chosen === x.kind ? waitingFor(nameOf(x.kind)) : "Use " + nameOf(x.kind)}
                   </button>
                 </li>
               ))}
@@ -203,9 +214,9 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
                 .map((m) => {
                   const kind = pick(m, "kind", "Kind");
                   return (
-                    <li key={kind} class="setup-method off" role="listitem" aria-label={SETUP_LATER[kind] || kind} aria-disabled="true">
+                    <li key={kind} class="setup-method off" role="listitem" aria-label={title(nameOf(kind))} aria-disabled="true">
                       <div class="copy">
-                        <div class="body-strong">{SETUP_LATER[kind] || kind}</div>
+                        <div class="body-strong">{title(nameOf(kind))}</div>
                         <div class="mut small">Not available yet</div>
                       </div>
                     </li>
@@ -321,7 +332,7 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
                     </>
                   ) : (
                     <button type="button" class="btn p s" aria-label="Unlock" disabled={!!unlocking} onClick={() => onUnlock(name)}>
-                      {busy ? "Waiting for approval" : "Unlock"}
+                      {busy ? waitingFor() : withMethod("Unlock")}
                     </button>
                   )}
                 </span>
@@ -375,11 +386,15 @@ export const UnlockChoices = createContext(null);
 export function UnlockCard({ vault, pending, onUnlock }) {
   const choices = useContext(UnlockChoices);
   const [picking, setPicking] = useState(false);
+  const [asking, setAsking] = useState("");
   const methods = asArray(choices && choices.methods);
   const primary = (choices && choices.primary) || (methods[0] && methods[0].id) || "";
   const primaryName = primary ? methodName(primary, methods) : "";
   const others = methods.filter((m) => m.id !== primary);
-  const unlock = (id) => onUnlock && (id ? onUnlock(id) : onUnlock());
+  const unlock = (id) => {
+    setAsking(id ? methodName(id, methods) : primaryName);
+    if (onUnlock) id ? onUnlock(id) : onUnlock();
+  };
   return (
     <div class={"unlock-card" + (pending ? " waiting" : "")}>
       <button type="button" class="unlock-big" onClick={() => unlock("")} disabled={pending} aria-label={primaryName ? "Unlock with " + primaryName : "Unlock"}>
@@ -390,7 +405,7 @@ export function UnlockCard({ vault, pending, onUnlock }) {
       </button>
       <h2 class="h">{vaultLabel(vault)} is locked</h2>
       {pending ? (
-        <p role="status">{primaryName ? "Waiting for " + primaryName : "Waiting for approval"}</p>
+        <p role="status">{waitingFor(asking || primaryName || undefined)}</p>
       ) : (
         <p class="mut">Its plugins, tools and rules are sealed until you unlock it.</p>
       )}
@@ -823,7 +838,7 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                         <td style={{ textAlign: "right" }}>
                           {blocked ? (
                             pendingHost === host ? (
-                              <span role="status">waiting for approval</span>
+                              <span role="status">{"w" + waitingFor().slice(1)}</span>
                             ) : (
                               <button type="button" class="btn q s" onClick={() => onUnblock(host)}>
                                 Unblock…
@@ -1142,7 +1157,7 @@ export function InstallProgress({ progress, fallback }) {
   if (p.phase === "approve") {
     return (
       <div class="install-progress" role="status">
-        Downloads done and checked. Waiting for approval
+        {"Downloads done and checked. " + waitingFor()}
       </div>
     );
   }
@@ -1365,8 +1380,8 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
         ) : (
           <button type="button" class="btn p" onClick={onAdd} disabled={!vault}>
             {vault && vaults.find((v) => vaultName(v) === vault && vaultState(v) !== "open")
-              ? "Unlock " + vault + " and add"
-              : "Add"}
+              ? "Unlock " + vault + " and add with " + (authName() || "authentication")
+              : withMethod("Add")}
           </button>
         )}
       </div>
@@ -1639,7 +1654,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
           ) : null}
         </svg>
         {asking ? (
-          <span class="dial-in ask" role="status" aria-label={"Asking to unlock " + name} title="Waiting for approval">
+          <span class="dial-in ask" role="status" aria-label={"Asking to unlock " + name} title={waitingFor()}>
             <IconAsk />
           </span>
         ) : busy ? (
@@ -1866,7 +1881,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
       <TabPanel labelledBy={settingsTabId("DSetPaired")}>
       {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
       {pairShown ? <p role="status">The pairing code is shown in a native window.</p> : null}
-      {pending ? <p role="status">Waiting for Touch ID</p> : null}
+      {pending ? <p role="status">{waitingFor()}</p> : null}
       {tab === "general" ? (
         <div class="mcp-pane">
       <div class="setting-row">
@@ -2001,18 +2016,16 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
   );
 }
 
-const METHOD_NAMES = { touchid: "Touch ID", macpassword: "Mac password", passkey: "iPhone passkey", fido2: "Security key" };
-
 /**
- * A method's name. Ids the app makes are named by their kind: "fido2" is
- * "Security key", a second one ("fido2-2") "Security key 2". Any other id
- * (one chosen elsewhere, like "keyA") is shown as it is.
+ * A method's name, from the core (each method names itself): "Touch ID",
+ * "security key". A second one of a kind ("fido2-2") is "security key 2".
+ * An id without a known method is shown as it is.
  */
 function methodName(id, methods) {
   const m = asArray(methods).find((x) => pick(x, "id", "ID") === id);
-  const kind = m ? pick(m, "kind", "Kind") : id;
-  const name = METHOD_NAMES[kind];
+  const name = m && pick(m, "name", "Name");
   if (!name) return id;
+  const kind = pick(m, "kind", "Kind");
   if (id === kind) return name;
   const n = String(id).startsWith(kind + "-") ? String(id).slice(kind.length + 1) : "";
   return /^[0-9]+$/.test(n) ? name + " " + n : id;
@@ -2046,7 +2059,7 @@ export function UnlockMoveBanner({ pending, onMove, onLater, error, onDismissErr
           Not now
         </button>
         <button type="button" class="btn p s" onClick={onMove} disabled={pending}>
-          {pending ? "Waiting for Touch ID" : "Move now"}
+          {pending ? waitingFor() : "Move now"}
         </button>
       </div>
     </section>
@@ -2110,9 +2123,9 @@ function MethodNotes({ kind }) {
  * is planned, never offered: no button, nothing to set up.
  */
 const LATER_METHODS = [
-  { kind: "macpassword", name: "Mac password" },
-  { kind: "fido2", name: "Security key" },
-  { kind: "passkey", name: "iPhone passkey" },
+  { kind: "macpassword" },
+  { kind: "fido2" },
+  { kind: "passkey" },
 ];
 
 /**
@@ -2158,8 +2171,11 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
   // `enrollable`; a kind missing there cannot be set up from the app yet.
   const enrollable = pick(unlock, "enrollable", "Enrollable") || {};
   const canEnrol = (kind) => Object.prototype.hasOwnProperty.call(enrollable, kind);
-  const later = LATER_METHODS.filter((l) => !kinds.includes(l.kind) && !canEnrol(l.kind));
-  const addable = LATER_METHODS.filter((l) => !kinds.includes(l.kind) && canEnrol(l.kind));
+  // Names come from the core; the UI only knows which kinds exist.
+  const kindNames = pick(unlock, "kindNames", "KindNames") || {};
+  const named = LATER_METHODS.map((l) => ({ kind: l.kind, name: title(kindNames[l.kind] || l.kind) }));
+  const later = named.filter((l) => !kinds.includes(l.kind) && !canEnrol(l.kind));
+  const addable = named.filter((l) => !kinds.includes(l.kind) && canEnrol(l.kind));
   const slots = asArray(pick(unlock, "slots", "Slots"));
   const inRule = new Set(slots.flatMap((sl) => asArray(sl)));
   const ruleCount = methods.filter((m) => inRule.has(pick(m, "id", "ID"))).length;
@@ -2194,10 +2210,10 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
               const kind = pick(m, "kind", "Kind");
               const st = methodState(m, inRule);
               return (
-                <div class="catalog-card" key={id} role="listitem" aria-label={methodName(id, methods)} data-state={st.key}>
+                <div class="catalog-card" key={id} role="listitem" aria-label={title(methodName(id, methods))} data-state={st.key}>
                   <div class="card-top">
                     <span class="h" style={{ fontSize: "15px" }}>
-                      {methodName(id, methods)}
+                      {title(methodName(id, methods))}
                     </span>
                     <span class={"badge" + (st.tone ? " " + st.tone : "")}>{st.badge}</span>
                     {primary === id ? <span class="badge ok">Primary</span> : null}
@@ -2213,17 +2229,17 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                   ) : null}
                   {canEnrol(kind) && inRule.has(id) && ruleCount > 1 ? (
                     <button type="button" class="btn s" onClick={() => onStop && onStop(id)} disabled={!!pending}>
-                      {pending === "stop:" + id ? "Waiting for approval" : "Stop using"}
+                      {pending === "stop:" + id ? waitingFor() : "Stop using"}
                     </button>
                   ) : null}
                   {ruleFormat && inRule.has(id) && ruleCount > 1 && primary !== id && onPrimary ? (
                     <button type="button" class="btn s" onClick={() => onPrimary(id)} disabled={!!pending}>
-                      {pending === "primary:" + id ? "Waiting for approval" : "Make primary"}
+                      {pending === "primary:" + id ? waitingFor() : "Make primary"}
                     </button>
                   ) : null}
                   {canEnrol(kind) && !inRule.has(id) ? (
                     <button type="button" class="btn s" onClick={() => onUse && onUse(id)} disabled={!!pending}>
-                      {pending === "use:" + id ? "Waiting for approval" : "Use again"}
+                      {pending === "use:" + id ? waitingFor() : "Use again"}
                     </button>
                   ) : null}
                 </div>
@@ -2267,7 +2283,7 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                         <span class="mut small">One approval by your current unlock rule, then this method's own. Your recovery code stays.</span>
                       )}
                       <button type="button" class="btn s" onClick={() => onAdd && onAdd(l.kind)} disabled={!!pending}>
-                        {pending === "add:" + l.kind ? "Waiting for approval" : "Add…"}
+                        {pending === "add:" + l.kind ? waitingFor() : "Add…"}
                       </button>
                     </>
                   )}
@@ -2336,7 +2352,7 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                 </div>
                 {offered ? (
                   <button type="button" class="btn s" onClick={onMove} disabled={pending === "move"}>
-                    {pending === "move" ? "Waiting for Touch ID" : "Move now…"}
+                    {pending === "move" ? waitingFor() : "Move now…"}
                   </button>
                 ) : null}
               </div>
@@ -2425,7 +2441,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
                   Cancel
                 </button>
                 <button type="button" class="btn p s" onClick={onConfirmTrust} disabled={refused.length === 0 || pending === "trust"}>
-                  {pending === "trust" ? "Waiting for approval" : "Trust these files"}
+                  {pending === "trust" ? waitingFor() : "Trust these files"}
                 </button>
               </div>
             </div>
@@ -2584,14 +2600,14 @@ export function NewVaultDialog({ name, setName, label, setLabel, pending, error,
         </label>
         <p id="new-vault-hint" class="mut small">{hint}</p>
         {pending ? (
-          <p role="status">Waiting for approval</p>
+          <p role="status">{waitingFor()}</p>
         ) : (
           <div class="row-actions">
             <button type="button" class="btn q" onClick={onClose}>
               Cancel
             </button>
             <button type="button" class="btn p" onClick={onCreate} disabled={!ok}>
-              Create
+              {withMethod("Create")}
             </button>
           </div>
         )}
@@ -2613,7 +2629,7 @@ export function ConfirmDialog({ title, body, confirmLabel, danger, pending, touc
               <progress aria-label={working} />
             </div>
           ) : (
-            <p role="status">{touchId ? "Waiting for approval" : "Working…"}</p>
+            <p role="status">{touchId ? waitingFor() : "Working…"}</p>
           )
         ) : (
           <div class="row-actions">
@@ -2647,7 +2663,7 @@ export function NameDialog({ title, name, setName, pending, touchId, error, conf
           />
         </label>
         {pending ? (
-          <p role="status">{touchId ? "Waiting for approval" : "Working…"}</p>
+          <p role="status">{touchId ? waitingFor() : "Working…"}</p>
         ) : (
           <div class="row-actions">
             <button type="button" class="btn q" onClick={onClose}>

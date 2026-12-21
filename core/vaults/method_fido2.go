@@ -39,8 +39,10 @@ type securityKey struct {
 	ask fido2.PINFunc
 }
 
-func (securityKey) Kind() string          { return MethodFIDO2 }
-func (securityKey) Prompt() PromptOptions { return PromptOptions{PasswordFallback: false} }
+func (securityKey) Kind() string { return MethodFIDO2 }
+func (securityKey) Prompt() PromptOptions {
+	return PromptOptions{PasswordFallback: false, Name: "security key"}
+}
 
 // parseSecurityKey reads the credential out of a record.
 func parseSecurityKey(rec MethodRecord) (fido2.Credential, error) {

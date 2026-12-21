@@ -1,3 +1,4 @@
+import { waitingFor } from "./authname.js";
 import { createContext } from "preact";
 import { useContext, useState } from "preact/hooks";
 import { VERSION_LABEL } from "./version.js";
@@ -214,7 +215,7 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
         </span>
         {touchIdWaiting ? (
           <span class="touch-wait" role="status">
-            <span class="g w" /> Waiting for approval…
+            <span class="g w" /> {waitingFor()}…
           </span>
         ) : (
           <span>Ready</span>

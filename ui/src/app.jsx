@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { asArray, engineNow, formatMSS, noteEngineTime, pick, remainingMs, vaultLabel, vaultName } from "./format.js";
 import { applyAppearance } from "./errors.js";
+import { setAuthName } from "./authname.js";
 import { href, parseRoute } from "./routes.js";
 import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog, UnlockMoveBanner } from "./screens.jsx";
 import { ErrorBox, Loading, setShellVaults, Shell, titlebarMouseDown } from "./ui.jsx";
@@ -56,7 +57,23 @@ export function App({ bridge }) {
     setTouchDepth((n) => Math.max(0, n + (on ? 1 : -1)));
   }
 
+  // The name of the unlock method requests ask, for every waiting label and
+  // approval button. Re-read with the vault list: the primary can change.
+  const [, setAuth] = useState("");
+  async function refreshAuthName() {
+    try {
+      const u = await bridge.call("unlock.settings", {});
+      const n = (u && typeof u.asks === "string" && u.asks) || "";
+      setAuthName(n);
+      setAuth(n);
+    } catch {
+      setAuthName("");
+      setAuth("");
+    }
+  }
+
   async function refreshVaults() {
+    refreshAuthName();
     const res = await bridge.call("vault.list", {});
     const list = asArray(pick(res, "vaults", "Vaults"));
     setShellVaults(list.filter((v) => pick(v, "shells", "Shells")).map((v) => vaultName(v)));
