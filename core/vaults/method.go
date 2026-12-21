@@ -1,0 +1,81 @@
+package vaults
+
+import (
+	"context"
+	"errors"
+
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+)
+
+// MethodTouchID is the kind of the Touch ID method: a Secure Enclave key
+// bound to the current fingerprints, through the [sealer.Sealer] port.
+const MethodTouchID = "touchid"
+
+// Method is one way to open a share of a vault's disk key. Methods are built
+// into the app; plugins never provide one. A Method holds no per-vault
+// state: what it needs per installation is a [MethodRecord] in
+// identity.json, and per vault an option in the vault's rule.
+type Method interface {
+	// Kind names the method, as stored in identity.json.
+	Kind() string
+	// Prompt says how this method's operating system prompt behaves.
+	Prompt() PromptOptions
+	// Wrap seals share for rec. It does not prompt when the method can seal
+	// with a public key (Touch ID).
+	Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error)
+	// Unwrap opens a sealed share. It shows the method's prompt with reason.
+	Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error)
+	// Usable reports, without a prompt, whether rec can still work at all.
+	// A Touch ID key is not usable after the fingerprints changed.
+	Usable(ctx context.Context, rec MethodRecord) bool
+}
+
+// PromptOptions are per method, so a method that changes how the system
+// sheet behaves changes it here and nowhere else.
+type PromptOptions struct {
+	// PasswordFallback offers "Use Password…" in the system sheet. Touch ID
+	// says false: the native sealer and approver set localizedFallbackTitle
+	// to "" (apps/macos/native/sealer, apps/macos/native/biometric). A Mac
+	// password method says true and passes it through to them.
+	PasswordFallback bool
+}
+
+// MethodRecord is a method registered for this installation, stored in
+// identity.json. ID is what a vault's rule names. Key is the sealer key for
+// methods that have one.
+type MethodRecord struct {
+	ID   string     `json:"id"`
+	Kind string     `json:"kind"`
+	Key  keyRefDisk `json:"key"`
+}
+
+func (r MethodRecord) sealerRef() sealer.KeyRef {
+	return sealer.KeyRef{ID: r.Key.ID, Label: r.Key.Label}
+}
+
+// touchID adapts the existing sealer port: the Secure Enclave key wraps
+// with its public key and unwraps after a fresh Touch ID approval.
+type touchID struct{ s sealer.Sealer }
+
+func (touchID) Kind() string          { return MethodTouchID }
+func (touchID) Prompt() PromptOptions { return PromptOptions{PasswordFallback: false} }
+
+func (t touchID) Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error) {
+	return t.s.Wrap(ctx, rec.sealerRef(), share)
+}
+
+func (t touchID) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
+	return t.s.Unwrap(ctx, rec.sealerRef(), sealed, reason)
+}
+
+// Usable wraps a one-byte probe: only a deleted key or a fingerprint change
+// makes that fail. The probe ciphertext is discarded.
+func (t touchID) Usable(ctx context.Context, rec MethodRecord) bool {
+	_, err := t.s.Wrap(ctx, rec.sealerRef(), []byte{0})
+	return !errors.Is(err, sealer.ErrKeyInvalidated) && !errors.Is(err, sealer.ErrUnknownKey)
+}
+
+// methods returns the built-in methods for this manager, by kind.
+func (m *Manager) methods() map[string]Method {
+	return map[string]Method{MethodTouchID: touchID{m.sealer}}
+}
