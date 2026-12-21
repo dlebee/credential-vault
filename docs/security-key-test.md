@@ -34,7 +34,10 @@ prompt that never went away, a wrong message, a crash).
 9. **Remove.** Remove the key from Unlock methods. Expected: it is gone, and
    unlocking with it is no longer offered. Make sure Touch ID or the recovery
    code still works first.
-10. **MCP.** With the key as the default, ask for an unlock from the MCP
+10. **Backups.** After the first key the app offers a backup key (any one key opens
+    your vaults; up to three keys). Add a second key and unlock with each alone.
+    Try Back in the middle of an add: nothing should change.
+11. **MCP.** With the key as the default, ask for an unlock from the MCP
     (an assistant tool): the approval and touch should happen on the Mac.
 
 Report results with the macOS version, the key model and firmware, and whether

@@ -993,10 +993,10 @@ func TestEngineSecurityKeyPIN(t *testing.T) {
 	if len(res["methods"].([]any)) != 1 {
 		t.Fatalf("a cancelled PIN registered a method: %v", res["methods"])
 	}
-	// Wrong PIN, then the right one; registering and sealing each ask.
+	// Wrong PIN, then the right one; the PIN is asked once for the whole add
+	// (registering and sealing share it).
 	if err := h.prompt.ScriptPIN(
 		promptfake.Answer{Value: []byte("0000")},
-		promptfake.Answer{Value: []byte("4821")},
 		promptfake.Answer{Value: []byte("4821")},
 	); err != nil {
 		t.Fatal(err)
@@ -1008,7 +1008,7 @@ func TestEngineSecurityKeyPIN(t *testing.T) {
 		t.Fatalf("add with the PIN: %v", got)
 	}
 	reqs := h.prompt.PINRequests()[asked:]
-	if len(reqs) != 3 || reqs[0].Retries != 8 || reqs[1].Retries != 7 {
+	if len(reqs) != 2 || reqs[0].Retries != 8 || reqs[1].Retries != 7 {
 		t.Fatalf("PIN windows: %+v", reqs)
 	}
 	if h.key.Retries() != 8 {
