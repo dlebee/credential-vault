@@ -149,12 +149,12 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	if method != MethodTouchID && method != MethodMacPassword {
-		return fmt.Errorf("%w (%q)", ErrMethodNotAvailable, method)
-	}
+	// Touch ID makes its enclave key here; any other built-in method that
+	// can register itself (Mac password, a security key, a passkey) is
+	// enrolled through its Enroller, the same as when added later.
 	var pw Enroller
-	if method == MethodMacPassword {
-		e, ok := m.methods()[MethodMacPassword].(Enroller)
+	if method != MethodTouchID {
+		e, ok := m.methods()[method].(Enroller)
 		if !ok {
 			return fmt.Errorf("%w (%q)", ErrMethodNotAvailable, method)
 		}
@@ -184,7 +184,11 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 
 	var rec MethodRecord
 	if pw != nil {
-		rec, err = pw.Enroll(ctx, MethodMacPassword, "")
+		label := "Credential Vault"
+		if method == MethodMacPassword {
+			label = ""
+		}
+		rec, err = pw.Enroll(ctx, method, label)
 		if err != nil {
 			return fmt.Errorf("vaults: setup: %w", err)
 		}
@@ -195,7 +199,13 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 		}
 		rec = MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}
 	}
-	rollback := func() { m.abandonKey(rec.sealerRef()) }
+	rollback := func() {
+		if pw == nil || method == MethodMacPassword {
+			m.abandonKey(rec.sealerRef()) // an enclave key of this Mac
+			return
+		}
+		_ = pw.Forget(context.Background(), rec)
+	}
 
 	// A new installation starts with the unlock rule "this method alone".
 	stored, err := m.ruleIdentity(ctx, identityDisk{Created: m.now(), Recovery: p.rec},

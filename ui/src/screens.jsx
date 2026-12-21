@@ -104,7 +104,18 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
   const touchState = touchIdNow(touch ? pick(touch, "availability", "Availability") : "");
   const pw = methods.find((m) => pick(m, "kind", "Kind") === "macpassword" && pick(m, "built", "Built"));
   const pwState = pw ? macPasswordNow(pick(pw, "availability", "Availability")) : null;
-  const anyOk = touchState.ok || (pwState && pwState.ok);
+  // A security key or passkey this build has: offered when it can be set up
+  // now, otherwise shown with the reason.
+  const extra = methods
+    .filter((m) => ["fido2", "passkey"].includes(pick(m, "kind", "Kind")) && pick(m, "built", "Built"))
+    .map((m) => {
+      const kind = pick(m, "kind", "Kind");
+      const ok = pick(m, "availability", "Availability") === "available";
+      const why = pick(m, "reason", "Reason") || "";
+      const ready = kind === "fido2" ? "Plug in your key now; you touch it when it blinks." : "Approve with Face ID on your iPhone, or on a Mac that has the passkey.";
+      return { kind, ok, text: ok ? ready : "Not available here: " + why };
+    });
+  const anyOk = touchState.ok || (pwState && pwState.ok) || extra.some((x) => x.ok);
   const [chosen, setChosen] = useState("");
   const choose = (kind) => {
     setChosen(kind);
@@ -161,7 +172,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
                   <div class="mut small">{touchState.text}</div>
                 </div>
                 <button type="button" class="btn p s" onClick={() => choose("touchid")} disabled={pending || !touchState.ok}>
-                  {pending && chosen !== "macpassword" ? "Waiting for Touch ID" : "Use Touch ID"}
+                  {pending && chosen === "touchid" ? "Waiting for Touch ID" : "Use Touch ID"}
                 </button>
               </li>
               {pwState ? (
@@ -176,6 +187,17 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
                   </button>
                 </li>
               ) : null}
+              {extra.map((x) => (
+                <li key={x.kind} class={"setup-method" + (x.ok ? "" : " off")} role="listitem" aria-label={SETUP_LATER[x.kind]} aria-disabled={x.ok ? undefined : "true"}>
+                  <div class="copy">
+                    <div class="body-strong">{SETUP_LATER[x.kind]}</div>
+                    <div class="mut small">{x.text}</div>
+                  </div>
+                  <button type="button" class="btn q s" onClick={() => choose(x.kind)} disabled={pending || !x.ok}>
+                    {pending && chosen === x.kind ? (x.kind === "fido2" ? "Touch your security key" : "Waiting for your passkey") : x.kind === "fido2" ? "Use security key" : "Use iPhone passkey"}
+                  </button>
+                </li>
+              ))}
               {methods
                 .filter((m) => !pick(m, "built", "Built"))
                 .map((m) => {

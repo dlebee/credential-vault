@@ -225,15 +225,26 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	if a.Method != vaults.MethodTouchID && a.Method != vaults.MethodMacPassword {
-		return nil, errf("That unlock method isn't available yet. Set up with Touch ID or your Mac password; add others later in Settings.")
+	switch a.Method {
+	case vaults.MethodTouchID, vaults.MethodMacPassword, vaults.MethodFIDO2, vaults.MethodPasskey:
+	default:
+		return nil, errf("That unlock method isn't available. Set up with one the setup page offers; add others later in Settings.")
 	}
 	if err := b.core.SetupFinish(ctx, a.Method); err != nil {
 		if errors.Is(err, vaults.ErrNoPendingSetup) {
 			return nil, errf("The recovery code waited too long or was not made. Start setup again; it shows a new code.")
 		}
+		if errors.Is(err, vaults.ErrMethodNotAvailable) {
+			return nil, errf("That unlock method isn't available yet in this build. Set up with one the setup page offers; add others later in Settings.")
+		}
 		if a.Method == vaults.MethodMacPassword && errors.Is(err, sealer.ErrNotApproved) {
 			return nil, errf("The Mac password was not entered. Try again.")
+		}
+		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrNotApproved) {
+			return nil, errf("The security key was not touched. Plug it in, then try again and touch it when it blinks.")
+		}
+		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrUnknownKey) {
+			return nil, errf("No security key was found. Plug it in and try again.")
 		}
 		return nil, mapApprove(err)
 	}

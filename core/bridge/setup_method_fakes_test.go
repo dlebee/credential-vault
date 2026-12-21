@@ -23,7 +23,7 @@ func identityExists(t *testing.T, root string) bool {
 // password with this Mac's real availability, the later methods as not
 // built.
 func TestSetupMethodsListsWhatExists(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, noKeysOrPasskeys)
 	got := h.call("m1", "setup.methods", "{}")
 	if got["ok"] != true {
 		t.Fatalf("setup.methods: %v", got)
@@ -58,7 +58,7 @@ func TestSetupMethodsListsWhatExists(t *testing.T) {
 // Recovery code first, then the method. Nothing is on disk until the
 // method is enrolled; a refused method keeps the code waiting.
 func TestSetupRecoveryThenMethod(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, noKeysOrPasskeys)
 	got := h.call("f0", "setup.finish", `{"method":"touchid"}`)
 	if got["ok"] != false || !strings.Contains(got["error"].(string), "Start setup again") {
 		t.Fatalf("finish before recovery: %v", got)
@@ -172,7 +172,7 @@ func TestSetupMacPasswordWithoutLoginPassword(t *testing.T) {
 // A Mac with no usable Touch ID and no login password: setup does not
 // show a code it could never use, and says why.
 func TestSetupRecoveryRefusedWithoutAnyMethod(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, noKeysOrPasskeys)
 	h.touch.Set(biometric.NotAvailable)
 	h.enc.SimulateNoPassword(true)
 	if res := h.call("m1", "setup.methods", "{}")["result"].(map[string]any); res["canFinish"] != false {

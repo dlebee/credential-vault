@@ -120,8 +120,9 @@ func (e *Engine) SetupRecovery(ctx context.Context) error {
 	})
 }
 
-// SetupFinish enrols the chosen unlock method (Touch ID, or the Mac
-// password when this build has it) and writes the installation. When the
+// SetupFinish enrols the chosen unlock method (Touch ID, the Mac password,
+// a security key or a passkey, when this build has it) and writes the
+// installation. When the
 // chosen method cannot be used on this Mac it stops before any key is made
 // or prompt shown; the code stays waiting.
 func (e *Engine) SetupFinish(ctx context.Context, method string) error {
@@ -845,6 +846,9 @@ type SetupMethod struct {
 	// Availability on this Mac now, for a built method: available,
 	// not-available, locked-out or unknown.
 	Availability string `json:"availability,omitempty"`
+	// Reason says why a built method cannot be used now (a key not
+	// plugged in, a build without a passkey domain).
+	Reason string `json:"reason,omitempty"`
 }
 
 // SetupOptions is what the first-run setup can offer on this Mac. The
@@ -881,8 +885,24 @@ func (e *Engine) SetupOptions(ctx context.Context) SetupOptions {
 		CanFinish: touch != biometric.NotAvailable || pwOK,
 		Pending:   e.SetupPending(),
 	}
+	// A security key and a passkey register themselves the same way at
+	// setup as later; a kind this build lacks is listed as not built.
+	var enrollable map[string]string
+	if e != nil && e.vaults != nil {
+		enrollable = e.vaults.EnrollableKinds(ctx)
+	}
 	for _, k := range laterMethodKinds {
-		out.Methods = append(out.Methods, SetupMethod{Kind: k})
+		why, built := enrollable[k]
+		m := SetupMethod{Kind: k, Built: built}
+		if built {
+			m.Availability = string(biometric.Available)
+			if why != "" {
+				m.Availability, m.Reason = string(biometric.NotAvailable), why
+			} else {
+				out.CanFinish = true
+			}
+		}
+		out.Methods = append(out.Methods, m)
 	}
 	return out
 }

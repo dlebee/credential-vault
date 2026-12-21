@@ -71,6 +71,25 @@ describe("first-run setup", () => {
     expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "macpassword" });
   });
 
+  it("sets up with a security key, and shows a passkey this build cannot use with its reason", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available", passkey: "vaults: passkey: no relying party domain is configured in this build" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    expect(button(root, "Get started").disabled).toBe(false);
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    const item = (n) => [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")].find((i) => i.getAttribute("aria-label") === n);
+    expect(item("Security key").getAttribute("aria-disabled")).toBeNull();
+    expect(item("Security key").textContent).toContain("touch it when it blinks");
+    expect(item("iPhone passkey").getAttribute("aria-disabled")).toBe("true");
+    expect(item("iPhone passkey").textContent).toContain("no relying party domain");
+    expect(button(item("iPhone passkey"), "Use iPhone passkey").disabled).toBe(true);
+    expect(item("Security key").textContent).not.toContain("Not available yet");
+    button(item("Security key"), "Use security key").click();
+    await waitFor(() => text(root).includes("You're set up"));
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2" });
+  });
+
   it("offers both when both work, Touch ID first", async () => {
     const { bridge, calls } = fresh({ macPassword: "available" });
     const { root } = await mount("#/DVaults", bridge);

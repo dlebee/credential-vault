@@ -186,3 +186,52 @@ func TestPrimaryFollowsTheRule(t *testing.T) {
 		t.Fatalf("clearing the primary: %v", err)
 	}
 }
+
+// Setup can start with a security key: it is enrolled like a later add and
+// becomes the rule alone. With no key plugged in, setup writes nothing and
+// the recovery code keeps waiting.
+func TestSetupWithASecurityKey(t *testing.T) {
+	k := newKeyRig(t)
+	code := ""
+	show := func(c string) error { code = c; return nil }
+	check := func(string) error { return nil }
+	if err := k.m.BeginSetup(ctxb, show, check); err != nil {
+		t.Fatal(err)
+	}
+	k.a.Plugged, k.b.Plugged = false, false
+	if err := k.m.FinishSetup(ctxb, MethodFIDO2); err == nil {
+		t.Fatal("setup finished with no key plugged in")
+	}
+	if id, _ := loadIdentity(k.root); id != nil {
+		t.Fatal("a failed setup wrote identity.json")
+	}
+	if !k.m.SetupPending() {
+		t.Fatal("the recovery code stopped waiting")
+	}
+	k.a.Plugged = true
+	prompts := k.touch.count()
+	if err := k.m.FinishSetup(ctxb, MethodFIDO2); err != nil {
+		t.Fatalf("setup with key A: %v", err)
+	}
+	id := k.identity()
+	if got := id.Rule.methodIDs(); len(got) != 1 || len(got[0]) != 1 || got[0][0] != MethodFIDO2 {
+		t.Fatalf("rule after setup: %v", got)
+	}
+	if k.touch.count() != prompts {
+		t.Fatal("setup with a key asked Touch ID")
+	}
+	// Creating a vault is an approval: the key needs the app's
+	// confirmation window, which shows the action first.
+	conf := &confirmLog{ok: true}
+	k.m.confirm = conf.fn
+	k.create("dev")
+	if _, err := k.unlock("dev"); err != nil {
+		t.Fatalf("unlock with the key: %v", err)
+	}
+	if len(conf.shown()) == 0 {
+		t.Fatal("creating a vault with the key showed no confirmation")
+	}
+	if code == "" {
+		t.Fatal("no recovery code was shown")
+	}
+}

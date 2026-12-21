@@ -221,12 +221,19 @@ export function createFakeBridge(overrides = {}) {
     "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. Touch ID is the only unlock method for now, so this can't finish on this Mac until Touch ID works. Your recovery code stays valid.";
   // state.macPassword: undefined is a build without the Mac password
   // method; "available" or "not-available" mirrors the core's check.
+  // state.securityKey / state.passkey: undefined is a build without the
+  // method; "available", or the reason it cannot be set up now.
+  function extraMethod(kind, st) {
+    if (st === undefined) return { kind, built: false };
+    if (st === "available") return { kind, built: true, availability: "available" };
+    return { kind, built: true, availability: "not-available", reason: st };
+  }
   function setupOptions() {
     const t = state.touchID || "available";
     const pw = state.macPassword ? { kind: "macpassword", built: true, availability: state.macPassword } : { kind: "macpassword", built: false };
     return {
-      methods: [{ kind: "touchid", built: true, availability: t }, pw, { kind: "fido2", built: false }, { kind: "passkey", built: false }],
-      canFinish: t !== "not-available" || state.macPassword === "available",
+      methods: [{ kind: "touchid", built: true, availability: t }, pw, extraMethod("fido2", state.securityKey), extraMethod("passkey", state.passkey)],
+      canFinish: t !== "not-available" || state.macPassword === "available" || state.securityKey === "available" || state.passkey === "available",
       pending: !!state.setupPending,
     };
   }
@@ -248,6 +255,14 @@ export function createFakeBridge(overrides = {}) {
         state.setupPending = true;
         return setupOptions();
       case "setup.finish":
+        if (args.method === "fido2" || args.method === "passkey") {
+          const st = args.method === "fido2" ? state.securityKey : state.passkey;
+          if (st !== "available") throw new Error("That unlock method isn't available here.");
+          if (!state.setupPending) throw new Error("The recovery code waited too long or was not made. Start setup again; it shows a new code.");
+          state.setupPending = false;
+          state.setup = true;
+          return { done: true };
+        }
         if (args.method !== "touchid" && !(args.method === "macpassword" && state.macPassword))
           throw new Error("That unlock method isn't available yet. Touch ID is the only one for now.");
         if (!state.setupPending) throw new Error("The recovery code waited too long or was not made. Start setup again; it shows a new code.");
