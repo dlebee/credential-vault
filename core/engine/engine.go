@@ -133,9 +133,13 @@ type Engine struct {
 	flowMu     sync.Mutex
 	flowCancel context.CancelFunc
 	flowGo     chan struct{}
-	root       string
-	arch       string
-	approver   biometric.Approver
+	// flowPIN is the security key's PIN for the add or setup flow in
+	// progress and its retries (memory only).
+	flowPIN      *vaults.KeyPINMemo
+	flowPINTimer *time.Timer
+	root         string
+	arch         string
+	approver     biometric.Approver
 	// baseApprover is the vault manager's approver: the installation's
 	// unlock rule, or Touch ID before the rule format. approver asks it
 	// too, but unwraps the master key instead while the state key is not

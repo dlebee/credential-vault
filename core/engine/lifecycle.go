@@ -144,10 +144,11 @@ func (e *Engine) SetupFinish(ctx context.Context, method string) error {
 	if err != nil {
 		return err
 	}
-	defer doneFlow()
 	if err := e.vaults.FinishSetup(ctx, method); err != nil {
+		doneFlow(false)
 		return err
 	}
+	doneFlow(true)
 	// A new installation MACs its state from the start. Files left from an
 	// earlier one (MCP pairings, app settings, the publisher record, after
 	// Destroy all) are trusted under the new key, as setup's Touch ID allowed.
@@ -1136,14 +1137,15 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 	if err != nil {
 		return err
 	}
-	defer done()
-	return e.vaults.AddMethod(ctx, "Add "+kind+" to how Credential Vault unlocks", kind, id, label)
+	err = e.vaults.AddMethod(ctx, "Add "+kind+" to how Credential Vault unlocks", kind, id, label)
+	done(err == nil)
+	return err
 }
 
 // beginUnlockFlow starts the one add-method or setup flow that can run at
 // a time: its context can be cancelled with [Engine.CancelUnlockFlow], and
 // its steps are published as [EventUnlockStep].
-func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), error) {
+func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(ok bool), error) {
 	e.flowMu.Lock()
 	defer e.flowMu.Unlock()
 	if e.flowCancel != nil {
@@ -1169,13 +1171,51 @@ func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), 
 			}
 		})
 	}
+	// The key's PIN is kept for the whole flow, retries included: a cancelled
+	// or failed touch tried again does not ask for it again. It is wiped when
+	// the flow succeeds, is cancelled or backed out of, or sits idle too long.
+	if e.flowPIN == nil {
+		e.flowPIN = vaults.NewKeyPINMemo()
+	}
+	if e.flowPINTimer != nil {
+		e.flowPINTimer.Stop()
+		e.flowPINTimer = nil
+	}
+	ctx = e.flowPIN.Attach(ctx)
 	e.flowCancel = cancel
-	return ctx, func() {
+	return ctx, func(ok bool) {
 		e.flowMu.Lock()
 		e.flowCancel, e.flowGo = nil, nil
+		if ok {
+			e.forgetFlowPINLocked()
+		} else if e.flowPIN != nil {
+			// A failed attempt may be retried: keep the PIN a few minutes.
+			m := e.flowPIN
+			e.flowPINTimer = time.AfterFunc(flowPINIdle, func() {
+				e.flowMu.Lock()
+				if e.flowPIN == m && e.flowCancel == nil {
+					e.forgetFlowPINLocked()
+				}
+				e.flowMu.Unlock()
+			})
+		}
 		e.flowMu.Unlock()
 		cancel()
 	}, nil
+}
+
+// flowPINIdle is how long a failed add or setup keeps the key's PIN for a retry.
+const flowPINIdle = 5 * time.Minute
+
+func (e *Engine) forgetFlowPINLocked() {
+	if e.flowPINTimer != nil {
+		e.flowPINTimer.Stop()
+		e.flowPINTimer = nil
+	}
+	if e.flowPIN != nil {
+		e.flowPIN.Forget()
+		e.flowPIN = nil
+	}
 }
 
 type pacingKey struct{}
@@ -1212,6 +1252,8 @@ func (e *Engine) CancelUnlockFlow() {
 	}
 	e.flowMu.Lock()
 	c := e.flowCancel
+	// Backing out or cancelling ends the flow: the PIN goes with it.
+	e.forgetFlowPINLocked()
 	e.flowMu.Unlock()
 	if c != nil {
 		c()
