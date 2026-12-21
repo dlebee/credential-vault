@@ -110,6 +110,9 @@ const (
 	AuditRecoveryRefused  = "recovery.refused"
 	AuditRecovered        = "vault.recovered"
 	AuditConfigured       = "vault.configured"
+	// AuditWindowShortened: a shorter unlock window brought an open vault's
+	// end in. Fields: for (the time left now).
+	AuditWindowShortened = "vault.window-shortened"
 	// AuditShells records the Allow shells switch: fields allow=true|false.
 	AuditShells = "vault.shells"
 	// AuditUnlockRuleAdopted records the move to the unlock rule format.

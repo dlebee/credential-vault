@@ -324,7 +324,39 @@ func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts)
 	if err := storeVault(m.root, cur); err != nil {
 		return fmt.Errorf("vaults: configure %s: %w", name, err)
 	}
-	return m.audit(name, name, AuditConfigured, fields)
+	if err := m.audit(name, name, AuditConfigured, fields); err != nil {
+		return err
+	}
+	if windowChanged {
+		return m.shortenOpenWindow(name, next.UnlockFor, max)
+	}
+	return nil
+}
+
+// shortenOpenWindow brings an open vault's end in to now plus its new
+// window when that is sooner: 12 minutes left with the window changed to 5
+// leaves 5. A longer window never extends the current unlock; the next
+// unlock uses it. The caller holds m.mu and has approved the change.
+func (m *Manager) shortenOpenWindow(name string, d, max time.Duration) error {
+	m.expireDue()
+	w := m.windows[name]
+	if w == nil {
+		return nil
+	}
+	dur, err := resolveWindow(d, max, true)
+	if err != nil {
+		return fmt.Errorf("vaults: configure %s: %w", name, err)
+	}
+	until := m.now().Add(dur)
+	if !until.Before(w.until) {
+		return nil
+	}
+	if err := m.audit(name, name, AuditWindowShortened, map[string]string{"for": dur.String()}); err != nil {
+		return err
+	}
+	m.arm(name, until)
+	m.emit(Event{Kind: EventUnlocked, Name: name, Until: until})
+	return nil
 }
 
 // SetMaxUnlock changes the app-wide cap. d must be 1h, 8h, or 24h.

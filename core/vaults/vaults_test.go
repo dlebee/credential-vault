@@ -1435,6 +1435,55 @@ func TestConfigureMemoryAndWindow(t *testing.T) {
 	}
 }
 
+// A shorter unlock window brings an open vault's end in: 12 minutes left
+// with the window changed to 5 leaves 5. A longer one never extends it.
+func TestConfigureShorterWindowShortensOpenVault(t *testing.T) {
+	t.Parallel()
+	f := newFix(t)
+	f.create("prod", vaults.Options{UnlockFor: 15 * time.Minute})
+	if err := f.m.SetReminderLead(0); err != nil {
+		t.Fatal(err)
+	}
+	f.script(biometric.Approved)
+	_ = f.unlock("prod", "unlock prod", 0)
+	take(t, f.m.Events())
+	f.clock.Advance(3 * time.Minute) // 12 minutes left
+
+	five := 5 * time.Minute
+	f.script(biometric.Approved)
+	if err := f.m.Configure(context.Background(), "prod", vaults.ConfigureOpts{UnlockFor: &five}); err != nil {
+		t.Fatal(err)
+	}
+	ev := take(t, f.m.Events())
+	if ev.Kind != vaults.EventUnlocked || !ev.Until.Equal(f.clock.Now().Add(five)) {
+		t.Fatalf("event %+v, want unlocked until now+5m", ev)
+	}
+	if !hasKind(auditKinds(t, f.root, "prod"), vaults.AuditWindowShortened) {
+		t.Fatal("no vault.window-shortened in the audit")
+	}
+	f.clock.Advance(5*time.Minute - time.Second)
+	noEvent(t, f.m.Events())
+	f.clock.Advance(time.Second)
+	if ev := take(t, f.m.Events()); ev.Kind != vaults.EventLocked {
+		t.Fatalf("event %+v, want locked at the new end", ev)
+	}
+
+	// Open again with 5 minutes; a longer window leaves the end alone.
+	f.script(biometric.Approved)
+	_ = f.unlock("prod", "unlock prod", 0)
+	take(t, f.m.Events())
+	hour := time.Hour
+	f.script(biometric.Approved)
+	if err := f.m.Configure(context.Background(), "prod", vaults.ConfigureOpts{UnlockFor: &hour}); err != nil {
+		t.Fatal(err)
+	}
+	noEvent(t, f.m.Events())
+	f.clock.Advance(5 * time.Minute)
+	if ev := take(t, f.m.Events()); ev.Kind != vaults.EventLocked {
+		t.Fatalf("event %+v, want locked at the old end", ev)
+	}
+}
+
 func TestSetMaxUnlockAndReminderLead(t *testing.T) {
 	t.Parallel()
 	f := newFix(t)
