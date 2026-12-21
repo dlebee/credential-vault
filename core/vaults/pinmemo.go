@@ -1,0 +1,59 @@
+package vaults
+
+import (
+	"context"
+	"sync"
+
+	"github.com/dlebee/credential-vault/core/ports/fido2"
+)
+
+// A flow that touches a key several times (setup: register, then seal;
+// adding a key: register, then seal) would ask for the PIN each time. A PIN
+// memo on the context keeps the PIN, in memory, for that one flow only: the
+// caller that starts the flow makes it and drops it when the flow ends.
+type pinMemo struct {
+	mu      sync.Mutex
+	pin     string
+	retries int // the key's tries left when the PIN was given
+	ok      bool
+}
+
+type pinMemoKey struct{}
+
+// WithKeyPINMemo returns a context under which a security key's PIN is asked
+// once for the whole flow. Call done when the flow ends: it forgets the PIN.
+// A wrong PIN is never reused: the key's tries drop, and the next ask goes
+// to the person.
+func WithKeyPINMemo(ctx context.Context) (context.Context, func()) {
+	m := &pinMemo{}
+	return context.WithValue(ctx, pinMemoKey{}, m), func() {
+		m.mu.Lock()
+		m.pin, m.ok = "", false
+		m.mu.Unlock()
+	}
+}
+
+// memoAsk wraps ask with the context's memo, if it has one.
+func memoAsk(ctx context.Context, ask fido2.PINFunc) fido2.PINFunc {
+	m, _ := ctx.Value(pinMemoKey{}).(*pinMemo)
+	if m == nil || ask == nil {
+		return ask
+	}
+	return func(ctx context.Context, retries int) (string, error) {
+		m.mu.Lock()
+		if m.ok && retries >= m.retries {
+			p := m.pin
+			m.mu.Unlock()
+			return p, nil
+		}
+		m.mu.Unlock()
+		p, err := ask(ctx, retries)
+		if err != nil {
+			return "", err
+		}
+		m.mu.Lock()
+		m.pin, m.retries, m.ok = p, retries, true
+		m.mu.Unlock()
+		return p, nil
+	}
+}

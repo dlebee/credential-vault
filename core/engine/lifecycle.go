@@ -1105,6 +1105,9 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 		}
 		id = fmt.Sprintf("%s-%d", kind, n)
 	}
+	// A security key's PIN is asked once for registering and sealing.
+	ctx, forgetPIN := vaults.WithKeyPINMemo(ctx)
+	defer forgetPIN()
 	if err := e.vaults.EnrollMethod(ctx, kind, id, label); err != nil {
 		return err
 	}

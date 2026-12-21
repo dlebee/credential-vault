@@ -149,6 +149,9 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
+	// A security key's PIN is asked once for the whole setup.
+	ctx, forget := WithKeyPINMemo(ctx)
+	defer forget()
 	// Touch ID makes its enclave key here; any other built-in method that
 	// can register itself (Mac password, a security key, a passkey) is
 	// enrolled through its Enroller, the same as when added later.
@@ -215,11 +218,17 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 		return fmt.Errorf("vaults: setup: %w", err)
 	}
 
-	plain, err := m.unwrapMaster(ctx, stored, SetupFinishReason)
-	if err != nil {
-		m.noteApproval(installLog, "", "setup", err)
-		rollback()
-		return fmt.Errorf("vaults: setup: %w", err)
+	var plain []byte
+	if pb, ok := m.methods()[method].(interface{ provenByWrap() bool }); ok && pb.provenByWrap() {
+		// Sealing just used the live method: no second approval.
+		plain = append([]byte(nil), master...)
+	} else {
+		plain, err = m.unwrapMaster(ctx, stored, SetupFinishReason)
+		if err != nil {
+			m.noteApproval(installLog, "", "setup", err)
+			rollback()
+			return fmt.Errorf("vaults: setup: %w", err)
+		}
 	}
 	if !bytes.Equal(plain, master) {
 		wipe(plain)

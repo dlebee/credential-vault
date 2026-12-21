@@ -10,11 +10,13 @@ prompt that never went away, a wrong message, a crash).
 
 0. **Setup.** Key plugged in. Open the app, Settings, Unlock methods. The
    Security key row says it can be added (not "Coming soon").
-1. **Enroll.** Add a security key and name it. Touch the key when it blinks.
-   Expected: it appears as a method, with the name you gave.
+1. **Enroll.** Add a security key and name it. Expect **two taps** (the key
+   blinks): one to register it, one to seal the unlock with it, and Touch ID or
+   your current method once in between. A PIN is asked **once**. Expected: it
+   appears as a method, with the name you gave.
 2. **Unlock.** Lock a vault, then unlock it with the key as the way in
    (Use another method if Touch ID is the default). Touch the key.
-   Expected: the vault opens; the key is asked once.
+   Expected: the vault opens after **one tap** (and the PIN if the key has one).
 3. **Wrong key.** Plug in a different key (if you have one) and try to unlock.
    Expected: it does not open, with a clear message, and no crash.
 4. **PIN.** Set a PIN on the key (with the key's own tool), then enroll it

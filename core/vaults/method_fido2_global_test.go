@@ -273,3 +273,47 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// Setup with a PIN key: registering and sealing are two touches (no third
+// one to prove the rule) and the PIN is asked once, not once per touch. A
+// wrong PIN is asked again, and is not reused.
+func TestSetupWithAPINKeyTouchesTwiceAsksOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pins  []string // answers in order
+		asked int
+	}{
+		{"right first time", []string{"4821-lab"}, 1},
+		{"wrong, then right", []string{"nope", "4821-lab"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newKeyRig(t)
+			k.a.SetPIN("4821-lab")
+			asked := 0
+			m, err := Open(Config{Root: k.root, Sealer: k.enc, Approver: bioOK{}, SecurityKeys: k.tok,
+				SecurityKeyPIN: func(context.Context, int) (string, error) {
+					p := tc.pins[min(asked, len(tc.pins)-1)]
+					asked++
+					return p, nil
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			k.m = m
+			if err := m.BeginSetup(ctxb, func(string) error { return nil }, func(string) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			k.b.Plugged = false
+			before := k.a.Touches
+			if err := m.FinishSetup(ctxb, MethodFIDO2); err != nil {
+				t.Fatal(err)
+			}
+			if got := k.a.Touches - before; got != 2 {
+				t.Fatalf("setup touched the key %d times, want 2 (register, seal)", got)
+			}
+			if asked != tc.asked {
+				t.Fatalf("the PIN was asked %d times, want %d", asked, tc.asked)
+			}
+		})
+	}
+}
