@@ -2517,7 +2517,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimar
                           <span class="body-strong">Security key</span>
                           <InfoToggle label="About Security key">
                             <MethodNotes kind="fido2" />
-                            <span class="info-line">Any one of your keys opens your vaults. Each key has its own touch and PIN.</span>
+                            <span class="info-line">Any one of your keys opens your vaults. Each key has its own confirmation and PIN.</span>
                           </InfoToggle>
                         </span>
                         <span class="um-state small mut">{keyRows.length === 1 ? "1 key" : keyRows.length + " keys"}</span>
