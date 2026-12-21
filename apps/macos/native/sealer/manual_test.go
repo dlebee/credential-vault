@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	natbio "github.com/dlebee/credential-vault/apps/macos/native/biometric"
 )
@@ -87,13 +88,27 @@ func TestManualPasswordPolicies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t0 := time.Now()
 		got, err := s.Unwrap(ctx, ref, blob, "LAB TEST: please click Use Password and type your Mac password ("+string(p)+")")
+		t.Logf("%s: first unwrap took %s, err=%v", p, time.Since(t0).Round(time.Millisecond), err)
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
 		if !bytes.Equal(got, secret) {
 			t.Fatalf("%s: wrong plaintext", p)
 		}
-		_ = s.Delete(ctx, ref)
+		t.Logf("%s: unwrap with the Mac password OK", p)
+		// Second sheet: the owner cancels it; the key must refuse to unwrap.
+		// The elapsed time tells a shown-and-answered sheet from a reused
+		// approval: a reused one returns in milliseconds.
+		t1 := time.Now()
+		_, err = s.Unwrap(ctx, ref, blob, "LAB TEST: please CANCEL this sheet ("+string(p)+")")
+		t.Logf("%s: second unwrap took %s, err=%v", p, time.Since(t1).Round(time.Millisecond), err)
+		if err == nil {
+			t.Errorf("%s: second unwrap succeeded; the sheet was approved or no sheet was needed", p)
+		}
+		if err := s.Delete(ctx, ref); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
