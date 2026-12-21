@@ -303,11 +303,15 @@ describe("unlock settings", () => {
       bridge.emit("unlock.step", { step: "register", state: "done" });
       bridge.emit("unlock.step", { step: "seal", state: "active" });
       gate.resolve();
-      await waitFor(() => text(root).includes("Add a backup key?"));
+      // Adding a key from Unlock methods is not the setup wizard: the title says
+      // "Add a security key", there is no backup offer, and Done goes back to the list.
+      await waitFor(() => !!button(root, "Done"));
       expect(text(root)).toContain("With only one key, losing it means using another method.");
-      expect(button(root, "Add a backup key")).toBeTruthy();
-      expect(button(root, "Not now")).toBeTruthy();
-      button(root, "Not now").click();
+      expect(text(root)).not.toMatch(/backup/i);
+      expect(button(root, "Add a backup key")).toBeFalsy();
+      expect(button(root, "Not now")).toBeFalsy();
+      expect(button(root, "Start over")).toBeFalsy();
+      button(root, "Done").click();
       await waitFor(() => !!set(root, "Security key"));
     });
 
@@ -470,8 +474,9 @@ describe("unlock settings", () => {
       expect(root.querySelectorAll(".um-key .um-pill").length).toBe(0);
       expect(button(root.querySelector(".um-group-head"), "Set as default") || root.querySelector(".um-group-head .um-pill")).toBeTruthy();
       button(root, "Add another key").click();
-      await waitFor(() => text(root).includes("Add a backup security key"));
-      expect(text(root)).toContain("Use a different key from your first one.");
+      await waitFor(() => text(root).includes("Add a security key"));
+      expect(text(root)).not.toMatch(/backup|first key|first one/i);
+      expect(text(root)).toContain("Use a different key from the ones you added.");
       // The same rows and wording as the first key.
       expect(root.querySelectorAll(".lg-row").length).toBe(5);
       expect(text(root)).toContain("Plug in the new security key");
@@ -590,8 +595,8 @@ describe("unlock settings", () => {
       await waitFor(() => !!button(added(root, "iPhone passkey"), "Add with"));
       button(added(root, "iPhone passkey"), "Add with").click();
       await start(root);
-      await waitFor(() => button(root, "Finish"));
-      button(root, "Finish").click();
+      await waitFor(() => button(root, "Done"));
+      button(root, "Done").click();
       await waitFor(() => !!set(root, "iPhone passkey"));
       expect(calls).toContain("unlock.add");
       expect(await openInfo(root.querySelector(".unlock-sub"))).toContain("Now: Touch ID or iPhone passkey alone");
@@ -629,8 +634,8 @@ describe("unlock settings", () => {
       expect(added(root, "Mac password").querySelector(".um-confirm").textContent).toContain("Anyone who knows this Mac's login password can then unlock every vault");
       button(added(root, "Mac password"), "Add with").click();
       await start(root);
-      await waitFor(() => button(root, "Finish"));
-      button(root, "Finish").click();
+      await waitFor(() => button(root, "Done"));
+      button(root, "Done").click();
       await waitFor(() => !!set(root, "Mac password"));
       expect(calls).toContain("unlock.add");
       expect(await openInfo(set(root, "Mac password"))).toContain("can then unlock every vault");

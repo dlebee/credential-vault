@@ -73,7 +73,7 @@ const MARK = { wait: "", active: "…", done: "✓", failed: "!" };
  * offers Back (pick another method) and Cancel. Nothing is stored until the
  * last step succeeds, so leaving at any point changes nothing.
  */
-export function StepFlow({ name, kind, steps, phase, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, onGo, note, withApprove = true, backup = false, approveLabel = "" }) {
+export function StepFlow({ name, kind, steps, phase, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, onGo, note, withApprove = true, backup = false, wizard = false, finishLabel = "Finish", approveLabel = "" }) {
   const words = stepWords(kind);
   const base = kind === "fido2" ? ["pin", "register", "seal"] : ["register", "seal"];
   // A backup key: after the current key approves, swap it for the backup.
@@ -92,7 +92,8 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
           if (id === "approve" && approveLabel) label = approveLabel;
           // The approving key's PIN, then its confirmation.
           const approvePin = id === "approve" ? steps["approve-pin"] : "";
-          if (id === "pin" && backup) label = "Enter the PIN of your new backup key";
+          // The setup wizard's second key is a backup; later additions are just a new key.
+          if (id === "pin" && backup) label = wizard ? "Enter the PIN of your new backup key" : "Enter the PIN of your new security key";
           const notNeeded = id === "pin" && st === "done" && (steps.pin || "wait") === "wait";
           const cls = st === "pace" || st === "holding" ? "active" : st;
           return (
@@ -143,7 +144,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
               </button>
             ) : null}
             <button type="button" class={onAnother ? "btn q s" : "btn p s"} onClick={onFinish}>
-              {onAnother ? "Not now" : "Finish"}
+              {onAnother ? "Not now" : finishLabel}
             </button>
           </>
         ) : (

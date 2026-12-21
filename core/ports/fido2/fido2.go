@@ -103,7 +103,8 @@ type keyRoleKey struct{}
 // Roles of the key a PIN is asked for.
 const (
 	RoleCurrent = "current" // a key already added, approving or unlocking
-	RoleBackup  = "backup"  // a new key being added next to one already added
+	RoleBackup  = "backup"  // the setup wizard's backup key, next to the first
+	RoleNew     = "new"     // a new key added later from Unlock methods
 )
 
 // WithKeyRole says which key a PIN is for: [RoleCurrent] or [RoleBackup].

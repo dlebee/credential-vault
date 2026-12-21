@@ -32,6 +32,8 @@ func pinFromPrompt(a prompt.PINAsker) fido2.PINFunc {
 		switch fido2.KeyRole(ctx) {
 		case fido2.RoleCurrent:
 			reason = "Enter the PIN of your current security key" + q + "."
+		case fido2.RoleNew:
+			reason = "Enter the PIN of your new security key" + q + "."
 		case fido2.RoleBackup:
 			reason = "Enter the PIN of your new backup key" + q + "."
 		default:

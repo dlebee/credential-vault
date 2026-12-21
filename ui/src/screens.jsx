@@ -226,6 +226,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
               kind={flow.kind}
               withApprove={false}
               backup={!!flow.backup}
+              wizard
               heading={flow.phase === "done" ? "Security key added" : flow.backup ? "Add a backup security key" : "Set up your first security key"}
               intro={(flow.backup && flow.phase !== "done" ? "Use a different key from your first one. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : "")}
               steps={flow.steps}
@@ -2377,33 +2378,28 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
   if (flow) {
     const fk = flow.kind;
     const nm = title(kindNames[fk] || (fk === "fido2" ? "security key" : fk));
-    const heading = fk === "fido2" ? (flow.phase === "done" ? "Security key added" : keyCount === 0 ? "Add your first security key" : "Add a backup security key") : "Add " + nm;
-    let offer = "";
-    let more = false;
-    if (fk === "fido2" && flow.phase === "done") {
-      more = !enrollable.fido2;
-      offer = keyCount === 1 ? "Do you want to set up a backup security key now? Any one of your keys opens your vaults." : more ? "Add another key?" : "";
-    }
-    const note = fk === "fido2" && keyCount === 1 ? "With only one key, losing it means using another method." : "";
+    // Adding a key from Unlock methods is not the setup wizard: no first-key or
+    // backup wording, no offer of another, just add it and be done.
+    const heading = fk === "fido2" ? (flow.phase === "done" ? "Security key added" : "Add a security key") : "Add " + nm;
+    const note = fk === "fido2" && keyCount === 1 && flow.phase === "done" ? "With only one key, losing it means using another method." : "";
     return (
       <main class="page unlock-page flow-page">
         <StepFlow
           name={nm}
           kind={fk}
           heading={heading}
-          intro={(fk === "fido2" && keyCount > 0 && flow.phase !== "done" ? "Use a different key from your first one. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : "")}
+          intro={(fk === "fido2" && keyCount > 0 && flow.phase !== "done" ? "Use a different key from the ones you added. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : "")}
           steps={flow.steps}
           phase={flow.phase}
           error={flow.error}
           backup={fk === "fido2" && keyCount > 0}
           approveLabel={approveTitle(asks || authName())}
-          offer={offer}
           note={note}
+          finishLabel="Done"
           onStart={onFlowStart}
           onBack={onFlowBack}
           onCancel={onFlowCancel}
           onFinish={onFlowFinish}
-          onAnother={more ? onFlowAnother : undefined}
           onGo={onFlowGo}
         />
       </main>

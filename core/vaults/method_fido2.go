@@ -262,7 +262,11 @@ func registeredKeys(ctx context.Context) []fido2.Credential {
 func newKeyCtx(ctx context.Context, name string) context.Context {
 	ctx = fido2.WithKeyName(ctx, name)
 	if len(registeredKeys(ctx)) > 0 {
-		ctx = fido2.WithKeyRole(ctx, fido2.RoleBackup)
+		role := fido2.RoleNew
+		if AfterSetup(ctx) {
+			role = fido2.RoleBackup // the setup wizard's backup key
+		}
+		ctx = fido2.WithKeyRole(ctx, role)
 	}
 	return ctx
 }
