@@ -654,6 +654,8 @@ void cv_run(const char *uiDir) {
         gMainWindow.title = @"Credential Vault";
         gMainWindow.titleVisibility = NSWindowTitleHidden;
         gMainWindow.titlebarAppearsTransparent = YES;
+        // The native prompts find this window by its "cv.main" toolbar to
+        // take its appearance (the user's theme): keep the identifier.
         NSToolbar *bar = [[NSToolbar alloc] initWithIdentifier:@"cv.main"];
         bar.showsBaselineSeparator = NO;
         gMainWindow.toolbar = bar;
