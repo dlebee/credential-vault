@@ -304,6 +304,7 @@ func (a *App) Shutdown() error {
 }
 
 // passkeyPort is the iPhone passkey port, or nil while moreMethods is off.
+// Only the iPhone passkey is still behind it.
 // It returns the interface, so off is a true nil.
 func passkeyPort() passkeyport.Passkey {
 	if moreMethods != "1" {
@@ -316,10 +317,8 @@ func passkeyPort() passkeyport.Passkey {
 // libfido2. A test build (tag fakes) may replace it with a software key.
 var securityKeys = func(string) *fido2.Token { return fido2.New() }
 
-// securityKeyPort is the security key port, or nil while moreMethods is off.
+// securityKeyPort is the security key port. It is always on: security keys
+// are offered in setup, Unlock methods, another method and MCP in every build.
 func securityKeyPort(root string) fido2port.Token {
-	if moreMethods != "1" {
-		return nil
-	}
 	return securityKeys(root)
 }

@@ -21,3 +21,17 @@ func TestLayoutFromBundle(t *testing.T) {
 		t.Fatal(lay.Helper)
 	}
 }
+
+// A release build (moreMethods off) offers security keys but not the iPhone
+// passkey: the core gets a port for one and none for the other.
+func TestReleaseOffersSecurityKeysNotPasskeys(t *testing.T) {
+	if moreMethods == "1" {
+		t.Skip("built with moreMethods")
+	}
+	if securityKeyPort(t.TempDir()) == nil {
+		t.Fatal("no security key port in a release build")
+	}
+	if passkeyPort() != nil {
+		t.Fatal("the iPhone passkey port is on in a release build")
+	}
+}
