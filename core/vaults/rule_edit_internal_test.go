@@ -302,3 +302,28 @@ func TestAnOlderStoppedMethodStillLoads(t *testing.T) {
 		t.Fatal("still registered after the removal")
 	}
 }
+
+// A record of a one-per-Mac method left by an older stop (registered, not in the
+// rule) is replaced when the kind is added again: the plain id is free, a
+// record that is in the rule is kept, and a security key is never touched.
+func TestAStoppedSingleInstanceRecordIsReplaced(t *testing.T) {
+	id := &identityDisk{Version: ruleVersion}
+	id.Methods = []MethodRecord{{ID: "macpassword", Kind: MethodMacPassword}, {ID: "touchid", Kind: MethodTouchID}, {ID: "fido2", Kind: MethodFIDO2}, {ID: "fido2-2", Kind: MethodFIDO2}}
+	id.Rule = &ruleDisk{K: 1, Slots: []slotDisk{{X: 1, Options: []optionDisk{{Method: "touchid"}, {Method: "fido2"}}}}}
+	got := withoutStaleRecords(id, MethodMacPassword)
+	if _, ok := findMethod(got.Methods, "macpassword"); ok {
+		t.Fatal("the stopped Mac password record was kept")
+	}
+	if err := checkNewMethodIn(got, "macpassword"); err != nil {
+		t.Fatalf("the plain id is not free: %v", err)
+	}
+	if len(got.Methods) != 3 || len(id.Methods) != 4 {
+		t.Fatalf("methods %d (after) %d (before): only the stale record may go, and the input is not changed", len(got.Methods), len(id.Methods))
+	}
+	if kept := withoutStaleRecords(id, MethodTouchID); len(kept.Methods) != 4 {
+		t.Fatal("a record that is in the rule was dropped")
+	}
+	if kept := withoutStaleRecords(id, MethodFIDO2); len(kept.Methods) != 4 {
+		t.Fatal("a security key record was dropped")
+	}
+}

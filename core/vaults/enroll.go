@@ -140,7 +140,7 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 	if err != nil {
 		return err
 	}
-	if err := checkNewMethodIn(cur, id); err != nil {
+	if err := checkNewMethodIn(withoutStaleRecords(cur, kind), id); err != nil {
 		return err
 	}
 	if lim, ok := MaxPerKind[kind]; ok && countKind(cur, kind) >= lim {
@@ -217,6 +217,7 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 		rollback()
 		return errors.New("vaults: unlock rule: installation changed")
 	}
+	now = withoutStaleRecords(now, kind)
 	if err := checkNewMethodIn(now, id); err != nil {
 		rollback()
 		return err
@@ -599,4 +600,24 @@ func (m *Manager) RemoveMethod(ctx context.Context, reason, id string) error {
 		"from": describeRule(saved.Rule.K, from),
 		"to":   describeRule(next.K, next.methodIDs()),
 	})
+}
+
+// singleInstance kinds exist once per Mac: they keep their plain name and a
+// record of one that is not in the rule (an older "stopped" one) is replaced,
+// not numbered.
+func singleInstance(kind string) bool { return kind == MethodTouchID || kind == MethodMacPassword }
+
+// withoutStaleRecords returns the identity without records of a single-instance
+// kind that are not in the rule (left by an older stop), so adding the kind again
+// is a plain add with the plain id.
+func withoutStaleRecords(id *identityDisk, kind string) *identityDisk {
+	if !singleInstance(kind) {
+		return id
+	}
+	inRule := id.Rule.methodIDs()
+	out := *id
+	out.Methods = slices.DeleteFunc(slices.Clone(id.Methods), func(r MethodRecord) bool {
+		return r.Kind == kind && !inSlots(inRule, r.ID)
+	})
+	return &out
 }

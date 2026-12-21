@@ -590,6 +590,20 @@ describe("unlock settings", () => {
       expect(set(root, "Touch ID").querySelector(".tip-pop").textContent).toBe("Make another method the default first.");
     });
 
+    it("Touch ID and the Mac password are never numbered, whatever the stored id", async () => {
+      const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" }, primary: "touchid" };
+      u.methods = [
+        { id: "touchid", kind: "touchid", inRule: true, usable: true },
+        { id: "macpassword-2", kind: "macpassword", inRule: true, usable: true },
+      ];
+      u.slots = [["touchid", "macpassword-2"]];
+      const bridge = createFakeBridge({ unlock: u });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!set(root, "Mac password"));
+      expect(text(root)).not.toContain("Mac password 2");
+      expect(button(set(root, "Mac password"), "Rename")).toBeFalsy();
+    });
+
     it("with no default set, asks the person to choose one and picks none itself", async () => {
       const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" }, needsDefault: true, primary: "" };
       u.methods = [

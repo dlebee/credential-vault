@@ -2130,7 +2130,7 @@ function methodName(id, methods) {
   const name = m && pick(m, "name", "Name");
   if (!name) return id;
   const kind = pick(m, "kind", "Kind");
-  if (id === kind) return name;
+  if (id === kind || kind === "touchid" || kind === "macpassword") return name; // one per Mac: never numbered
   const n = String(id).startsWith(kind + "-") ? String(id).slice(kind.length + 1) : "";
   return /^[0-9]+$/.test(n) ? name + " " + n : id;
 }

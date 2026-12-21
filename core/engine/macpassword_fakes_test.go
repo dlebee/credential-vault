@@ -133,6 +133,13 @@ func TestAddStopAndUseTheMacPassword(t *testing.T) {
 	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodMacPassword, ""); err != nil {
 		t.Fatal(err)
 	}
+	// Removed and added again: still the plain Mac password, never "macpassword-2".
+	st, _ = h.eng.UnlockSettings(ctx)
+	for _, m := range st.Methods {
+		if m.Kind == vaults.MethodMacPassword && m.ID != vaults.MethodMacPassword {
+			t.Fatalf("the Mac password came back as %q", m.ID)
+		}
+	}
 	// Without a login password it is not offered again (as a second one).
 	h.enc.SimulateNoPassword(true)
 	st, _ = h.eng.UnlockSettings(ctx)

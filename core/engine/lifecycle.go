@@ -1196,8 +1196,18 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 		}
 	}
 	id := kind
+	taken := st.Methods
+	if kind == vaults.MethodTouchID || kind == vaults.MethodMacPassword {
+		// One per Mac, with its plain id: an older stopped record of the kind is replaced.
+		taken = nil
+		for _, m := range st.Methods {
+			if m.InRule {
+				taken = append(taken, m)
+			}
+		}
+	}
 	for n := 2; ; n++ {
-		if !hasMethod(st.Methods, id) {
+		if !hasMethod(taken, id) {
 			break
 		}
 		id = fmt.Sprintf("%s-%d", kind, n)
