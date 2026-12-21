@@ -91,7 +91,7 @@ describe("first-run setup", () => {
     await waitFor(() => text(root).includes("Choose how to unlock"));
     const item = (n) => [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")].find((i) => i.getAttribute("aria-label") === n);
     expect(item("Security key").getAttribute("aria-disabled")).toBeNull();
-    expect(item("Security key").textContent).toContain("touch it when it blinks");
+    expect(item("Security key").textContent).toContain("confirm with it");
     expect(item("iPhone passkey").getAttribute("aria-disabled")).toBe("true");
     expect(item("iPhone passkey").textContent).not.toContain("vaults:");
     expect(button(item("iPhone passkey"), "Coming soon").disabled).toBe(true);

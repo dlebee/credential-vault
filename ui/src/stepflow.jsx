@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
-// Before each touch the screen says why it is coming and counts down, so the
+// Before each confirmation the screen says why it is coming and counts down, so the
 // prompts never arrive back to back.
 const PACE_SECONDS = 3;
 const PACE_TEXT = {
-  register: "Touch your key to register it with Credential Vault.",
-  seal: "Touch again to seal your unlock with this key.",
+  register: "Confirm with your security key to register it with Credential Vault.",
+  seal: "Confirm with your security key again to link it to your vault.",
 };
 
 function Countdown({ step, onGo }) {
@@ -24,8 +24,8 @@ function Countdown({ step, onGo }) {
   }, [n]);
   return (
     <span class="lg-pace" role="status">
-      <span>{PACE_TEXT[step] || "Touch your key."}</span>
-      <span class="lg-count">About to ask you to touch your key in {Math.max(n, 0)}…</span>
+      <span>{PACE_TEXT[step] || "Confirm with your security key."}</span>
+      <span class="lg-count">About to ask your security key in {Math.max(n, 0)}…</span>
     </span>
   );
 }
@@ -36,7 +36,7 @@ export function plainStepError(text) {
   const t = String(text || "");
   if (/cancel/i.test(t)) return "You cancelled it.";
   if (/pin/i.test(t) && /(wrong|invalid|incorrect|blocked)/i.test(t)) return "The key didn't accept that PIN.";
-  if (/not approved|timeout|no key|not found|didn't respond|not touched/i.test(t)) return "Your security key didn't respond. Check it is plugged in and touch it when asked.";
+  if (/not approved|timeout|no key|not found|didn't respond|not touched/i.test(t)) return "Your security key didn't respond. Check it is plugged in and confirm with it when asked.";
   return "That didn't work.";
 }
 
@@ -46,9 +46,9 @@ export function plainStepError(text) {
 const WORDS = {
   fido2: {
     approve: ["Approve with your current method", "Confirm it's you with the way you unlock now."],
-    pin: ["Enter the key's PIN (if it has one)", "Type it in the window that opened. It is asked once for this whole step list."],
-    register: ["Touch your key to register it", "The key blinks: touch it."],
-    seal: ["Touch your key again to finish", "This ties your unlock to the key."],
+    pin: ["Enter the key's PIN (if it has one)", "Type it in the window that opened. It is asked once for this whole step list.", "Any FIDO2-compatible security key, such as a YubiKey."],
+    register: ["Confirm with your security key to register it with Credential Vault", "Follow your key: touch it, or hold it near the Mac."],
+    seal: ["Confirm with your security key again to link it to your vault", "Follow your key: touch it, or hold it near the Mac.", "Your key makes a secret that only it can produce; Credential Vault uses it to lock this key's share of your unlock."],
   },
   generic: {
     approve: ["Approve with your current method", "Confirm it's you with the way you unlock now."],
@@ -83,7 +83,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
           let st = steps[id] || "wait";
           // The PIN is asked at most once, and only by a key that has one.
           if (id === "pin" && st === "wait" && (steps.register === "done" || steps.seal === "active" || steps.seal === "done")) st = "done";
-          const [label, hint] = words[id];
+          const [label, hint, why] = words[id];
           const cls = st === "pace" ? "active" : st;
           return (
             <li key={id} class={"lg-row um-step " + cls} aria-current={st === "active" || st === "pace" ? "step" : undefined}>
@@ -91,6 +91,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
               <span class="lg-body">
                 <span class="lg-label">{label}</span>
                 {st === "pace" && onGo ? <Countdown step={id} onGo={onGo} /> : null}
+                {why ? <span class="lg-sub">{why}</span> : null}
                 {st === "active" ? <span class="lg-sub" role="status">{hint}</span> : null}
                 {st === "failed" ? <span class="lg-sub lg-err">{plainStepError(error)}</span> : null}
               </span>

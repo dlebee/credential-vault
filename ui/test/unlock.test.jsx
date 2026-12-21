@@ -283,8 +283,8 @@ describe("unlock settings", () => {
       await waitFor(() => text(root).includes("Add your first security key"));
       expect(text(root)).toContain("Approve with your current method");
       expect(text(root)).toContain("Enter the key's PIN (if it has one)");
-      expect(text(root)).toContain("Touch your key to register it");
-      expect(text(root)).toContain("Touch your key again to finish");
+      expect(text(root)).toContain("Confirm with your security key to register it with Credential Vault");
+      expect(text(root)).toContain("Confirm with your security key again to link it to your vault");
       expect(root.querySelectorAll(".um-step").length).toBe(4);
       expect(calls).not.toContain("unlock.add");
       expect(root.querySelector(".um-list")).toBeFalsy();
@@ -324,8 +324,8 @@ describe("unlock settings", () => {
       await waitFor(() => calls.includes("unlock.add"));
       bridge.emit("unlock.step", { step: "pin", state: "done" });
       bridge.emit("unlock.step", { step: "register", state: "pace" });
-      await waitFor(() => text(root).includes("About to ask you to touch your key in 3"));
-      expect(text(root)).toContain("Touch your key to register it with Credential Vault.");
+      await waitFor(() => text(root).includes("About to ask your security key in 3"));
+      expect(text(root)).toContain("Confirm with your security key to register it with Credential Vault.");
       expect(button(root, "Start now")).toBeFalsy();
       expect(calls).not.toContain("unlock.go");
       // The countdown runs 3, 2, 1, then asks.
@@ -333,7 +333,7 @@ describe("unlock settings", () => {
       expect(text(root)).not.toContain("About to ask you");
       bridge.emit("unlock.step", { step: "register", state: "done" });
       bridge.emit("unlock.step", { step: "seal", state: "pace" });
-      await waitFor(() => text(root).includes("Touch again to seal your unlock with this key."));
+      await waitFor(() => text(root).includes("Confirm with your security key again to link it to your vault."));
       button(root, "Cancel").click();
       await waitFor(() => calls.includes("unlock.cancel") || true);
       gate.reject(new Error("cancelled"));

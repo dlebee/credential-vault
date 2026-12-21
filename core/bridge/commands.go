@@ -253,7 +253,7 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 			return nil, errf("The Mac password was not entered. Try again.")
 		}
 		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrNotApproved) {
-			return nil, errf("The security key was not touched. Plug it in, then try again and touch it when it blinks.")
+			return nil, errf("The security key was not confirmed. Plug it in, then try again and confirm with it when asked.")
 		}
 		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrUnknownKey) {
 			return nil, errf("No security key was found. Plug it in and try again.")

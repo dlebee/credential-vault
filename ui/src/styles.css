@@ -586,13 +586,9 @@ main.page.setup-page > .setup-card { box-sizing: border-box; width: 100%; max-wi
 .lg-pace { display: grid; gap: 2px; }
 .lg-count { font-weight: 600; color: var(--accent); }
 .lg-end { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 1.4em; }
-.lg-row.active { background: var(--accent-soft); }
-.lg-row.active .lg-n { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.lg-row.done { background: var(--accent); color: var(--on-accent); }
-.lg-row.done .lg-n { background: var(--on-accent); border-color: var(--on-accent); color: var(--accent); }
-.lg-row.done .lg-sub { color: inherit; }
-.lg-check { font-size: 1.3em; font-weight: 700; }
-.lg-row.failed { background: var(--danger-soft); }
+.lg-row.active .lg-n { background: transparent; border-color: var(--accent); color: var(--accent); }
+.lg-row.done .lg-n { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.lg-check { font-size: 1.3em; font-weight: 700; color: var(--accent); }
 .lg-row.failed .lg-n { background: var(--danger); border-color: var(--danger); color: var(--surface); }
 .lg-err { color: var(--danger); }
 .um-flow-actions { flex-wrap: wrap; }

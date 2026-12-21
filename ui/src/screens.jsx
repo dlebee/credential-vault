@@ -103,7 +103,7 @@ function macPasswordNow(availability) {
 const METHOD_SUMMARY = {
   touchid: "Your fingerprint on this Mac",
   macpassword: "Your Mac's login password",
-  fido2: "Plug in your key; touch it when it blinks",
+  fido2: "Plug in your key and confirm with it. Any FIDO2-compatible security key, such as a YubiKey.",
   passkey: "Face ID on your iPhone",
 };
 
@@ -2170,7 +2170,7 @@ const METHOD_NOTES = {
     unknown: "Not checked here: whether changing your login password keeps this key working. If it stops working, use your recovery code.",
   },
   fido2: {
-    about: "A FIDO2 key such as a YubiKey. A spare key counts as the same key.",
+    about: "Any FIDO2-compatible security key, such as a YubiKey. A spare key counts as the same key.",
     guards: "Needs the physical key to be plugged in. Its secret stays on the key.",
     unknown: "Not built yet, so nothing about it is checked here.",
   },
