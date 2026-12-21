@@ -46,9 +46,12 @@ fetch openssl-3.6.4
 ( cd "$work/openssl-3.6.4" && ./Configure darwin64-arm64-cc no-shared no-tests no-docs no-apps --prefix="$cb" --libdir=lib >/dev/null \
 	&& make -j8 build_libs >/dev/null 2>&1 && make install_dev >/dev/null 2>&1 )
 fetch libfido2-1.17.0
+# libfido2 builds with -Werror; OpenSSL 3 marks the HMAC_* calls it still
+# uses as deprecated. Those stay warnings, every other warning stays an error.
 cmake -S "$work/libfido2-1.17.0" -B "$work/fido-b" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
 	-DBUILD_EXAMPLES=OFF -DBUILD_TOOLS=OFF -DBUILD_MANPAGES=OFF -DBUILD_TESTS=OFF \
 	-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_PREFIX_PATH="$cb" \
+	-DCMAKE_C_FLAGS="-Wno-error=deprecated-declarations" \
 	-DOPENSSL_ROOT_DIR="$cb" -DOPENSSL_USE_STATIC_LIBS=ON -DCMAKE_INSTALL_PREFIX="$cb" >/dev/null
 cmake --build "$work/fido-b" -j8 >/dev/null && cmake --install "$work/fido-b" >/dev/null
 cp "$cb/lib/libfido2.a" "$cb/lib/libcbor.a" "$cb/lib/libcrypto.a" "$out/lib/"

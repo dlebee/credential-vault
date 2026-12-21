@@ -11,7 +11,7 @@ Output is `out/` (gitignored):
 
 | Path | What |
 | --- | --- |
-| `out/arm64/Image` | Alpine linux-virt 7.3.9, EFI zboot unpacked to a raw arm64 Image |
+| `out/arm64/Image` | Alpine linux-virt 7.3.10, EFI zboot unpacked to a raw arm64 Image |
 | `out/arm64/initramfs.gz` | `/init`, kernel modules, cryptsetup, mke2fs, busybox |
 | `out/amd64/vmlinuz` | the same kernel for x86_64 |
 | `out/amd64/initramfs.gz` | the same initramfs for amd64 |
@@ -44,7 +44,7 @@ can send the same key after `Machine.Start`.
 
 ## Decisions
 
-- Same Alpine 3.25 / linux-virt 7.3.9 pins as `scripts/build-images.sh` for
+- Same Alpine 3.25 / linux-virt 7.3.10 pins as `scripts/build-images.sh` for
   the arm64 kernel and the overlapping packages.
 - LUKS2 uses `cryptsetup` because that is what `guest/agent` runs. The
   previous guest used raw dm-crypt ioctls.

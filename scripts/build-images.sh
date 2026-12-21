@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the files every vault boots from, into build/images/:
-#   Image         Alpine linux-virt 7.3.9 arm64 kernel (unpacked from EFI zboot)
+#   Image         Alpine linux-virt 7.3.10 arm64 kernel (unpacked from EFI zboot)
 #   initramfs.gz  the vault agent (src/guest/agent) as /init, 13 kernel modules,
 #                 mke2fs (Alpine 3.25, musl) to format a new data disk, and the
 #                 agent's own TLS roots (from the pinned certs runtime)
@@ -18,8 +18,8 @@ fetch() { # url file sha256
   if [ ! -f "$DL/$2" ]; then curl -fsSL "$1" -o "$DL/$2.part" && mv "$DL/$2.part" "$DL/$2"; fi
   echo "$3  $DL/$2" | shasum -a 256 -c - >/dev/null || { echo "checksum mismatch: $2" >&2; rm -f "$DL/$2"; exit 1; }
 }
-fetch "$ALPINE/releases/aarch64/netboot/vmlinuz-virt" vmlinuz-virt 76c75d9e2f489ff3616ab70108891d4a5966e5dd96065a4bd17f0738c213e85a
-fetch "$ALPINE/main/aarch64/linux-virt-7.3.9-r0.apk" linux-virt-7.3.9-r0.apk 252f96d434c05945501f4b55ede97b0160030dbd8ce9f177bfb5cf4fb1d2b8a5
+# The kernel and its modules come from the same package, so they always match.
+fetch "$ALPINE/main/aarch64/linux-virt-7.3.10-r0.apk" linux-virt-7.3.10-r0.apk b0860e4ab2193fe3ff3e55e18d3647370dd942ec61a8733f455ee1ec0e014b5a
 # mke2fs and its musl libraries (lab e16, raw/alpine-mkfs-sha256.txt)
 fetch "$ALPINE/main/aarch64/e2fsprogs-1.47.4-r0.apk" alpine/e2fsprogs-1.47.4-r0.apk 42169877705b9cf21d81ac258da3fd95bf11c27a34fb74e3a60fd6f2715e3bf7
 fetch "$ALPINE/main/aarch64/e2fsprogs-libs-1.47.4-r0.apk" alpine/e2fsprogs-libs-1.47.4-r0.apk 7aa40ef1621ddafceba50b5f2a7c7936629fd302710816b355d8a0471e7098cd
@@ -29,8 +29,14 @@ fetch "$ALPINE/main/aarch64/libeconf-0.8.8-r0.apk" alpine/libeconf-0.8.8-r0.apk 
 fetch "$ALPINE/main/aarch64/libuuid-2.42.4-r3.apk" alpine/libuuid-2.42.4-r3.apk 178ff521fb3bce904d3d4f3d6147dc5295379f9938fa82639c98a4605aa936dc
 fetch "$ALPINE/main/aarch64/musl-1.2.6-r7.apk" alpine/musl-1.2.6-r7.apk 1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec
 
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/root/mods" "$T/apk" "$T/alp"
+R="$T/root"
+tar -xzf "$DL/linux-virt-7.3.10-r0.apk" -C "$T/apk" 2>/dev/null || true
+
 # Kernel: the arm64 vmlinuz is EFI zboot; Virtualization.framework wants the raw Image.
-python3 -I - "$DL/vmlinuz-virt" "$OUT/Image" <<'PY'
+python3 -I - "$T/apk/boot/vmlinuz-virt" "$OUT/Image" <<'PY'
 import gzip, struct, sys
 d = open(sys.argv[1], 'rb').read()
 assert d[:2] == b'MZ' and d[4:8] == b'zimg', 'not an EFI zboot kernel'
@@ -38,13 +44,8 @@ off, size = struct.unpack('<II', d[8:16])
 open(sys.argv[2], 'wb').write(gzip.decompress(d[off:off + size]))
 PY
 
-T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/root/mods" "$T/apk" "$T/alp"
-R="$T/root"
 # The modules the agent loads, in load order.
-tar -xzf "$DL/linux-virt-7.3.9-r0.apk" -C "$T/apk" 2>/dev/null || true
-K="$T/apk/lib/modules/7.3.9-0-virt/kernel"
+K="$T/apk/lib/modules/7.3.10-0-virt/kernel"
 for m in net/vmw_vsock/vsock net/vmw_vsock/vmw_vsock_virtio_transport_common net/vmw_vsock/vmw_vsock_virtio_transport \
          drivers/block/virtio_blk lib/crc/crc16 crypto/crc32c-cryptoapi fs/mbcache fs/jbd2/jbd2 fs/ext4/ext4 \
          fs/overlayfs/overlay security/keys/encrypted-keys/encrypted-keys drivers/md/dm-mod drivers/md/dm-crypt; do
