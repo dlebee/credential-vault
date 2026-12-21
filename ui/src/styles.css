@@ -549,7 +549,6 @@ main.page { padding: 14px 20px; gap: 10px; }
 .um-key { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; border-top: 1px dashed var(--line); }
 .um-slot { display: inline-flex; justify-content: flex-end; width: 124px; } /* the pill or Set as preferred; Rename and Remove line up on every row */
 .um-key .btn:disabled { cursor: not-allowed; }
-.tip-no { color: var(--danger); font-weight: 700; margin-right: 6px; }
 .info.tip { position: relative; display: inline-flex; }
 .info-pop.tip-pop { width: max-content; max-width: 240px; left: auto; right: 0; }
 .um-fixed { min-width: 72px; }

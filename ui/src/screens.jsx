@@ -2326,7 +2326,7 @@ export function InfoToggle({ label, children }) {
 
 // HoverTip is the styled tooltip (the same pop as the (i) hover info) for a
 // short text on a control, also a disabled one: hover or focus shows it.
-function HoverTip({ text, children, refused = false }) {
+function HoverTip({ text, children }) {
   const [open, setOpen] = useState(false);
   const [id] = useState(() => "tip-" + ++infoSeq);
   const timer = useRef(null);
@@ -2349,7 +2349,6 @@ function HoverTip({ text, children, refused = false }) {
       {children}
       {open ? (
         <span class="info-pop tip-pop small up" role="tooltip" id={id}>
-          {refused ? <span class="tip-no" aria-hidden="true">⊘</span> : null}
           {text}
         </span>
       ) : null}
@@ -2604,7 +2603,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                     >
                                       Rename
                                     </button>
-                                    <HoverTip text={removeWhy} refused>
+                                    <HoverTip text={removeWhy}>
                                       <button
                                         type="button"
                                         class="btn q s um-fixed"
