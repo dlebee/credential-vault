@@ -197,85 +197,335 @@ private final class SecretPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// ---- The app's theme, natively ----------------------------------------
+// The PIN window is drawn in Credential Vault's own look: the colour
+// tokens of ui/src/tokens.css (dark and light), the fonts of the type
+// scale, the app icon, and the step view's buttons. Every colour is
+// dynamic, so it resolves against the window's appearance when drawn.
+
+private func hex(_ v: UInt32) -> NSColor {
+    NSColor(
+        srgbRed: CGFloat((v >> 16) & 0xff) / 255.0,
+        green: CGFloat((v >> 8) & 0xff) / 255.0,
+        blue: CGFloat(v & 0xff) / 255.0,
+        alpha: 1
+    )
+}
+
+// token is one colour token: its value in the dark theme and in the light.
+private func token(_ dark: UInt32, _ light: UInt32) -> NSColor {
+    let d = hex(dark), l = hex(light)
+    return NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? d : l
+    }
+}
+
+private enum Theme {
+    static let surface = token(0x171a1f, 0xffffff)
+    static let surfaceRaised = token(0x21262e, 0xeef2f0)
+    static let inputBg = token(0x12151a, 0xffffff)
+    static let line = token(0x2c333c, 0xd9dfdc)
+    static let lineStrong = token(0x4a5462, 0x8f9a95)
+    static let ink = token(0xeef2f0, 0x111418)
+    static let inkMuted = token(0x9aa5ae, 0x4f5a63)
+    static let accent = token(0x5cd699, 0x1f7a52)
+    static let onAccent = token(0x0b1f15, 0xffffff)
+    static let focus = token(0x6be6a8, 0x1f7a52)
+    static let warning = token(0xf2b84b, 0x8a5a00)
+    static let warningSoft = token(0x2a2112, 0xfbf0d9)
+    static let warningLine = token(0x6b5124, 0xe6c98f)
+
+    // The type scale's families: --font-display ("Space Grotesk", "Inter",
+    // system-ui) and --font-sans ("Inter", system-ui), the first installed.
+    static func display(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        family(["Space Grotesk", "Inter"], size, weight)
+    }
+
+    static func sans(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        family(["Inter"], size, weight)
+    }
+
+    private static func family(_ names: [String], _ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        let system = NSFont.systemFont(ofSize: size, weight: weight)
+        for name in names {
+            let d = NSFontDescriptor(fontAttributes: [
+                .family: name,
+                .traits: [NSFontDescriptor.TraitKey.weight: weight],
+            ])
+            if let f = NSFont(descriptor: d, size: size), f.familyName == name {
+                return f
+            }
+        }
+        return system
+    }
+}
+
+// appAppearance is the theme the user picked in Credential Vault, as the
+// main window carries it (webview_darwin.m applyWindowTheme): Aqua for
+// light, DarkAqua for dark, nil for "Match the Mac" (follow the system).
+// The main window is the one with the "cv.main" toolbar.
+private func appAppearance() -> NSAppearance? {
+    for w in NSApp.windows where w.toolbar?.identifier == "cv.main" {
+        return w.appearance
+    }
+    return nil
+}
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+// ThemeRoot fills the window with the theme's surface, behind the
+// transparent title bar too.
+private final class ThemeRoot: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.surface.setFill()
+        bounds.fill()
+    }
+}
+
+// ThemeBox is a rounded box: the field's frame, the tries notice and the
+// footer's rule.
+private final class ThemeBox: NSView {
+    var fill: NSColor?
+    var stroke: NSColor?
+    var strokeWidth: CGFloat = 1
+    var radius: CGFloat = 6
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let inset = stroke == nil ? 0 : strokeWidth / 2
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
+        if let fill { fill.setFill(); path.fill() }
+        if let stroke { stroke.setStroke(); path.lineWidth = strokeWidth; path.stroke() }
+    }
+}
+
+// ThemeButton is the step view's button: .btn.p (primary: accent fill,
+// on-accent text) or .btn.q (quiet: no fill, muted text), 28 pt tall,
+// 6 pt corners, 13 pt medium text.
+private final class ThemeButton: NSButton {
+    enum Kind { case primary, quiet }
+    let kind: Kind
+    static let height: CGFloat = 28
+    static let textFont = Theme.sans(13, .medium)
+
+    init(title: String, kind: Kind, target: AnyObject, action: Selector) {
+        self.kind = kind
+        super.init(frame: .zero)
+        self.title = title
+        self.target = target
+        self.action = action
+        isBordered = false
+        setButtonType(.momentaryPushIn)
+        font = ThemeButton.textFont
+        let w = (title as NSString).size(withAttributes: [.font: ThemeButton.textFont]).width
+        setFrameSize(NSSize(width: max(72, ceil(w) + 24), height: ThemeButton.height))
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+        let down = isHighlighted
+        let textColor: NSColor
+        switch kind {
+        case .primary:
+            (down ? Theme.accent.blended(withFraction: 0.18, of: .black) ?? Theme.accent : Theme.accent).setFill()
+            path.fill()
+            textColor = Theme.onAccent
+        case .quiet:
+            if down {
+                Theme.surfaceRaised.setFill()
+                path.fill()
+            }
+            textColor = down ? Theme.ink : Theme.inkMuted
+        }
+        let attrs: [NSAttributedString.Key: Any] = [.font: ThemeButton.textFont, .foregroundColor: textColor]
+        let s = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(
+            at: NSPoint(x: (bounds.width - s.width) / 2, y: (bounds.height - s.height) / 2),
+            withAttributes: attrs
+        )
+    }
+}
+
+private func themedLabel(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
+    let v = NSTextField(wrappingLabelWithString: text)
+    v.font = font
+    v.textColor = color
+    v.drawsBackground = false
+    v.isBezeled = false
+    v.isBordered = false
+    v.isEditable = false
+    v.isSelectable = false
+    v.preferredMaxLayoutWidth = width
+    let h = v.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)).height ?? 18
+    v.frame = NSRect(x: 0, y: 0, width: width, height: ceil(h))
+    return v
+}
+
+// pinTriesLine is what the PIN window says about the key's tries. Each
+// wrong PIN costs one; the key says how many are left.
+private func pinTriesLine(_ retries: Int32) -> String {
+    if retries <= 0 { return "The key checks the PIN; Credential Vault does not keep it." }
+    return retries == 1
+        ? "1 try left before the key locks its PIN."
+        : "\(retries) tries left before the key locks its PIN."
+}
+
 // PinPanel asks for a security key's PIN. Like SecretPanel it uses an
 // NSSecureTextField and turns Secure Keyboard Entry on while it is key.
+// The PIN stays in this native window: it never reaches the web view.
 private final class PinPanel: NSPanel, NSWindowDelegate {
     let field = NSSecureTextField(frame: .zero)
     var accepted = false
     private var secureOn = false
+    private let fieldBox = ThemeBox()
 
-    init(reason: String, retries: Int32) {
+    static let width: CGFloat = 440
+    private static let pad: CGFloat = 24
+
+    init(reason: String, retries: Int32, icon: NSImage? = nil) {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 250),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: PinPanel.width, height: 300),
+            styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         title = "Security key PIN"
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        isMovableByWindowBackground = true
         isFloatingPanel = true
         isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+        backgroundColor = Theme.surface
+        appearance = appAppearance()
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
+        let pad = PinPanel.pad
+        let inner = PinPanel.width - pad * 2
+        let root = ThemeRoot(frame: NSRect(x: 0, y: 0, width: PinPanel.width, height: 300))
+        var y: CGFloat = 40 // below the window buttons
 
-        let heading = labelView("Enter your security key's PIN", size: 15, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: 200, width: 416, height: 22)
+        // Header: the app icon, the app's name, the heading.
+        let iconView = NSImageView(frame: NSRect(x: pad, y: y, width: 44, height: 44))
+        iconView.image = icon ?? NSApp.applicationIconImage
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        root.addSubview(iconView)
+
+        let textX = pad + 44 + 14
+        let textW = PinPanel.width - textX - pad
+        let app = themedLabel("Credential Vault", font: Theme.sans(12, .medium), color: Theme.inkMuted, width: textW)
+        app.setFrameOrigin(NSPoint(x: textX, y: y + 2))
+        root.addSubview(app)
+
+        let heading = themedLabel("Enter your security key's PIN", font: Theme.display(18, .medium), color: Theme.ink, width: textW)
+        heading.setFrameOrigin(NSPoint(x: textX, y: app.frame.maxY + 2))
         root.addSubview(heading)
+        y = max(iconView.frame.maxY, heading.frame.maxY) + 16
 
-        let reasonView = labelView(reason, size: 13, weight: .regular, color: NSColor(calibratedWhite: 0.79, alpha: 1))
-        reasonView.frame = NSRect(x: 22, y: 160, width: 416, height: 36)
+        let reasonView = themedLabel(reason, font: Theme.sans(13.5, .regular), color: Theme.ink, width: inner)
+        reasonView.setFrameOrigin(NSPoint(x: pad, y: y))
         root.addSubview(reasonView)
+        y = reasonView.frame.maxY + 16
 
-        var left = "The key checks the PIN; Credential Vault does not keep it."
-        if retries > 0 {
-            left = retries == 1
-                ? "1 try left before the key locks its PIN."
-                : "\(retries) tries left before the key locks its PIN."
-        }
-        let retriesView = labelView(left, size: 12, weight: retries > 0 && retries <= 3 ? .semibold : .regular, color: muted)
-        retriesView.frame = NSRect(x: 22, y: 136, width: 416, height: 18)
-        root.addSubview(retriesView)
+        // The PIN field, in the UI's .inp box.
+        let lbl = themedLabel("PIN", font: Theme.sans(11.5, .medium), color: Theme.inkMuted, width: inner)
+        lbl.setFrameOrigin(NSPoint(x: pad, y: y))
+        root.addSubview(lbl)
+        y = lbl.frame.maxY + 6
 
-        field.frame = NSRect(x: 22, y: 88, width: 416, height: 34)
-        field.font = NSFont.systemFont(ofSize: 15)
-        field.textColor = ink
-        field.backgroundColor = fieldBg
-        field.isBezeled = true
-        field.focusRingType = .exterior
+        fieldBox.frame = NSRect(x: pad, y: y, width: inner, height: 36)
+        fieldBox.fill = Theme.inputBg
+        fieldBox.stroke = Theme.lineStrong
+        root.addSubview(fieldBox)
+
+        field.font = Theme.sans(15, .regular)
+        field.textColor = Theme.ink
+        field.isBezeled = false
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
         field.placeholderString = ""
-        root.addSubview(field)
+        field.setAccessibilityLabel("Security key PIN")
+        let fh = ceil(field.cell?.cellSize.height ?? 20)
+        field.frame = NSRect(x: 12, y: (36 - fh) / 2, width: inner - 24, height: fh)
+        fieldBox.addSubview(field)
+        y = fieldBox.frame.maxY + 12
 
-        let note = labelView("Drawn by Credential Vault", size: 11.5, weight: .regular, color: muted)
-        note.frame = NSRect(x: 22, y: 28, width: 220, height: 16)
-        root.addSubview(note)
+        // How many tries the key has left: a warning notice when few are.
+        let triesText = pinTriesLine(retries)
+        if retries > 0 && retries <= 3 {
+            let tries = themedLabel(triesText, font: Theme.sans(12.5, .medium), color: Theme.warning, width: inner - 24)
+            let notice = ThemeBox(frame: NSRect(x: pad, y: y, width: inner, height: tries.frame.height + 14))
+            notice.fill = Theme.warningSoft
+            notice.stroke = Theme.warningLine
+            notice.radius = 8
+            tries.setFrameOrigin(NSPoint(x: 12, y: 7))
+            notice.addSubview(tries)
+            root.addSubview(notice)
+            y = notice.frame.maxY
+        } else {
+            let tries = themedLabel(triesText, font: Theme.sans(12.5, .regular), color: Theme.inkMuted, width: inner)
+            tries.setFrameOrigin(NSPoint(x: pad, y: y))
+            root.addSubview(tries)
+            y = tries.frame.maxY
+        }
+        y += 20
 
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
-        cancel.bezelStyle = .rounded
-        cancel.frame = NSRect(x: 250, y: 22, width: 80, height: 28)
-        root.addSubview(cancel)
+        // Footer: a rule, who drew the window, and the step view's buttons.
+        let rule = ThemeBox(frame: NSRect(x: 0, y: y, width: PinPanel.width, height: 1))
+        rule.fill = Theme.line
+        rule.radius = 0
+        root.addSubview(rule)
+        y += 1 + 14
 
-        let ok = NSButton(title: "Continue", target: self, action: #selector(onContinue))
-        ok.bezelStyle = .rounded
+        let ok = ThemeButton(title: "Continue", kind: .primary, target: self, action: #selector(onContinue))
         ok.keyEquivalent = "\r"
-        ok.frame = NSRect(x: 336, y: 22, width: 102, height: 28)
+        ok.setFrameOrigin(NSPoint(x: PinPanel.width - pad - ok.frame.width, y: y))
         root.addSubview(ok)
 
+        let cancel = ThemeButton(title: "Cancel", kind: .quiet, target: self, action: #selector(onCancel))
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.setFrameOrigin(NSPoint(x: ok.frame.minX - 8 - cancel.frame.width, y: y))
+        root.addSubview(cancel)
+
+        let lock = NSImageView(frame: NSRect(x: pad, y: y + 7, width: 13, height: 14))
+        if let img = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil) {
+            lock.image = img.withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+            lock.contentTintColor = Theme.accent
+        }
+        root.addSubview(lock)
+        let noteW = cancel.frame.minX - pad - 19 - 8
+        let note = themedLabel("Drawn by Credential Vault", font: Theme.sans(11.5, .regular), color: Theme.inkMuted, width: noteW)
+        note.setFrameOrigin(NSPoint(x: pad + 19, y: y + (ThemeButton.height - note.frame.height) / 2))
+        root.addSubview(note)
+        y += ThemeButton.height + 16
+
+        root.setFrameSize(NSSize(width: PinPanel.width, height: y))
+        setContentSize(root.frame.size)
+        contentView = root
+        center()
         initialFirstResponder = field
+    }
+
+    private func setFocused(_ on: Bool) {
+        fieldBox.stroke = on ? Theme.focus : Theme.lineStrong
+        fieldBox.strokeWidth = on ? 2 : 1
+        fieldBox.needsDisplay = true
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         enableSecure()
         makeFirstResponder(field)
+        setFocused(true)
     }
 
     func windowDidResignKey(_ notification: Notification) {
         disableSecure()
+        setFocused(false)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -313,6 +563,53 @@ private final class PinPanel: NSPanel, NSWindowDelegate {
         NSApp.stopModal(withCode: .cancel)
         return true
     }
+}
+
+// cv_prompt_pin_snapshot draws the PIN window to a PNG without showing it:
+// the window is built but never ordered on screen. theme is 1 for light,
+// 2 for dark, otherwise the app's. The field holds a stand-in so its dots
+// show; nothing typed is involved. For the layout test (go test -tags
+// render). Returns 0, or 1 when the image cannot be made or written.
+@_cdecl("cv_prompt_pin_snapshot")
+public func cv_prompt_pin_snapshot(
+    _ reason: UnsafePointer<CChar>,
+    _ retries: Int32,
+    _ theme: Int32,
+    _ iconPath: UnsafePointer<CChar>,
+    _ outPath: UnsafePointer<CChar>,
+    _ width: UnsafeMutablePointer<Double>,
+    _ height: UnsafeMutablePointer<Double>
+) -> Int32 {
+    let reasonS = String(cString: reason)
+    let iconS = String(cString: iconPath)
+    let outS = String(cString: outPath)
+    var rc: Int32 = 1
+    onMain {
+        ensureApp()
+        let icon = iconS.isEmpty ? nil : NSImage(contentsOfFile: iconS)
+        let panel = PinPanel(reason: reasonS, retries: retries, icon: icon)
+        if theme == 1 { panel.appearance = NSAppearance(named: .aqua) }
+        if theme == 2 { panel.appearance = NSAppearance(named: .darkAqua) }
+        panel.field.stringValue = "000000"
+        guard let view = panel.contentView else { return }
+        width.pointee = Double(view.bounds.width)
+        height.pointee = Double(view.bounds.height)
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        let appearance = panel.appearance ?? NSApp.effectiveAppearance
+        appearance.performAsCurrentDrawingAppearance {
+            view.cacheDisplay(in: view.bounds, to: rep)
+        }
+        panel.field.stringValue = ""
+        panel.close()
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        do {
+            try png.write(to: URL(fileURLWithPath: outS))
+            rc = 0
+        } catch {
+            rc = 1
+        }
+    }
+    return rc
 }
 
 // confirmLayout is the confirmation window's layout for a reason: the

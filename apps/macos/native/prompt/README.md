@@ -41,6 +41,13 @@ err = p.ShowPairingCode(ctx, "Cursor", code)
   its own words. Continue or Cancel; closing is Cancel. The app draws it
   from the engine's data; plugin.wasm cannot draw or change it. One
   Touch ID naming the same fingerprint follows Continue.
+- **AskPIN** — a security key's PIN in a secure field (Secure Keyboard
+  Entry on while the window is key), with the tries the key has left.
+  The PIN stays in this window; it never reaches the web view. The
+  window is drawn in the app's theme: the colour tokens of
+  `ui/src/tokens.css`, the app icon and the step view's buttons, light
+  or dark as the user picked in Credential Vault (the main window's
+  appearance), or following the Mac for "Match the Mac".
 
 Cancel is `prompt.ErrCancelled`. Context cancel closes the panel.
 
@@ -59,6 +66,13 @@ Without make, compile fails with:
 
 Automated tests fake the UI. They check zeroing, cancel, request
 validation, and recovery-word splitting. They do not open a window.
+
+The PIN window can be drawn to PNG files without showing it (the window
+is built but never put on screen), in light and dark:
+
+```bash
+CV_PIN_SNAPSHOT_DIR=/some/dir go test -tags render -count=1 ./apps/macos/native/prompt -run Render
+```
 
 Manual tests (owner only) start a private AppKit loop:
 
