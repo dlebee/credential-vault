@@ -90,7 +90,8 @@ describe("unlock settings", () => {
     const labels = [...root.querySelectorAll("main button")].map((b) => b.textContent);
     expect(labels.filter((l) => /enable|set up|add|enrol/i.test(l))).toEqual([]);
     const note = root.querySelector("[role='note']");
-    expect(note && note.textContent).toContain("Add another (your Mac password, a security key)");
+    expect(note && note.textContent).toContain("Touch ID is the only unlock method in your rule");
+    expect(note.textContent).toContain("Add another");
   });
 
   function cards(root) {

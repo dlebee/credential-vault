@@ -321,7 +321,7 @@ func New(cfg Config) (*Engine, error) {
 
 	logFn := func(vault string) (*audit.Log, error) { return mgr.Log(vault) }
 
-	ruleOpts := []rules.Option{rules.WithClock(clock.Now), rules.WithKeys(keys)}
+	ruleOpts := []rules.Option{rules.WithClock(clock.Now), rules.WithKeys(keys), rules.WithApproverName(e.approverName)}
 	// A plugin's long address list is shown in the app's own window
 	// before one Touch ID, when the prompter can show it.
 	if r, ok := cfg.Prompt.(prompt.HostReviewer); ok && r != nil {

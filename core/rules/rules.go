@@ -160,6 +160,15 @@ func WithKeys(k *statemac.Keyring) Option {
 // WithReviewer sets the app's window that lists a long address list in
 // full before one Touch ID (see AskMany). Without one, or when it reports
 // prompt.ErrUnavailable, a long list is asked in parts.
+// WithApproverName names the unlock method that approves asked hosts (the
+// installation's default asked method), for the How column.
+func WithApproverName(name func() string) Option {
+	return func(s *Store) error {
+		s.approverName = name
+		return nil
+	}
+}
+
 func WithReviewer(r prompt.HostReviewer) Option {
 	return func(s *Store) error {
 		if r == nil {
@@ -184,6 +193,20 @@ type Store struct {
 	clock    func() time.Time
 	keys     *statemac.Keyring
 	reviewer prompt.HostReviewer
+	// approverName names the unlock method that approves asked hosts, for
+	// the How column ("Mac password, 21 Dec 02:40"). Nil keeps "Touch ID".
+	approverName func() string
+}
+
+// howName is the method name written in How for an asked host.
+func (s *Store) howName() string {
+	if s.approverName == nil {
+		return "Touch ID"
+	}
+	if n := s.approverName(); n != "" {
+		return n
+	}
+	return "Approved"
 }
 
 type hold struct {
@@ -445,7 +468,7 @@ func (s *Store) Ask(ctx context.Context, vault, plugin, daemon, host, reason str
 	if err != nil {
 		return Rule{}, err
 	}
-	st.addAsked(plugin, canon, reason, "", now)
+	st.addAsked(plugin, canon, reason, "", s.howName(), now)
 	if err := s.commit(vault, st, audit.Entry{
 		Vault:  vault,
 		Plugin: plugin,
@@ -1202,7 +1225,7 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 			return added, err
 		}
 		for _, canon := range got {
-			st.addAsked(plugin, canon, reason, viaOf[canon], now)
+			st.addAsked(plugin, canon, reason, viaOf[canon], s.howName(), now)
 		}
 		if err := s.commit(vault, st, audit.Entry{
 			Vault:  vault,

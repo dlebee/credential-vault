@@ -100,7 +100,7 @@ function macPasswordNow(availability) {
 
 /** The warning every Mac password choice carries: the method is global. */
 export const MAC_PASSWORD_WARNING =
-  "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as Touch ID would.";
+  "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
 
 export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError }) {
   const current = step;
@@ -2049,7 +2049,7 @@ export function UnlockMoveBanner({ pending, onMove, onLater, error, onDismissErr
       <div class="copy">
         <div class="body-strong">Move to the new unlock settings</div>
         <div class="mut small">
-          One Touch ID. Every vault keeps its own key and its own lock, and your recovery code stays the same. A copy of the
+          {"One approval with " + (authName() || "your unlock method") + "."} Every vault keeps its own key and its own lock, and your recovery code stays the same. A copy of the
           earlier sign-in is kept so the move can be undone. <a href={href("DUnlock")}>How vaults open</a>
         </div>
         {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
@@ -2254,7 +2254,7 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
               </div>
               <MethodNotes kind="recovery" />
               <span class="mut small">
-                Show a new one or set Touch ID up again on <a href={href("DSetRecovery")}>Settings › Recovery</a>
+                Show a new one or set your unlock method up again on <a href={href("DSetRecovery")}>Settings › Recovery</a>
               </span>
             </div>
             {addable.map((l) => {
@@ -2306,8 +2306,8 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
 
           {!other ? (
             <p class="mut small" role="note">
-              Touch ID is the only unlock method in your rule. Add another (your Mac password, a security key) so a new fingerprint or a closed
-              lid never leaves you with only the recovery code.
+              {title(methodName(asArray(asArray(pick(unlock, "slots", "Slots"))[0])[0] || "", methods)) || "One method"} is the only unlock method in
+              your rule. Add another so losing it (a new fingerprint, a closed lid, a lost key) never leaves you with only the recovery code.
             </p>
           ) : null}
 
@@ -2346,7 +2346,7 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                   <div class="body-strong">New unlock settings</div>
                   <div class="mut small">
                     {offered
-                      ? "Moves to the new unlock settings with one Touch ID. Vaults and the recovery code stay as they are."
+                      ? "Moves to the new unlock settings with one approval with " + (authName() || "your unlock method") + ". Vaults and the recovery code stay as they are."
                       : "Turned off on this Mac (CV_NO_MIGRATE). Vaults open with Touch ID as before."}
                   </div>
                 </div>

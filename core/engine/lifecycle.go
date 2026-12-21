@@ -1014,17 +1014,7 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 		out.RuleFormat = true
 		out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
 		out.Primary = inst.Rule.Primary
-		if inst.Rule.K == 1 {
-			first := inst.Rule.Primary
-			if first == "" && len(inst.Rule.Slots) > 0 && len(inst.Rule.Slots[0]) > 0 {
-				first = inst.Rule.Slots[0][0]
-			}
-			for _, m := range inst.Rule.Methods {
-				if m.ID == first {
-					out.Asks = e.vaults.MethodName(m.Kind)
-				}
-			}
-		}
+		out.Asks = e.askedName(inst)
 		inRule := map[string]bool{}
 		for _, slot := range inst.Rule.Slots {
 			for _, id := range slot {
@@ -1173,4 +1163,36 @@ func (e *Engine) AdoptUnlockRule(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	return e.vaults.AdoptUnlockRule(ctx)
+}
+
+// askedName names the method a request asks by default: the primary, else
+// the rule's first; "" when the rule needs several methods. Before the rule
+// format it is Touch ID.
+func (e *Engine) askedName(inst vaults.Installation) string {
+	if !inst.UnlockRule {
+		return e.vaults.MethodName(vaults.MethodTouchID)
+	}
+	if inst.Rule.K != 1 {
+		return ""
+	}
+	first := inst.Rule.Primary
+	if first == "" && len(inst.Rule.Slots) > 0 && len(inst.Rule.Slots[0]) > 0 {
+		first = inst.Rule.Slots[0][0]
+	}
+	for _, m := range inst.Rule.Methods {
+		if m.ID == first {
+			return e.vaults.MethodName(m.Kind)
+		}
+	}
+	return ""
+}
+
+// approverName is askedName for the installation on disk now ("" when there
+// is none yet).
+func (e *Engine) approverName() string {
+	inst, ok, err := e.vaults.Installation()
+	if err != nil || !ok {
+		return ""
+	}
+	return e.askedName(inst)
 }
