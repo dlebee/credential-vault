@@ -83,8 +83,9 @@ func (m *Manager) VerifyVault(name string) error {
 	return m.verifyVault(v)
 }
 
-// unlockState is the keyring's unlocker: one Touch ID approval that
-// unwraps the master key and keeps the state key.
+// unlockState is the keyring's unlocker: an approval by the unlock rule
+// that unwraps the master key and keeps the state key. It approves an
+// action, so a method that cannot show the reason is confirmed first.
 func (m *Manager) unlockState(ctx context.Context, reason string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
@@ -101,13 +102,19 @@ func (m *Manager) unlockState(ctx context.Context, reason string) error {
 	if id == nil {
 		return statemac.ErrNoInstallation
 	}
-	master, err := m.unwrapMaster(ctx, id, reason)
+	if id.ruled() {
+		m.ruledSeen.Store(true)
+	}
+	master, used, err := m.approveMaster(ctx, id, "", reason)
 	if err != nil {
 		m.noteApproval(installLog, "", "approve", err)
 		return err
 	}
 	defer wipe(master)
-	return m.keys.SetMaster(master)
+	if err := m.keys.SetMaster(master); err != nil {
+		return err
+	}
+	return m.auditApproved("", used)
 }
 
 // ApproveWithMaster asks Touch ID with reason by unwrapping the master
@@ -184,6 +191,7 @@ func (m *Manager) MarkAdopted() error {
 	if err := storeIdentity(m.root, id); err != nil {
 		return err
 	}
+	m.noteRuled(id)
 	m.keys.SetAdopted(true)
 	return nil
 }

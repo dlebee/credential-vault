@@ -38,3 +38,7 @@ func (nativeUI) reviewHosts(context.Context, port.HostReview) error {
 func (nativeUI) askPIN(context.Context, port.PINRequest) ([]byte, error) {
 	return nil, errors.New("prompt: native windows require darwin with cgo")
 }
+
+func (nativeUI) confirmApproval(context.Context, port.ConfirmRequest) error {
+	return errors.New("prompt: native windows require darwin with cgo")
+}

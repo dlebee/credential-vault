@@ -47,6 +47,8 @@ type Prompter struct {
 	reviewErr  error
 	pins       []Answer
 	pinShown   []port.PINRequest
+	confirms   []bool
+	confShown  []port.ConfirmRequest
 }
 
 // CheckAnswer is one scripted CheckRecoveryCode result.
@@ -62,6 +64,7 @@ var (
 	_ port.Prompter     = (*Prompter)(nil)
 	_ port.HostReviewer = (*Prompter)(nil)
 	_ port.PINAsker     = (*Prompter)(nil)
+	_ port.Confirmer    = (*Prompter)(nil)
 )
 
 // Script appends answers. AskSecret consumes them in order.
@@ -454,4 +457,53 @@ func (p *Prompter) AskPIN(ctx context.Context, req port.PINRequest) ([]byte, err
 		return nil, port.ErrCancelled
 	}
 	return append([]byte(nil), ans.Value...), nil
+}
+
+// ScriptConfirm appends answers for ConfirmApproval: true continues, false
+// cancels. An empty script continues, so a test only scripts a cancel.
+func (p *Prompter) ScriptConfirm(answers ...bool) error {
+	if p == nil {
+		return errors.New("prompt: script confirm: nil prompter")
+	}
+	p.mu.Lock()
+	p.confirms = append(p.confirms, answers...)
+	p.mu.Unlock()
+	return nil
+}
+
+// ConfirmRequests returns a copy of every approval confirmation shown.
+func (p *Prompter) ConfirmRequests() []port.ConfirmRequest {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]port.ConfirmRequest(nil), p.confShown...)
+}
+
+// ConfirmApproval implements port.Confirmer with the ScriptConfirm answers.
+func (p *Prompter) ConfirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	if p == nil {
+		return errors.New("prompt: nil prompter")
+	}
+	if ctx == nil {
+		return errors.New("prompt: nil context")
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.confShown = append(p.confShown, req)
+	ok := true
+	if len(p.confirms) > 0 {
+		ok, p.confirms = p.confirms[0], p.confirms[1:]
+	}
+	p.mu.Unlock()
+	if !ok {
+		return port.ErrCancelled
+	}
+	return nil
 }

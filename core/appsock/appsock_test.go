@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -452,14 +453,20 @@ func TestPeerUIDRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	// The server refuses before reading anything. When its close comes
+	// first, the write fails (broken pipe); otherwise the read does. Either
+	// way it must not answer.
 	if _, err := io.WriteString(conn, `{"op":"status"}`+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 16)
-	_, err = conn.Read(buf)
-	if err == nil {
-		t.Fatal("expected the server to close a connection from another uid")
+		if !closedByPeer(err) {
+			t.Fatal(err)
+		}
+	} else {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 16)
+		n, err := conn.Read(buf)
+		if err == nil || n > 0 {
+			t.Fatalf("the server answered a connection from another uid: %q, %v", buf[:n], err)
+		}
 	}
 
 	setPeerUIDLookup(nil)
@@ -574,5 +581,54 @@ func TestShellOp(t *testing.T) {
 		if _, err := parseOpen([]byte(line)); err == nil {
 			t.Fatalf("accepted %s", line)
 		}
+	}
+}
+
+// closedByPeer reports a write that failed because the other end closed.
+func closedByPeer(err error) bool {
+	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+}
+
+// The refusal itself, in a fixed order: the server checks the peer, closes
+// without reading or answering, and only then does the client write. The
+// write fails because the server closed, and nothing is ever read.
+func TestPeerUIDRefusedClosesWithoutAnswer(t *testing.T) {
+	path, s := listenFake(t, &fakeHandler{status: Status{Version: "peer"}})
+	checked := make(chan struct{}, 1)
+	setPeerUIDLookup(func(*net.UnixConn) (uint32, error) {
+		checked <- struct{}{}
+		return uint32(os.Geteuid()) + 1, nil
+	})
+	t.Cleanup(func() { setPeerUIDLookup(nil) })
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-checked
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.mu.Lock()
+		n := len(s.conns)
+		s.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the server kept the refused connection")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 16)
+	if n, err := conn.Read(buf); err == nil || n > 0 {
+		t.Fatalf("read from a refused connection: %q, %v", buf[:n], err)
+	}
+	var werr error
+	for i := 0; i < 20 && werr == nil; i++ {
+		_, werr = io.WriteString(conn, `{"op":"status"}`+"\n")
+	}
+	if !closedByPeer(werr) {
+		t.Fatalf("write after the refusal: %v, want broken pipe or reset", werr)
 	}
 }

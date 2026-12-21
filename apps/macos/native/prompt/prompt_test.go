@@ -30,6 +30,8 @@ type fakeUI struct {
 	pin        []byte
 	pinErr     error
 	lastPIN    port.PINRequest
+	confirmErr error
+	lastConf   port.ConfirmRequest
 }
 
 func (f *fakeUI) reviewHosts(ctx context.Context, r port.HostReview) error {
@@ -77,6 +79,11 @@ func (f *fakeUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error
 		return nil, f.pinErr
 	}
 	return append([]byte(nil), f.pin...), nil
+}
+
+func (f *fakeUI) confirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	f.lastConf = req
+	return f.confirmErr
 }
 
 func sampleReq() port.Request {
@@ -211,6 +218,10 @@ func TestCheckRecoveryMatchAndMismatch(t *testing.T) {
 type checkUI struct {
 	inner  *fakeUI
 	groups [][]byte
+}
+
+func (c *checkUI) confirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	return errors.New("unused")
 }
 
 func (c *checkUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
@@ -358,5 +369,34 @@ func TestAskPINCancelAndValidation(t *testing.T) {
 	}
 	if ui.lastPIN != (port.PINRequest{}) {
 		t.Fatalf("an invalid request reached the window: %+v", ui.lastPIN)
+	}
+}
+
+func TestConfirmApproval(t *testing.T) {
+	ui := &fakeUI{}
+	p := newWith(ui)
+	req := port.ConfirmRequest{Vault: "prod", Reason: "Allow api.example.com in prod", Method: "security key"}
+	if err := p.ConfirmApproval(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if ui.lastConf != req {
+		t.Fatalf("request %+v", ui.lastConf)
+	}
+	if err := p.ConfirmApproval(context.Background(), port.ConfirmRequest{Reason: "Pair Claude", Method: "iPhone passkey"}); err != nil {
+		t.Fatalf("no vault: %v", err)
+	}
+	p = newWith(&fakeUI{confirmErr: port.ErrCancelled})
+	if err := p.ConfirmApproval(context.Background(), req); !errors.Is(err, port.ErrCancelled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	ui = &fakeUI{}
+	p = newWith(ui)
+	for _, bad := range []port.ConfirmRequest{{Reason: "", Method: "x"}, {Reason: "x", Method: ""}, {Reason: "a\nb", Method: "x"}} {
+		if err := p.ConfirmApproval(context.Background(), bad); err == nil {
+			t.Fatalf("%+v was shown", bad)
+		}
+	}
+	if ui.lastConf != (port.ConfirmRequest{}) {
+		t.Fatalf("an invalid request reached the window: %+v", ui.lastConf)
 	}
 }

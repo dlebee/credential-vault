@@ -38,6 +38,10 @@ func (a *keyApprover) Approve(ctx context.Context, req biometric.Request) (biome
 	switch {
 	case err == nil:
 		return biometric.Approved, nil
+	case ctx.Err() != nil:
+		// Withdrawn: an error, even when a method reported it as a
+		// decline on the way out.
+		return "", ctx.Err()
 	case errors.Is(err, ErrNoInstallation):
 		return a.base.Approve(ctx, req)
 	case errors.Is(err, sealer.ErrNotApproved):

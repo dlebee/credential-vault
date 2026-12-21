@@ -23,6 +23,7 @@ type ui interface {
 	showPairing(ctx context.Context, name string, code []byte) error
 	reviewHosts(ctx context.Context, r port.HostReview) error
 	askPIN(ctx context.Context, req port.PINRequest) ([]byte, error)
+	confirmApproval(ctx context.Context, req port.ConfirmRequest) error
 }
 
 // Prompter draws the native windows. Construct with New.
@@ -106,6 +107,23 @@ func (p *Prompter) AskPIN(ctx context.Context, req port.PINRequest) ([]byte, err
 		return nil, err
 	}
 	return cloneAndWipe(got), nil
+}
+
+// ConfirmApproval implements core/ports/prompt.Confirmer: it shows what an
+// approval is for before a method that cannot show it is asked.
+func (p *Prompter) ConfirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	if err := p.ready(ctx); err != nil {
+		return err
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ui.confirmApproval(ctx, req); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // ShowRecoveryCode implements core/ports/prompt.Prompter.

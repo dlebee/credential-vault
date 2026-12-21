@@ -188,7 +188,7 @@ func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add boo
 	}
 
 	saved := *cur
-	master, err := m.unwrapMaster(ctx, &saved, reason)
+	master, _, err := m.approveMaster(ctx, &saved, "", reason)
 	if err != nil {
 		m.noteApproval(installLog, "", "unlock-rule", err)
 		return fmt.Errorf("vaults: unlock rule: %w", err)

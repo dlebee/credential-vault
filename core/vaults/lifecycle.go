@@ -45,7 +45,7 @@ func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created
 	saved := *id
 	m.mu.Unlock()
 
-	master, err := m.unwrapMaster(ctx, &saved, createReason(name))
+	master, _, err := m.approveMaster(ctx, &saved, name, createReason(name))
 	if err != nil {
 		m.noteApproval(installLog, name, "create", err)
 		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
@@ -235,6 +235,7 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 		joined = errors.Join(joined, fmt.Errorf("vaults: destroy all: identity: %w", err))
 	}
 	m.keys.Clear()
+	m.ruledSeen.Store(false) // a new setup may follow
 	if err := m.audit(installLog, "", AuditDestroyedAll, map[string]string{
 		"vaults": fmt.Sprintf("%d", len(names)),
 	}); err != nil {

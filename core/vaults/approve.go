@@ -1,0 +1,185 @@
+package vaults
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+)
+
+// ApprovalConfirm shows what an approval is for (vault may be empty, reason
+// word for word, method the human name of the method asked next) and
+// returns nil when the person chose to continue. A cancel must wrap
+// sealer.ErrNotApproved. Continuing approves nothing by itself.
+type ApprovalConfirm func(ctx context.Context, vault, reason, method string) error
+
+// Approval semantics, once the installation uses the unlock rule:
+//
+//   - An action is approved by meeting the current unlock rule, the same
+//     methods and the same K as opening the vaults: the person proves the
+//     rule now, with the action's reason in front of them. Approving is
+//     never weaker than unlocking, so a second factor the person chose
+//     also guards rules, installs, host access and pairing.
+//   - The proof is cryptographic: each method unwraps its share and the
+//     rebuilt key must match the installation's check. A method that only
+//     answers "yes" cannot approve. The rebuilt master key is wiped at
+//     once; approving does not unlock vaults or change any file.
+//   - A method whose own prompt cannot show the reason (a security key, a
+//     passkey) is preceded by a native confirmation that shows it. Without
+//     a confirmation window such a method does not take part in approvals
+//     (it still unlocks).
+//   - The recovery code never approves actions: it is not part of the rule.
+//   - A decline ends the request: once the person cancels any prompt (the
+//     Touch ID sheet, a confirmation, a key touch, a passkey sheet), no
+//     later method is asked and the result is Cancelled. Only methods that
+//     cannot answer at all (no Touch ID on this Mac, a key not plugged in,
+//     no confirmation window) are skipped, which no one chose.
+//   - The rule is read again after the prompts: if it changed meanwhile,
+//     the approval is refused (Unavailable) rather than granted under the
+//     old rule.
+//   - Each approval is audited with its target vault and the methods that
+//     answered; an approval that cannot be audited is refused.
+//   - Before the move to the rule format, Touch ID approves, as before.
+//     Once this Manager has seen the rule format it never falls back: an
+//     identity.json that is gone or back in the earlier format (other than
+//     by DestroyAll or the restore of the kept copy) refuses approvals.
+//
+// Results: Approved when the rule is met; Cancelled when it is not and a
+// method was declined; Unavailable when it is not and no method could be
+// asked (gone, changed, or not shown). A withdrawn context is an error.
+
+// ruleApprover is the Manager's biometric.Approver.
+type ruleApprover struct{ m *Manager }
+
+// Approver returns the installation's approver: the unlock rule once the
+// installation uses it, Touch ID before. Every approval in the app goes
+// through it.
+func (m *Manager) Approver() biometric.Approver { return m.approver }
+
+func (a ruleApprover) Approve(ctx context.Context, req biometric.Request) (biometric.Result, error) {
+	m := a.m
+	if ctx == nil {
+		return "", errors.New("vaults: approval: nil context")
+	}
+	if err := req.Validate(); err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	id, err := loadIdentity(m.root)
+	m.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if id == nil || !id.ruled() {
+		if m.ruledSeen.Load() {
+			return biometric.Unavailable, nil
+		}
+		if m.touchApprover == nil {
+			return biometric.Unavailable, nil
+		}
+		return m.touchApprover.Approve(ctx, req)
+	}
+	m.ruledSeen.Store(true)
+	master, used, err := m.approveMaster(ctx, id, req.Vault, req.Reason)
+	if err == nil {
+		wipe(master)
+		m.mu.Lock()
+		now, lerr := loadIdentity(m.root)
+		m.mu.Unlock()
+		if lerr != nil {
+			return "", lerr
+		}
+		if !sameInstallation(now, id) {
+			return biometric.Unavailable, nil
+		}
+		if err := m.auditApproved(req.Vault, used); err != nil {
+			return "", err
+		}
+		return biometric.Approved, nil
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return "", cerr
+	}
+	switch {
+	case errors.Is(err, ErrRuleNotMet) && errors.Is(err, sealer.ErrNotApproved):
+		return biometric.Cancelled, nil
+	case errors.Is(err, ErrRuleNotMet):
+		return biometric.Unavailable, nil
+	}
+	return "", err
+}
+
+// approveMaster rebuilds the master key with the rule's methods for an
+// approval: like unwrapMaster, but a method that cannot show the reason
+// is confirmed first. The caller wipes the key.
+func (m *Manager) approveMaster(ctx context.Context, id *identityDisk, vault, reason string) ([]byte, []string, error) {
+	if !id.ruled() {
+		master, err := m.unwrapMaster(ctx, id, reason)
+		return master, []string{MethodTouchID}, err
+	}
+	impl := m.methods()
+	for kind, meth := range impl {
+		if !meth.Prompt().ShowsReason {
+			impl[kind] = confirmFirst{Method: meth, confirm: m.confirm, vault: vault}
+		}
+	}
+	return openRuleWith(ctx, impl, id.Methods, id.Rule, masterCheckLabel, id.Check, reason, ruleAsk{stopOnDecline: true})
+}
+
+// AuditApproved records an approval: fields vault (the action's target,
+// "" when it is not for a vault) and methods (the method ids that
+// answered). The reason is not recorded: callers audit their own action.
+const AuditApproved = "unlock.approved"
+
+func (m *Manager) auditApproved(vault string, used []string) error {
+	return m.audit(installLog, "", AuditApproved, map[string]string{
+		"vault":   vault,
+		"methods": strings.Join(used, ","),
+	})
+}
+
+// confirmFirst shows the approval's reason before its method is asked.
+type confirmFirst struct {
+	Method
+	confirm ApprovalConfirm
+	vault   string
+}
+
+func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
+	if c.confirm == nil {
+		return nil, fmt.Errorf("%w: %s cannot show what it approves", sealer.ErrUnknownKey, rec.ID)
+	}
+	// A key that is not plugged in, or a passkey this build cannot use, is
+	// skipped without asking the person to confirm for nothing.
+	if e, ok := c.Method.(Enroller); ok {
+		if err := e.Available(ctx); err != nil {
+			return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
+		}
+	}
+	if err := c.confirm(ctx, c.vault, reason, methodLabel(rec.Kind)); err != nil {
+		if errors.Is(err, sealer.ErrNotApproved) {
+			return nil, err
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("%w: %w", sealer.ErrNotApproved, cerr)
+		}
+		return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
+	}
+	return c.Method.Unwrap(ctx, rec, sealed, reason)
+}
+
+// methodLabel is how a confirmation names a method.
+func methodLabel(kind string) string {
+	switch kind {
+	case MethodFIDO2:
+		return "security key"
+	case MethodPasskey:
+		return "iPhone passkey"
+	case MethodTouchID:
+		return "Touch ID"
+	}
+	return kind
+}

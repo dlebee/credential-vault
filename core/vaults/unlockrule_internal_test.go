@@ -28,12 +28,14 @@ type touchSwitch struct {
 	mu      sync.Mutex
 	ok      bool
 	prompts int
+	reasons []string
 }
 
-func (a *touchSwitch) Approve(context.Context, sealer.Request) (sealer.Result, error) {
+func (a *touchSwitch) Approve(_ context.Context, req sealer.Request) (sealer.Result, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.prompts++
+	a.reasons = append(a.reasons, req.Reason)
 	if a.ok {
 		return sealer.Result{Decision: sealer.Approved}, nil
 	}
@@ -42,6 +44,14 @@ func (a *touchSwitch) Approve(context.Context, sealer.Request) (sealer.Result, e
 
 func (a *touchSwitch) set(ok bool) { a.mu.Lock(); a.ok = ok; a.mu.Unlock() }
 func (a *touchSwitch) count() int  { a.mu.Lock(); defer a.mu.Unlock(); return a.prompts }
+func (a *touchSwitch) lastReason() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.reasons) == 0 {
+		return ""
+	}
+	return a.reasons[len(a.reasons)-1]
+}
 
 type bioOK struct{}
 
@@ -54,6 +64,16 @@ func (bioOK) Approve(context.Context, biometric.Request) (biometric.Result, erro
 type flakySealer struct {
 	*sealfake.Enclave
 	noCreate bool
+	// unwrapErr, when set, is what every Unwrap returns: sealer.ErrNoBiometry
+	// is a Mac without (usable) Touch ID, sealer.ErrEnclave an enclave fault.
+	unwrapErr error
+}
+
+func (f *flakySealer) Unwrap(ctx context.Context, key sealer.KeyRef, wrapped []byte, reason string) ([]byte, error) {
+	if f.unwrapErr != nil {
+		return nil, f.unwrapErr
+	}
+	return f.Enclave.Unwrap(ctx, key, wrapped, reason)
 }
 
 func (f *flakySealer) CreateKey(ctx context.Context, label string) (sealer.KeyRef, error) {
@@ -113,7 +133,7 @@ func (k *testKey) Unwrap(_ context.Context, rec MethodRecord, sealed []byte, _ s
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if !k.present[rec.Key.ID] {
-		return nil, sealer.ErrNotApproved // not plugged in: no answer
+		return nil, sealer.ErrUnknownKey // not plugged in, as the real security key reports it (mapSecurityKeyErr)
 	}
 	k.prompts++
 	g, err := k.gcm(rec.Key.ID)
@@ -461,6 +481,9 @@ func TestGlobalRuleTwoMethodsAndSpare(t *testing.T) {
 	dev, prod := r.mustUnlock("dev"), r.mustUnlock("prod")
 	r.addKey("keyA")
 	r.addKey("keyB")
+	// The app's confirmation window: a key cannot show what it approves.
+	conf := &confirmLog{ok: true}
+	r.m.confirm = conf.fn
 	// Changing the rule needs the current one (Touch ID): one prompt.
 	p := r.touch.count()
 	if err := r.m.SetUnlockRule(ctxb, "require a key", 2, [][]string{{MethodTouchID}, {"keyA", "keyB"}}); err != nil {
@@ -501,6 +524,9 @@ func TestGlobalRuleTwoMethodsAndSpare(t *testing.T) {
 	}
 	if err := r.m.SetUnlockRule(ctxb, "weaken", 1, touchIDOnly()); err != nil {
 		t.Fatal(err)
+	}
+	if s := conf.shown(); len(s) == 0 || s[len(s)-1] != "|weaken|testkey" {
+		t.Fatalf("the key approved the change without showing it: %v", s)
 	}
 	f := r.lastAudit(AuditUnlockRuleSet)
 	if f["from"] != "k=2 touchid|keyA,keyB" || f["to"] != "k=1 touchid" {

@@ -13,6 +13,8 @@ int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, int64_t token, uint
 int cv_prompt_show_pairing(const char *name, const char *code, int64_t token, char **err);
 int cv_prompt_review_hosts(const char *vault, const char *plugin, const char *hosts, const char *reason, const char *fingerprint, int64_t token, char **err);
 int cv_prompt_ask_pin(const char *reason, int32_t retries, int64_t token, uint8_t **out, long *outLen, char **err);
+int cv_prompt_confirm_approval(const char *vault, const char *reason, const char *method, int64_t token, char **err);
+void cv_prompt_confirm_layout(const char *reason, double *textHeight, double *reasonHeight, double *panelHeight);
 void cv_prompt_cancel(int64_t token);
 void cv_prompt_main_init(void);
 void cv_prompt_main_run(void);
@@ -67,6 +69,22 @@ func (nativeUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error)
 	stop()
 	detail := takeErr(cerr)
 	return finishBytes(ctx, rc, out, outLen, detail)
+}
+
+func (nativeUI) confirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	cvault := C.CString(req.Vault)
+	creason := C.CString(req.Reason)
+	cmethod := C.CString(req.Method)
+	defer C.free(unsafe.Pointer(cvault))
+	defer C.free(unsafe.Pointer(creason))
+	defer C.free(unsafe.Pointer(cmethod))
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var cerr *C.char
+	rc := C.cv_prompt_confirm_approval(cvault, creason, cmethod, C.int64_t(token), &cerr)
+	stop()
+	detail := takeErr(cerr)
+	return finishStatus(ctx, rc, detail)
 }
 
 func (nativeUI) showRecovery(ctx context.Context, code []byte) error {
@@ -243,4 +261,15 @@ func runMainLoop() {
 
 func stopMainLoop() {
 	C.cv_prompt_main_stop()
+}
+
+// confirmLayout returns the confirmation window's layout for reason: the
+// reason's measured text height, its box height and the window height. It
+// draws nothing; tests use it.
+func confirmLayout(reason string) (text, box, panel float64) {
+	c := C.CString(reason)
+	defer C.free(unsafe.Pointer(c))
+	var t, b, p C.double
+	C.cv_prompt_confirm_layout(c, &t, &b, &p)
+	return float64(t), float64(b), float64(p)
 }

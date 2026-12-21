@@ -213,6 +213,7 @@ func (m *Manager) RestoreTouchIDOnly() error {
 		return err
 	}
 	_ = os.Remove(backupPath(m.root))
+	m.ruledSeen.Store(false) // back to the Touch ID format on purpose
 	return m.audit(installLog, "", AuditUnlockRuleRestored, nil)
 }
 
@@ -252,7 +253,7 @@ func (m *Manager) SetUnlockRule(ctx context.Context, reason string, k int, slots
 		return errors.New("vaults: unlock rule: move to the unlock settings first")
 	}
 	saved := *id
-	master, err := m.unwrapMaster(ctx, &saved, reason)
+	master, _, err := m.approveMaster(ctx, &saved, "", reason)
 	if err != nil {
 		m.noteApproval(installLog, "", "unlock-rule", err)
 		return fmt.Errorf("vaults: unlock rule: %w", err)
@@ -362,5 +363,17 @@ func (m *Manager) writeIdentity(id *identityDisk) error {
 			return err
 		}
 	}
-	return storeIdentity(m.root, id)
+	if err := storeIdentity(m.root, id); err != nil {
+		return err
+	}
+	m.noteRuled(id)
+	return nil
+}
+
+// noteRuled latches that this Manager has seen the rule format (see
+// ruleApprover): every successful write of a rule-format identity calls it.
+func (m *Manager) noteRuled(id *identityDisk) {
+	if id.ruled() {
+		m.ruledSeen.Store(true)
+	}
 }

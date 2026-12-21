@@ -379,7 +379,7 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 	saved := *id
 	m.mu.Unlock()
 
-	master, err := m.unwrapMaster(ctx, &saved, reason)
+	master, _, err := m.approveMaster(ctx, &saved, "", reason)
 	if err != nil {
 		if errors.Is(err, ErrNotApproved) || errors.Is(err, sealer.ErrKeyInvalidated) {
 			result := "not-approved"
@@ -424,6 +424,7 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 	if err := storeIdentity(m.root, cur); err != nil {
 		return err
 	}
+	m.noteRuled(cur)
 	if err := m.audit(installLog, "", AuditRecoveryRotated, nil); err != nil {
 		cur.Recovery = previous
 		_ = storeIdentity(m.root, cur)

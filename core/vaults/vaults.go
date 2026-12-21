@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -324,6 +325,10 @@ type Config struct {
 	Sealer sealer.Sealer
 	// Approver is the Touch ID prompt for KeepOpen, Destroy, and DestroyAll.
 	Approver biometric.Approver
+	// ApprovalConfirm shows an approval's reason before a method that
+	// cannot show it is asked (see [ApprovalConfirm]). Nil means such
+	// methods cannot approve actions; they still unlock.
+	ApprovalConfirm ApprovalConfirm
 	// Clock is the time source. Nil means [WallClock].
 	Clock Clock
 	// MaxUnlock caps every window. Zero means [DefaultMaxUnlock].
@@ -354,9 +359,18 @@ type Config struct {
 // A Manager must not be copied. Two Managers must not share a root: the
 // audit log allows one open writer.
 type Manager struct {
-	root      string
-	sealer    sealer.Sealer
-	approver  biometric.Approver
+	root   string
+	sealer sealer.Sealer
+	// approver asks the installation's unlock rule (ruleApprover);
+	// touchApprover is the Touch ID approver it falls back to before the
+	// installation uses the rule format. confirm shows an approval's reason
+	// before a method that cannot show it.
+	approver      biometric.Approver
+	touchApprover biometric.Approver
+	confirm       ApprovalConfirm
+	// ruledSeen is set once this Manager saw the rule format; from then
+	// on approvals never fall back to touchApprover (see ruleApprover).
+	ruledSeen atomic.Bool
 	clock     Clock
 	max       time.Duration
 	lead      time.Duration
@@ -420,23 +434,28 @@ func Open(cfg Config) (*Manager, error) {
 		clock = WallClock
 	}
 	m := &Manager{
-		root:      root,
-		sealer:    cfg.Sealer,
-		approver:  cfg.Approver,
-		secKeys:   cfg.SecurityKeys,
-		secKeyPIN: cfg.SecurityKeyPIN,
-		clock:     clock,
-		max:       max,
-		lead:      lead,
-		windows:   map[string]*window{},
-		logs:      map[string]*audit.Log{},
-		events:    make(chan Event, eventBuffer),
-		keys:      cfg.Keys,
-		passkey:   cfg.Passkey,
-		passkeyRP: cfg.PasskeyRP,
+		root:          root,
+		sealer:        cfg.Sealer,
+		touchApprover: cfg.Approver,
+		confirm:       cfg.ApprovalConfirm,
+		secKeys:       cfg.SecurityKeys,
+		secKeyPIN:     cfg.SecurityKeyPIN,
+		clock:         clock,
+		max:           max,
+		lead:          lead,
+		windows:       map[string]*window{},
+		logs:          map[string]*audit.Log{},
+		events:        make(chan Event, eventBuffer),
+		keys:          cfg.Keys,
+		passkey:       cfg.Passkey,
+		passkeyRP:     cfg.PasskeyRP,
 	}
 	if m.keys == nil {
 		m.keys = statemac.New()
+	}
+	m.approver = ruleApprover{m}
+	if id, err := loadIdentity(m.root); err == nil && id.ruled() {
+		m.ruledSeen.Store(true)
 	}
 	if err := ensureTree(m.root); err != nil {
 		return nil, err
@@ -858,7 +877,10 @@ func (m *Manager) approve(ctx context.Context, vault, reason string) error {
 	if err := checkReason(reason); err != nil {
 		return err
 	}
-	res, err := m.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
+	// Through the keyring: when the state key is not in memory the rule
+	// is asked by unwrapping the master key, so the change that follows
+	// can be MACed without a second round of prompts.
+	res, err := m.keys.Approver(m.approver).Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
 	if err != nil {
 		return fmt.Errorf("vaults: approval: %w", err)
 	}

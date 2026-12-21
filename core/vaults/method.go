@@ -43,6 +43,11 @@ type PromptOptions struct {
 	// to "" (apps/macos/native/sealer, apps/macos/native/biometric). A Mac
 	// password method says true and passes it through to them.
 	PasswordFallback bool
+	// ShowsReason says the method's own prompt shows the reason word for
+	// word (the Touch ID sheet does). A method that cannot (a security key
+	// has no screen; the passkey sheet shows only the site) is preceded by
+	// a native confirmation that shows it when it approves an action.
+	ShowsReason bool
 }
 
 // MethodRecord is a method registered for this installation, stored in
@@ -60,8 +65,10 @@ func (r MethodRecord) sealerRef() sealer.KeyRef { return r.Key.ref() }
 // with its public key and unwraps after a fresh Touch ID approval.
 type touchID struct{ s sealer.Sealer }
 
-func (touchID) Kind() string          { return MethodTouchID }
-func (touchID) Prompt() PromptOptions { return PromptOptions{PasswordFallback: false} }
+func (touchID) Kind() string { return MethodTouchID }
+func (touchID) Prompt() PromptOptions {
+	return PromptOptions{PasswordFallback: false, ShowsReason: true}
+}
 
 func (t touchID) Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error) {
 	return t.s.Wrap(ctx, rec.sealerRef(), share)

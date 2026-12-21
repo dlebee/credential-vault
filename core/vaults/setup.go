@@ -225,6 +225,7 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 		rollback()
 		return err
 	}
+	m.noteRuled(stored)
 	if err := m.audit(installLog, "", AuditRecoveryCreated, nil); err != nil {
 		_ = os.Remove(identityPath(m.root))
 		m.mu.Unlock()

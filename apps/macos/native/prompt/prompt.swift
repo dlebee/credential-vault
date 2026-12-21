@@ -315,6 +315,127 @@ private final class PinPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// confirmLayout is the confirmation window's layout for a reason: the
+// reason's box is as tall as the wrapped text (never less than before),
+// and the window grows by the same amount, so a reason up to the 300
+// character limit is shown whole, word for word.
+private let confirmReasonFont = NSFont.systemFont(ofSize: 13, weight: .regular)
+private let confirmReasonWidth: CGFloat = 416
+
+private func confirmLayout(_ reason: String) -> (reasonHeight: CGFloat, panelHeight: CGFloat) {
+    let measured = (reason as NSString).boundingRect(
+        with: NSSize(width: confirmReasonWidth - 6, height: .greatestFiniteMagnitude),
+        options: [.usesLineFragmentOrigin, .usesFontLeading],
+        attributes: [.font: confirmReasonFont]
+    )
+    let rh = max(58, ceil(measured.height) + 8)
+    return (rh, 172 + rh)
+}
+
+// cv_prompt_confirm_layout reports confirmLayout and the reason's own
+// measured height, for headless tests; it draws nothing.
+@_cdecl("cv_prompt_confirm_layout")
+public func cv_prompt_confirm_layout(
+    _ reason: UnsafePointer<CChar>,
+    _ textHeight: UnsafeMutablePointer<Double>,
+    _ reasonHeight: UnsafeMutablePointer<Double>,
+    _ panelHeight: UnsafeMutablePointer<Double>
+) {
+    let r = String(cString: reason)
+    let measured = (r as NSString).boundingRect(
+        with: NSSize(width: confirmReasonWidth, height: .greatestFiniteMagnitude),
+        options: [.usesLineFragmentOrigin, .usesFontLeading],
+        attributes: [.font: confirmReasonFont]
+    )
+    let l = confirmLayout(r)
+    textHeight.pointee = Double(ceil(measured.height))
+    reasonHeight.pointee = Double(l.reasonHeight)
+    panelHeight.pointee = Double(l.panelHeight)
+}
+
+// ConfirmPanel shows what an approval is for before a method that cannot
+// show it (a security key, a passkey) is asked. Continue approves nothing:
+// the method is asked next.
+private final class ConfirmPanel: NSPanel, NSWindowDelegate {
+    var accepted = false
+
+    init(vault: String, reason: String, method: String) {
+        let layout = confirmLayout(reason)
+        let h = layout.panelHeight
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: h),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        title = "Approve with your \(method)"
+        isFloatingPanel = true
+        isReleasedWhenClosed = false
+        backgroundColor = bg
+        appearance = NSAppearance(named: .darkAqua)
+        delegate = self
+        center()
+
+        let root = NSView(frame: contentView!.bounds)
+        root.wantsLayer = true
+        root.layer?.backgroundColor = bg.cgColor
+        contentView = root
+
+        let heading = labelView("Approve with your \(method)", size: 15, weight: .semibold, color: ink)
+        heading.frame = NSRect(x: 22, y: h - 50, width: 416, height: 22)
+        root.addSubview(heading)
+
+        if !vault.isEmpty {
+            let vaultLine = labelView("For vault \(vault)", size: 12.5, weight: .regular, color: muted)
+            vaultLine.frame = NSRect(x: 22, y: h - 70, width: 416, height: 18)
+            root.addSubview(vaultLine)
+        }
+
+        let reasonView = labelView(reason, size: 13, weight: .regular, color: NSColor(calibratedWhite: 0.79, alpha: 1))
+        reasonView.font = confirmReasonFont
+        reasonView.preferredMaxLayoutWidth = confirmReasonWidth
+        reasonView.frame = NSRect(x: 22, y: 96, width: confirmReasonWidth, height: layout.reasonHeight)
+        root.addSubview(reasonView)
+
+        let next = labelView("After Continue, Credential Vault asks your \(method).", size: 12, weight: .regular, color: muted)
+        next.frame = NSRect(x: 22, y: 70, width: 416, height: 18)
+        root.addSubview(next)
+
+        let note = labelView("Drawn by Credential Vault", size: 11.5, weight: .regular, color: muted)
+        note.frame = NSRect(x: 22, y: 28, width: 220, height: 16)
+        root.addSubview(note)
+
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
+        cancel.bezelStyle = .rounded
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.frame = NSRect(x: 250, y: 22, width: 80, height: 28)
+        root.addSubview(cancel)
+
+        let ok = NSButton(title: "Continue", target: self, action: #selector(onContinue))
+        ok.bezelStyle = .rounded
+        ok.frame = NSRect(x: 336, y: 22, width: 102, height: 28)
+        root.addSubview(ok)
+    }
+
+    @objc func onCancel() {
+        accepted = false
+        NSApp.stopModal(withCode: .cancel)
+        close()
+    }
+
+    @objc func onContinue() {
+        accepted = true
+        NSApp.stopModal(withCode: .OK)
+        close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        accepted = false
+        NSApp.stopModal(withCode: .cancel)
+        return true
+    }
+}
+
 private final class RecoveryShowPanel: NSPanel, NSWindowDelegate {
     var confirmed = false
     private let code: String
@@ -926,6 +1047,41 @@ public func cv_prompt_ask_pin(
         panel.field.stringValue = ""
         copyOut(data, out, outLen)
         data.resetBytes(in: 0..<data.count)
+        rc = 0
+    }
+    return rc
+}
+
+@_cdecl("cv_prompt_confirm_approval")
+public func cv_prompt_confirm_approval(
+    _ vault: UnsafePointer<CChar>,
+    _ reason: UnsafePointer<CChar>,
+    _ method: UnsafePointer<CChar>,
+    _ token: Int64,
+    _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32 {
+    let vaultS = String(cString: vault)
+    let reasonS = String(cString: reason)
+    let methodS = String(cString: method)
+    var rc: Int32 = 1
+    onMain {
+        let panel = ConfirmPanel(vault: vaultS, reason: reasonS, method: methodS)
+        guard register(token, panel) else {
+            rc = 3
+            err.pointee = cstr("withdrawn")
+            return
+        }
+        runModal(panel)
+        if finish(token) {
+            rc = 3
+            err.pointee = cstr("withdrawn")
+            return
+        }
+        if !panel.accepted {
+            rc = 2
+            err.pointee = cstr("cancelled")
+            return
+        }
         rc = 0
     }
     return rc

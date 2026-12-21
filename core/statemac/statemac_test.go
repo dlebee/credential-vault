@@ -3,6 +3,7 @@ package statemac
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -167,5 +168,33 @@ func TestEphemeralAndClear(t *testing.T) {
 	k.Clear()
 	if k.HasKey() || k.Adopted() {
 		t.Fatal("clear kept the key")
+	}
+}
+
+type noBase struct{}
+
+func (noBase) Approve(context.Context, biometric.Request) (biometric.Result, error) {
+	return biometric.Approved, nil
+}
+
+// A request withdrawn while the rule was being asked is an error, even when
+// the method reported it as a decline on the way out; a plain decline is
+// Cancelled. Neither is ever Approved.
+func TestApproverWithdrawnIsAnError(t *testing.T) {
+	k := New()
+	k.SetUnlocker(func(ctx context.Context, reason string) error {
+		return fmt.Errorf("%w: %w", sealer.ErrNotApproved, context.Canceled)
+	})
+	a := k.Approver(noBase{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := a.Approve(ctx, biometric.Request{Reason: "Pair Claude"})
+	if err == nil || res == biometric.Approved || !errors.Is(err, context.Canceled) {
+		t.Fatalf("withdrawn: %q, %v", res, err)
+	}
+	k.SetUnlocker(func(ctx context.Context, reason string) error { return sealer.ErrNotApproved })
+	res, err = a.Approve(context.Background(), biometric.Request{Reason: "Pair Claude"})
+	if err != nil || res != biometric.Cancelled {
+		t.Fatalf("declined: %q, %v", res, err)
 	}
 }

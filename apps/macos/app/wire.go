@@ -172,7 +172,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		}
 	}
 
-	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: root, Approver: approver, Keys: eng.StateKeys()})
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: root, Approver: eng.Approver(), Keys: eng.StateKeys()})
 	if err != nil {
 		_ = eng.Close()
 		_ = lock.Close()
@@ -194,7 +194,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		_ = lock.Close()
 		return nil, err
 	}
-	mcpEng := NewMCPEngine(eng, approver)
+	mcpEng := NewMCPEngine(eng, eng.Approver())
 	srv := mcp.NewServer(mcpEng, pairs)
 
 	h := &Handler{
@@ -202,7 +202,8 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Version:   appVersion,
 		Engine:    eng,
 		MCPServer: srv,
-		Approver:  approver,
+		// Approvals ask the installation's unlock rule, not Touch ID alone.
+		Approver: eng.Approver(),
 	}
 
 	if helper != "" {

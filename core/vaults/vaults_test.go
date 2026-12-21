@@ -265,6 +265,47 @@ func kinds(t *testing.T, root, name string) []string {
 	return out
 }
 
+// lastFields returns the fields of the last audit record of kind in the
+// log name, or nil.
+func lastFields(t *testing.T, root, name, kind string) map[string]string {
+	t.Helper()
+	dir := filepath.Join(root, "audit", name)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".jsonl") {
+			files = append(files, e.Name())
+		}
+	}
+	sort.Strings(files)
+	var last map[string]string
+	for _, file := range files {
+		b, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range bytes.Split(b, []byte("\n")) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var rec struct {
+				Kind   string            `json:"kind"`
+				Fields map[string]string `json:"fields"`
+			}
+			if err := json.Unmarshal(line, &rec); err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			if rec.Kind == kind {
+				last = rec.Fields
+			}
+		}
+	}
+	return last
+}
+
 func hasKind(kinds []string, want string) bool {
 	for _, k := range kinds {
 		if k == want {
@@ -618,9 +659,16 @@ func TestKeepOpen(t *testing.T) {
 	if ev.Kind != vaults.EventUnlocked || !ev.Until.Equal(wantUntil) {
 		t.Fatalf("keep event %+v want until %s", ev, wantUntil)
 	}
+	// The Touch ID sheet shows the action word for word. The action's
+	// target vault is not part of the sheet (biometric.Request: every word
+	// the person reads is in Reason); the approval records it in the audit,
+	// with the methods that answered.
 	reqs := f.bio.Requests()
-	if len(reqs) != 5 || reqs[4].Reason != "Keep vault prod open for 15 minutes" || reqs[4].Vault != "prod" {
+	if len(reqs) != 5 || reqs[4].Reason != "Keep vault prod open for 15 minutes" {
 		t.Fatalf("prompts %+v", reqs)
+	}
+	if got := lastFields(t, f.root, "_install", vaults.AuditApproved); got["vault"] != "prod" || got["methods"] != vaults.MethodTouchID {
+		t.Fatalf("approval audit %v, want vault prod by touchid", got)
 	}
 
 	f.clock.Advance(5 * time.Minute) // old deadline
@@ -686,8 +734,11 @@ func TestDestroy(t *testing.T) {
 		t.Fatal("identity was removed with one vault")
 	}
 	reqs := f.bio.Requests()
-	if reqs[len(reqs)-1].Reason != "Destroy vault prod" || reqs[len(reqs)-1].Vault != "prod" {
+	if reqs[len(reqs)-1].Reason != "Destroy vault prod" {
 		t.Fatalf("destroy prompt %+v", reqs[len(reqs)-1])
+	}
+	if got := lastFields(t, f.root, "_install", vaults.AuditApproved); got["vault"] != "prod" || got["methods"] != vaults.MethodTouchID {
+		t.Fatalf("approval audit %v, want vault prod by touchid", got)
 	}
 }
 

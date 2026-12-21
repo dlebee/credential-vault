@@ -142,11 +142,43 @@ func protect(ctx context.Context, impl map[string]Method, recs []MethodRecord, k
 	return r, nil
 }
 
-// openRule asks the rule's methods, slot by slot and option by option, until
-// K slots answered, then rebuilds and checks the key. used lists the
-// method ids that answered, for the audit. A cancelled prompt or a gone
-// method moves on to the next option; any other error stops.
+// openRule asks the rule's methods to open it, the way unlocking does: a
+// declined prompt moves on to the next option (see [openRuleWith]).
 func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, r *ruleDisk, label string, check []byte, reason string) (key []byte, used []string, err error) {
+	return openRuleWith(ctx, impl, recs, r, label, check, reason, ruleAsk{})
+}
+
+// ruleAsk says how openRuleWith treats a declined prompt.
+type ruleAsk struct {
+	// stopOnDecline ends the whole request at the first decline (a
+	// cancelled Touch ID sheet or confirmation, an untouched key): the
+	// person said no, so no later method is asked. Approvals use it.
+	// Unlocking does not: there a cancel moves on to the next option.
+	stopOnDecline bool
+}
+
+// unavailable reports a method that cannot answer at all right now: no
+// Touch ID on this Mac (or it is locked out), a key or passkey that is not
+// there, a method that cannot show an approval's reason. It is skipped
+// whatever the person wants; it is not their choice.
+func unavailable(err error) bool {
+	return errors.Is(err, sealer.ErrUnknownKey) || errors.Is(err, sealer.ErrNoBiometry)
+}
+
+// openRuleWith asks the rule's methods, slot by slot and option by option,
+// until K slots answered, then rebuilds and checks the key. used lists the
+// method ids that answered, for the audit.
+//
+//   - An unavailable method (see [unavailable]) and a retired one
+//     (ErrKeyInvalidated) are skipped: the next option is asked.
+//   - A declined prompt (ErrNotApproved) moves on too, unless
+//     ask.stopOnDecline: then the request ends there.
+//   - Any other error ends the request with that error.
+//   - Once the slots left cannot reach K, nothing more is asked.
+//
+// The threshold never changes: only K answered slots, each with its own
+// share, rebuild a key, and it must match check.
+func openRuleWith(ctx context.Context, impl map[string]Method, recs []MethodRecord, r *ruleDisk, label string, check []byte, reason string, ask ruleAsk) (key []byte, used []string, err error) {
 	if err := r.validate(); err != nil {
 		return nil, nil, err
 	}
@@ -156,10 +188,25 @@ func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, 
 			wipe(s.Y)
 		}
 	}()
-	var stop error
-	for _, s := range r.Slots {
+	var declined, retired, gone error
+	notMet := func() error {
+		// The most telling reason first: a method that is broken for good
+		// (fingerprints changed, a passkey whose secret drifted), so the
+		// person learns of it; then their own no; then a method that was
+		// simply not there.
+		for _, e := range []error{retired, declined, gone} {
+			if e != nil {
+				return fmt.Errorf("%w: %w", ErrRuleNotMet, e)
+			}
+		}
+		return ErrRuleNotMet
+	}
+	for i, s := range r.Slots {
 		if len(got) == r.K {
 			break
+		}
+		if len(got)+len(r.Slots)-i < r.K {
+			break // the slots left cannot reach K: ask no one in vain
 		}
 		for _, o := range s.Options {
 			rec, ok := findMethod(recs, o.Method)
@@ -172,13 +219,26 @@ func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, 
 			}
 			y, err := m.Unwrap(ctx, rec, o.Sealed, reason)
 			if err != nil {
-				if errors.Is(err, sealer.ErrNotApproved) || errors.Is(err, sealer.ErrKeyInvalidated) || errors.Is(err, sealer.ErrUnknownKey) {
-					if stop == nil || errors.Is(err, sealer.ErrKeyInvalidated) {
-						stop = err
+				switch {
+				case errors.Is(err, sealer.ErrNotApproved):
+					if declined == nil {
+						declined = err
 					}
-					continue
+					if ask.stopOnDecline {
+						return nil, used, notMet()
+					}
+				case errors.Is(err, sealer.ErrKeyInvalidated):
+					if retired == nil {
+						retired = err
+					}
+				case unavailable(err):
+					if gone == nil {
+						gone = err
+					}
+				default:
+					return nil, used, err
 				}
-				return nil, used, err
+				continue
 			}
 			if len(y) != keyLen {
 				wipe(y)
@@ -190,12 +250,7 @@ func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, 
 		}
 	}
 	if len(got) < r.K {
-		// Keep the sealer's own error when one method stopped the rule, so
-		// callers still see ErrNotApproved or ErrKeyInvalidated.
-		if stop != nil {
-			return nil, used, fmt.Errorf("%w: %w", ErrRuleNotMet, stop)
-		}
-		return nil, used, ErrRuleNotMet
+		return nil, used, notMet()
 	}
 	key, err = shamir.Combine(got)
 	if err != nil {

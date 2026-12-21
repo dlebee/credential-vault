@@ -127,9 +127,10 @@ type Engine struct {
 	root     string
 	arch     string
 	approver biometric.Approver
-	// baseApprover is the Touch ID approver as configured; approver asks
-	// it too, but unwraps the master key instead while the state key is
-	// not in memory (core/statemac).
+	// baseApprover is the vault manager's approver: the installation's
+	// unlock rule, or Touch ID before the rule format. approver asks it
+	// too, but unwraps the master key instead while the state key is not
+	// in memory (core/statemac).
 	baseApprover biometric.Approver
 	touchID      biometric.Checker
 	keys         *statemac.Keyring
@@ -290,16 +291,24 @@ func New(cfg Config) (*Engine, error) {
 		PasskeyRP:      cfg.PasskeyRP,
 		SecurityKeys:   cfg.SecurityKeys,
 		SecurityKeyPIN: securityKeyPIN(cfg),
-		Approver:       e.approver,
-		Keys:           keys,
-		Clock:          clock,
-		MaxUnlock:      cfg.MaxUnlock,
-		ReminderLead:   cfg.ReminderLead,
+		// Touch ID approves until the installation uses the unlock rule.
+		Approver:        e.approver,
+		ApprovalConfirm: approvalConfirm(cfg.Prompt),
+		Keys:            keys,
+		Clock:           clock,
+		MaxUnlock:       cfg.MaxUnlock,
+		ReminderLead:    cfg.ReminderLead,
 	})
 	if err != nil {
 		return nil, err
 	}
 	e.vaults = mgr
+	// From here every approval goes through the installation's unlock
+	// rule (core/vaults approve.go): the methods the person chose, not
+	// Touch ID alone. The state-key wrapper still loads the state key when
+	// it is not in memory.
+	e.baseApprover = mgr.Approver()
+	e.approver = keys.Approver(e.baseApprover)
 	keys.SetReporter(e.reportRefusal)
 
 	logFn := func(vault string) (*audit.Log, error) { return mgr.Log(vault) }
@@ -444,4 +453,14 @@ func securityKeyPIN(cfg Config) fido2.PINFunc {
 		return pinFromPrompt(a)
 	}
 	return nil
+}
+
+// Approver is the approver every part of the app uses: the installation's
+// unlock rule (Touch ID before the rule format), with the state key loaded
+// when it is not in memory.
+func (e *Engine) Approver() biometric.Approver {
+	if e == nil {
+		return nil
+	}
+	return e.approver
 }
