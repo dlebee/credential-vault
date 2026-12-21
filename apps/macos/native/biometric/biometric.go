@@ -45,11 +45,11 @@ func (a *Approver) Approve(ctx context.Context, req port.Request) (port.Result, 
 	return a.approve(ctx, req, false)
 }
 
-// ApproveOrPassword is Approve for a vault whose rule allows the Mac
-// password (the global setting): the dialog accepts Touch ID or the login password and shows a
-// "Use Mac password" button. The reason gains a sentence saying so
-// (see PasswordReason). It is not part of the port; the caller picks it
-// from the vault's methods.
+// ApproveOrPassword is Approve when the installation's unlock methods
+// (global, not per vault) include the Mac password: the dialog accepts Touch
+// ID or the login password and shows a "Use Mac password" button. The reason
+// gains a sentence saying so (see PasswordReason). It is not part of the
+// port; the caller picks it from the global unlock methods.
 func (a *Approver) ApproveOrPassword(ctx context.Context, req port.Request) (port.Result, error) {
 	// Check the caller's text before adding ours, so an empty reason is
 	// refused instead of becoming a prompt that only says "Touch ID or your
