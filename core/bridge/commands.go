@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
+	"sort"
 	"strings"
 	"time"
 
@@ -719,6 +720,11 @@ func (b *Bridge) pluginInstall(ctx context.Context, args json.RawMessage) (any, 
 	reason := a.Reason
 	if reason == "" {
 		reason = "Add " + plan.Name + " to vault " + plan.Vault
+		// One approval covers the plugin and the optional tools chosen
+		// with it, so the prompt names them.
+		if chosen := chosenOptional(a.Optional); len(chosen) > 0 {
+			reason += " with " + strings.Join(chosen, " and ")
+		}
 	}
 	if err := b.core.Install(ctx, plan, installer.Choices{Optional: a.Optional, Variables: a.Variables}, reason); err != nil {
 		return nil, mapApprove(err)
@@ -1335,4 +1341,16 @@ func (b *Bridge) setFileLimit(ctx context.Context, args json.RawMessage) (any, e
 		return nil, err
 	}
 	return b.limits.State()
+}
+
+// chosenOptional lists the optional tools ticked for an install, sorted.
+func chosenOptional(m map[string]bool) []string {
+	var out []string
+	for name, on := range m {
+		if on {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

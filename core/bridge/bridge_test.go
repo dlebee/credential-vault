@@ -428,3 +428,35 @@ func callWait(t *testing.T, mem *bridge.Memory, id, cmd, args string, wait time.
 	t.Fatalf("no reply for %s %s", id, cmd)
 	return nil
 }
+
+// One approval covers the plugin and the optional tools ticked with it, so
+// the prompt names them; unticked tools are not mentioned or installed.
+func TestInstallNamesChosenOptionalTools(t *testing.T) {
+	stub := newStub()
+	_, mem := startBridge(t, stub)
+	for _, c := range []struct {
+		args, want string
+		tool       bool
+	}{
+		{`"optional":{"kubelogin":true}`, "Add Azure CLI to vault prod with kubelogin", true},
+		{`"optional":{"kubelogin":false}`, "Add Azure CLI to vault prod", false},
+		{`"variables":null`, "Add Azure CLI to vault prod", false},
+	} {
+		n := fmt.Sprint(len(c.args))
+		got := callWait(t, mem, "p"+n, "plugin.plan", `{"vault":"prod","owner":"acme","repo":"azure"}`, 2*time.Second)
+		if got["ok"] != true {
+			t.Fatalf("plan: %v", got)
+		}
+		planID, _ := got["result"].(map[string]any)["planId"].(string)
+		got = call(t, mem, "i"+n, "plugin.install", `{"planId":"`+planID+`",`+c.args+`}`)
+		if got["ok"] != true {
+			t.Fatalf("install %s: %v", c.args, got)
+		}
+		stub.mu.Lock()
+		reason, chosen := stub.installReason, stub.installChoices.Optional["kubelogin"]
+		stub.mu.Unlock()
+		if reason != c.want || chosen != c.tool {
+			t.Fatalf("%s: reason %q, kubelogin %v", c.args, reason, chosen)
+		}
+	}
+}

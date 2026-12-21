@@ -173,6 +173,49 @@ describe("screens", () => {
     expect(text(root)).not.toContain("Open when a tool needs it");
   });
 
+  it("offers each optional tool at install, unticked, and adds the ticked ones in the same install", async () => {
+    const bridge = createFakeBridge();
+    bridge.state.planOptional = [{ Name: "kubelogin", Range: ">=0.2.22 <0.3", Description: "Lets kubectl sign in to AKS clusters with your az login" }];
+    const calls = [];
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      calls.push({ cmd, args });
+      return call(cmd, args);
+    };
+    const { root } = await mount("#/DInstall/git", bridge);
+    const box = () => root.querySelector("input[type=checkbox][aria-label='Also add kubelogin']");
+    await waitFor(() => !!box());
+    expect(box()).toBeTruthy();
+    expect(box().checked).toBe(false);
+    expect(text(root)).toContain("newest within >=0.2.22 <0.3");
+    box().click();
+    await waitFor(() => box().checked);
+    expect(box().checked).toBe(true);
+    const add = [...root.querySelectorAll("button")].find((b) => /^(Add with|Unlock .+ and add with)/.test(b.textContent.trim()));
+    expect(add).toBeTruthy();
+    add.click();
+    await waitFor(() => calls.some((c) => c.cmd === "plugin.install"));
+    const install = calls.find((c) => c.cmd === "plugin.install");
+    expect(install && install.args.optional).toEqual({ kubelogin: true });
+  });
+
+  it("leaves optional tools out when none is ticked", async () => {
+    const bridge = createFakeBridge();
+    bridge.state.planOptional = [{ Name: "kubelogin", Range: ">=0.2.22 <0.3", Description: "x" }];
+    const calls = [];
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      calls.push({ cmd, args });
+      return call(cmd, args);
+    };
+    const { root } = await mount("#/DInstall/git", bridge);
+    await waitFor(() => !!root.querySelector("input[aria-label='Also add kubelogin']"));
+    const add = [...root.querySelectorAll("button")].find((b) => /^(Add with|Unlock .+ and add with)/.test(b.textContent.trim()));
+    add.click();
+    await waitFor(() => calls.some((c) => c.cmd === "plugin.install"));
+    expect(calls.find((c) => c.cmd === "plugin.install").args.optional).toBeUndefined();
+  });
+
   it("renders catalog and install", async () => {
     const { root } = await mount("#/DCatalog");
     await waitFor(() => text(root).includes("Plugin catalog"));

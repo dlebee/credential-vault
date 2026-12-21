@@ -389,7 +389,7 @@ export function createFakeBridge(overrides = {}) {
           path: args.path,
           tag: (args.path || "plugins/git") + "/v0.1.0",
           tools: [{ Name: "git", Version: "2.47.1", Range: ">=2.45 <3", Source: "rpm" }],
-          optional: [],
+          optional: state.planOptional || [],
           daemons: [{ Name: "proxy" }, { Name: "agent" }],
           hosts: ["github.com:443", "dev.azure.com:443"],
           dynamic: false,

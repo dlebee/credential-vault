@@ -17,18 +17,21 @@ import (
 )
 
 type stubCore struct {
-	mu          sync.Mutex
-	vaults      []engine.Vault
-	setup       bool
-	created     engine.Created
-	unlocks     int
-	events      chan engine.Event
-	approveErr  error
-	unlockHold  <-chan struct{}
-	recoverHold <-chan struct{}
-	planHold    bool
-	inUnlock    int
-	maxUnlock   int
+	mu sync.Mutex
+	// installReason and installChoices are the last Install's.
+	installReason  string
+	installChoices installer.Choices
+	vaults         []engine.Vault
+	setup          bool
+	created        engine.Created
+	unlocks        int
+	events         chan engine.Event
+	approveErr     error
+	unlockHold     <-chan struct{}
+	recoverHold    <-chan struct{}
+	planHold       bool
+	inUnlock       int
+	maxUnlock      int
 }
 
 func newStub() *stubCore {
@@ -120,7 +123,7 @@ func (s *stubCore) OpenShell(context.Context, string, int, int, engine.ShellSink
 	return nil, engine.ErrShellsOff
 }
 func (s *stubCore) Installed(string) ([]installer.Record, error) { return nil, nil }
-func (s *stubCore) Plan(ctx context.Context, _ installer.Source, _ string, _ map[string][]string) (installer.InstallPlan, error) {
+func (s *stubCore) Plan(ctx context.Context, _ installer.Source, vault string, _ map[string][]string) (installer.InstallPlan, error) {
 	s.mu.Lock()
 	hold := s.planHold
 	s.mu.Unlock()
@@ -128,9 +131,12 @@ func (s *stubCore) Plan(ctx context.Context, _ installer.Source, _ string, _ map
 		<-ctx.Done()
 		return installer.InstallPlan{}, ctx.Err()
 	}
-	return installer.InstallPlan{}, nil
+	return installer.InstallPlan{ID: "azure-cli", Name: "Azure CLI", Vault: vault}, nil
 }
-func (s *stubCore) Install(context.Context, installer.InstallPlan, installer.Choices, string) error {
+func (s *stubCore) Install(_ context.Context, _ installer.InstallPlan, c installer.Choices, reason string) error {
+	s.mu.Lock()
+	s.installReason, s.installChoices = reason, c
+	s.mu.Unlock()
 	return nil
 }
 func (s *stubCore) Remove(context.Context, string, string, string) error { return nil }

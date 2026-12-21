@@ -9,6 +9,8 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
   const screen = useScreenState();
   const [catalog, setCatalog] = useState([]);
   const [plan, setPlan] = useState(null);
+  // Optional tools ticked on the install page (none by default).
+  const [optionalChosen, setOptionalChosen] = useState({});
   const [installVault, setInstallVault] = useState("");
   const [variables, setVariables] = useState({});
   const [customHost, setCustomHost] = useState("");
@@ -84,6 +86,8 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
       customHost={customHost}
       setCustomHost={setCustomHost}
       pending={screen.busy === "install"}
+      optionalChosen={optionalChosen}
+      onToggleOptional={(name) => setOptionalChosen((c) => ({ ...c, [name]: !c[name] }))}
       error={screen.error}
       onDismissError={screen.dismiss}
       onCancel={() => {
@@ -102,7 +106,12 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
                 path: parts.path,
                 variables,
               });
-              await bridge.call("plugin.install", { planId: pick(fresh, "planId", "PlanID"), variables });
+              // Optional tools ticked here are added with the plugin, under
+              // the same one approval; the rest stay out, as before.
+              const optional = Object.fromEntries(Object.entries(optionalChosen).filter(([, on]) => on));
+              const args = { planId: pick(fresh, "planId", "PlanID"), variables };
+              if (Object.keys(optional).length) args.optional = optional;
+              await bridge.call("plugin.install", args);
               await refreshVaults();
               go(href("DVault", installVault, pick(plan, "id", "ID")));
             }

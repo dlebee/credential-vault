@@ -1176,7 +1176,7 @@ export function InstallProgress({ progress, fallback }) {
   );
 }
 
-export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, setSelectedVault, variables, setVariables, customHost, setCustomHost, pending, error, onAdd, onCancel, onDismissError, progress }) {
+export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, setSelectedVault, variables, setVariables, customHost, setCustomHost, pending, error, onAdd, onCancel, onDismissError, progress, optionalChosen, onToggleOptional }) {
   if (!plan) {
     return (
       <main class="page">
@@ -1341,14 +1341,29 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
                   <td>{pick(t, "source", "Source") || "tool"}</td>
                 </tr>
               ))}
-              {optional.map((t) => (
-                <tr key={pick(t, "name", "Name")}>
-                  <td>
-                    <b>{pick(t, "name", "Name")}</b> <span class="mut">optional</span>
-                  </td>
-                  <td>{pick(t, "description", "Description")}</td>
-                </tr>
-              ))}
+              {optional.map((t) => {
+                const name = pick(t, "name", "Name");
+                const range = pick(t, "range", "Range");
+                const on = !!(optionalChosen && optionalChosen[name]);
+                return (
+                  <tr key={name} class="install-optional">
+                    <td>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          disabled={!onToggleOptional || pending}
+                          onChange={() => onToggleOptional && onToggleOptional(name)}
+                          aria-label={"Also add " + name}
+                        />{" "}
+                        <b>{name}</b> <span class="mut">optional</span>
+                      </label>
+                      {range ? <div class="mut small mono">{"newest within " + range}</div> : null}
+                    </td>
+                    <td>{pick(t, "description", "Description")}</td>
+                  </tr>
+                );
+              })}
               {daemons.map((d) => (
                 <tr key={pick(d, "name", "Name")}>
                   <td>
