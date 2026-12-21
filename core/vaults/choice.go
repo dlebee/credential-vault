@@ -64,12 +64,12 @@ func (m *Manager) askFor(ctx context.Context, id *identityDisk) (ruleAsk, error)
 		if !inSlots(slots, c) {
 			return ruleAsk{}, fmt.Errorf("vaults: unlock method %q: %w", c, ErrNotInRule)
 		}
-		return ruleAsk{only: c}, nil
+		return ruleAsk{only: c, preferred: preferredKeyID(id)}, nil
 	}
 	if inSlots(slots, id.Primary) {
-		return ruleAsk{only: id.Primary}, nil
+		return ruleAsk{only: id.Primary, preferred: preferredKeyID(id)}, nil
 	}
-	return ruleAsk{}, nil
+	return ruleAsk{preferred: preferredKeyID(id)}, nil
 }
 
 // SetPrimary makes a method of the rule the one asked by default; "" goes

@@ -150,6 +150,8 @@ func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, 
 
 // ruleAsk says how openRuleWith treats a declined prompt.
 type ruleAsk struct {
+	// preferred is the security key asked first among keys.
+	preferred string
 	// stopOnDecline ends the whole request at the first decline (a
 	// cancelled Touch ID sheet or confirmation, an untouched key): the
 	// person said no, so no later method is asked. Approvals use it.
@@ -234,10 +236,21 @@ func openRuleWith(ctx context.Context, impl map[string]Method, recs []MethodReco
 			for _, o := range s.Options {
 				if o.Method == ask.only {
 					options = []optionDisk{o}
+					// A security key stands for all of them: the preferred
+					// key is asked first, and another that is plugged in
+					// answers when it is missing.
+					if rec, ok := findMethod(recs, o.Method); ok && rec.Kind == MethodFIDO2 {
+						options = nil
+						for _, p := range s.Options {
+							if r, ok := findMethod(recs, p.Method); ok && r.Kind == MethodFIDO2 {
+								options = append(options, p)
+							}
+						}
+					}
 				}
 			}
 		}
-		options = warmFirst(ctx, options, recs, impl)
+		options = keyOrder(ctx, options, recs, impl, ask.preferred)
 		answered := len(got)
 		for _, o := range options {
 			rec, ok := findMethod(recs, o.Method)
@@ -304,17 +317,17 @@ type warmer interface {
 	Warm(ctx context.Context, rec MethodRecord) bool
 }
 
-// warmFirst reorders the options that can be warm (security keys) among their
-// own places: those whose key already holds a live token come first. Other
-// methods keep their place, so the default order is not changed. With several
-// keys plugged in, an approval then goes to one that needs only a touch, and
-// the PIN is asked only when none does.
-func warmFirst(ctx context.Context, options []optionDisk, recs []MethodRecord, impl map[string]Method) []optionDisk {
+// keyOrder reorders the security-key options among their own places: the
+// preferred key first, then keys that already hold a live token (a touch
+// only), then the rest. Other methods keep their place, so the default order is
+// not changed. A preferred key that is not plugged in does not answer and the
+// next is asked, so a backup works when the main key is lost.
+func keyOrder(ctx context.Context, options []optionDisk, recs []MethodRecord, impl map[string]Method, preferred string) []optionDisk {
 	if len(options) < 2 {
 		return options
 	}
 	var at []int
-	var warm, cold []optionDisk
+	var pref, warm, cold []optionDisk
 	for i, o := range options {
 		rec, ok := findMethod(recs, o.Method)
 		if !ok {
@@ -325,17 +338,20 @@ func warmFirst(ctx context.Context, options []optionDisk, recs []MethodRecord, i
 			continue
 		}
 		at = append(at, i)
-		if w.Warm(ctx, rec) {
+		switch {
+		case o.Method == preferred:
+			pref = append(pref, o)
+		case w.Warm(ctx, rec):
 			warm = append(warm, o)
-		} else {
+		default:
 			cold = append(cold, o)
 		}
 	}
-	if len(warm) == 0 || len(cold) == 0 {
+	if len(at) < 2 {
 		return options
 	}
 	out := append([]optionDisk(nil), options...)
-	for n, o := range append(warm, cold...) {
+	for n, o := range append(append(pref, warm...), cold...) {
 		out[at[n]] = o
 	}
 	return out

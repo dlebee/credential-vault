@@ -529,6 +529,9 @@ func (m *Manager) RemoveMethod(ctx context.Context, reason, id string) error {
 	if !ok {
 		return fmt.Errorf("vaults: unlock rule: no method called %q", id)
 	}
+	if err := checkKeyRemoval(cur, id); err != nil {
+		return err
+	}
 	from := cur.Rule.methodIDs()
 	if cur.Rule.K != 1 || len(from) != 1 {
 		return errors.New("vaults: unlock rule: this rule asks for several methods; change it with the full rule editor")
@@ -567,8 +570,13 @@ func (m *Manager) RemoveMethod(ctx context.Context, reason, id string) error {
 	out.Rule = next
 	out.StateMark = now.StateMark
 	out.Primary = now.Primary
+	out.PreferredKey = now.PreferredKey
 	if !inSlots(next.methodIDs(), out.Primary) {
 		out.Primary = ""
+		if rec.Kind == MethodFIDO2 && now.Primary == id {
+			// The default was this key: it stays the security keys.
+			out.Primary = preferredKeyID(&out)
+		}
 	}
 	if err := m.writeIdentity(&out); err != nil {
 		return err

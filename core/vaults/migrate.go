@@ -34,6 +34,8 @@ type RuleInfo struct {
 	Methods []MethodInfo
 	// Primary is the method asked by default; "" means the rule's order.
 	Primary string
+	// Preferred is the security key asked first ("" when there is none).
+	Preferred string
 }
 
 // MethodInfo is a registered unlock method.
@@ -47,7 +49,7 @@ type MethodInfo struct {
 }
 
 func ruleInfo(id *identityDisk) RuleInfo {
-	info := RuleInfo{K: id.Rule.K, Slots: id.Rule.methodIDs(), Primary: id.Primary}
+	info := RuleInfo{K: id.Rule.K, Slots: id.Rule.methodIDs(), Primary: id.Primary, Preferred: preferredKeyID(id)}
 	for _, r := range id.Methods {
 		info.Methods = append(info.Methods, MethodInfo{ID: r.ID, Kind: r.Kind, Name: r.Key.Label, Added: r.Added})
 	}

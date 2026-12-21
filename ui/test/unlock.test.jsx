@@ -470,8 +470,9 @@ describe("unlock settings", () => {
       const rows = [...root.querySelectorAll(".um-key")];
       expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual(["Blue YubiKey", "Spare"]);
       expect(rows[0].textContent).toContain("Added 2026-12-21");
-      // No default inside the group: only the group header can be the default.
-      expect(root.querySelectorAll(".um-key .um-pill").length).toBe(0);
+      // No default inside the group (only the header can be the default); the first key is the preferred one.
+      expect(root.querySelectorAll(".um-key .um-pill").length).toBe(1);
+      expect(rows[0].querySelector(".um-pill").textContent).toContain("Preferred");
       expect(button(root.querySelector(".um-group-head"), "Set as default") || root.querySelector(".um-group-head .um-pill")).toBeTruthy();
       button(root, "Add another key").click();
       await waitFor(() => text(root).includes("Add a security key"));
@@ -515,6 +516,40 @@ describe("unlock settings", () => {
       await waitFor(() => sent.length === 2);
       expect(sent[1]).toEqual(["unlock.remove", { id: "fido2-2" }]);
       await waitFor(() => root.querySelectorAll(".um-key").length === 1);
+    });
+
+    it("marks one key preferred, offers Set as preferred on the others, and refuses to remove the preferred or the last key while keys are the default", async () => {
+      const named = withKeys(2);
+      named.preferredKey = "fido2";
+      named.primary = "fido2";
+      const bridge = createFakeBridge({ unlock: named });
+      const calls = recording(bridge);
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => root.querySelectorAll(".um-key").length === 2);
+      let rows = () => [...root.querySelectorAll(".um-key")];
+      expect(rows()[0].textContent).toContain("Preferred");
+      expect(button(rows()[0], "Set as preferred")).toBeFalsy();
+      expect(button(rows()[0], "Remove").disabled).toBe(true);
+      expect(rows()[0].textContent).toContain("Set another key as preferred first.");
+      expect(button(rows()[1], "Remove").disabled).toBe(false);
+      button(rows()[1], "Set as preferred").click();
+      await waitFor(() => calls.includes("unlock.preferred"));
+      await waitFor(() => rows()[1].textContent.includes("Preferred"));
+      expect(button(rows()[0], "Remove").disabled).toBe(false);
+      expect(button(rows()[1], "Remove").disabled).toBe(true);
+    });
+
+    it("a single key shows no preferred pill, and cannot be removed while security keys are the default", async () => {
+      const one = withKeys(1);
+      one.primary = "fido2";
+      const bridge = createFakeBridge({ unlock: one });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => root.querySelectorAll(".um-key").length === 1);
+      const row = root.querySelector(".um-key");
+      expect(row.querySelector(".um-pill")).toBeFalsy();
+      expect(button(row, "Set as preferred")).toBeFalsy();
+      expect(button(row, "Remove").disabled).toBe(true);
+      expect(row.textContent).toContain("Add another unlock method and make it the default first.");
     });
 
     it("disables Add another key at the ceiling, with the core's reason", async () => {

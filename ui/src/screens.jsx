@@ -2337,7 +2337,7 @@ function addWarning(kind) {
  * A state shows only when something is wrong. Details sit behind each (i).
  * The recovery code is not a method here: it lives in Settings › Recovery.
  */
-export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, keyFlow }) {
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, keyFlow, onPreferred }) {
   const [confirm, setConfirm] = useState("");
   const [renaming, setRenaming] = useState("");
   const [renameTo, setRenameTo] = useState("");
@@ -2494,7 +2494,16 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                           const kid = pick(k, "id", "ID");
                           const label = pick(k, "label", "Label") || "Security key";
                           const added = pick(k, "added", "Added");
+                          const several = keyRows.length >= 2;
+                          const preferredId = pick(unlock, "preferredKey", "PreferredKey") || pick(keyRows[0], "id", "ID");
+                          const isPreferred = several && kid === preferredId;
                           const only = inRule.has(kid) && ruleCount <= 1;
+                          // Removing is refused up front, with the reason, in two cases.
+                          const removeWhy = isPreferred
+                            ? "Set another key as preferred first."
+                            : !several && groupDefault
+                              ? "Add another unlock method and make it the default first."
+                              : "";
                           const editing = renaming === kid;
                           return (
                             <li class="um-key" key={kid} role="listitem" aria-label={label}>
@@ -2519,6 +2528,8 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                   <span class="body-strong">{label}</span>
                                   {added ? <span class="small mut"> Added {String(added).slice(0, 10)}</span> : null}
                                   {!inRule.has(kid) ? <span class="small mut"> Not in use</span> : null}
+                                  {isPreferred ? <span class="badge ok um-pill"> Preferred</span> : null}
+                                  {removeWhy ? <span class="small mut um-why"> {removeWhy}</span> : null}
                                 </span>
                               )}
                               <span class="um-actions">
@@ -2552,12 +2563,17 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                     >
                                       Rename
                                     </button>
+                                    {several && !isPreferred && onPreferred ? (
+                                      <button type="button" class="btn q s" onClick={() => onPreferred(kid)} disabled={!!pending}>
+                                        {pending === "preferred:" + kid ? waitingFor() : "Set as preferred"}
+                                      </button>
+                                    ) : null}
                                     <button
                                       type="button"
                                       class="btn q s"
                                       onClick={() => onRemove && onRemove(kid)}
-                                      disabled={!!pending || only}
-                                      title={only ? "Your only method can't be removed. Add another first." : undefined}
+                                      disabled={!!pending || only || !!removeWhy}
+                                      title={removeWhy || (only ? "Your only method can't be removed. Add another first." : undefined)}
                                     >
                                       {pending === "remove:" + kid ? waitingFor() : "Remove"}
                                     </button>

@@ -56,6 +56,8 @@ type Core interface {
 	// RenameUnlockMethod changes a security key's name.
 	RemoveUnlockMethod(ctx context.Context, id string) error
 	RenameUnlockMethod(ctx context.Context, id, name string) error
+	// SetPreferredKey makes a security key the one asked first.
+	SetPreferredKey(ctx context.Context, id string) error
 	StopUnlockMethod(ctx context.Context, id string) error
 	UseUnlockMethod(ctx context.Context, id string) error
 	// SetPrimaryMethod makes a method of the rule the one asked by default

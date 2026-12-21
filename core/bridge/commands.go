@@ -64,6 +64,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockAdd(ctx, args)
 	case "unlock.remove":
 		return b.unlockRemove(ctx, args)
+	case "unlock.preferred":
+		return b.unlockPreferred(ctx, args)
 	case "unlock.rename":
 		return b.unlockRename(ctx, args)
 	case "setup.commit":
@@ -1358,6 +1360,12 @@ func mapUserErr(err error) error {
 	if errors.Is(err, sealer.ErrKeyInvalidated) {
 		return errf("Your fingerprints changed, so Touch ID can no longer open your vaults. Use Recover vaults with your recovery code (Settings, Recovery).")
 	}
+	if errors.Is(err, vaults.ErrPreferredKey) {
+		return errf("Set another key as preferred first.")
+	}
+	if errors.Is(err, vaults.ErrLastKeyDefault) {
+		return errf("Add another unlock method and make it the default first.")
+	}
 	if errors.Is(err, vaults.ErrWrongCode) {
 		return errf("That recovery code does not match this Mac.")
 	}
@@ -1464,6 +1472,17 @@ func (b *Bridge) securityKeyAdd(ctx context.Context, args json.RawMessage) (any,
 		return nil, errf("A name is up to 64 characters.")
 	}
 	if err := b.core.AddSecurityKey(pacing(ctx, a.Paced), a.Label); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockPreferred(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := b.core.SetPreferredKey(ctx, a.ID); err != nil {
 		return nil, mapMethodErr(err)
 	}
 	return b.core.UnlockSettings(ctx)

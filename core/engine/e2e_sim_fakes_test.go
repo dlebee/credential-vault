@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -393,17 +394,30 @@ func TestHeldTokenMakesApprovalsTouchOnly(t *testing.T) {
 	}
 }
 
-// Two keys plugged in, each with its own token: an approval goes to the key
-// whose token is still good, so it is a touch only, even when the other key is
-// first in the list.
-func TestApprovalGoesToTheKeyWithALiveToken(t *testing.T) {
+// confirms counts how many confirmations key id has been asked for.
+func (s *simBench) confirms(id string) int {
+	n := 0
+	for _, k := range s.cmd(map[string]any{"action": "state"})["keys"].([]any) {
+		if m := k.(map[string]any); m["id"] == id {
+			for _, l := range m["log"].([]any) {
+				if strings.HasPrefix(l.(map[string]any)["text"].(string), "Asked to confirm") {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
+// twoKeys sets up keys A (first, so preferred) and B, both plugged in.
+func twoKeys(t *testing.T) (*simBench, *harness, *[]string) {
 	sim := startSim(t)
 	pins := map[string]string{"Security key": "1234", "Security key 2": "5678"}
-	var asked []string
+	asked := &[]string{}
 	h := newHarness(t, func(cfg *engine.Config) {
 		cfg.SecurityKeys = fido2.NewSocketDir(sim.dir)
 		cfg.SecurityKeyPIN = func(ctx context.Context, _ int) (string, error) {
-			asked = append(asked, portfido2.KeyName(ctx))
+			*asked = append(*asked, portfido2.KeyName(ctx))
 			return pins[portfido2.KeyName(ctx)], nil
 		}
 	})
@@ -423,21 +437,93 @@ func TestApprovalGoesToTheKeyWithALiveToken(t *testing.T) {
 	if err := h.eng.SetupCommit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+	return sim, h, asked
+}
+
+func createVault(t *testing.T, h *harness, name string) {
+	t.Helper()
+	if _, err := h.eng.CreateVault(context.Background(), name, vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+}
+
+// The preferred key is the one asked, with its held token; the first key added
+// is preferred until another is chosen.
+func TestThePreferredKeyIsTheOneAsked(t *testing.T) {
+	sim, h, asked := twoKeys(t)
+	ctx := context.Background()
+	st, _ := h.eng.UnlockSettings(ctx)
+	if st.PreferredKey != "fido2" {
+		t.Fatalf("preferred %q, want the first key", st.PreferredKey)
+	}
+	a0, b0 := sim.confirms("a"), sim.confirms("b")
+	*asked = nil
+	createVault(t, h, "one")
+	if sim.confirms("a") <= a0 || sim.confirms("b") != b0 || len(*asked) != 0 {
+		t.Fatalf("A asked %d->%d, B asked %d->%d, PINs %v: only A (touch only) should answer", a0, sim.confirms("a"), b0, sim.confirms("b"), *asked)
+	}
+	if err := h.eng.SetPreferredKey(ctx, "fido2-2"); err != nil {
 		t.Fatal(err)
 	}
-	// Both keys hold a token from setup. Unplug A (a use without it drops its
-	// token), then plug it back: A is cold, B is warm, and A is first in the list.
+	if st, _ = h.eng.UnlockSettings(ctx); st.PreferredKey != "fido2-2" {
+		t.Fatalf("preferred %q after choosing B", st.PreferredKey)
+	}
+	a1, b1 := sim.confirms("a"), sim.confirms("b")
+	createVault(t, h, "two")
+	if sim.confirms("b") <= b1 || sim.confirms("a") != a1 {
+		t.Fatalf("after choosing B: A %d->%d, B %d->%d, only B should answer", a1, sim.confirms("a"), b1, sim.confirms("b"))
+	}
+	// Preferred A is cold while B is warm: the preferred key decides, so A's PIN is asked.
+	if err := h.eng.SetPreferredKey(ctx, "fido2"); err != nil {
+		t.Fatal(err)
+	}
 	sim.plug("a", false)
-	if _, err := h.eng.CreateVault(ctx, "dev", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
-		t.Fatalf("create with B alone: %v", err)
-	}
+	createVault(t, h, "three") // B alone, token held
 	sim.plug("a", true)
-	asked = nil
-	if _, err := h.eng.CreateVault(ctx, "ops", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
-		t.Fatalf("create with both plugged in: %v", err)
+	*asked = nil
+	createVault(t, h, "four")
+	if len(*asked) != 1 || (*asked)[0] != "Security key" {
+		t.Fatalf("PIN asks %v, want the preferred key A's once", *asked)
 	}
-	if len(asked) != 0 {
-		t.Fatalf("the PIN was asked (%v) although B holds a live token", asked)
+}
+
+// A preferred key that is not plugged in does not stop anything: another
+// registered key that is plugged in answers, and its PIN window names it.
+func TestTheBackupAnswersWhenThePreferredKeyIsMissing(t *testing.T) {
+	sim, h, asked := twoKeys(t)
+	sim.plug("a", false)
+	b0 := sim.confirms("b")
+	*asked = nil
+	createVault(t, h, "one")
+	if sim.confirms("b") <= b0 {
+		t.Fatal("the backup key was not asked")
+	}
+	t.Logf("PIN asks while the preferred key is out: %v", *asked)
+	for _, n := range *asked {
+		if n != "Security key 2" {
+			t.Fatalf("a PIN window named %q, want the backup key", n)
+		}
+	}
+}
+
+// The preferred key cannot be removed while others exist, and the last key
+// cannot be removed while security keys are the default.
+func TestKeyRemovalGuards(t *testing.T) {
+	_, h, _ := twoKeys(t)
+	ctx := context.Background()
+	if err := h.eng.RemoveUnlockMethod(ctx, "fido2"); !errors.Is(err, vaults.ErrPreferredKey) {
+		t.Fatalf("removing the preferred key: %v, want ErrPreferredKey", err)
+	}
+	if err := h.eng.SetPreferredKey(ctx, "fido2-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.RemoveUnlockMethod(ctx, "fido2"); err != nil {
+		t.Fatalf("removing a key that is not preferred: %v", err)
+	}
+	if st, _ := h.eng.UnlockSettings(ctx); st.PreferredKey != "fido2-2" {
+		t.Fatalf("preferred %q after removing the other key", st.PreferredKey)
+	}
+	if err := h.eng.RemoveUnlockMethod(ctx, "fido2-2"); !errors.Is(err, vaults.ErrLastKeyDefault) {
+		t.Fatalf("removing the last key while keys are the default: %v, want ErrLastKeyDefault", err)
 	}
 }

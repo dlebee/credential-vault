@@ -363,6 +363,9 @@ export function createFakeBridge(overrides = {}) {
         };
         return withNames(state.unlock);
       }
+      case "unlock.preferred":
+        state.unlock = { ...state.unlock, preferredKey: args.id };
+        return withNames(state.unlock);
       case "unlock.stop":
         state.unlock = {
           ...state.unlock,

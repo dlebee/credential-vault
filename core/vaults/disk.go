@@ -58,6 +58,9 @@ type identityDisk struct {
 	// which methods can answer, only which one is asked first. Empty means
 	// the rule's own order.
 	Primary string `json:"primary,omitempty"`
+	// PreferredKey is the security key asked first when security keys answer
+	// (see [Manager.SetPreferredKey]); empty means the first key added.
+	PreferredKey string `json:"preferredKey,omitempty"`
 }
 
 func (id *identityDisk) ruled() bool { return id != nil && id.Version == ruleVersion }

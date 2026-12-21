@@ -1035,6 +1035,8 @@ type UnlockSettings struct {
 	// Primary is the method asked by default ("" means the rule's order);
 	// another can be chosen for one request.
 	Primary string `json:"primary"`
+	// PreferredKey is the security key asked first ("" when there are none).
+	PreferredKey string `json:"preferredKey"`
 	// Asks names the method a request asks by default ("Touch ID", "Mac
 	// password"): the primary, else the rule's first. Empty when the rule
 	// needs several methods, so no single one answers: say "authentication".
@@ -1073,6 +1075,7 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 		out.RuleFormat = true
 		out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
 		out.Primary = inst.Rule.Primary
+		out.PreferredKey = inst.Rule.Preferred
 		out.Asks = e.askedName(inst)
 		inRule := map[string]bool{}
 		for _, slot := range inst.Rule.Slots {
@@ -1311,6 +1314,14 @@ func (e *Engine) RemoveUnlockMethod(ctx context.Context, id string) error {
 }
 
 // RenameUnlockMethod changes a security key's name in the list.
+// SetPreferredKey makes a security key the one asked first.
+func (e *Engine) SetPreferredKey(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	return e.vaults.SetPreferredKey(ctx, id)
+}
+
 func (e *Engine) RenameUnlockMethod(ctx context.Context, id, name string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
