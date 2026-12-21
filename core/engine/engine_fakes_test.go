@@ -127,7 +127,26 @@ type nopUnlock struct{}
 
 func (nopUnlock) Unlock(context.Context, []byte) error { return nil }
 
+// diskGate is the fake guest's disk: it opens unless a test set refuse.
+type diskGate struct {
+	mu     sync.Mutex
+	refuse error
+}
+
+func (d *diskGate) Unlock(context.Context, []byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.refuse
+}
+
+func (d *diskGate) set(err error) {
+	d.mu.Lock()
+	d.refuse = err
+	d.mu.Unlock()
+}
+
 type harness struct {
+	disk      diskGate
 	t         *testing.T
 	root      string
 	eng       *engine.Engine
@@ -317,7 +336,7 @@ func (h *harness) guest(g vmfake.GuestEnv) {
 		ToolsDir:   filepath.Join(dir, "tools"),
 		DaemonsDir: filepath.Join(dir, "daemons"),
 		Supervisor: sup,
-		Unlocker:   nopUnlock{},
+		Unlocker:   &h.disk,
 		DialHost:   func() (net.Conn, error) { return g.DialHost(3128) },
 	})
 	if err != nil {
@@ -1141,6 +1160,46 @@ func TestUnlockAfterApprovalBeforeVM(t *testing.T) {
 
 // A Lock while the VM is still starting must not leave a session behind.
 // The next unlock used to fail with "vault prod is already open".
+// A disk that does not open (here: no usable keyslot) is recorded as a
+// failed unlock, never as an unlock or as a lock by the user, and the
+// vault stays locked. Once the disk opens, the unlock is recorded.
+func TestFailedDiskOpenIsNotAnUnlock(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	h.approve(1)
+	if _, err := h.eng.CreateVault(context.Background(), "prod", vaults.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	h.disk.set(errors.New("luks open /dev/vda: exit status 1: No usable keyslot is available."))
+	h.approve(1)
+	err := h.eng.Unlock(context.Background(), "prod", "unlock prod", 0)
+	if err == nil || !strings.Contains(err.Error(), "No usable keyslot") {
+		t.Fatalf("unlock with a refused disk: %v", err)
+	}
+	if !auditHas(t, h, "prod", vaults.AuditUnlocking) || !auditHas(t, h, "prod", vaults.AuditUnlockFailed) {
+		t.Fatal("want vault.unlocking then vault.unlock-failed")
+	}
+	if auditHas(t, h, "prod", vaults.AuditUnlocked) || auditHas(t, h, "prod", vaults.AuditLocked) {
+		t.Fatal("a failed open was recorded as an unlock or a lock")
+	}
+	list, err := h.eng.ListVaults()
+	if err != nil || len(list) != 1 || list[0].State == "open" {
+		t.Fatalf("after a failed open: %+v %v", list, err)
+	}
+
+	h.disk.set(nil)
+	h.approve(1)
+	if err := h.eng.Unlock(context.Background(), "prod", "unlock prod", 0); err != nil {
+		t.Fatal(err)
+	}
+	if !auditHas(t, h, "prod", vaults.AuditUnlocked) {
+		t.Fatal("no vault.unlocked once the disk opened")
+	}
+	if err := h.eng.Lock("prod"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLockWhileStarting(t *testing.T) {
 	h := newHarness(t)
 	h.setup()

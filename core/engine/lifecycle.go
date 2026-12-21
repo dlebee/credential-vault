@@ -247,7 +247,7 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.teardown(vault, true)
 	}
 
-	key, err := e.vaults.Unlock(ctx, vault, reason, d)
+	key, err := e.vaults.UnlockPending(ctx, vault, reason, d)
 	notify()
 	if err != nil {
 		return err
@@ -256,13 +256,13 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	// The state key is in memory now: check the files that decide what
 	// this vault may do before anything starts.
 	if err := e.checkUnlockState(ctx, vault); err != nil {
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "check", err)
 		return err
 	}
 
 	info, err := e.vaultInfo(vault)
 	if err != nil {
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "check", err)
 		return err
 	}
 	machine, err := e.hyper.Create(ctx, vm.Spec{
@@ -273,33 +273,40 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		DiskKey:  key,
 	})
 	if err != nil {
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
 	ln, err := machine.Listen(vm.EgressPort)
 	if err != nil {
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
 	if err := machine.Start(ctx); err != nil {
 		_ = ln.Close()
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
 
+	stage := "boot"
 	fail := func(cause error) error {
 		_ = ln.Close()
 		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = machine.Stop(stopCtx)
 		cancel()
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, stage, cause)
 		return cause
 	}
 
 	if err := e.waitAgent(ctx, machine); err != nil {
 		return fail(err)
 	}
+	stage = "disk"
 	if err := e.agentUnlock(ctx, machine, key); err != nil {
+		return fail(err)
+	}
+	// The disk is open: only now is the vault recorded as unlocked.
+	stage = "start"
+	if err := e.vaults.Opened(vault); err != nil {
 		return fail(err)
 	}
 	refused, err := e.pushInstalled(ctx, vault, machine)

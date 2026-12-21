@@ -87,9 +87,15 @@ func installCVExec() error {
 
 func prepareDisk(ctx context.Context, key []byte) error {
 	if isLUKS(ctx) {
-		return nil
+		if !unfinishedFormat() {
+			return nil
+		}
+		// A first unlock stopped inside luksFormat left a header with no
+		// keyslot: nobody can open it, and nothing was ever stored on it.
+		say("finishing a LUKS2 format that was stopped before its key was written")
+	} else {
+		say("formatting a new LUKS2 data disk")
 	}
-	say("formatting a new LUKS2 data disk")
 	if err := cryptsetup(ctx, key, "luksFormat", "--type", "luks2", "--pbkdf", "pbkdf2", "--batch-mode", "--key-file=-", diskDevice); err != nil {
 		return err
 	}
@@ -108,6 +114,15 @@ func prepareDisk(ctx context.Context, key []byte) error {
 		return err
 	}
 	return nil
+}
+
+func unfinishedFormat() bool {
+	f, err := os.Open(diskDevice)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return luksUnfinished(f)
 }
 
 func isLUKS(ctx context.Context) bool {

@@ -95,14 +95,17 @@ var maxUnlocks = [...]time.Duration{
 
 // Audit record kinds. Fields never contain key material or a recovery code.
 const (
-	AuditCreated          = "vault.created"
-	AuditUnlocked         = "vault.unlocked"
-	AuditLocked           = "vault.locked"
-	AuditKeptOpen         = "vault.kept-open"
-	AuditDestroyed        = "vault.destroyed"
-	AuditDestroyedAll     = "vaults.destroyed"
-	AuditApprovalRefused  = "approval.refused"
-	AuditUnlockFailed     = "vault.unlock-failed"
+	AuditCreated         = "vault.created"
+	AuditUnlocked        = "vault.unlocked"
+	AuditLocked          = "vault.locked"
+	AuditKeptOpen        = "vault.kept-open"
+	AuditDestroyed       = "vault.destroyed"
+	AuditDestroyedAll    = "vaults.destroyed"
+	AuditApprovalRefused = "approval.refused"
+	AuditUnlockFailed    = "vault.unlock-failed"
+	// AuditUnlocking: the key was released to open the disk; Opened or
+	// AbortUnlock follows with the outcome.
+	AuditUnlocking        = "vault.unlocking"
 	AuditRecoveryCreated  = "recovery.created"
 	AuditRecoveryRotated  = "recovery.rotated"
 	AuditRecoveryUsed     = "recovery.used"
@@ -569,6 +572,66 @@ func vaultInfo(v storedVault) Vault {
 // not keep a copy. reason is the Touch ID sentence, passed unchanged to
 // the sealer.
 func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Duration) ([]byte, error) {
+	return m.unlock(ctx, name, reason, d, AuditUnlocked)
+}
+
+// UnlockPending is Unlock for a caller that still has to open the disk:
+// the key release is audited as vault.unlocking (before the key leaves,
+// so an audit failure still stops it), and the caller then reports the
+// outcome with Opened (vault.unlocked) or AbortUnlock (vault.unlock-failed,
+// window closed). A failed open is never recorded as an unlock or as a
+// lock by the user.
+func (m *Manager) UnlockPending(ctx context.Context, name, reason string, d time.Duration) ([]byte, error) {
+	return m.unlock(ctx, name, reason, d, AuditUnlocking)
+}
+
+// Opened records that the vault's disk opened after UnlockPending. A vault
+// locked while it was starting has its lock recorded already; there is
+// nothing more to record, and the caller stops the VM.
+func (m *Manager) Opened(name string) error {
+	if m == nil {
+		return errors.New("vaults: nil manager")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := m.windows[name]
+	if w == nil {
+		return nil
+	}
+	return m.audit(name, name, AuditUnlocked, map[string]string{"for": w.until.Sub(m.now()).Round(time.Second).String()})
+}
+
+// AbortUnlock closes the window UnlockPending opened when the disk did not
+// open. It audits vault.unlock-failed with the stage and the error, not a
+// lock, and emits Locked so the UI shows the vault closed.
+func (m *Manager) AbortUnlock(name, stage string, cause error) error {
+	if m == nil {
+		return errors.New("vaults: nil manager")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := m.windows[name]
+	if w == nil {
+		return nil
+	}
+	until := w.until
+	stopTimer(w.remind)
+	stopTimer(w.lock)
+	delete(m.windows, name)
+	fields := map[string]string{"cause": "open", "stage": stage}
+	if cause != nil {
+		msg := []rune(cause.Error())
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		fields["error"] = string(msg)
+	}
+	err := m.audit(name, name, AuditUnlockFailed, fields)
+	m.emit(Event{Kind: EventLocked, Name: name, Until: until})
+	return err
+}
+
+func (m *Manager) unlock(ctx context.Context, name, reason string, d time.Duration, action string) ([]byte, error) {
 	if err := m.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -646,7 +709,7 @@ func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Durati
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
 	until := m.now().Add(dur)
-	if err := m.audit(name, name, AuditUnlocked, unlockedFields(dur, reason)); err != nil {
+	if err := m.audit(name, name, action, unlockedFields(dur, reason)); err != nil {
 		wipe(disk)
 		return nil, err
 	}
