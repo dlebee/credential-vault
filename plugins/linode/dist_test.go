@@ -118,7 +118,7 @@ func checkDist(t *testing.T, dist string) {
 	if err != nil {
 		t.Fatalf("manifest: %v", err)
 	}
-	if m.ID != "linode" || m.Version != "0.1.0" || m.Protocol != "cv.plugin.v1" {
+	if m.ID != "linode" || m.Version != "0.1.1" || m.Protocol != "cv.plugin.v1" {
 		t.Fatalf("manifest identity %+v", m)
 	}
 	if m.Author != "credential-vault" || m.Repository != "github.com/dlebee/credential-vault" || m.Path != "plugins/linode" {

@@ -125,10 +125,15 @@ func installWheel(src, dst string) error {
 		defer in.Close()
 		return writeFrom(filepath.Join(dir, "pkg.whl"), in)
 	}
-	return finishWheel(dst, dir, "")
+	return finishWheel(dst, dir, "", nil)
 }
 
-func finishWheel(dst, dir, entry string) error {
+// finishWheel unpacks the staged wheels into dst.site and writes dst, a
+// cvexec launcher with the wheels on PYTHONPATH. By default it runs
+// "python3.12 -m entry". A manifest launcher replaces that command and adds
+// its env lines, for a tool that needs a flag every time (linode-cli's
+// --suppress-warnings, so its update check never reaches out to PyPI).
+func finishWheel(dst, dir, entry string, l *toolLauncher) error {
 	site := dst + ".site"
 	if err := os.MkdirAll(site, 0o755); err != nil {
 		return err
@@ -149,8 +154,17 @@ func finishWheel(dst, dir, entry string) error {
 		entry = "linodecli"
 	}
 	// -I would ignore PYTHONPATH, so the unpacked wheels would not be found.
-	script := "#!/run/cv/cvexec\nenv PYTHONPATH=" + site + "\nexec python3.12 -m " + entry + "\n"
-	return os.WriteFile(dst, []byte(script), 0o755)
+	var b strings.Builder
+	b.WriteString("#!/run/cv/cvexec\nenv PYTHONPATH=" + site + "\n")
+	if l != nil && len(l.Exec) > 0 {
+		for _, e := range l.Env {
+			b.WriteString("env " + e + "\n")
+		}
+		b.WriteString("exec " + strings.Join(l.Exec, " ") + "\n")
+	} else {
+		b.WriteString("exec python3.12 -m " + entry + "\n")
+	}
+	return os.WriteFile(dst, []byte(b.String()), 0o755)
 }
 
 func unzipWheel(src, dest string) error {

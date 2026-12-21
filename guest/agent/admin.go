@@ -596,7 +596,7 @@ func (a *Agent) installTool(r io.Reader, req adminRequest) error {
 				os.Remove(part)
 				return fmt.Errorf("tools: %w", err)
 			}
-			if err := finishWheel(final, final+".wheels", req.Entry); err != nil {
+			if err := finishWheel(final, final+".wheels", req.Entry, req.Launcher); err != nil {
 				return fmt.Errorf("tools: %w", err)
 			}
 		} else if err := unpackTool(req.Kind, req.Member, part, final, root, req.Launcher); err != nil {

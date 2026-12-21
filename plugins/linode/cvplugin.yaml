@@ -1,7 +1,7 @@
 manifest: 1
 id: linode
 name: Linode
-version: "0.1.0"
+version: "0.1.1"
 protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault
@@ -19,6 +19,13 @@ tools:
     from: "pypi:linode-cli"
     kind: wheel
     entry: linodecli
+    # --suppress-warnings stops linode-cli's update check, which asks PyPI on
+    # every call; the vault (rightly) can't reach PyPI, so it printed "Unable
+    # to determine if a new linode-cli package is available". Checked in
+    # 5.72.0: only this flag skips the request (LINODE_CLI_SUPPRESS_VERSION_WARNING
+    # and the config's suppress-version-warning only hide the later notice).
+    launcher:
+      exec: [python3.12, "-m", linodecli, "--suppress-warnings"]
     check: ["linode-cli", "--version"]
 
 daemons:
