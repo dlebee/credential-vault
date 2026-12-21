@@ -129,6 +129,7 @@ type harness struct {
 	enc     *sealfake.Enclave
 	pk      *pkfake.Authenticator
 	key     *keyfake.Key
+	key2    *keyfake.Key // a second key, unplugged
 	hyper   *vmfake.Hypervisor
 	inet    *inetfake.Internet
 	clock   *fakeClock
@@ -261,6 +262,8 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	pk := pkfake.New()
 	// One fake security key, plugged in. Nothing here talks to real keys.
 	key := keyfake.NewKey()
+	key2 := keyfake.NewKey()
+	key2.Plugged = false
 	hyper := vmfake.New()
 	inet, err := inetfake.Start(inetfake.Config{})
 	if err != nil {
@@ -273,7 +276,7 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, pk: pk, key: key, root: root, bio: bio, touch: &biofake.Checker{}, enc: enc, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
+	h := &harness{t: t, pk: pk, key: key, key2: key2, root: root, bio: bio, touch: &biofake.Checker{}, enc: enc, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +291,7 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 		PasskeyRP:   "keys.example.test",
 		// No SecurityKeyPIN: the engine asks the fake prompt's PIN window,
 		// as the app asks the native one.
-		SecurityKeys: keyfake.New(key),
+		SecurityKeys: keyfake.New(key, key2),
 		Hypervisor:   hyper,
 		Prompt:       pr,
 		DialContext:  h.dial,
@@ -1150,5 +1153,36 @@ func TestEngineAddPasskeyMethod(t *testing.T) {
 	// Unknown kinds are refused without touching anything.
 	if got = h.call("u7", "unlock.add", `{"kind":"nope"}`); got["ok"] != false {
 		t.Fatalf("unknown kind: %v", got)
+	}
+}
+
+// The wizard's backup key through the bridge: setup.finish keeps the
+// installation in memory, unlock.add with afterSetup succeeds without
+// describing a missing installation (the step view must reach Finish), and
+// setup.commit writes it once.
+func TestWizardBackupThroughTheBridge(t *testing.T) {
+	h := newHarness(t)
+	if got := h.call("w1", "setup.recovery", "{}"); got["ok"] != true {
+		t.Fatalf("setup.recovery %v", got)
+	}
+	if got := h.call("w2", "setup.finish", `{"method":"fido2","deferred":true}`); got["ok"] != true {
+		t.Fatalf("setup.finish %v", got)
+	}
+	if st := h.call("w3", "unlock.settings", "{}"); st["ok"] == true {
+		if r, _ := st["result"].(map[string]any); r != nil && r["ruleFormat"] == true {
+			t.Fatal("the installation was written before the wizard ended")
+		}
+	}
+	h.key2.Plugged = true
+	got := h.call("w4", "unlock.add", `{"kind":"fido2","label":"","afterSetup":true}`)
+	if got["ok"] != true {
+		t.Fatalf("the wizard's backup add failed after it succeeded: %v", got)
+	}
+	if got := h.call("w5", "setup.commit", "{}"); got["ok"] != true {
+		t.Fatalf("setup.commit %v", got)
+	}
+	res := h.call("w6", "unlock.settings", "{}")["result"].(map[string]any)
+	if res["ruleFormat"] != true {
+		t.Fatalf("after commit: %v", res)
 	}
 }

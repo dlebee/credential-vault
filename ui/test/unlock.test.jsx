@@ -340,6 +340,27 @@ describe("unlock settings", () => {
       gate.reject(new Error("cancelled"));
     }, 15000);
 
+    it("a decline is not a timeout: 'You declined on your security key'", async () => {
+      const named = withKeys(1);
+      const bridge = createFakeBridge({ unlock: named });
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "unlock.add") {
+          bridge.emit("unlock.step", { step: "register", state: "failed", error: "sealer: biometric approval was not granted: fido2: declined on the security key" });
+          return Promise.reject(new Error("declined"));
+        }
+        return call(cmd, args);
+      };
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      button(root, "Add another key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => !!root.querySelector(".lg-row.failed"));
+      expect(root.querySelector(".lg-row.failed").textContent).toContain("You declined on your security key.");
+      expect(root.querySelector(".lg-row.failed").textContent).not.toContain("plugged in");
+    });
+
     it("says plainly when the key is already added, in the failed row", async () => {
       const named = withKeys(1);
       const bridge = createFakeBridge({ unlock: named });

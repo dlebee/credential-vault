@@ -98,8 +98,10 @@ func mapCode(what string, r C.int) error {
 	switch r {
 	case C.FIDO_OK:
 		return nil
+	case C.FIDO_ERR_OPERATION_DENIED:
+		return fmt.Errorf("%w: %w", port.ErrNotTouched, port.ErrDeclined)
 	case C.FIDO_ERR_USER_ACTION_TIMEOUT, C.FIDO_ERR_ACTION_TIMEOUT, C.FIDO_ERR_TIMEOUT,
-		C.FIDO_ERR_OPERATION_DENIED, C.FIDO_ERR_KEEPALIVE_CANCEL:
+		C.FIDO_ERR_KEEPALIVE_CANCEL:
 		return port.ErrNotTouched
 	case codeNoCred:
 		return port.ErrNoCredential

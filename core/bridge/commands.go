@@ -469,6 +469,11 @@ func (b *Bridge) unlockAdd(ctx context.Context, args json.RawMessage) (any, erro
 	if err := b.core.AddUnlockMethod(afterSetup(pacing(ctx, a.Paced), a.AfterSetup), a.Kind, a.Label); err != nil {
 		return nil, mapMethodErr(err)
 	}
+	if a.AfterSetup {
+		// The wizard's backup joined what setup holds in memory; there is no
+		// installation on disk to describe yet.
+		return map[string]bool{"ok": true}, nil
+	}
 	return b.core.UnlockSettings(ctx)
 }
 

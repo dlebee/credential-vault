@@ -29,6 +29,9 @@ type PINFunc func(ctx context.Context, retries int) (string, error)
 const SaltLen = 32
 
 var (
+	// ErrDeclined means the person declined on the key (it answered that the
+	// operation was denied), as opposed to not answering in time.
+	ErrDeclined = errors.New("fido2: declined on the security key")
 	// ErrAlreadyRegistered means every plugged-in key already holds one of
 	// the credentials it was asked to leave out: that key is already added.
 	ErrAlreadyRegistered = errors.New("fido2: this key is already added")
