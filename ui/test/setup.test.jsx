@@ -222,7 +222,7 @@ describe("first-run setup", () => {
     // The wizard's backup does not ask the first key again: no approve step.
     await waitFor(() => root.querySelectorAll(".um-step").length === 4);
     expect(text(root)).not.toContain("Confirm it's you");
-    expect(text(root)).toContain("Unplug your current key and plug in your backup key");
+    expect(text(root)).toContain("Plug in the new security key");
     expect(text(root)).toContain("Enter the PIN of your new backup key");
     expect(text(root)).toContain("Add a backup security key");
     expect(text(root)).toContain("Use a different key from your first one.");

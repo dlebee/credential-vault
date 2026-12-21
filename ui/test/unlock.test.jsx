@@ -378,7 +378,7 @@ describe("unlock settings", () => {
       await waitFor(() => !!button(root, "Start"));
       button(root, "Start").click();
       await waitFor(() => !!root.querySelector(".lg-row.failed"));
-      expect(root.querySelector(".lg-row.failed").textContent).toContain("This key is already added.");
+      expect(root.querySelector(".lg-row.failed").textContent).toContain("That key is already added.");
       expect(root.querySelector(".lg-row.failed .lg-end").textContent).toContain("Try again");
     });
 
@@ -422,7 +422,7 @@ describe("unlock settings", () => {
       await waitFor(() => !!root.querySelector(".lg-row.active .lg-end button"));
       // The approving key's PIN does not light the new key's PIN step.
       expect(root.querySelectorAll(".lg-row")[2].classList.contains("active")).toBe(false);
-      expect(root.querySelector(".lg-row.active").textContent).toContain("Unplug your current key and plug in your backup key");
+      expect(root.querySelector(".lg-row.active").textContent).toContain("Plug in the new security key");
       button(root.querySelector(".lg-row.active"), "Continue").click();
       await waitFor(() => calls.includes("unlock.go"));
       bridge.emit("unlock.step", { step: "swap", state: "done" });
@@ -474,7 +474,7 @@ describe("unlock settings", () => {
       expect(text(root)).toContain("Use a different key from your first one.");
       // The same rows and wording as the first key.
       expect(root.querySelectorAll(".lg-row").length).toBe(5);
-      expect(text(root)).toContain("Unplug your current key and plug in your backup key");
+      expect(text(root)).toContain("Plug in the new security key");
       expect(text(root)).toContain("Confirm with your security key to register it with Credential Vault");
       expect(calls).not.toContain("unlock.add");
     });

@@ -36,7 +36,7 @@ function Countdown({ step, onGo }) {
 export function plainStepError(text) {
   const t = String(text || "");
   if (/declined/i.test(t)) return "You declined on your security key.";
-  if (/already added/i.test(t)) return "This key is already added. Plug in your backup key and try again.";
+  if (/already added/i.test(t)) return "That key is already added. Plug in a different one.";
   if (/cancel/i.test(t)) return "You cancelled it.";
   if (/pin/i.test(t) && /(wrong|invalid|incorrect|blocked)/i.test(t)) return "The key didn't accept that PIN.";
   if (/not approved|timeout|no key|not found|didn't respond|not touched/i.test(t)) return "Your security key didn't respond. Check it is plugged in and confirm with it when asked.";
@@ -49,7 +49,7 @@ export function plainStepError(text) {
 const WORDS = {
   fido2: {
     approve: ["Confirm it's you with your current method", "Follow the prompt that opens.", "Adding a key changes who can open your vaults, so Credential Vault checks it's you first."],
-    swap: ["Unplug your current key and plug in your backup key", "Waiting for the backup key. Use a different key from your first one."],
+    swap: ["Plug in the new security key", "It may already be plugged in. Use a different key from the ones you added."],
     pin: ["Enter your key's PIN", "Type it in the window that opened."],
     register: ["Confirm with your security key to register it with Credential Vault", "Follow your key: touch it, or hold it near the Mac."],
     seal: ["Confirm with your security key again to link it to your vault", "Follow your key: touch it, or hold it near the Mac.", "Your key makes a secret that only it can produce; Credential Vault uses it to lock this key's share of your unlock."],
