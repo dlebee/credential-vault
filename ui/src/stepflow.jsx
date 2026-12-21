@@ -134,9 +134,9 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
             <button type="button" class="btn q s" onClick={onCancel} disabled={!running}>
               Cancel
             </button>
-            {!running ? (
+            {phase === "ready" ? (
               <button type="button" class="btn p s" onClick={onStart}>
-                {phase === "failed" ? "Try again" : "Start"}
+                Start
               </button>
             ) : null}
           </>
@@ -180,7 +180,15 @@ export function useStepFlow(bridge) {
           const msg = (err && err.message) || "That didn't work.";
           // A cancel from the screen is not an error to show.
           const cancelled = f.phase !== "running";
-          return { ...f, phase: cancelled ? f.phase : "failed", pinAsked: false, error: cancelled ? "" : f.error || msg, message: msg };
+          if (cancelled) return { ...f, pinAsked: false, error: "", message: msg };
+          // Always say which step failed: the one in progress, else the first not done.
+          let steps = f.steps;
+          if (!Object.values(steps).includes("failed")) {
+            const order = ["approve", "pin", "register", "seal"].filter((k) => (k !== "pin" || f.kind === "fido2") && (k !== "approve" || !f.noApprove));
+            const at = order.find((k) => steps[k] === "active" || steps[k] === "pace") || order.find((k) => steps[k] === "wait");
+            if (at) steps = { ...steps, [at]: "failed" };
+          }
+          return { ...f, phase: "failed", steps, pinAsked: false, error: f.error || msg, message: msg };
         });
       }
     },

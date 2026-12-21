@@ -99,7 +99,7 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
         // A security key is several steps: show them, and let the person go
         // back to the list or cancel at any point.
         if (method === "fido2") {
-          steps.open("fido2");
+          steps.open("fido2", { noApprove: true });
           return;
         }
         return busy(async () => {

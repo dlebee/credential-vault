@@ -159,6 +159,9 @@ describe("first-run setup", () => {
       button(root, "Start").click();
       await waitFor(() => !!root.querySelector(".lg-row.failed"));
       expect(root.querySelector(".lg-row.failed").textContent).toContain("You cancelled it.");
+      // Try again lives in the failed row only; the bottom bar keeps Back and Cancel.
+      expect([...root.querySelectorAll("button")].filter((b) => b.textContent.includes("Try again")).length).toBe(1);
+      expect(root.querySelector(".lg-row.failed .lg-end").textContent).toContain("Try again");
       // The window regains focus (the native prompt closed): still on the step.
       window.dispatchEvent(new Event("focus"));
       await new Promise((r) => setTimeout(r, 120));
