@@ -908,7 +908,7 @@ func TestEngineUnlockSettings(t *testing.T) {
 }
 
 // A method that registers itself goes through the same commands as every
-// other: unlock.add, unlock.stop and unlock.use, whatever the kind.
+// other: unlock.add and unlock.remove, whatever the kind.
 // The security key goes through the same app flow as the passkey: the
 // settings say whether one can be added (a key must be plugged in), adding
 // registers it with one touch and puts it in the rule after the current
@@ -964,16 +964,16 @@ func TestEngineAddSecurityKeyMethod(t *testing.T) {
 	// registered.
 	touches = h.key.Touches
 	h.approve(1)
-	got = h.call("u5", "unlock.stop", `{"id":"fido2"}`)
+	got = h.call("u5", "unlock.remove", `{"id":"fido2"}`)
 	if got["ok"] != true {
-		t.Fatalf("stop: %v", got)
+		t.Fatalf("remove: %v", got)
 	}
 	if h.key.Touches != touches {
 		t.Fatal("stopping the key touched it")
 	}
 	res = h.call("u6", "unlock.settings", "{}")["result"].(map[string]any)
-	if ms := res["methods"].([]any); len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
-		t.Fatalf("after stop: %v", ms)
+	if ms := res["methods"].([]any); len(ms) != 1 {
+		t.Fatalf("after remove: %v", ms)
 	}
 }
 
@@ -1136,19 +1136,15 @@ func TestEngineAddPasskeyMethod(t *testing.T) {
 	if slots := res["slots"].([]any); len(slots[0].([]any)) != 2 {
 		t.Fatalf("slots: %v", slots)
 	}
-	// Stop using it: still registered, not in the rule.
+	// Remove it: forgotten, not just out of the rule.
 	h.approve(1)
-	got = h.call("u5", "unlock.stop", `{"id":"passkey"}`)
+	got = h.call("u5", "unlock.remove", `{"id":"passkey"}`)
 	if got["ok"] != true {
-		t.Fatalf("stop: %v", got)
+		t.Fatalf("remove: %v", got)
 	}
 	ms = got["result"].(map[string]any)["methods"].([]any)
-	if len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
-		t.Fatalf("after stop: %v", ms)
-	}
-	h.approve(1)
-	if got = h.call("u6", "unlock.use", `{"id":"passkey"}`); got["ok"] != true {
-		t.Fatalf("use: %v", got)
+	if len(ms) != 1 {
+		t.Fatalf("after remove: %v", ms)
 	}
 	// Unknown kinds are refused without touching anything.
 	if got = h.call("u7", "unlock.add", `{"kind":"nope"}`); got["ok"] != false {

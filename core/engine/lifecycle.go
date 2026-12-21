@@ -1348,19 +1348,6 @@ func (e *Engine) RenameUnlockMethod(ctx context.Context, id, name string) error 
 	return e.vaults.RenameMethod(ctx, id, name)
 }
 
-// StopUnlockMethod takes a registered method out of the rule. It stays
-// registered and can be added again; the rule keeps at least one method and
-// the recovery code is not part of the rule.
-func (e *Engine) StopUnlockMethod(ctx context.Context, id string) error {
-	if e == nil {
-		return errors.New("engine: nil engine")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return e.vaults.RemoveFromRule(ctx, "Stop using "+id+" to unlock", id)
-}
-
 // simpleRule reports whether the installation uses the rule format with the
 // simple rule (any one method of one slot), the only rule a method can be
 // added to without the full rule editor.
@@ -1399,17 +1386,6 @@ func (e *Engine) SetPrimaryMethod(ctx context.Context, id string) error {
 		reason = "Make " + name + " the unlock method Credential Vault asks first"
 	}
 	return e.vaults.SetPrimary(ctx, reason, id)
-}
-
-// UseUnlockMethod re-adds a registered method to the rule.
-func (e *Engine) UseUnlockMethod(ctx context.Context, id string) error {
-	if e == nil {
-		return errors.New("engine: nil engine")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return e.vaults.AddToRule(ctx, "Use "+id+" to unlock", id)
 }
 
 // ErrMoveDisabled is returned by AdoptUnlockRule when NoMigrateEnv is set.

@@ -121,12 +121,16 @@ func TestAddStopAndUseTheMacPassword(t *testing.T) {
 	if len(st.Slots) != 1 || len(st.Slots[0]) != 2 || st.Slots[0][1] != vaults.MethodMacPassword || !st.OtherMethods {
 		t.Fatalf("%+v", st)
 	}
+	// Removing it forgets it; adding it again is a normal add.
 	h.approve(1)
-	if err := h.eng.StopUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
+	if err := h.eng.RemoveUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
 		t.Fatal(err)
 	}
+	if st, _ = h.eng.UnlockSettings(ctx); len(st.Methods) != 1 {
+		t.Fatalf("after removing: %d methods, want 1", len(st.Methods))
+	}
 	h.approve(1)
-	if err := h.eng.UseUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
+	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodMacPassword, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Without a login password it is not offered again (as a second one).
@@ -255,12 +259,9 @@ func TestTheDefaultMethodCannotBeRemoved(t *testing.T) {
 	if st, _ = h.eng.UnlockSettings(ctx); st.NeedsDefault || st.Primary != vaults.MethodMacPassword {
 		t.Fatalf("after choosing: primary %q needsDefault %v", st.Primary, st.NeedsDefault)
 	}
-	// The default can be neither removed nor stopped.
+	// The default cannot be removed.
 	if err := h.eng.RemoveUnlockMethod(ctx, vaults.MethodMacPassword); !errors.Is(err, vaults.ErrDefaultMethod) {
 		t.Fatalf("removing the default: %v, want ErrDefaultMethod", err)
-	}
-	if err := h.eng.StopUnlockMethod(ctx, vaults.MethodMacPassword); !errors.Is(err, vaults.ErrDefaultMethod) {
-		t.Fatalf("stopping the default: %v, want ErrDefaultMethod", err)
 	}
 	// Another becomes the default; the old one can go.
 	h.approve(1)

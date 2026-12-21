@@ -55,8 +55,6 @@ func (s *tinyCore) SetupCommit(context.Context) error                        { r
 func (s *tinyCore) SetupAbort()                                              {}
 func (s *tinyCore) CancelUnlockFlow()                                        {}
 func (s *tinyCore) AddSecurityKey(context.Context, string) error             { return nil }
-func (s *tinyCore) StopUnlockMethod(context.Context, string) error           { return nil }
-func (s *tinyCore) UseUnlockMethod(context.Context, string) error            { return nil }
 func (s *tinyCore) Configure(context.Context, string, vaults.ConfigureOpts) error {
 	return nil
 }

@@ -373,20 +373,6 @@ export function createFakeBridge(overrides = {}) {
           slots: state.unlock.slots.map((sl) => sl.filter((x) => x !== args.id)),
         };
         return withNames(state.unlock);
-      case "unlock.stop":
-        state.unlock = {
-          ...state.unlock,
-          methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: false } : m)),
-          slots: [state.unlock.slots[0].filter((x) => x !== args.id)],
-        };
-        return withNames(state.unlock);
-      case "unlock.use":
-        state.unlock = {
-          ...state.unlock,
-          methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: true } : m)),
-          slots: [[...state.unlock.slots[0], args.id]],
-        };
-        return withNames(state.unlock);
       case "unlock.primary":
         state.unlock = { ...state.unlock, primary: args.id || "" };
         return withNames(state.unlock);

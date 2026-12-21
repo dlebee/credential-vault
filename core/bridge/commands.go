@@ -90,10 +90,6 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 	case "unlock.cancel":
 		b.core.CancelUnlockFlow()
 		return map[string]bool{"ok": true}, nil
-	case "unlock.stop":
-		return b.unlockStop(ctx, args)
-	case "unlock.use":
-		return b.unlockUse(ctx, args)
 	case "unlock.primary":
 		return b.unlockPrimary(ctx, args)
 	case "vault.configure":
@@ -512,28 +508,6 @@ func (b *Bridge) unlockRename(ctx context.Context, args json.RawMessage) (any, e
 		return nil, errf("A name is up to 64 characters.")
 	}
 	if err := b.core.RenameUnlockMethod(ctx, a.ID, a.Name); err != nil {
-		return nil, mapMethodErr(err)
-	}
-	return b.core.UnlockSettings(ctx)
-}
-
-func (b *Bridge) unlockStop(ctx context.Context, args json.RawMessage) (any, error) {
-	var a unlockIDArgs
-	if err := decodeArgs(args, &a); err != nil {
-		return nil, err
-	}
-	if err := b.core.StopUnlockMethod(ctx, a.ID); err != nil {
-		return nil, mapMethodErr(err)
-	}
-	return b.core.UnlockSettings(ctx)
-}
-
-func (b *Bridge) unlockUse(ctx context.Context, args json.RawMessage) (any, error) {
-	var a unlockIDArgs
-	if err := decodeArgs(args, &a); err != nil {
-		return nil, err
-	}
-	if err := b.core.UseUnlockMethod(ctx, a.ID); err != nil {
 		return nil, mapMethodErr(err)
 	}
 	return b.core.UnlockSettings(ctx)
