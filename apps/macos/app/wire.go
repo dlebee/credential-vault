@@ -15,6 +15,7 @@ import (
 
 	"github.com/dlebee/credential-vault/apps/macos/loginbox"
 	"github.com/dlebee/credential-vault/apps/macos/native/biometric"
+	"github.com/dlebee/credential-vault/apps/macos/native/passkey"
 	"github.com/dlebee/credential-vault/apps/macos/native/prompt"
 	"github.com/dlebee/credential-vault/apps/macos/native/sealer"
 	"github.com/dlebee/credential-vault/apps/macos/vz"
@@ -131,6 +132,8 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Approver:     approver,
 		TouchID:      biometric.NewChecker(),
 		Sealer:       seal,
+		Passkey:      passkey.New(),
+		PasskeyRP:    passkeyRP,
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),
 		Sources:      &toolsrc.Resolver{},

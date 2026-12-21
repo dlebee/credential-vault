@@ -23,6 +23,7 @@ import (
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/loginbox"
+	"github.com/dlebee/credential-vault/core/ports/passkey"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
@@ -61,6 +62,11 @@ type Config struct {
 	TouchID biometric.Checker
 	// Sealer unwraps the master key on Unlock.
 	Sealer sealer.Sealer
+	// Passkey is the platform passkey provider for the iPhone passkey unlock
+	// method; PasskeyRP is the relying party domain this build registers
+	// passkeys for. Nil or empty keeps the method off.
+	Passkey   passkey.Passkey
+	PasskeyRP string
 	// Hypervisor creates vault VMs.
 	Hypervisor vm.Hypervisor
 	// Releases updates a plugin installed from a repository. Nil is allowed
@@ -272,6 +278,8 @@ func New(cfg Config) (*Engine, error) {
 	mgr, err := vaults.Open(vaults.Config{
 		Root:         cfg.Root,
 		Sealer:       cfg.Sealer,
+		Passkey:      cfg.Passkey,
+		PasskeyRP:    cfg.PasskeyRP,
 		Approver:     e.approver,
 		Keys:         keys,
 		Clock:        clock,

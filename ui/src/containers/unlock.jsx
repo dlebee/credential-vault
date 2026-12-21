@@ -4,8 +4,9 @@ import { useScreenState } from "./state.js";
 
 /**
  * UnlockContainer loads the global unlock settings for the Unlock screen and
- * makes the move from the earlier format. It only reads and moves: adding or
- * changing unlock methods comes with the method PRs.
+ * makes the move from the earlier format. Adding a method, and stopping or
+ * resuming its use, are one flow for every kind: the kind is only an argument,
+ * the core picks the method.
  */
 export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
   const screen = useScreenState();
@@ -33,6 +34,23 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
       pending={screen.busy}
       error={screen.error}
       onDismissError={screen.dismiss}
+      onAdd={(kind) =>
+        screen.run(
+          "add:" + kind,
+          async () => {
+            const u = await bridge.call("unlock.add", { kind, label: "Credential Vault" });
+            setUnlock(u);
+            if (onMoved) onMoved(u);
+          },
+          { touchId: true, onTouchId }
+        )
+      }
+      onStop={(id) =>
+        screen.run("stop:" + id, async () => setUnlock(await bridge.call("unlock.stop", { id })), { touchId: true, onTouchId })
+      }
+      onUse={(id) =>
+        screen.run("use:" + id, async () => setUnlock(await bridge.call("unlock.use", { id })), { touchId: true, onTouchId })
+      }
       onMove={() =>
         screen.run(
           "move",

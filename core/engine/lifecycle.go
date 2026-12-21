@@ -910,6 +910,10 @@ type UnlockSettings struct {
 	// then recovery can bring back Touch ID, but a Mac where no Touch ID
 	// key can be made has no method to recover to yet.
 	OtherMethods bool `json:"otherMethods"`
+	// Enrollable says, per method kind this build can register, "" when one
+	// can be registered now, or why not. A kind missing here cannot be
+	// registered from the app at all.
+	Enrollable map[string]string `json:"enrollable"`
 }
 
 // UnlockSettings reports the installation's unlock rule and, per method,
@@ -958,7 +962,83 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 			}
 		}
 	}
+	out.Enrollable = e.vaults.EnrollableKinds(ctx)
 	return out, nil
+}
+
+// AddUnlockMethod registers a new unlock method of kind for the whole app
+// and makes it one more way to meet the rule (any one of them opens the
+// master key, and so every vault; each vault keeps its own key and lock).
+// It works for every kind that can register itself: the kind brings only
+// its own enrolment. The current rule is met first with its own prompt, so
+// nobody at an unlocked Mac can widen it unseen. A method that registers
+// but cannot be added stays registered and "not in the rule".
+func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if label == "" {
+		label = "Credential Vault"
+	}
+	st, err := e.UnlockSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if why, ok := st.Enrollable[kind]; !ok {
+		return fmt.Errorf("engine: %q cannot be registered here", kind)
+	} else if why != "" {
+		return fmt.Errorf("engine: %s cannot be set up on this Mac: %s", kind, why)
+	}
+	id := kind
+	for n := 2; ; n++ {
+		if !hasMethod(st.Methods, id) {
+			break
+		}
+		id = fmt.Sprintf("%s-%d", kind, n)
+	}
+	if err := e.vaults.EnrollMethod(ctx, kind, id, label); err != nil {
+		return err
+	}
+	if err := e.vaults.AddToRule(ctx, "Add "+kind+" to how Credential Vault unlocks", id); err != nil {
+		return fmt.Errorf("engine: %s was registered but is not in the rule yet: %w", kind, err)
+	}
+	return nil
+}
+
+// StopUnlockMethod takes a registered method out of the rule. It stays
+// registered and can be added again; the rule keeps at least one method and
+// the recovery code is not part of the rule.
+func (e *Engine) StopUnlockMethod(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.RemoveFromRule(ctx, "Stop using "+id+" to unlock", id)
+}
+
+func hasMethod(ms []UnlockMethod, id string) bool {
+	for _, m := range ms {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// UseUnlockMethod re-adds a registered method to the rule.
+func (e *Engine) UseUnlockMethod(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.AddToRule(ctx, "Use "+id+" to unlock", id)
 }
 
 // ErrMoveDisabled is returned by AdoptUnlockRule when NoMigrateEnv is set.

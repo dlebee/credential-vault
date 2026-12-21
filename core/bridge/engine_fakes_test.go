@@ -23,6 +23,7 @@ import (
 	"github.com/dlebee/credential-vault/core/engine"
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
+	pkfake "github.com/dlebee/credential-vault/core/fakes/passkey"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
 	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
@@ -124,6 +125,7 @@ type harness struct {
 	eng     *engine.Engine
 	bio     *biofake.Approver
 	touch   *biofake.Checker
+	pk      *pkfake.Authenticator
 	hyper   *vmfake.Hypervisor
 	inet    *inetfake.Internet
 	clock   *fakeClock
@@ -247,6 +249,7 @@ func newHarness(t *testing.T) *harness {
 	bio := biofake.New()
 	pr := promptfake.New()
 	enc := sealfake.New(sealBridge{a: bio})
+	pk := pkfake.New()
 	hyper := vmfake.New()
 	inet, err := inetfake.Start(inetfake.Config{})
 	if err != nil {
@@ -259,7 +262,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, root: root, bio: bio, touch: &biofake.Checker{}, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
+	h := &harness{t: t, pk: pk, root: root, bio: bio, touch: &biofake.Checker{}, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +271,8 @@ func newHarness(t *testing.T) *harness {
 		Approver:    bio,
 		TouchID:     h.touch,
 		Sealer:      enc,
+		Passkey:     pk,
+		PasskeyRP:   "keys.example.test",
 		Hypervisor:  hyper,
 		Prompt:      pr,
 		DialContext: h.dial,
@@ -876,5 +881,66 @@ func TestEngineUnlockSettings(t *testing.T) {
 	got = h.call("u4", "unlock.adopt", "{}")
 	if got["ok"] != false || !strings.Contains(fmt.Sprint(got["error"]), "turned off") {
 		t.Fatalf("adopt with CV_NO_MIGRATE: %v", got)
+	}
+}
+
+// A method that registers itself goes through the same commands as every
+// other: unlock.add, unlock.stop and unlock.use, whatever the kind.
+func TestEngineAddPasskeyMethod(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	res := h.call("u1", "unlock.settings", "{}")["result"].(map[string]any)
+	if en, ok := res["enrollable"].(map[string]any); !ok || en["passkey"] != "" {
+		t.Fatalf("enrollable: %v", res["enrollable"])
+	}
+	// A cancelled sheet changes nothing and does not say "Touch ID".
+	h.approve(1)
+	h.pk.SetApprove(false)
+	got := h.call("u2", "unlock.add", `{"kind":"passkey","label":"Credential Vault"}`)
+	if got["ok"] != false || strings.Contains(fmt.Sprint(got["error"]), "Touch ID") {
+		t.Fatalf("cancelled add: %v", got)
+	}
+	res = h.call("u3", "unlock.settings", "{}")["result"].(map[string]any)
+	if len(res["methods"].([]any)) != 1 {
+		t.Fatalf("a cancelled add registered a method: %v", res["methods"])
+	}
+	h.pk.SetApprove(true)
+	// The add asks the current rule once (Touch ID), then the passkey.
+	h.approve(1)
+	got = h.call("u4", "unlock.add", `{"kind":"passkey","label":"Credential Vault"}`)
+	if got["ok"] != true {
+		t.Fatalf("add: %v", got)
+	}
+	res = got["result"].(map[string]any)
+	ms := res["methods"].([]any)
+	if len(ms) != 2 {
+		t.Fatalf("methods: %v", ms)
+	}
+	if m := ms[1].(map[string]any); m["id"] != "passkey" || m["kind"] != "passkey" || m["inRule"] != true || m["usable"] != true {
+		t.Fatalf("passkey method: %v", m)
+	}
+	if slots := res["slots"].([]any); len(slots[0].([]any)) != 2 {
+		t.Fatalf("slots: %v", slots)
+	}
+	// Stop using it: still registered, not in the rule.
+	h.approve(1)
+	got = h.call("u5", "unlock.stop", `{"id":"passkey"}`)
+	if got["ok"] != true {
+		t.Fatalf("stop: %v", got)
+	}
+	ms = got["result"].(map[string]any)["methods"].([]any)
+	if len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
+		t.Fatalf("after stop: %v", ms)
+	}
+	h.approve(1)
+	if got = h.call("u6", "unlock.use", `{"id":"passkey"}`); got["ok"] != true {
+		t.Fatalf("use: %v", got)
+	}
+	// Unknown kinds are refused without touching anything.
+	if got = h.call("u7", "unlock.add", `{"kind":"nope"}`); got["ok"] != false {
+		t.Fatalf("unknown kind: %v", got)
 	}
 }

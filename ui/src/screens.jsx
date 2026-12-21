@@ -1915,7 +1915,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
   );
 }
 
-const METHOD_NAMES = { touchid: "Touch ID" };
+const METHOD_NAMES = { touchid: "Touch ID", passkey: "iPhone passkey" };
 
 function methodName(id, methods) {
   const m = asArray(methods).find((x) => pick(x, "id", "ID") === id);
@@ -1986,9 +1986,11 @@ const METHOD_NOTES = {
     unknown: "Not built yet, so nothing about it is checked here.",
   },
   passkey: {
-    about: "Face ID on an iPhone signed in to the same account.",
-    guards: "Needs your iPhone, unlocked by Face ID, and a connection to it.",
-    unknown: "Not built yet, so nothing about it is checked here.",
+    about: "A passkey approved with Face ID on your iPhone, or on a Mac that has the passkey.",
+    guards:
+      "Needs a device signed in to your Apple Account. The passkey syncs through iCloud Keychain, so anyone who controls that account, or any device signed in to it, can approve this unlock. It is not tied to this Mac.",
+    unknown:
+      "Not checked here: that the same secret comes back from every device and sharing path. The app checks it once, on this Mac, when you add it. Needs a signed build with a passkey domain set up; if that is missing, adding is refused with the reason.",
   },
 };
 
@@ -2047,15 +2049,21 @@ export function methodState(m, inRule) {
  * vaults: methods, through one rule, open the master key, which opens every
  * vault. Each vault keeps its own key and its own lock.
  */
-export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, error, onDismissError }) {
+export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, onAdd, onStop, onUse, error, onDismissError }) {
   const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
   const offered = !!pick(unlock, "moveOffered", "MoveOffered");
   const other = !!pick(unlock, "otherMethods", "OtherMethods");
   const methods = asArray(pick(unlock, "methods", "Methods"));
   const kinds = methods.map((m) => pick(m, "kind", "Kind"));
-  const later = LATER_METHODS.filter((l) => !kinds.includes(l.kind));
+  // A kind the core can register reports "" (ready) or why not in
+  // `enrollable`; a kind missing there cannot be set up from the app yet.
+  const enrollable = pick(unlock, "enrollable", "Enrollable") || {};
+  const canEnrol = (kind) => Object.prototype.hasOwnProperty.call(enrollable, kind);
+  const later = LATER_METHODS.filter((l) => !kinds.includes(l.kind) && !canEnrol(l.kind));
+  const addable = LATER_METHODS.filter((l) => !kinds.includes(l.kind) && canEnrol(l.kind));
   const slots = asArray(pick(unlock, "slots", "Slots"));
   const inRule = new Set(slots.flatMap((sl) => asArray(sl)));
+  const ruleCount = methods.filter((m) => inRule.has(pick(m, "id", "ID"))).length;
   const enabled = methods.filter((m) => methodState(m, inRule).key === "enabled").length;
   const rule = unlockRuleText(unlock);
   const list = asArray(vaults);
@@ -2079,7 +2087,7 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, er
         <>
           <div class="seg">
             <span class="on">Enabled {enabled + 1}</span>
-            <span>Not available yet {later.length}</span>
+            <span>{addable.length ? "Can be added " + addable.length + " · " : ""}Not available yet {later.length}</span>
           </div>
           <div class="catalog-grid" aria-label="Unlock methods" role="list">
             {methods.map((m) => {
@@ -2098,6 +2106,16 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, er
                   <span class="mut small">{st.config}</span>
                   <span class="mut small">{st.device}</span>
                   {kind === "touchid" && touchNow ? <span class="mut small">{touchNow}</span> : null}
+                  {canEnrol(kind) && inRule.has(id) && ruleCount > 1 ? (
+                    <button type="button" class="btn s" onClick={() => onStop && onStop(id)} disabled={!!pending}>
+                      {pending === "stop:" + id ? "Waiting for approval" : "Stop using"}
+                    </button>
+                  ) : null}
+                  {canEnrol(kind) && !inRule.has(id) ? (
+                    <button type="button" class="btn s" onClick={() => onUse && onUse(id)} disabled={!!pending}>
+                      {pending === "use:" + id ? "Waiting for approval" : "Use again"}
+                    </button>
+                  ) : null}
                 </div>
               );
             })}
@@ -2113,6 +2131,30 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, er
                 Show a new one or set Touch ID up again on <a href={href("DSetRecovery")}>Settings › Recovery</a>
               </span>
             </div>
+            {addable.map((l) => {
+              const why = enrollable[l.kind];
+              return (
+                <div class="catalog-card" key={l.kind} role="listitem" aria-label={l.name} data-state={why ? "unavailable" : "addable"}>
+                  <div class="card-top">
+                    <span class="h" style={{ fontSize: "15px" }}>
+                      {l.name}
+                    </span>
+                    <span class="badge">{why ? "Not set up here" : "Not added"}</span>
+                  </div>
+                  <MethodNotes kind={l.kind} />
+                  {why ? (
+                    <span class="mut small">Can't be added on this Mac now: {why}</span>
+                  ) : (
+                    <>
+                      <span class="mut small">One Touch ID for the current rule, then this method's own approval. Your recovery code stays.</span>
+                      <button type="button" class="btn s" onClick={() => onAdd && onAdd(l.kind)} disabled={!!pending}>
+                        {pending === "add:" + l.kind ? "Waiting for approval" : "Add…"}
+                      </button>
+                    </>
+                  )}
+                </div>
+              );
+            })}
             {later.map((l) => (
               <div class="catalog-card unlock-later" key={l.kind} role="listitem" aria-label={l.name} aria-disabled="true">
                 <div class="card-top">

@@ -22,6 +22,7 @@ import (
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/passkey"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/statemac"
 	"strings"
@@ -335,6 +336,11 @@ type Config struct {
 	// key, and authenticates each vault's window and shells switch. Nil
 	// makes a private keyring.
 	Keys *statemac.Keyring
+	// Passkey creates and asserts passkeys. Nil means the "passkey" unlock
+	// method is not built in on this machine. PasskeyRP is the relying party
+	// domain every passkey is registered for; empty keeps registration off.
+	Passkey   passkey.Passkey
+	PasskeyRP string
 }
 
 // Manager is the vault lifecycle for one root directory.
@@ -342,12 +348,14 @@ type Config struct {
 // A Manager must not be copied. Two Managers must not share a root: the
 // audit log allows one open writer.
 type Manager struct {
-	root     string
-	sealer   sealer.Sealer
-	approver biometric.Approver
-	clock    Clock
-	max      time.Duration
-	lead     time.Duration
+	root      string
+	sealer    sealer.Sealer
+	approver  biometric.Approver
+	clock     Clock
+	max       time.Duration
+	lead      time.Duration
+	passkey   passkey.Passkey
+	passkeyRP string
 
 	mu        sync.Mutex
 	windows   map[string]*window
@@ -404,16 +412,18 @@ func Open(cfg Config) (*Manager, error) {
 		clock = WallClock
 	}
 	m := &Manager{
-		root:     root,
-		sealer:   cfg.Sealer,
-		approver: cfg.Approver,
-		clock:    clock,
-		max:      max,
-		lead:     lead,
-		windows:  map[string]*window{},
-		logs:     map[string]*audit.Log{},
-		events:   make(chan Event, eventBuffer),
-		keys:     cfg.Keys,
+		root:      root,
+		sealer:    cfg.Sealer,
+		approver:  cfg.Approver,
+		clock:     clock,
+		max:       max,
+		lead:      lead,
+		windows:   map[string]*window{},
+		logs:      map[string]*audit.Log{},
+		events:    make(chan Event, eventBuffer),
+		keys:      cfg.Keys,
+		passkey:   cfg.Passkey,
+		passkeyRP: cfg.PasskeyRP,
 	}
 	if m.keys == nil {
 		m.keys = statemac.New()

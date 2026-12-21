@@ -101,7 +101,10 @@ func (s *stubCore) NewRecoveryCode(context.Context, string) error { return nil }
 func (s *stubCore) UnlockSettings(context.Context) (engine.UnlockSettings, error) {
 	return engine.UnlockSettings{RuleFormat: true, K: 1, Slots: [][]string{{"touchid"}}}, nil
 }
-func (s *stubCore) AdoptUnlockRule(context.Context) error { return nil }
+func (s *stubCore) AdoptUnlockRule(context.Context) error                 { return nil }
+func (s *stubCore) AddUnlockMethod(context.Context, string, string) error { return nil }
+func (s *stubCore) StopUnlockMethod(context.Context, string) error        { return nil }
+func (s *stubCore) UseUnlockMethod(context.Context, string) error         { return nil }
 func (s *stubCore) Configure(context.Context, string, vaults.ConfigureOpts) error {
 	return nil
 }

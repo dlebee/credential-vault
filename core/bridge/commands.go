@@ -50,6 +50,12 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockSettings(ctx, args)
 	case "unlock.adopt":
 		return b.unlockAdopt(ctx, args)
+	case "unlock.add":
+		return b.unlockAdd(ctx, args)
+	case "unlock.stop":
+		return b.unlockStop(ctx, args)
+	case "unlock.use":
+		return b.unlockUse(ctx, args)
 	case "vault.configure":
 		return b.vaultConfigure(ctx, args)
 	case "vault.setShells":
@@ -378,6 +384,67 @@ func (b *Bridge) unlockAdopt(ctx context.Context, args json.RawMessage) (any, er
 		return nil, mapApprove(err)
 	}
 	return b.core.UnlockSettings(ctx)
+}
+
+type unlockAddArgs struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+}
+
+type unlockIDArgs struct {
+	ID string `json:"id"`
+}
+
+// unlockAdd, unlockStop and unlockUse are the one app flow for every unlock
+// method: the kind picks the adapter in the core, never a command here.
+func (b *Bridge) unlockAdd(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockAddArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.Kind == "" || len(a.Kind) > 32 || len(a.Label) > 64 {
+		return nil, errf("Choose a method to add.")
+	}
+	if err := b.core.AddUnlockMethod(ctx, a.Kind, a.Label); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockStop(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := b.core.StopUnlockMethod(ctx, a.ID); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockUse(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := b.core.UseUnlockMethod(ctx, a.ID); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+// mapMethodErr words errors of the method flows without naming Touch ID:
+// the prompt that was refused may be any method's.
+func mapMethodErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, vaults.ErrMethodSecretChanged):
+		return mapUserErr(err)
+	case errors.Is(err, sealer.ErrNotApproved), errors.Is(err, vaults.ErrNotApproved), errors.Is(err, mcp.ErrNotApproved):
+		return errf("Not approved. Nothing was changed.")
+	}
+	return mapUserErr(err)
 }
 
 func (b *Bridge) vaultNewCode(ctx context.Context, args json.RawMessage) (any, error) {
@@ -1114,6 +1181,9 @@ func mapUserErr(err error) error {
 	}
 	if errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrEnclave) {
 		return err // userError words these; never relabel them "not approved"
+	}
+	if errors.Is(err, vaults.ErrMethodSecretChanged) {
+		return errf("A method answered, but its secret is not the one saved, so it can't open your vaults. Use another method or your recovery code.")
 	}
 	if errors.Is(err, sealer.ErrKeyInvalidated) {
 		return errf("Your fingerprints changed, so Touch ID can no longer open your vaults. Use Recover vaults with your recovery code (Settings, Recovery).")

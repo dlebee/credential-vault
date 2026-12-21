@@ -214,4 +214,70 @@ describe("unlock settings", () => {
     expect(plainError("sealer: key invalidated because biometric enrolment changed")).toBe(FINGERPRINT_ERROR);
     expect(plainError("Touch ID was not approved")).toBe("Touch ID was not approved");
   });
+
+  describe("adding a method that can register itself", () => {
+    const base = { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }], otherMethods: false };
+    const by = (root, n) => cards(root).find((c) => c.getAttribute("aria-label") === n);
+
+    it("offers Add for a kind that is ready, with the sync warning visible first", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { passkey: "" } } });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      const c = by(root, "iPhone passkey");
+      expect(c.getAttribute("aria-disabled")).toBeNull();
+      expect(c.textContent).toContain("anyone who controls that account");
+      expect(c.textContent).toContain("Your recovery code stays");
+      expect([...c.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Add…"]);
+    });
+
+    it("says why a kind cannot be added in this build, with no button", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { passkey: "this build is not signed for passkeys" } } });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      const c = by(root, "iPhone passkey");
+      expect(c.textContent).toContain("Not set up here");
+      expect(c.textContent).toContain("this build is not signed for passkeys");
+      expect(c.querySelectorAll("button").length).toBe(0);
+      expect(c.dataset.state).toBe("unavailable");
+    });
+
+    it("adds through the shared unlock.add command, then offers to stop using it", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { passkey: "" } } });
+      const calls = recording(bridge);
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      button(by(root, "iPhone passkey"), "Add").click();
+      await waitFor(() => by(root, "iPhone passkey").textContent.includes("Enabled"));
+      expect(calls).toContain("unlock.add");
+      expect(root.querySelector("[aria-label='How vaults open']").textContent).toContain("Touch ID or iPhone passkey alone");
+      // Touch ID has no Stop button, the passkey does.
+      expect(by(root, "Touch ID").querySelectorAll("button").length).toBe(0);
+      button(by(root, "iPhone passkey"), "Stop using").click();
+      await waitFor(() => by(root, "iPhone passkey").textContent.includes("Not in the rule"));
+      expect(calls).toContain("unlock.stop");
+      button(by(root, "iPhone passkey"), "Use again").click();
+      await waitFor(() => by(root, "iPhone passkey").textContent.includes("Enabled"));
+      expect(calls).toContain("unlock.use");
+    });
+
+    it("does not offer to stop the only method in the rule", async () => {
+      const bridge = createFakeBridge({
+        unlock: { ...base, enrollable: { passkey: "" }, slots: [["passkey"]], methods: [{ id: "touchid", kind: "touchid", inRule: false, usable: true }, { id: "passkey", kind: "passkey", inRule: true, usable: true }], otherMethods: true },
+      });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      expect(by(root, "iPhone passkey").querySelectorAll("button").length).toBe(0);
+    });
+
+    it("shows a refused add as an error without touching the list", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { passkey: "" } } });
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "unlock.add" ? Promise.reject(new Error("Not approved. Nothing was changed.")) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      button(by(root, "iPhone passkey"), "Add").click();
+      await waitFor(() => text(root).includes("Not approved. Nothing was changed."));
+      expect(by(root, "iPhone passkey").textContent).toContain("Not added");
+    });
+  });
 });

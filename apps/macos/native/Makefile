@@ -9,9 +9,9 @@
 NATIVE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 SWIFTC := swiftc -O -parse-as-library -emit-library -static
 
-.PHONY: all biometric sealer prompt clean
+.PHONY: all biometric sealer prompt passkey clean
 
-all: biometric sealer prompt
+all: biometric sealer prompt passkey
 
 biometric: $(NATIVE)biometric/libcvbiometric.a
 
@@ -28,5 +28,10 @@ prompt: $(NATIVE)prompt/libcvprompt.a
 $(NATIVE)prompt/libcvprompt.a: $(NATIVE)prompt/prompt.swift
 	$(SWIFTC) -module-name cvprompt -o $@ $<
 
+passkey: $(NATIVE)passkey/libcvpasskey.a
+
+$(NATIVE)passkey/libcvpasskey.a: $(NATIVE)passkey/passkey.swift
+	$(SWIFTC) -module-name cvpasskey -o $@ $<
+
 clean:
-	rm -f $(NATIVE)biometric/libcvbiometric.a $(NATIVE)sealer/libcvsealer.a $(NATIVE)prompt/libcvprompt.a
+	rm -f $(NATIVE)biometric/libcvbiometric.a $(NATIVE)sealer/libcvsealer.a $(NATIVE)prompt/libcvprompt.a $(NATIVE)passkey/libcvpasskey.a

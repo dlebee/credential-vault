@@ -91,6 +91,9 @@ func (t touchID) Forget(ctx context.Context, rec MethodRecord) error {
 // methods returns the built-in methods for this manager, by kind.
 func (m *Manager) methods() map[string]Method {
 	out := map[string]Method{MethodTouchID: touchID{m.sealer}}
+	if m.passkey != nil {
+		out[MethodPasskey] = passkeyMethod{p: m.passkey, rp: m.passkeyRP}
+	}
 	for k, v := range m.testMethods {
 		out[k] = v
 	}

@@ -300,6 +300,34 @@ export function createFakeBridge(overrides = {}) {
         return { shown: true };
       case "unlock.settings":
         return state.unlock;
+      case "unlock.add": {
+        // Mirrors the core: refused with its reason, else registered and put
+        // in the rule's first slot.
+        const why = (state.unlock.enrollable || {})[args.kind];
+        if (why === undefined) throw new Error("engine: " + args.kind + " cannot be registered here");
+        if (why) throw new Error(args.kind + " cannot be set up on this Mac: " + why);
+        const id = args.kind;
+        state.unlock = {
+          ...state.unlock,
+          methods: [...state.unlock.methods, { id, kind: args.kind, inRule: true, usable: true }],
+          slots: [[...state.unlock.slots[0], id], ...state.unlock.slots.slice(1)],
+        };
+        return state.unlock;
+      }
+      case "unlock.stop":
+        state.unlock = {
+          ...state.unlock,
+          methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: false } : m)),
+          slots: [state.unlock.slots[0].filter((x) => x !== args.id)],
+        };
+        return state.unlock;
+      case "unlock.use":
+        state.unlock = {
+          ...state.unlock,
+          methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: true } : m)),
+          slots: [[...state.unlock.slots[0], args.id]],
+        };
+        return state.unlock;
       case "unlock.adopt":
         state.unlock = { ...state.unlock, ruleFormat: true, moveOffered: false };
         return state.unlock;

@@ -39,6 +39,12 @@ type Core interface {
 	// an installation from the earlier Touch ID format to it.
 	UnlockSettings(ctx context.Context) (engine.UnlockSettings, error)
 	AdoptUnlockRule(ctx context.Context) error
+	// AddUnlockMethod registers a method of kind and adds it to the rule;
+	// StopUnlockMethod takes one out of the rule, UseUnlockMethod puts a
+	// registered one back. Every kind goes through the same three.
+	AddUnlockMethod(ctx context.Context, kind, label string) error
+	StopUnlockMethod(ctx context.Context, id string) error
+	UseUnlockMethod(ctx context.Context, id string) error
 	Configure(ctx context.Context, vault string, opt vaults.ConfigureOpts) error
 	SetUnlockLimits(maxUnlock, reminderLead time.Duration) error
 	Approve(ctx context.Context, vault, reason string) error
