@@ -1,6 +1,7 @@
 package vaults
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -46,14 +47,57 @@ func sameInstallation(cur, saved *identityDisk) bool {
 			return false
 		}
 	}
+	// A rule written meanwhile (another change that also prompted) is a
+	// different installation state: writing over it would lose that change.
+	return sameRule(cur.Rule, saved.Rule)
+}
+
+// sameRule reports whether two rules are identical, sealed bytes included.
+func sameRule(a, b *ruleDisk) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.K != b.K || len(a.Slots) != len(b.Slots) {
+		return false
+	}
+	for i := range a.Slots {
+		sa, sb := a.Slots[i], b.Slots[i]
+		if sa.X != sb.X || len(sa.Options) != len(sb.Options) {
+			return false
+		}
+		for j := range sa.Options {
+			oa, ob := sa.Options[j], sb.Options[j]
+			if oa.Method != ob.Method || !bytes.Equal(oa.Sealed, ob.Sealed) || !bytes.Equal(oa.Salt, ob.Salt) {
+				return false
+			}
+		}
+	}
 	return true
+}
+
+// cloneRule is a deep copy, so an edit never shares slices with a snapshot.
+func cloneRule(r *ruleDisk) *ruleDisk {
+	out := &ruleDisk{K: r.K, Slots: make([]slotDisk, len(r.Slots))}
+	for i, s := range r.Slots {
+		out.Slots[i] = slotDisk{X: s.X, Options: make([]optionDisk, len(s.Options))}
+		for j, o := range s.Options {
+			out.Slots[i].Options[j] = optionDisk{
+				Method: o.Method,
+				Sealed: bytes.Clone(o.Sealed),
+				Salt:   bytes.Clone(o.Salt),
+			}
+		}
+	}
+	return out
 }
 
 // touchIDOnly is the rule every installation starts with: Touch ID alone.
 func touchIDOnly() [][]string { return [][]string{{MethodTouchID}} }
 
 // ruleIdentity returns a version-2 copy of id with the master key split by
-// k over slots. No prompt: every built-in method seals with a public key.
+// k over slots. Every option seals again: Touch ID seals with a public key
+// (no prompt), but a security key needs a touch and a passkey needs Face ID,
+// so a full rule change asks each of those that are in the new rule.
 func (m *Manager) ruleIdentity(ctx context.Context, id identityDisk, recs []MethodRecord, master []byte, k int, slots [][]string) (*identityDisk, error) {
 	rule, err := protect(ctx, m.methods(), recs, master, k, slots)
 	if err != nil {

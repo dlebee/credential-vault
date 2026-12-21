@@ -120,34 +120,36 @@ func checkNewMethodIn(cur *identityDisk, id string) error {
 // accepts the simple rule (any 1 of 1 slot) so it can never weaken a rule
 // that asks for several methods at once; richer rules go through
 // [Manager.SetUnlockRule]. The current rule must open the master key first.
+//
+// Only the new method seals: the other options keep their sealed shares, so
+// a spare security key or a passkey already in the rule is not asked again
+// and need not be at hand.
 func (m *Manager) AddToRule(ctx context.Context, reason, id string) error {
-	return m.changeSlots(ctx, reason, id, func(slots [][]string) ([][]string, error) {
-		if slices.Contains(slots[0], id) {
-			return nil, fmt.Errorf("vaults: unlock rule: %q is already in the rule", id)
-		}
-		return [][]string{append(slices.Clone(slots[0]), id)}, nil
-	})
+	return m.editSimpleRule(ctx, reason, id, true)
 }
 
 // RemoveFromRule takes a method out of the simple rule. The method stays
 // registered. The rule must keep at least one method, and the recovery code
-// is not part of the rule: it keeps working.
+// is not part of the rule: it keeps working. The current rule must open the
+// master key first; nothing is sealed again.
 func (m *Manager) RemoveFromRule(ctx context.Context, reason, id string) error {
-	return m.changeSlots(ctx, reason, id, func(slots [][]string) ([][]string, error) {
-		i := slices.Index(slots[0], id)
-		if i < 0 {
-			return nil, fmt.Errorf("vaults: unlock rule: %q is not in the rule", id)
-		}
-		if len(slots[0]) == 1 {
-			return nil, errors.New("vaults: unlock rule: the rule must keep at least one method")
-		}
-		return [][]string{slices.Delete(slices.Clone(slots[0]), i, i+1)}, nil
-	})
+	return m.editSimpleRule(ctx, reason, id, false)
 }
 
-func (m *Manager) changeSlots(ctx context.Context, reason, id string, f func([][]string) ([][]string, error)) error {
+// editSimpleRule adds (add) or removes one option of the simple rule.
+//
+// With K=1 every share Shamir makes is the secret itself, so the slot's
+// share is the master key: a new option seals the master key, and the other
+// options' sealed shares stay valid as they are. The rule is checked on the
+// same snapshot that is compared again before writing, so a rule changed
+// meanwhile (another add, a stricter rule) makes this fail instead of being
+// overwritten. identity.json is written in one step.
+func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add bool) error {
 	if err := m.ready(ctx); err != nil {
 		return err
+	}
+	if err := checkReason(reason); err != nil {
+		return fmt.Errorf("vaults: unlock rule: %w", err)
 	}
 	m.mu.Lock()
 	cur, err := loadIdentity(m.root)
@@ -161,16 +163,76 @@ func (m *Manager) changeSlots(ctx context.Context, reason, id string, f func([][
 	if !cur.ruled() {
 		return errors.New("vaults: unlock rule: move to the unlock settings first")
 	}
-	if _, ok := findMethod(cur.Methods, id); !ok {
+	rec, ok := findMethod(cur.Methods, id)
+	if !ok {
 		return fmt.Errorf("vaults: unlock rule: no method called %q", id)
 	}
-	slots := cur.Rule.methodIDs()
-	if cur.Rule.K != 1 || len(slots) != 1 {
+	from := cur.Rule.methodIDs()
+	if cur.Rule.K != 1 || len(from) != 1 {
 		return errors.New("vaults: unlock rule: this rule asks for several methods; change it with the full rule editor")
 	}
-	next, err := f(slots)
+	at := slices.Index(from[0], id)
+	switch {
+	case add && at >= 0:
+		return fmt.Errorf("vaults: unlock rule: %q is already in the rule", id)
+	case !add && at < 0:
+		return fmt.Errorf("vaults: unlock rule: %q is not in the rule", id)
+	case !add && len(from[0]) == 1:
+		return errors.New("vaults: unlock rule: the rule must keep at least one method")
+	}
+	var impl Method
+	if add {
+		if impl, ok = m.methods()[rec.Kind]; !ok {
+			return fmt.Errorf("vaults: unlock method kind %q is not built in", rec.Kind)
+		}
+	}
+
+	saved := *cur
+	master, err := m.unwrapMaster(ctx, &saved, reason)
+	if err != nil {
+		m.noteApproval(installLog, "", "unlock-rule", err)
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
+	defer wipe(master)
+	m.keepMaster(master)
+
+	next := cloneRule(saved.Rule)
+	opts := next.Slots[0].Options
+	if add {
+		sealed, err := impl.Wrap(ctx, rec, master)
+		if err != nil {
+			return fmt.Errorf("vaults: unlock rule: seal for %s: %w", id, err)
+		}
+		opts = append(opts, optionDisk{Method: id, Sealed: sealed})
+	} else {
+		opts = slices.Delete(opts, at, at+1)
+	}
+	next.Slots[0].Options = opts
+	if err := next.validate(); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now, err := loadIdentity(m.root)
 	if err != nil {
 		return err
 	}
-	return m.SetUnlockRule(ctx, reason, 1, next)
+	if !sameInstallation(now, &saved) {
+		return errors.New("vaults: unlock rule: installation changed")
+	}
+	out := saved
+	out.Rule = next
+	out.StateMark = now.StateMark
+	if err := m.writeIdentity(&out); err != nil {
+		return err
+	}
+	to := next.methodIDs()
+	if !isTouchIDOnly(next.K, to) {
+		m.dropBackup()
+	}
+	return m.audit(installLog, "", AuditUnlockRuleSet, map[string]string{
+		"from": describeRule(saved.Rule.K, from),
+		"to":   describeRule(next.K, to),
+	})
 }

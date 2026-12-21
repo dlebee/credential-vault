@@ -1,0 +1,196 @@
+//go:build fakes
+
+package vaults
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+)
+
+// optionSealed returns the sealed share of method id in the first slot.
+func optionSealed(t *testing.T, id *identityDisk, method string) []byte {
+	t.Helper()
+	for _, o := range id.Rule.Slots[0].Options {
+		if o.Method == method {
+			return bytes.Clone(o.Sealed)
+		}
+	}
+	t.Fatalf("%s is not in the rule %v", method, id.Rule.methodIDs())
+	return nil
+}
+
+// Adding a method to the simple rule seals only for the new method. A spare
+// key already in the rule is not asked and may be in a drawer; its sealed
+// share stays as it was and still opens every vault.
+func TestAddToRuleLeavesOtherMethodsAlone(t *testing.T) {
+	k := newKeyRig(t)
+	k.setupV2()
+	k.create("dev", "prod")
+	dev, prod := k.mustUnlock("dev"), k.mustUnlock("prod")
+	k.enrol("keyA", k.a)
+	k.enrol("keyB", k.b)
+	if err := k.m.AddToRule(ctxb, "add key A", "keyA"); err != nil {
+		t.Fatal(err)
+	}
+	before := k.identity()
+	recBefore := mustJSON(t, before.Recovery)
+	touchSeal, aSeal := optionSealed(t, before, MethodTouchID), optionSealed(t, before, "keyA")
+
+	// Key A is put away; adding key B must not need it.
+	k.a.Plugged = false
+	aTouches, bTouches := k.a.Touches, k.b.Touches
+	if err := k.m.AddToRule(ctxb, "add key B", "keyB"); err != nil {
+		t.Fatalf("add B with A unplugged: %v", err)
+	}
+	if k.a.Touches != aTouches {
+		t.Fatalf("adding B asked key A %d times", k.a.Touches-aTouches)
+	}
+	if k.b.Touches-bTouches != 1 {
+		t.Fatalf("adding B touched B %d times, want 1 (seal)", k.b.Touches-bTouches)
+	}
+	after := k.identity()
+	if got := after.Rule.methodIDs(); len(got) != 1 || strings.Join(got[0], ",") != "touchid,keyA,keyB" {
+		t.Fatalf("rule after add: %v", got)
+	}
+	if !bytes.Equal(optionSealed(t, after, MethodTouchID), touchSeal) || !bytes.Equal(optionSealed(t, after, "keyA"), aSeal) {
+		t.Fatal("adding B sealed the other methods again")
+	}
+	if !bytes.Equal(after.Check, before.Check) {
+		t.Fatal("the master key check changed")
+	}
+	if !bytes.Equal(mustJSON(t, after.Recovery), recBefore) {
+		t.Fatal("the recovery record changed with the rule")
+	}
+	if f := k.lastAudit(AuditUnlockRuleSet); f["from"] != "k=1 touchid,keyA" || f["to"] != "k=1 touchid,keyA,keyB" {
+		t.Fatalf("audit: %v", f)
+	}
+
+	// Each option still opens every vault on its own, the untouched one too.
+	k.touch.set(false)
+	k.a.Plugged, k.b.Plugged = true, false
+	if !bytes.Equal(k.mustUnlock("dev"), dev) {
+		t.Fatal("key A's kept share did not open dev")
+	}
+	if err := k.m.Lock("dev"); err != nil {
+		t.Fatal(err)
+	}
+	k.a.Plugged, k.b.Plugged = false, true
+	if !bytes.Equal(k.mustUnlock("prod"), prod) {
+		t.Fatal("key B's new share did not open prod")
+	}
+	k.touch.set(true)
+}
+
+// Removing a method needs the current rule but seals nothing: the other
+// keys need not be plugged in. The last method cannot be removed.
+func TestRemoveFromRuleSealsNothing(t *testing.T) {
+	k := newKeyRig(t)
+	k.setupV2()
+	k.create("dev")
+	dev := k.mustUnlock("dev")
+	k.enrol("keyA", k.a)
+	k.enrol("keyB", k.b)
+	for _, id := range []string{"keyA", "keyB"} {
+		if err := k.m.AddToRule(ctxb, "add "+id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aSeal := optionSealed(t, k.identity(), "keyA")
+	k.a.Plugged, k.b.Plugged = false, false
+	aTouches, bTouches := k.a.Touches, k.b.Touches
+	if err := k.m.RemoveFromRule(ctxb, "stop key B", "keyB"); err != nil {
+		t.Fatalf("remove B with no key plugged in: %v", err)
+	}
+	if k.a.Touches != aTouches || k.b.Touches != bTouches {
+		t.Fatal("removing a method asked a security key")
+	}
+	id := k.identity()
+	if got := id.Rule.methodIDs(); strings.Join(got[0], ",") != "touchid,keyA" {
+		t.Fatalf("rule after remove: %v", got)
+	}
+	if !bytes.Equal(optionSealed(t, id, "keyA"), aSeal) {
+		t.Fatal("removing B sealed key A again")
+	}
+	if _, ok := findMethod(id.Methods, "keyB"); !ok {
+		t.Fatal("removing from the rule unregistered the method")
+	}
+	k.touch.set(false)
+	k.a.Plugged = true
+	if !bytes.Equal(k.mustUnlock("dev"), dev) {
+		t.Fatal("key A no longer opens dev")
+	}
+	k.touch.set(true)
+	for _, id := range []string{"keyA"} {
+		if err := k.m.RemoveFromRule(ctxb, "stop "+id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := k.m.RemoveFromRule(ctxb, "stop Touch ID", MethodTouchID); err == nil || !strings.Contains(err.Error(), "at least one") {
+		t.Fatalf("removed the last method: %v", err)
+	}
+}
+
+// A rule written while another change waited on a prompt is not overwritten:
+// the change that comes second fails and the first one stays. Before, the
+// second write restored the old options and lost the first change (and an
+// add checked "simple rule" on a snapshot that might no longer be true).
+func TestRuleEditDoesNotOverwriteAConcurrentChange(t *testing.T) {
+	k := newKeyRig(t)
+	k.setupV2()
+	k.create("dev")
+	k.enrol("keyA", k.a)
+	k.enrol("keyB", k.b)
+	if err := k.m.AddToRule(ctxb, "add key A", "keyA"); err != nil {
+		t.Fatal(err)
+	}
+	// While key B is being touched to seal, someone stops using key A.
+	var inner error
+	done := false
+	k.b.Ask = func(ctx context.Context, op string) bool {
+		if !done {
+			done = true
+			inner = k.m.RemoveFromRule(ctx, "stop key A", "keyA")
+		}
+		return true
+	}
+	err := k.m.AddToRule(ctxb, "add key B", "keyB")
+	k.b.Ask = nil
+	if inner != nil {
+		t.Fatalf("the change made during the prompt failed: %v", inner)
+	}
+	if err == nil || !strings.Contains(err.Error(), "installation changed") {
+		t.Fatalf("the second change was written over the first: %v", err)
+	}
+	if got := k.identity().Rule.methodIDs(); strings.Join(got[0], ",") != "touchid" {
+		t.Fatalf("rule: %v, want the concurrent removal kept", got)
+	}
+
+	// The same holds for the full rule editor. The change made during the
+	// prompt must not touch a security key itself: the fake key holds its
+	// lock while it asks for the touch, so a nested call that asks a key
+	// would wait on that lock forever. Removing a method seals nothing.
+	if err := k.m.AddToRule(ctxb, "add key A", "keyA"); err != nil {
+		t.Fatal(err)
+	}
+	done = false
+	k.a.Ask = func(ctx context.Context, op string) bool {
+		if !done {
+			done = true
+			inner = k.m.RemoveFromRule(ctx, "stop key A", "keyA")
+		}
+		return true
+	}
+	err = k.m.SetUnlockRule(ctxb, "require key A", 2, [][]string{{MethodTouchID}, {"keyA"}})
+	k.a.Ask = nil
+	if inner != nil {
+		t.Fatalf("the change made during the prompt failed: %v", inner)
+	}
+	if err == nil || !strings.Contains(err.Error(), "installation changed") {
+		t.Fatalf("SetUnlockRule wrote over a concurrent change: %v", err)
+	}
+	if got := k.identity().Rule; got.K != 1 || strings.Join(got.methodIDs()[0], ",") != "touchid" {
+		t.Fatalf("rule: k=%d %v, want the concurrent removal kept", got.K, got.methodIDs())
+	}
+}

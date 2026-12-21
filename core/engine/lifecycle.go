@@ -992,6 +992,13 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 	} else if why != "" {
 		return fmt.Errorf("engine: %s cannot be set up on this Mac: %s", kind, why)
 	}
+	// Adding goes into the simple rule (any one method). Check that before
+	// registering: a registration that then cannot join the rule would be
+	// left unused, and for a passkey it already exists in the user's
+	// passkeys.
+	if !simpleRule(st) {
+		return fmt.Errorf("engine: %s can only be added while any one method unlocks; change the rule with the full rule editor", kind)
+	}
 	id := kind
 	for n := 2; ; n++ {
 		if !hasMethod(st.Methods, id) {
@@ -1019,6 +1026,13 @@ func (e *Engine) StopUnlockMethod(ctx context.Context, id string) error {
 		ctx = context.Background()
 	}
 	return e.vaults.RemoveFromRule(ctx, "Stop using "+id+" to unlock", id)
+}
+
+// simpleRule reports whether the installation uses the rule format with the
+// simple rule (any one method of one slot), the only rule a method can be
+// added to without the full rule editor.
+func simpleRule(st UnlockSettings) bool {
+	return st.RuleFormat && st.K == 1 && len(st.Slots) == 1
 }
 
 func hasMethod(ms []UnlockMethod, id string) bool {

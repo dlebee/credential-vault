@@ -370,8 +370,14 @@ func TestPasskeyZeroOutputIsRefused(t *testing.T) {
 	r, _ := ruledRig(t)
 	r.addPasskey("iphone")
 	r.m.passkey = zeroPRF{}
-	if err := r.m.RemoveFromRule(ctxb, "x", MethodTouchID); err == nil {
+	// Removing a method seals nothing, so seal through the full rule editor,
+	// which seals every option again. It must refuse and leave the rule.
+	before := mustJSON(t, r.identity().Rule)
+	if err := r.m.SetUnlockRule(ctxb, "x", 1, [][]string{{MethodTouchID, "iphone"}}); err == nil {
 		t.Fatal("re-sealed the rule with a zero passkey secret")
+	}
+	if !bytes.Equal(mustJSON(t, r.identity().Rule), before) {
+		t.Fatal("a refused re-seal changed the rule")
 	}
 	rec, _ := findMethod(r.identity().Methods, "iphone")
 	m := passkeyMethod{p: zeroPRF{}, rp: testRP}
