@@ -16,11 +16,22 @@ import (
 // dataRepresentation; only this Mac's Secure Enclave can use it.
 type keyFile struct {
 	Label     string `json:"label"`
-	Handle    string `json:"handle"`
+	Handle    string `json:"handle,omitempty"`
 	PublicKey string `json:"publicKey"`
-	// Policy is empty for a Touch ID key (every key made before policies).
-	Policy string `json:"policy,omitempty"`
+
+	// Version 2 files are written for every key that is not a Touch ID key.
+	// They carry the enclave blob as EnclaveHandle and leave Handle out, so
+	// a build that predates policies reads an empty Handle and refuses the
+	// file ("unknown key") instead of treating a password key as a Touch ID
+	// key and hiding the password button. Touch ID keys keep the original
+	// shape, so older builds still read them.
+	Version       int    `json:"version,omitempty"`
+	EnclaveHandle string `json:"enclaveHandle,omitempty"`
+	Policy        string `json:"policy,omitempty"`
 }
+
+// keyFileVersion is the newest file version this build reads.
+const keyFileVersion = 2
 
 func appRoot() (string, error) {
 	if h := os.Getenv("CV_HOME"); h != "" {
@@ -91,10 +102,13 @@ func writeKeyFile(id, label string, policy Policy, handle, pub []byte) error {
 	}
 	rec := keyFile{
 		Label:     label,
-		Handle:    base64.StdEncoding.EncodeToString(handle),
 		PublicKey: base64.StdEncoding.EncodeToString(pub),
 	}
-	if policy != PolicyTouchID {
+	if policy == "" || policy == PolicyTouchID {
+		rec.Handle = base64.StdEncoding.EncodeToString(handle)
+	} else {
+		rec.Version = keyFileVersion
+		rec.EnclaveHandle = base64.StdEncoding.EncodeToString(handle)
 		rec.Policy = string(policy)
 	}
 	body, err := json.Marshal(rec)
@@ -157,7 +171,20 @@ func readKeyRecord(id, label string) (handle, pub []byte, policy Policy, err err
 	if rec.Label != label {
 		return nil, nil, "", errUnknownFile
 	}
-	handle, err = base64.StdEncoding.DecodeString(rec.Handle)
+	switch {
+	case rec.Version > keyFileVersion:
+		return nil, nil, "", fmt.Errorf("%w: file version %d", errUnsupportedPolicy, rec.Version)
+	case rec.Version == 0 && (rec.Policy != "" || rec.EnclaveHandle != ""):
+		// Only a development build wrote a policy beside the old handle.
+		return nil, nil, "", fmt.Errorf("%w: %q without a file version", errUnsupportedPolicy, rec.Policy)
+	case rec.Version == 2 && (rec.Handle != "" || rec.Policy == ""):
+		return nil, nil, "", errUnknownFile
+	}
+	encoded := rec.Handle
+	if rec.Version == 2 {
+		encoded = rec.EnclaveHandle
+	}
+	handle, err = base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(handle) == 0 {
 		return nil, nil, "", errUnknownFile
 	}
