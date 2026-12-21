@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
 	"time"
 
@@ -30,8 +31,11 @@ type stubCore struct {
 	unlockHold     <-chan struct{}
 	recoverHold    <-chan struct{}
 	planHold       bool
-	inUnlock       int
-	maxUnlock      int
+	// planPrompt makes Plan "ask the person" (waiting.Notify) and wait
+	// for the channel to close, as a plugin call that prompts does.
+	planPrompt <-chan struct{}
+	inUnlock   int
+	maxUnlock  int
 }
 
 func newStub() *stubCore {
@@ -126,7 +130,17 @@ func (s *stubCore) Installed(string) ([]installer.Record, error) { return nil, n
 func (s *stubCore) Plan(ctx context.Context, _ installer.Source, vault string, _ map[string][]string) (installer.InstallPlan, error) {
 	s.mu.Lock()
 	hold := s.planHold
+	prompt := s.planPrompt
 	s.mu.Unlock()
+	if prompt != nil {
+		waiting.Notify()
+		select {
+		case <-prompt:
+		case <-ctx.Done():
+			return installer.InstallPlan{}, ctx.Err()
+		}
+		return installer.InstallPlan{ID: "azure-cli", Name: "Azure CLI", Vault: vault}, nil
+	}
 	if hold {
 		<-ctx.Done()
 		return installer.InstallPlan{}, ctx.Err()

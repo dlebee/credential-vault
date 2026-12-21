@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -165,6 +166,7 @@ func (s *Sealer) Wrap(ctx context.Context, key port.KeyRef, plaintext []byte) ([
 // Unwrap implements core/ports/sealer.Sealer. Loading the enclave key
 // shows Touch ID; the reason is the LAContext localizedReason.
 func (s *Sealer) Unwrap(ctx context.Context, key port.KeyRef, wrapped []byte, reason string) ([]byte, error) {
+	waiting.Notify()
 	if err := s.ready(ctx); err != nil {
 		return nil, err
 	}

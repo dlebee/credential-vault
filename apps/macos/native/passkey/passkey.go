@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
 
 	port "github.com/dlebee/credential-vault/core/ports/passkey"
@@ -62,6 +63,7 @@ func (p *Passkey) Available(context.Context) error {
 
 // Register implements port.Passkey.
 func (p *Passkey) Register(ctx context.Context, rp, name string) (port.Credential, error) {
+	waiting.Notify()
 	if rp == "" || name == "" {
 		return port.Credential{}, errors.New("passkey: relying party and name are required")
 	}
@@ -82,6 +84,7 @@ func (p *Passkey) Register(ctx context.Context, rp, name string) (port.Credentia
 
 // Assert implements port.Passkey.
 func (p *Passkey) Assert(ctx context.Context, cred port.Credential, salts [][]byte, _ string) ([][]byte, error) {
+	waiting.Notify()
 	if len(salts) < 1 || len(salts) > 2 || len(cred.ID) == 0 || cred.RP == "" {
 		return nil, errors.New("passkey: bad assert request")
 	}

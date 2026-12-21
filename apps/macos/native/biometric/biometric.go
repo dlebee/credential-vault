@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -43,6 +44,7 @@ func newWith(native evaluator) *Approver {
 
 // Approve implements core/ports/biometric.Approver.
 func (a *Approver) Approve(ctx context.Context, req port.Request) (port.Result, error) {
+	waiting.Notify()
 	return a.approve(ctx, req, false)
 }
 

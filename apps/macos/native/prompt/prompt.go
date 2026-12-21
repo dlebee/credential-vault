@@ -9,6 +9,7 @@ package prompt
 import (
 	"context"
 	"errors"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
 
 	port "github.com/dlebee/credential-vault/core/ports/prompt"
@@ -65,6 +66,7 @@ func (p *Prompter) ready(ctx context.Context) error {
 // AskSecret implements core/ports/prompt.Prompter. The typed value is
 // returned as bytes. Internal copies are zeroed. The value is never logged.
 func (p *Prompter) AskSecret(ctx context.Context, req port.Request) ([]byte, error) {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -89,6 +91,7 @@ func (p *Prompter) AskSecret(ctx context.Context, req port.Request) ([]byte, err
 // native window with secure keyboard entry. Internal copies are zeroed. The
 // value is never logged.
 func (p *Prompter) AskPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -112,6 +115,7 @@ func (p *Prompter) AskPIN(ctx context.Context, req port.PINRequest) ([]byte, err
 // ConfirmApproval implements core/ports/prompt.Confirmer: it shows what an
 // approval is for before a method that cannot show it is asked.
 func (p *Prompter) ConfirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return err
 	}
@@ -128,6 +132,7 @@ func (p *Prompter) ConfirmApproval(ctx context.Context, req port.ConfirmRequest)
 
 // ShowRecoveryCode implements core/ports/prompt.Prompter.
 func (p *Prompter) ShowRecoveryCode(ctx context.Context, code []byte) error {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return err
 	}
@@ -143,6 +148,7 @@ func (p *Prompter) ShowRecoveryCode(ctx context.Context, code []byte) error {
 
 // AskRecoveryCode implements core/ports/prompt.Prompter.
 func (p *Prompter) AskRecoveryCode(ctx context.Context) ([]byte, error) {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -198,6 +204,7 @@ func (p *Prompter) CheckRecoveryCode(ctx context.Context, code []byte) error {
 
 // ShowPairingCode implements core/ports/prompt.Prompter.
 func (p *Prompter) ShowPairingCode(ctx context.Context, name string, code []byte) error {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return err
 	}
@@ -219,6 +226,7 @@ func (p *Prompter) ShowPairingCode(ctx context.Context, name string, code []byte
 // labeled as its words, and the list's fingerprint, with Continue and
 // Cancel. Cancel is ErrCancelled.
 func (p *Prompter) ReviewHosts(ctx context.Context, r port.HostReview) error {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return err
 	}

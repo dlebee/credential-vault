@@ -92,6 +92,13 @@ export function createBridge(options = {}) {
       else p.reject(new BridgeError(msg.error || "command failed"));
       return;
     }
+    // The app is asking the person for this request: no timeout from now
+    // on, however long they take. The app always answers it.
+    if (msg.event === "request.waiting" && msg.data && msg.data.id != null && pending.has(String(msg.data.id))) {
+      const p = pending.get(String(msg.data.id));
+      clearTimeout(p.timer);
+      p.timer = null;
+    }
     if (msg.event) {
       const fns = listeners.get(msg.event) || [];
       for (const fn of fns) fn(msg.data);

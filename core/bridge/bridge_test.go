@@ -402,6 +402,52 @@ func TestUserWaitHasNoTimeout(t *testing.T) {
 	}
 }
 
+// A command with a time limit (plugin.plan here, like plugin.event) that
+// asks the person is not timed out while they answer: the bridge stops its
+// limit and tells the page (request.waiting) for that request.
+func TestPromptLiftsTheCommandLimit(t *testing.T) {
+	core := newStub()
+	answer := make(chan struct{})
+	core.planPrompt = answer
+	b, err := bridge.New(bridge.Config{Core: core, ActivityEvery: -1, CommandWait: 80 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	mem := bridge.NewMemory()
+	t.Cleanup(mem.Close)
+	if err := b.Attach(mem); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan map[string]any, 1)
+	go func() {
+		done <- callWait(t, mem, "w1", "plugin.plan", `{"vault":"prod","owner":"acme","repo":"hello"}`, 3*time.Second)
+	}()
+	time.Sleep(300 * time.Millisecond) // well past the 80 ms limit
+	select {
+	case got := <-done:
+		t.Fatalf("timed out while the person was asked: %v", got)
+	default:
+	}
+	signaled := false
+	for _, raw := range mem.Sent() {
+		var msg map[string]any
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg["event"] == "request.waiting" && msg["data"].(map[string]any)["id"] == "w1" {
+			signaled = true
+		}
+	}
+	if !signaled {
+		t.Fatal("no request.waiting for w1")
+	}
+	close(answer)
+	if got := <-done; got["ok"] != true {
+		t.Fatalf("plugin.plan after the answer: %v", got)
+	}
+}
+
 type errString string
 
 func (e errString) Error() string { return string(e) }

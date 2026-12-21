@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
 	"unsafe"
 
@@ -211,6 +212,7 @@ func withPIN(ctx context.Context, d *C.fido_dev_t, need bool, ask port.PINFunc, 
 }
 
 func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.Credential, error) {
+	waiting.Notify()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -288,6 +290,7 @@ func holds(d *C.fido_dev_t, rp *C.char, id []byte) bool {
 }
 
 func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask port.PINFunc, salt []byte) ([]byte, error) {
+	waiting.Notify()
 	if len(c.ID) == 0 || len(salt) != port.SaltLen {
 		return nil, errors.New("fido2: a credential and a 32-byte salt are needed")
 	}
