@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"github.com/dlebee/credential-vault/core/egress"
 	"github.com/dlebee/credential-vault/core/engine"
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
+	keyfake "github.com/dlebee/credential-vault/core/fakes/fido2"
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
 	pkfake "github.com/dlebee/credential-vault/core/fakes/passkey"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
@@ -126,6 +128,7 @@ type harness struct {
 	bio     *biofake.Approver
 	touch   *biofake.Checker
 	pk      *pkfake.Authenticator
+	key     *keyfake.Key
 	hyper   *vmfake.Hypervisor
 	inet    *inetfake.Internet
 	clock   *fakeClock
@@ -250,6 +253,8 @@ func newHarness(t *testing.T) *harness {
 	pr := promptfake.New()
 	enc := sealfake.New(sealBridge{a: bio})
 	pk := pkfake.New()
+	// One fake security key, plugged in. Nothing here talks to real keys.
+	key := keyfake.NewKey()
 	hyper := vmfake.New()
 	inet, err := inetfake.Start(inetfake.Config{})
 	if err != nil {
@@ -262,17 +267,21 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, pk: pk, root: root, bio: bio, touch: &biofake.Checker{}, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
+	h := &harness{t: t, pk: pk, key: key, root: root, bio: bio, touch: &biofake.Checker{}, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
 	eng, err := engine.New(engine.Config{
-		Root:        root,
-		Approver:    bio,
-		TouchID:     h.touch,
-		Sealer:      enc,
-		Passkey:     pk,
-		PasskeyRP:   "keys.example.test",
+		Root:         root,
+		Approver:     bio,
+		TouchID:      h.touch,
+		Sealer:       enc,
+		Passkey:      pk,
+		PasskeyRP:    "keys.example.test",
+		SecurityKeys: keyfake.New(key),
+		SecurityKeyPIN: func(context.Context, int) (string, error) {
+			return "", errors.New("no PIN expected in these tests")
+		},
 		Hypervisor:  hyper,
 		Prompt:      pr,
 		DialContext: h.dial,
@@ -886,6 +895,74 @@ func TestEngineUnlockSettings(t *testing.T) {
 
 // A method that registers itself goes through the same commands as every
 // other: unlock.add, unlock.stop and unlock.use, whatever the kind.
+// The security key goes through the same app flow as the passkey: the
+// settings say whether one can be added (a key must be plugged in), adding
+// registers it with one touch and puts it in the rule after the current
+// rule approves (one more touch to seal), and stopping takes it out again
+// without touching it.
+func TestEngineAddSecurityKeyMethod(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	enrollable := func(id string) map[string]any {
+		res := h.call(id, "unlock.settings", "{}")["result"].(map[string]any)
+		en, ok := res["enrollable"].(map[string]any)
+		if !ok {
+			t.Fatalf("enrollable: %v", res["enrollable"])
+		}
+		return en
+	}
+	h.key.Plugged = false
+	if why, _ := enrollable("u1")["fido2"].(string); !strings.Contains(why, "plug in") {
+		t.Fatalf("no key plugged in: enrollable fido2 = %q", why)
+	}
+	h.approve(1)
+	if got := h.call("u2", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`); got["ok"] != false {
+		t.Fatalf("added a security key with none plugged in: %v", got)
+	}
+	h.key.Plugged = true
+	if why, ok := enrollable("u3")["fido2"]; !ok || why != "" {
+		t.Fatalf("key plugged in: enrollable fido2 = %v", why)
+	}
+	touches := h.key.Touches
+	h.approve(1)
+	got := h.call("u4", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`)
+	if got["ok"] != true {
+		t.Fatalf("add: %v", got)
+	}
+	if n := h.key.Touches - touches; n != 2 {
+		t.Fatalf("adding the key touched it %d times, want 2 (register, seal)", n)
+	}
+	res := got["result"].(map[string]any)
+	ms := res["methods"].([]any)
+	if len(ms) != 2 {
+		t.Fatalf("methods: %v", ms)
+	}
+	if m := ms[1].(map[string]any); m["id"] != "fido2" || m["kind"] != "fido2" || m["inRule"] != true {
+		t.Fatalf("security key method: %v", m)
+	}
+	if slots := res["slots"].([]any); len(slots) != 1 || len(slots[0].([]any)) != 2 {
+		t.Fatalf("slots: %v", slots)
+	}
+	// Stop using it: Touch ID approves, the key is not touched, it stays
+	// registered.
+	touches = h.key.Touches
+	h.approve(1)
+	got = h.call("u5", "unlock.stop", `{"id":"fido2"}`)
+	if got["ok"] != true {
+		t.Fatalf("stop: %v", got)
+	}
+	if h.key.Touches != touches {
+		t.Fatal("stopping the key touched it")
+	}
+	res = h.call("u6", "unlock.settings", "{}")["result"].(map[string]any)
+	if ms := res["methods"].([]any); len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
+		t.Fatalf("after stop: %v", ms)
+	}
+}
+
 func TestEngineAddPasskeyMethod(t *testing.T) {
 	h := newHarness(t)
 	h.approve(1)

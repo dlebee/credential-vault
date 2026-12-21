@@ -208,6 +208,18 @@ describe("unlock settings", () => {
     expect(unlockRuleText({ k: 1, slots: [["touchid"], ["keyA"]], methods })).toBe("1 of: Touch ID; keyA");
   });
 
+  it("names security keys, and tells a second one of a kind apart", () => {
+    const methods = [
+      { id: "touchid", kind: "touchid" },
+      { id: "fido2", kind: "fido2" },
+      { id: "fido2-2", kind: "fido2" },
+      { id: "passkey-2", kind: "passkey" },
+    ];
+    expect(unlockRuleText({ k: 1, slots: [["touchid", "fido2", "fido2-2"]], methods })).toBe("Touch ID or Security key or Security key 2 alone");
+    expect(unlockRuleText({ k: 2, slots: [["touchid"], ["fido2", "fido2-2"]], methods })).toBe("all of: Touch ID; Security key or Security key 2");
+    expect(unlockRuleText({ k: 1, slots: [["passkey-2"]], methods })).toBe("iPhone passkey 2 alone");
+  });
+
   it("keeps the no-Touch-ID message apart from the fingerprints-changed one", () => {
     expect(plainError(NO_TOUCH_ID_ERROR)).toBe(NO_TOUCH_ID_ERROR);
     expect(plainError(NO_TOUCH_ID_ERROR)).not.toBe(FINGERPRINT_ERROR);

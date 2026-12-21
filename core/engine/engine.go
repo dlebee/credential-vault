@@ -22,6 +22,7 @@ import (
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"github.com/dlebee/credential-vault/core/ports/loginbox"
 	"github.com/dlebee/credential-vault/core/ports/passkey"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
@@ -67,6 +68,12 @@ type Config struct {
 	// passkeys for. Nil or empty keeps the method off.
 	Passkey   passkey.Passkey
 	PasskeyRP string
+	// SecurityKeys talks to FIDO2 security keys (YubiKey and others) for the
+	// security-key unlock method. Nil keeps the method off. SecurityKeyPIN
+	// asks for a key's PIN, only for a key that has one; nil refuses such
+	// keys (they are reported as not approved).
+	SecurityKeys   fido2.Token
+	SecurityKeyPIN fido2.PINFunc
 	// Hypervisor creates vault VMs.
 	Hypervisor vm.Hypervisor
 	// Releases updates a plugin installed from a repository. Nil is allowed
@@ -276,15 +283,17 @@ func New(cfg Config) (*Engine, error) {
 	}
 
 	mgr, err := vaults.Open(vaults.Config{
-		Root:         cfg.Root,
-		Sealer:       cfg.Sealer,
-		Passkey:      cfg.Passkey,
-		PasskeyRP:    cfg.PasskeyRP,
-		Approver:     e.approver,
-		Keys:         keys,
-		Clock:        clock,
-		MaxUnlock:    cfg.MaxUnlock,
-		ReminderLead: cfg.ReminderLead,
+		Root:           cfg.Root,
+		Sealer:         cfg.Sealer,
+		Passkey:        cfg.Passkey,
+		PasskeyRP:      cfg.PasskeyRP,
+		SecurityKeys:   cfg.SecurityKeys,
+		SecurityKeyPIN: cfg.SecurityKeyPIN,
+		Approver:       e.approver,
+		Keys:           keys,
+		Clock:          clock,
+		MaxUnlock:      cfg.MaxUnlock,
+		ReminderLead:   cfg.ReminderLead,
 	})
 	if err != nil {
 		return nil, err

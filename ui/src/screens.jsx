@@ -1915,12 +1915,21 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
   );
 }
 
-const METHOD_NAMES = { touchid: "Touch ID", passkey: "iPhone passkey" };
+const METHOD_NAMES = { touchid: "Touch ID", passkey: "iPhone passkey", fido2: "Security key" };
 
+/**
+ * A method's name. Ids the app makes are named by their kind: "fido2" is
+ * "Security key", a second one ("fido2-2") "Security key 2". Any other id
+ * (one chosen elsewhere, like "keyA") is shown as it is.
+ */
 function methodName(id, methods) {
   const m = asArray(methods).find((x) => pick(x, "id", "ID") === id);
   const kind = m ? pick(m, "kind", "Kind") : id;
-  return METHOD_NAMES[kind] || id;
+  const name = METHOD_NAMES[kind];
+  if (!name) return id;
+  if (id === kind) return name;
+  const n = String(id).startsWith(kind + "-") ? String(id).slice(kind.length + 1) : "";
+  return /^[0-9]+$/.test(n) ? name + " " + n : id;
 }
 
 /** The global unlock rule in words: "Touch ID alone", "2 of: Touch ID; key A or key B". */

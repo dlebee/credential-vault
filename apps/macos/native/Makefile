@@ -11,7 +11,7 @@ SWIFTC := swiftc -O -parse-as-library -emit-library -static
 
 .PHONY: all biometric sealer prompt passkey fido2 clean
 
-all: biometric sealer prompt passkey
+all: biometric sealer prompt passkey fido2
 
 biometric: $(NATIVE)biometric/libcvbiometric.a
 

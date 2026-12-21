@@ -8,6 +8,6 @@ package fido2
 
 /*
 #cgo CFLAGS: -mmacosx-version-min=13.3
-#cgo LDFLAGS: ${SRCDIR}/libs/lib/libfido2.a ${SRCDIR}/libs/lib/libcbor.a ${SRCDIR}/libs/lib/libcrypto.a -framework IOKit -framework CoreFoundation -lz -mmacosx-version-min=13.3
+#cgo LDFLAGS: ${SRCDIR}/libs/lib/libfido2.a ${SRCDIR}/libs/lib/libcbor.a ${SRCDIR}/libs/lib/libcrypto.a -framework IOKit -framework CoreFoundation -lz
 */
 import "C"

@@ -15,6 +15,7 @@ import (
 
 	"github.com/dlebee/credential-vault/apps/macos/loginbox"
 	"github.com/dlebee/credential-vault/apps/macos/native/biometric"
+	"github.com/dlebee/credential-vault/apps/macos/native/fido2"
 	"github.com/dlebee/credential-vault/apps/macos/native/passkey"
 	"github.com/dlebee/credential-vault/apps/macos/native/prompt"
 	"github.com/dlebee/credential-vault/apps/macos/native/sealer"
@@ -128,12 +129,15 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		bundled = filepath.Join(lay.Resources, "dev-plugins")
 	}
 	eng, err := engine.New(engine.Config{
-		Root:         root,
-		Approver:     approver,
-		TouchID:      biometric.NewChecker(),
-		Sealer:       seal,
-		Passkey:      passkey.New(),
-		PasskeyRP:    passkeyRP,
+		Root:      root,
+		Approver:  approver,
+		TouchID:   biometric.NewChecker(),
+		Sealer:    seal,
+		Passkey:   passkey.New(),
+		PasskeyRP: passkeyRP,
+		// Security keys through libfido2. No PIN prompt yet: a key with a
+		// FIDO2 PIN is refused with a clear error until there is one.
+		SecurityKeys: fido2.New(),
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),
 		Sources:      &toolsrc.Resolver{},
