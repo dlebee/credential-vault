@@ -11,8 +11,6 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sort"
 	"strings"
 	"testing"
 
@@ -50,62 +48,38 @@ func (s *fakeSource) Open(_ context.Context, a releases.Asset) (io.ReadCloser, e
 
 func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
-// release builds an image release the way CI does: an image for arm64
-// and one for amd64, in one release. It returns arm64's image.
+// release builds an image release the way CI does.
 func release(t *testing.T) (*fakeSource, map[string][]byte) {
 	t.Helper()
-	src, imgs := releaseFor(t, "arm64", "amd64")
-	return src, imgs["arm64"]
-}
-
-func releaseFor(t *testing.T, arches ...string) (*fakeSource, map[string]map[string][]byte) {
-	t.Helper()
-	files := map[string][]byte{}
-	imgs := map[string]map[string][]byte{}
-	for i, arch := range arches {
-		r := rand.New(rand.NewSource(int64(i + 1)))
-		disk := make([]byte, 3<<20)
-		for i := range disk {
-			disk[i] = byte(r.Intn(8)) // compressible, like a filesystem
-		}
-		img := map[string][]byte{"Image": []byte("kernel " + arch), "initramfs.gz": []byte("initrd " + arch), "disk.img": disk}
-		imgs[arch] = img
-		var z bytes.Buffer
-		enc, _ := zstd.NewWriter(&z)
-		enc.Write(disk)
-		enc.Close()
-		zb := z.Bytes()
-		half := len(zb) / 2
-		p := arch + "-"
-		files[p+"Image"] = img["Image"]
-		files[p+"initramfs.gz"] = img["initramfs.gz"]
-		files[p+"disk.img.zst.00"] = zb[:half]
-		files[p+"disk.img.zst.01"] = zb[half:]
-		files[p+"loginbox.SHA256SUMS"] = []byte(fmt.Sprintf("%s  Image\n%s  initramfs.gz\n%s  disk.img\n", sum(img["Image"]), sum(img["initramfs.gz"]), sum(disk)))
+	r := rand.New(rand.NewSource(1))
+	disk := make([]byte, 3<<20)
+	for i := range disk {
+		disk[i] = byte(r.Intn(8)) // compressible, like a filesystem
 	}
-	src := &fakeSource{files: files, immutable: true, tag: "loginbox/v" + Version}
-	src.resum()
-	return src, imgs
-}
-
-// resum rewrites SHA256SUMS over every other asset, as package.sh does.
-func (s *fakeSource) resum() {
-	var names []string
-	for n := range s.files {
-		if n != "SHA256SUMS" {
-			names = append(names, n)
-		}
+	img := map[string][]byte{"Image": []byte("kernel"), "initramfs.gz": []byte("initrd"), "disk.img": disk}
+	var z bytes.Buffer
+	enc, _ := zstd.NewWriter(&z)
+	enc.Write(disk)
+	enc.Close()
+	zb := z.Bytes()
+	half := len(zb) / 2
+	files := map[string][]byte{
+		"Image":           img["Image"],
+		"initramfs.gz":    img["initramfs.gz"],
+		"disk.img.zst.00": zb[:half],
+		"disk.img.zst.01": zb[half:],
 	}
-	sort.Strings(names)
+	files["loginbox.SHA256SUMS"] = []byte(fmt.Sprintf("%s  Image\n%s  initramfs.gz\n%s  disk.img\n", sum(img["Image"]), sum(img["initramfs.gz"]), sum(disk)))
 	var sums strings.Builder
-	for _, n := range names {
-		fmt.Fprintf(&sums, "%s  %s\n", sum(s.files[n]), n)
+	for _, n := range []string{"Image", "initramfs.gz", "loginbox.SHA256SUMS", "disk.img.zst.00", "disk.img.zst.01"} {
+		fmt.Fprintf(&sums, "%s  %s\n", sum(files[n]), n)
 	}
-	s.files["SHA256SUMS"] = []byte(sums.String())
+	files["SHA256SUMS"] = []byte(sums.String())
+	return &fakeSource{files: files, immutable: true, tag: "loginbox/v" + Version}, img
 }
 
 func fetcher(t *testing.T, src releases.Source) *Fetcher {
-	return &Fetcher{Dir: filepath.Join(t.TempDir(), "loginbox"), Source: src, Repo: releases.Repo{Owner: "dlebee", Name: "credential-vault"}, Arch: "arm64"}
+	return &Fetcher{Dir: filepath.Join(t.TempDir(), "loginbox"), Source: src, Repo: releases.Repo{Owner: "dlebee", Name: "credential-vault"}}
 }
 
 func TestFetchInstallsTheImage(t *testing.T) {
@@ -143,26 +117,10 @@ func TestFetchRefuses(t *testing.T) {
 		want error
 	}{
 		{"mutable release", func(s *fakeSource) { s.immutable = false }, ErrMutable},
-		{"tampered part", func(s *fakeSource) { s.files["arm64-disk.img.zst.01"][10] ^= 1 }, ErrChecksum},
-		{"tampered kernel", func(s *fakeSource) { s.files["arm64-Image"] = []byte("kernEl") }, ErrChecksum},
+		{"tampered part", func(s *fakeSource) { s.files["disk.img.zst.01"][10] ^= 1 }, ErrChecksum},
+		{"tampered kernel", func(s *fakeSource) { s.files["Image"] = []byte("kernEl") }, ErrChecksum},
 		{"extra asset", func(s *fakeSource) { s.files["evil.sh"] = []byte("x") }, ErrAssets},
-		{"extra asset, listed", func(s *fakeSource) { s.files["evil.sh"] = []byte("x"); s.resum() }, ErrAssets},
-		{"unprefixed asset, listed", func(s *fakeSource) { s.files["Image"] = []byte("x"); s.resum() }, ErrAssets},
-		{"missing part", func(s *fakeSource) { delete(s.files, "arm64-disk.img.zst.01") }, ErrAssets},
-		{"part gap", func(s *fakeSource) {
-			s.files["arm64-disk.img.zst.02"] = s.files["arm64-disk.img.zst.01"]
-			delete(s.files, "arm64-disk.img.zst.01")
-			s.resum()
-		}, ErrAssets},
-		{"other arch missing its listed part", func(s *fakeSource) { delete(s.files, "amd64-disk.img.zst.00") }, ErrAssets},
-		{"no image for this arch", func(s *fakeSource) {
-			for n := range s.files {
-				if strings.HasPrefix(n, "arm64-") {
-					delete(s.files, n)
-				}
-			}
-			s.resum()
-		}, ErrAssets},
+		{"missing part", func(s *fakeSource) { delete(s.files, "disk.img.zst.01") }, ErrAssets},
 		{"no sums", func(s *fakeSource) { delete(s.files, "SHA256SUMS") }, ErrAssets},
 		{"other version", func(s *fakeSource) { s.tag = "loginbox/v9.9.9" }, releases.ErrNotFound},
 	}
@@ -187,10 +145,15 @@ func TestFetchRefuses(t *testing.T) {
 // release list but decompress to another disk are refused.
 func TestFetchChecksTheJoinedDisk(t *testing.T) {
 	src, _ := release(t)
-	lines := strings.Split(string(src.files["arm64-loginbox.SHA256SUMS"]), "\n")
+	bad := strings.Replace(string(src.files["loginbox.SHA256SUMS"]), "  disk.img", "  disk.img", 1)
+	lines := strings.Split(bad, "\n")
 	lines[2] = strings.Repeat("0", 64) + "  disk.img"
-	src.files["arm64-loginbox.SHA256SUMS"] = []byte(strings.Join(lines, "\n"))
-	src.resum()
+	src.files["loginbox.SHA256SUMS"] = []byte(strings.Join(lines, "\n"))
+	var sums strings.Builder
+	for _, n := range []string{"Image", "initramfs.gz", "loginbox.SHA256SUMS", "disk.img.zst.00", "disk.img.zst.01"} {
+		fmt.Fprintf(&sums, "%s  %s\n", sum(src.files[n]), n)
+	}
+	src.files["SHA256SUMS"] = []byte(sums.String())
 	f := fetcher(t, src)
 	if err := f.Fetch(context.Background(), nil); !errors.Is(err, ErrChecksum) {
 		t.Fatalf("got %v", err)
@@ -207,63 +170,12 @@ func TestFetchKeepsOldImageOnFailure(t *testing.T) {
 	if err := f.Fetch(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	src.files["arm64-Image"] = []byte("other")
+	src.files["Image"] = []byte("other")
 	if err := f.Fetch(context.Background(), nil); !errors.Is(err, ErrChecksum) {
 		t.Fatalf("got %v", err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(f.Dir, "Image")); string(b) != "kernel arm64" {
+	if b, _ := os.ReadFile(filepath.Join(f.Dir, "Image")); string(b) != "kernel" {
 		t.Fatalf("old image lost: %q", b)
-	}
-}
-
-// Each Mac gets its own architecture's image, and downloads nothing else.
-func TestFetchTakesThisArchitecture(t *testing.T) {
-	for _, arch := range []string{"arm64", "amd64"} {
-		src, imgs := releaseFor(t, "arm64", "amd64")
-		f := fetcher(t, src)
-		f.Arch = arch
-		var last Progress
-		if err := f.Fetch(context.Background(), func(p Progress) { last = p }); err != nil {
-			t.Fatalf("%s: %v", arch, err)
-		}
-		for n, b := range imgs[arch] {
-			got, err := os.ReadFile(filepath.Join(f.Dir, n))
-			if err != nil || !bytes.Equal(got, b) {
-				t.Fatalf("%s: %s: %v", arch, n, err)
-			}
-		}
-		var want int64
-		for _, n := range src.opened {
-			if n != "SHA256SUMS" && !strings.HasPrefix(n, arch+"-") {
-				t.Errorf("%s: downloaded %s", arch, n)
-			}
-			if n != "SHA256SUMS" {
-				want += int64(len(src.files[n]))
-			}
-		}
-		if last.Total != want || last.Done != want {
-			t.Errorf("%s: progress %+v, want %d", arch, last, want)
-		}
-	}
-}
-
-// Without an image for this Mac, nothing is downloaded.
-func TestFetchRefusesAnotherArchitecture(t *testing.T) {
-	src, _ := releaseFor(t, "arm64")
-	f := fetcher(t, src)
-	f.Arch = "amd64"
-	if err := f.Fetch(context.Background(), nil); !errors.Is(err, ErrAssets) {
-		t.Fatalf("got %v", err)
-	}
-	if len(src.opened) != 1 || f.Installed() {
-		t.Fatalf("opened %v, installed %v", src.opened, f.Installed())
-	}
-}
-
-// The default is this binary's architecture.
-func TestFetchDefaultsToThisBinary(t *testing.T) {
-	if got := (&Fetcher{}).arch(); got != runtime.GOARCH {
-		t.Fatalf("arch %q", got)
 	}
 }
 

@@ -6,13 +6,14 @@
 # guest code, it unpacks the locked Alpine packages, runs mke2fs and
 # cross-compiles cvsend. Each architecture is built twice and the job
 # fails unless both builds are byte for byte the same; the package is made
-# twice and compared (package.sh: <arch>-<file> assets, the disk
-# zstd-compressed in parts under the asset cap, one SHA256SUMS over both
-# architectures), checked with the app's own fetcher for each
-# architecture, and published as one release. The app downloads only its
-# own architecture's assets, from this repository (its id pinned), only
-# from an immutable release, every file checked against SHA256SUMS and the
-# installed files against <arch>-loginbox.SHA256SUMS.
+# twice and compared (package.sh: the disk zstd-compressed in parts under
+# the asset cap), checked with the app's own fetcher, and published:
+# arm64 as loginbox/v<version>, the release the app downloads, and amd64,
+# with the same layout, as loginbox-amd64/v<version>. The app downloads
+# from this repository (its id pinned), only from an immutable release,
+# every file checked against SHA256SUMS and the installed files against
+# loginbox.SHA256SUMS. (Choosing the Intel image on an Intel Mac is the
+# app's follow-up.)
 #
 # The locked packages are kept in a release of their own,
 # loginbox-deps-<hash of both locks>, each file named by its SHA-256:
@@ -139,28 +140,34 @@ jobs:
           set -euo pipefail
           cd apps/macos/images/loginbox
           for a in arm64 amd64; do
-            ARCH=$a ./package.sh "$RUNNER_TEMP/rel"
-            ARCH=$a ./package.sh "$RUNNER_TEMP/rel2"
+            ARCH=$a ./package.sh "$RUNNER_TEMP/rel-$a"
+            ARCH=$a ./package.sh "$RUNNER_TEMP/again"
+            diff -r "$RUNNER_TEMP/rel-$a" "$RUNNER_TEMP/again"
           done
-          diff -r "$RUNNER_TEMP/rel" "$RUNNER_TEMP/rel2"
-          rm -rf "$RUNNER_TEMP/rel2"
+          rm -rf "$RUNNER_TEMP/again"
           cd "$GITHUB_WORKSPACE"
           for a in arm64 amd64; do
-            BOXIMAGE_ARCH=$a BOXIMAGE_RELEASE_DIR="$RUNNER_TEMP/rel" BOXIMAGE_EXPECT_SUMS="$PWD/apps/macos/images/loginbox/out/$a/SHA256SUMS" \
+            BOXIMAGE_RELEASE_DIR="$RUNNER_TEMP/rel-$a" BOXIMAGE_EXPECT_SUMS="$PWD/apps/macos/images/loginbox/out/$a/SHA256SUMS" \
               go test ./core/boximage/ -run TestFetchARealPackage -count=1 -v
+            cat "$RUNNER_TEMP/rel-$a/SHA256SUMS"
           done
-          cat "$RUNNER_TEMP/rel/SHA256SUMS"
 
-      - name: Publish the release
+      - name: Publish the releases
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.t.outputs.version }}
         run: |
           set -euo pipefail
-          # --latest=false: the repository's Latest release stays the app.
-          gh release create "$TAG" "$RUNNER_TEMP"/rel/* -R "$GITHUB_REPOSITORY" \
+          # amd64 first: no app downloads it yet. --latest=false: the
+          # repository's Latest release stays the app.
+          gh release create "loginbox-amd64/v$VERSION" "$RUNNER_TEMP"/rel-amd64/* -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --latest=false \
+            --title "Throwaway login box $VERSION (Intel)" \
+            --notes "The throwaway login box image, version $VERSION, for amd64 (Intel Macs): the same layout as loginbox/v$VERSION (arm64). Checked against SHA256SUMS (assets) and loginbox.SHA256SUMS (installed files). Built twice in this job with identical bytes."
+          gh release create "$TAG" "$RUNNER_TEMP"/rel-arm64/* -R "$GITHUB_REPOSITORY" \
             --verify-tag \
             --latest=false \
             --title "Throwaway login box $VERSION" \
-            --notes "The throwaway login box image, version $VERSION, for arm64 (Apple silicon) and amd64 (Intel). The app downloads its own architecture's assets on first use, checked against SHA256SUMS (assets) and <arch>-loginbox.SHA256SUMS (installed files). Each architecture was built twice in this job with identical bytes."
+            --notes "The throwaway login box image, version $VERSION, for arm64 (Apple silicon); the Intel image is release loginbox-amd64/v$VERSION. Downloaded by the app on first use, checked against SHA256SUMS (assets) and loginbox.SHA256SUMS (installed files). Built twice in this job with identical bytes."

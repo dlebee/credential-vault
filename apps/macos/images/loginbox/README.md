@@ -34,11 +34,10 @@ Build (needs mke2fs 1.47.1+ with -d, zstd for packaging, Go):
 
 A dev build uses the image installed this way. A release build gets it on
 first use (core/boximage): the "Open in a throwaway browser" button
-downloads the assets of its own architecture (`arm64-*` on Apple silicon,
-`amd64-*` on Intel) from release `loginbox/v<VERSION>` of the official
+downloads release `loginbox/v<VERSION>` (arm64) from the official
 repository (its id pinned, the release immutable), shows the progress,
 checks every asset against `SHA256SUMS` and the joined, decompressed files
-against `<arch>-loginbox.SHA256SUMS`, installs them into `<root>/loginbox` in one swap,
+against `loginbox.SHA256SUMS`, installs them into `<root>/loginbox` in one swap,
 and then opens the box. A failed download installs nothing and can be
 retried. The app names the image version it uses (`VERSION` here equals
 `core/boximage.Version`, checked by a test), so an app update can move to
@@ -54,18 +53,18 @@ a new image.
   `SHA256SUMS`. A Mac build and the release runner's are not compared
   (file owners and the disk size differ by host).
 - `ARCH=arm64|amd64 package.sh <dest>` makes that architecture's release
-  assets: `<arch>-Image`, `<arch>-initramfs.gz`,
-  `<arch>-loginbox.SHA256SUMS`, the disk as `<arch>-disk.img.zst.00`,
-  `.01`, … (zstd -19, 200 MiB parts, under the 256 MiB asset cap), and
-  rewrites `SHA256SUMS` over every asset in `<dest>`: packaging both
-  architectures into one folder gives the release. About 340 MB to
-  download per architecture, 1.1 GB installed.
+  assets: `Image`, `initramfs.gz`, `loginbox.SHA256SUMS`, the disk as
+  `disk.img.zst.00`, `.01`, … (zstd -19, 200 MiB parts, under the 256 MiB
+  asset cap) and `SHA256SUMS` over them. arm64 is release
+  `loginbox/v<VERSION>`; amd64, the same layout, is
+  `loginbox-amd64/v<VERSION>` (the app does not fetch it yet: picking it
+  on an Intel Mac is a follow-up). About 340 MB to download, 1.1 GB
+  installed.
 - `.github/workflows/release-loginbox.yml` runs on a `loginbox/v*` tag, on
   one Linux runner (e2fsprogs built from a pinned source release): it
   mirrors the locked packages if needed, builds each architecture twice
   and fails unless the bytes match, packages twice and compares, checks
-  the package with the app's own fetcher for each architecture, then
-  publishes both in one release.
+  each package with the app's own fetcher, then publishes both releases.
 
 ## Release blockers
 
