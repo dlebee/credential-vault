@@ -3,7 +3,7 @@ import { asArray, pick } from "../format.js";
 import { CatalogScreen } from "../screens.jsx";
 import { useScreenState } from "./state.js";
 
-export function CatalogContainer({ bridge, pluginsByVault, settings, setSettings, onTouchId }) {
+export function CatalogContainer({ bridge, pluginsByVault, settings, setSettings, onTouchId, forVault, forVaultLabel }) {
   const screen = useScreenState();
   const [plugins, setPlugins] = useState([]);
 
@@ -30,6 +30,8 @@ export function CatalogContainer({ bridge, pluginsByVault, settings, setSettings
     <CatalogScreen
       plugins={plugins}
       installed={pluginsByVault}
+      forVault={forVault}
+      forVaultLabel={forVaultLabel}
       settings={settings}
       loading={screen.loading}
       error={screen.error}

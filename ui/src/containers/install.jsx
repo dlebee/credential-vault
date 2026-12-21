@@ -40,8 +40,10 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
           return;
         }
         const parts = repoParts(pick(entry, "repository", "Repository"), pick(entry, "path", "Path"));
+        // Started from a vault's page: that vault, no picking again.
+        const given = route.extra && vaults.find((x) => vaultName(x) === route.extra);
         const locked = vaults.find((x) => vaultState(x) !== "open");
-        const target = (locked && vaultName(locked)) || (vaults[0] && vaultName(vaults[0])) || "";
+        const target = (given && vaultName(given)) || (locked && vaultName(locked)) || (vaults[0] && vaultName(vaults[0])) || "";
         if (!target) return;
         setInstallVault(target);
         return planPlugin(bridge, { vault: target, owner: parts.owner, repo: parts.repo, path: parts.path }).then((p) => {
@@ -63,7 +65,8 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
     return () => {
       gone = true;
     };
-  }, [route.vault, vaults.length]);
+  }, [route.vault, route.extra, vaults.length]);
+  const fixed = !!(route.extra && vaults.some((x) => vaultName(x) === route.extra));
 
   return (
     <InstallScreen
@@ -72,6 +75,7 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
       vaults={vaults}
       pluginsByVault={pluginsByVault}
       selectedVault={installVault}
+      fixedVault={fixed}
       setSelectedVault={(n) => {
         setInstallVault(n);
         const cat = catalog.find((p) => pluginId(p) === route.vault);
@@ -91,7 +95,7 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
       error={screen.error}
       onDismissError={screen.dismiss}
       onCancel={() => {
-        go(href("DCatalog"));
+        go(fixed ? href("DVault", route.extra) : href("DCatalog"));
       }}
       onAdd={() =>
         screen.run(

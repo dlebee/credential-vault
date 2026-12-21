@@ -253,6 +253,39 @@ describe("screens", () => {
     expect(text(planned.root)).toContain("Git hosts this vault serves");
   });
 
+  it("adds a plugin from a vault's page into that vault, without picking it again", async () => {
+    // The vault page's Add plugin carries the vault into the catalog.
+    const page = await mount("#/DVault/research");
+    await waitFor(() => !!page.root.querySelector("a[href='#/DCatalog/research']"));
+    document.body.innerHTML = "";
+    // The catalog then adds into that vault.
+    const cat = await mount("#/DCatalog/research");
+    await waitFor(() => !!cat.root.querySelector("a[href='#/DInstall/git/research']"));
+    expect(cat.root.querySelector("a[href='#/DInstall/git/research']").textContent).toContain("Add to research");
+    document.body.innerHTML = "";
+    // The install page uses it: no picker, the plan is for that vault.
+    const bridge = createFakeBridge();
+    const planned = [];
+    const inner = bridge.call.bind(bridge);
+    bridge.call = (cmd, args = {}) => {
+      if (cmd === "plugin.plan") planned.push(args.vault);
+      return inner(cmd, args);
+    };
+    const inst = await mount("#/DInstall/git/research", bridge);
+    await waitFor(() => !!inst.root.querySelector("[aria-label='Into vault']"));
+    expect(text(inst.root)).not.toContain("Which vault");
+    expect(inst.root.querySelector("[aria-label='Into vault']").textContent).toContain("research");
+    expect(inst.root.querySelector("[aria-label='Into vault']").textContent).toContain("locked · unlocking it adds it");
+    expect(planned.length).toBeGreaterThan(0);
+    expect(planned.every((v) => v === "research")).toBe(true);
+    expect([...inst.root.querySelectorAll("button")].some((b) => /^Unlock research and add with /.test(b.textContent.trim()))).toBe(true);
+    document.body.innerHTML = "";
+    // From the catalog alone, the picker stays.
+    const plain = await mount("#/DInstall/git");
+    await waitFor(() => text(plain.root).includes("Which vault"));
+    expect(plain.root.querySelector("[aria-label='Into vault']")).toBeNull();
+  });
+
   it("renders general settings tabs", async () => {
     const { root } = await mount("#/DSettings");
     expect(text(root)).toContain("Lock every vault when the Mac sleeps");

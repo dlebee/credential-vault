@@ -300,7 +300,18 @@ export function App({ bridge }) {
       />
     );
   } else if (route.screen === "DCatalog") {
-    page = <CatalogContainer bridge={bridge} pluginsByVault={pluginsByVault} settings={settings} setSettings={setSettings} onTouchId={onTouchId} />;
+    const forVault = route.vault && findVault(vaults, route.vault) ? route.vault : "";
+    page = (
+      <CatalogContainer
+        bridge={bridge}
+        pluginsByVault={pluginsByVault}
+        settings={settings}
+        setSettings={setSettings}
+        onTouchId={onTouchId}
+        forVault={forVault}
+        forVaultLabel={forVault ? vaultLabel(findVault(vaults, forVault)) : ""}
+      />
+    );
   } else if (route.screen === "DUnlock") {
     page = (
       <UnlockContainer

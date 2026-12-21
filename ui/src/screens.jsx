@@ -479,7 +479,7 @@ export function PluginsScreen({
                   </a>
                 );
               })}
-              <a href={href("DCatalog")} class="btn q s">
+              <a href={href("DCatalog", name)} class="btn q s">
                 + Add plugin
               </a>
             </div>
@@ -1019,7 +1019,7 @@ export function VaultSettingsScreen({ vault, now, onKeep, onLock, pending, onDes
   );
 }
 
-export function CatalogScreen({ plugins, installed, settings, loading, error, onCatalogSettings, onDismissError }) {
+export function CatalogScreen({ plugins, installed, settings, loading, error, onCatalogSettings, onDismissError, forVault, forVaultLabel }) {
   const list = asArray(plugins);
   const cat = (settings && settings.catalog) || {};
   return (
@@ -1057,9 +1057,13 @@ export function CatalogScreen({ plugins, installed, settings, loading, error, on
                 <span class="mut" style={{ fontSize: "12px" }}>
                   {where ? "In " + where : "Not added"}
                 </span>
-                <a href={href("DInstall", id)} class="btn s">
-                  Add to a vault…
-                </a>
+                {forVault && asArray(installed[forVault]).some((r) => pluginId(r) === id) ? (
+                  <span class="mut small">Already in {forVaultLabel || forVault}</span>
+                ) : (
+                  <a href={forVault ? href("DInstall", id, forVault) : href("DInstall", id)} class="btn s">
+                    {forVault ? "Add to " + (forVaultLabel || forVault) + "…" : "Add to a vault…"}
+                  </a>
+                )}
               </div>
             </div>
           );
@@ -1176,7 +1180,7 @@ export function InstallProgress({ progress, fallback }) {
   );
 }
 
-export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, setSelectedVault, variables, setVariables, customHost, setCustomHost, pending, error, onAdd, onCancel, onDismissError, progress, optionalChosen, onToggleOptional }) {
+export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, setSelectedVault, fixedVault, variables, setVariables, customHost, setCustomHost, pending, error, onAdd, onCancel, onDismissError, progress, optionalChosen, onToggleOptional }) {
   if (!plan) {
     return (
       <main class="page">
@@ -1223,6 +1227,15 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
           {pick(plan, "tag", "Tag")} matches its SHA256SUMS
         </span>
       </div>
+      {fixedVault ? (
+        <p class="install-into" aria-label="Into vault">
+          Into <b>{vaultLabel(vaults.find((v) => vaultName(v) === vault) || { name: vault })}</b>
+          <span class="mut small">
+            {" · "}
+            {vaults.some((v) => vaultName(v) === vault && vaultState(v) !== "open") ? "locked · unlocking it adds it" : "open"}
+          </span>
+        </p>
+      ) : (
       <section>
         <h3 class="h">Which vault</h3>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
@@ -1247,6 +1260,7 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
           })}
         </div>
       </section>
+      )}
       {vars.map((vr) => {
         const vname = pick(vr, "name", "Name");
         const choices = asArray(pick(vr, "choices", "Choices"));
