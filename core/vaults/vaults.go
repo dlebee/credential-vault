@@ -417,6 +417,9 @@ type window struct {
 	gen    uint64
 	remind Timer
 	lock   Timer
+	// pending is the reason of an UnlockPending whose disk has not opened
+	// yet; Opened records it on vault.unlocked.
+	pending string
 }
 
 // Open prepares root and returns a manager. Existing vaults are locked:
@@ -604,7 +607,10 @@ func (m *Manager) Opened(name string) error {
 	if w == nil {
 		return nil
 	}
-	return m.audit(name, name, AuditUnlocked, map[string]string{"for": w.until.Sub(m.now()).Round(time.Second).String()})
+	// The same fields as Unlock's entry: the window and who asked and why.
+	reason := w.pending
+	w.pending = ""
+	return m.audit(name, name, AuditUnlocked, unlockedFields(w.until.Sub(m.now()).Round(time.Second), reason))
 }
 
 // AbortUnlock closes the window UnlockPending opened when the disk did not
@@ -720,6 +726,9 @@ func (m *Manager) unlock(ctx context.Context, name, reason string, d time.Durati
 		return nil, err
 	}
 	m.arm(name, until)
+	if action == AuditUnlocking {
+		m.windows[name].pending = reason
+	}
 	m.emit(Event{Kind: EventUnlocked, Name: name, Until: until})
 	out := bytes.Clone(disk)
 	wipe(disk)

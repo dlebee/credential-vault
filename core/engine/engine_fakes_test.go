@@ -1192,8 +1192,12 @@ func TestFailedDiskOpenIsNotAnUnlock(t *testing.T) {
 	if err := h.eng.Unlock(context.Background(), "prod", "unlock prod", 0); err != nil {
 		t.Fatal(err)
 	}
-	if !auditHas(t, h, "prod", vaults.AuditUnlocked) {
+	rows, err := h.eng.Audit("prod", audit.Filter{Kind: vaults.AuditUnlocked})
+	if err != nil || len(rows) == 0 {
 		t.Fatal("no vault.unlocked once the disk opened")
+	}
+	if rows[0].Fields["reason"] != "unlock prod" {
+		t.Fatalf("vault.unlocked lost who asked and why: %v", rows[0].Fields)
 	}
 	if err := h.eng.Lock("prod"); err != nil {
 		t.Fatal(err)
