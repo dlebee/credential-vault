@@ -18,6 +18,7 @@ import (
 	"unsafe"
 
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 )
@@ -144,6 +145,25 @@ func readSnapshot(root string) (snapshotMeta, error) {
 func restoreSnapshot(h *harness, meta snapshotMeta) error {
 	if err := importSealer(h.Sealer, meta.SealerGen, meta.SealerKeys); err != nil {
 		return err
+	}
+	// The copy moved paths and retargeted tool locks, so the files no
+	// longer match their MACs: trust them as they are now, as a person
+	// would with Settings, Recovery, Trust changed files.
+	// A seed whose sign-in key is invalidated (the recovery seed) cannot
+	// unwrap: there is nothing to trust until it is recovered.
+	usable := false
+	for _, k := range meta.SealerKeys {
+		if len(k.Priv) > 0 && k.Gen == meta.SealerGen {
+			usable = true
+		}
+	}
+	if done, err := h.Engine.SetupDone(); err == nil && done && usable {
+		if err := h.Bio.Script(biometric.Approved); err != nil {
+			return err
+		}
+		if _, err := h.Engine.TrustState(context.Background()); err != nil {
+			return fmt.Errorf("cv-uitest: trust restored files: %w", err)
+		}
 	}
 	for _, code := range meta.RecoveryCodes {
 		if err := h.Prompt.ShowRecoveryCode(context.Background(), []byte(code)); err != nil {

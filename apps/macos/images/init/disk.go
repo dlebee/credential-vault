@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 
 	"github.com/dlebee/credential-vault/guest/agent"
 )
@@ -86,17 +87,40 @@ func installCVExec() error {
 }
 
 func prepareDisk(ctx context.Context, key []byte) error {
-	if isLUKS(ctx) {
+	luks := isLUKS(ctx)
+	step := planDisk(luks, headerOnDisk())
+	switch step {
+	case stepNone:
 		return nil
-	}
-	say("formatting a new LUKS2 data disk")
-	if err := cryptsetup(ctx, key, "luksFormat", "--type", "luks2", "--pbkdf", "pbkdf2", "--batch-mode", "--key-file=-", diskDevice); err != nil {
-		return err
+	case stepFormat:
+		if luks {
+			// Stopped inside luksFormat: a header with no keyslot, which
+			// nobody can open and which never held data.
+			say("finishing a LUKS2 format that was stopped before its key was written")
+		} else {
+			say("formatting a new LUKS2 data disk")
+		}
+		if err := cryptsetup(ctx, key, "luksFormat", "--type", "luks2", "--pbkdf", "pbkdf2", "--batch-mode", "--key-file=-", diskDevice); err != nil {
+			return err
+		}
 	}
 	if err := cryptsetup(ctx, key, "luksOpen", "--batch-mode", "--key-file=-", diskDevice, mapperName); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "mke2fs", "-q", "-t", "ext4", "-L", "cvdata", "/dev/mapper/"+mapperName)
+	mapped := "/dev/mapper/" + mapperName
+	if step == stepCheck {
+		if mapperHasFS(mapped) {
+			// A disk formatted before the ready mark existed: keep it.
+			if err := cryptsetup(context.Background(), nil, "luksClose", mapperName); err != nil {
+				return err
+			}
+			return markReady(ctx)
+		}
+		// The key was written but mkfs never finished: the disk opens, has
+		// no filesystem, and never held data.
+		say("making the filesystem a stopped first unlock did not finish")
+	}
+	cmd := exec.CommandContext(ctx, "mke2fs", "-F", "-q", "-t", "ext4", "-L", "cvdata", mapped)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -104,10 +128,36 @@ func prepareDisk(ctx context.Context, key []byte) error {
 		_ = cryptsetup(context.Background(), nil, "luksClose", mapperName)
 		return fmt.Errorf("mkfs: %w: %s", err, clip(out.Bytes()))
 	}
+	syscall.Sync()
 	if err := cryptsetup(context.Background(), nil, "luksClose", mapperName); err != nil {
 		return err
 	}
-	return nil
+	return markReady(ctx)
+}
+
+// markReady labels the LUKS2 header once the first format has finished,
+// so a later unlock never mistakes this disk for an unfinished one.
+func markReady(ctx context.Context) error {
+	syscall.Sync()
+	return cryptsetup(ctx, nil, "config", "--label", readyLabel, diskDevice)
+}
+
+func headerOnDisk() luksInfo {
+	f, err := os.Open(diskDevice)
+	if err != nil {
+		return luksInfo{}
+	}
+	defer f.Close()
+	return readLUKS(f)
+}
+
+func mapperHasFS(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return hasExt4(f)
 }
 
 func isLUKS(ctx context.Context) bool {

@@ -97,4 +97,4 @@ go test -race -count=1 -tags fakes ./...
 
 ## Tools
 
-`linode-cli` comes from `pypi:linode-cli` as a hashed wheel plus dependency wheels, `entry: linodecli`. PEP 440 pre-releases such as `1.0.0b0` are skipped in the version list. Runtimes: `libc`, `python`, `certs`. Check: `["linode-cli","--version"]`. A headless arm64 vault printed `linode-cli v5.72.0`.
+`linode-cli` comes from `pypi:linode-cli` as a hashed wheel plus dependency wheels, `entry: linodecli`. PEP 440 pre-releases such as `1.0.0b0` are skipped in the version list. Runtimes: `libc`, `python`, `certs`. Check: `["linode-cli","--version"]`. A headless arm64 vault printed `linode-cli v5.72.0`. Its launcher sets `LINODE_CLI_SUPPRESS_VERSION_WARNING=1` (0.1.1), which hides linode-cli's "please update" notice, useless in a vault. It does not stop the "Unable to determine if a new linode-cli package is available" line: in 5.72.0 linode-cli asks PyPI whenever the API's spec is newer than its own, the vault cannot reach PyPI, and only `--suppress-warnings` skips that request (checked with a local stand-in API and PyPI unreachable; the output follows either way). Whether to add that flag is still open.

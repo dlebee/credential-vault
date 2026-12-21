@@ -1,11 +1,14 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -90,7 +93,7 @@ func TestMacHookupOnlyOfficialGit(t *testing.T) {
 		{ID: "git", Repository: "github.com/example/cv-git"},
 		{ID: "evil", Repository: manifest.OfficialRepository},
 	} {
-		raw, _ := e.hostMacHookup("dev", m.ID, m, req("on"))
+		raw, _ := e.hostMacHookup(context.Background(), "dev", m.ID, m, req("on"))
 		if !strings.Contains(string(raw), "has no Mac hookup") {
 			t.Fatalf("%s/%s got %s", m.Repository, m.ID, raw)
 		}
@@ -98,8 +101,96 @@ func TestMacHookupOnlyOfficialGit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".gitconfig")); err == nil {
 		t.Fatal("a refused plugin wrote ~/.gitconfig")
 	}
-	raw, _ := e.hostMacHookup("dev", "git", &manifest.Manifest{ID: "git", Repository: manifest.OfficialRepository}, req("get"))
+	raw, _ := e.hostMacHookup(context.Background(), "dev", "git", &manifest.Manifest{ID: "git", Repository: manifest.OfficialRepository}, req("get"))
 	if !strings.Contains(string(raw), `"state":"off"`) {
 		t.Fatalf("official get: %s", raw)
+	}
+}
+
+// stubApprover answers every Touch ID request with result and records it.
+type stubApprover struct {
+	mu     sync.Mutex
+	result biometric.Result
+	reqs   []biometric.Request
+}
+
+func (s *stubApprover) Approve(_ context.Context, req biometric.Request) (biometric.Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reqs = append(s.reqs, req)
+	return s.result, nil
+}
+
+// plugin.wasm asking for "on" is not the person's consent: without the
+// app's own Touch ID approval ~/.gitconfig is not touched. With it, the
+// include is added and the prompt names the plugin and git on this Mac.
+// Off needs no approval; on when the include is already there asks nothing.
+func TestGitMacHookupOnNeedsApproval(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".gitconfig")
+	m := &manifest.Manifest{ID: "git", Name: "Git", Repository: manifest.OfficialRepository}
+	req := func(op string) protocol.Request {
+		r, err := protocol.NewRequest(protocol.NumberID(1), "macHookup", map[string]string{"op": op})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	// No approver at all: refused.
+	e := &Engine{root: t.TempDir()}
+	raw, _ := e.hostMacHookup(context.Background(), "dev", "git", m, req("on"))
+	if !strings.Contains(string(raw), `"error"`) {
+		t.Fatalf("on without an approver: %s", raw)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("on without an approver wrote ~/.gitconfig")
+	}
+
+	for _, res := range []biometric.Result{biometric.Cancelled, biometric.TimedOut, biometric.Unavailable} {
+		appr := &stubApprover{result: res}
+		e := &Engine{root: t.TempDir(), approver: appr}
+		raw, _ := e.hostMacHookup(context.Background(), "dev", "git", m, req("on"))
+		if !strings.Contains(string(raw), "not approved") {
+			t.Fatalf("on with %s: %s", res, raw)
+		}
+		if len(appr.reqs) != 1 {
+			t.Fatalf("on with %s asked %d times", res, len(appr.reqs))
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("on with %s wrote ~/.gitconfig", res)
+		}
+	}
+
+	appr := &stubApprover{result: biometric.Approved}
+	root := t.TempDir()
+	e = &Engine{root: root, approver: appr}
+	raw, _ = e.hostMacHookup(context.Background(), "dev", "git", m, req("on"))
+	if !strings.Contains(string(raw), `"state":"on"`) {
+		t.Fatalf("approved on: %s", raw)
+	}
+	if len(appr.reqs) != 1 {
+		t.Fatalf("approved on asked %d times", len(appr.reqs))
+	}
+	reason := appr.reqs[0].Reason
+	if appr.reqs[0].Vault != "dev" || !strings.Contains(reason, "Git") || !strings.Contains(reason, "git on this Mac") || !strings.Contains(reason, "~/.gitconfig") {
+		t.Fatalf("reason %q vault %q", reason, appr.reqs[0].Vault)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(got), hookupBegin) || !strings.Contains(string(got), filepath.Join(root, "exports", "git", "config")) {
+		t.Fatalf("~/.gitconfig after approved on: %q %v", got, err)
+	}
+
+	// Already on: no second prompt.
+	raw, _ = e.hostMacHookup(context.Background(), "dev", "git", m, req("on"))
+	if !strings.Contains(string(raw), `"state":"on"`) || len(appr.reqs) != 1 {
+		t.Fatalf("second on: %s asked %d", raw, len(appr.reqs))
+	}
+	// Off is free.
+	appr.result = biometric.Cancelled
+	raw, _ = e.hostMacHookup(context.Background(), "dev", "git", m, req("off"))
+	if !strings.Contains(string(raw), `"state":"off"`) || len(appr.reqs) != 1 {
+		t.Fatalf("off: %s asked %d", raw, len(appr.reqs))
 	}
 }

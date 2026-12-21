@@ -16,7 +16,6 @@ const stateVersion = 1
 const (
 	howInstall     = "At install"
 	howValuePrefix = "Your value: "
-	howTouchPrefix = "Touch ID, "
 	howBlockPrefix = "You blocked it, "
 )
 
@@ -28,6 +27,8 @@ type fileState struct {
 	Vault   string                  `json:"vault"`
 	Plugins map[string]*pluginState `json:"plugins"`
 	Rules   []storedRule            `json:"rules"`
+	// MAC authenticates the file with the state key (core/statemac).
+	MAC string `json:"mac,omitempty"`
 }
 
 type pluginState struct {
@@ -301,11 +302,11 @@ func (st *fileState) removalText(host string) string {
 	return host
 }
 
-func (st *fileState) addAsked(plugin, host, why, via string, at time.Time) {
+func (st *fileState) addAsked(plugin, host, why, via, howName string, at time.Time) {
 	src := source{
 		Plugin: plugin,
 		Kind:   Asked,
-		How:    howTouchPrefix + formatWhen(at),
+		How:    howName + ", " + formatWhen(at),
 		Reason: why,
 		Via:    via,
 	}

@@ -74,6 +74,28 @@ Each vault then gets a random 32-byte disk key, sealed to the master key with AE
 
 `Destroy` removes one vault folder. The sign-in stays. `DestroyAll` removes every vault folder, `identity.json`, and the sealer key. Audit logs stay.
 
+## Unlock rule
+
+The unlock credential is global: one rule for the installation, not one per vault. The rule splits the master key (Shamir, `internal/shamir`) into one share per slot; any `k` slots rebuild it, and a check in `identity.json` (HMAC of the rebuilt key) tells a wrong combination apart. A slot counts once toward `k` and can hold several options, each sealing the same share for one method, so a spare security key is a second option in the key's slot. Every vault keeps its own disk key and its own lock window; the rule only decides what opens the master key, which is what one Touch ID approval opened before.
+
+Methods are built into the app (`Method` in `method.go`): Touch ID today, through the existing sealer port. Each method has its own `PromptOptions`; Touch ID keeps the password fallback off, as the native sheets do.
+
+- Setup is two steps, recovery code first. `BeginSetup` makes the master key and the recovery code, shows and checks the code, and keeps both in memory only (for `PendingSetupTTL`, 15 minutes): nothing is written and no key is made. `FinishSetup(method)` enrols the chosen method (Touch ID is the only one today; any other is `ErrMethodNotAvailable`), proves it opens the master key, then writes the rule format with the rule "Touch ID alone" in one write. A failed method writes nothing and keeps the code waiting. `Setup` is both at once. The engine refuses to begin on a Mac whose prompt-free check says Touch ID is not available, so no code is shown for a setup that could not finish.
+- `AdoptUnlockRule` moves an earlier installation (Touch ID wraps the master key) to the rule "Touch ID alone" with one Touch ID prompt. Only `identity.json` changes, in one atomic write, after a copy of it is kept as `identity.v1.json`. Vault files and the recovery record stay byte for byte. `RestoreTouchIDOnly` puts the copy back. The copy is dropped once the rule asks for more than Touch ID (it would open every vault with Touch ID alone) or when recovery replaces the Touch ID key. The engine offers the move at start; `CV_NO_MIGRATE` turns the offer and the move off.
+- `SetUnlockRule` replaces the rule after meeting the current one.
+- `Recover` runs only when the Touch ID key is gone for good (the Secure Enclave says so). It makes a new Touch ID key and rebuilds the person's rule as it was. It never changes the rule.
+- `ResetUnlockRule` replaces the rule with the recovery code as proof: the explicit, audited (`by=recovery-code`) way to drop a method that is lost for good. The app cannot tell a lost security key from an unplugged one, so it never decides that by itself.
+
+- `MethodsUsable` reports, per registered method, its own prompt-free check (`Method.Usable`): whether its key is still intact. It does not say whether a sensor can be used right now, and an unplugged key reports usable.
+
+Every rule change writes `identity.json` once; a failure leaves the previous rule and the recovery code as they were.
+
+A Mac with no usable Touch ID (no sensor, none paired, no fingerprint enrolled) gets `sealer.ErrNoBiometry`, never `ErrNotApproved` or an OS status: setup stops before anything is written or shown; unlock fails and nothing is recovered while the key itself is intact, so it works again once Touch ID is back.
+
+The Mac password (`macpassword`, when `Config.MacPassword` is set) is a second Secure Enclave method: its key is approved with the login password in the system sheet, which shows the reason, so it approves actions without a confirmation window. It is not bound to the fingerprints. Setup can start with it (`FinishSetup(ctx, MethodMacPassword)`), so a Mac without Touch ID can finish setup, and it can be added, stopped and used again like the other methods. Anyone who knows the login password can meet a rule it is in, for every vault.
+
+Limitation: `Recover` only replaces a dead Touch ID key. A Mac where the Touch ID key is gone and no new one can be made, or an installation whose only method is a Mac password key that stopped working, cannot finish recovery in the app: the 12 words are still right, but nothing makes a replacement key and puts it in the rule. `ResetUnlockRule` could, after `EnrollMethod` registers a new key, but the app does not offer that yet. While a Mac password is in the rule beside Touch ID, either one still opens the vaults.
+
 ## Recovery code
 
 128 random bits, written as 12 words from the BIP-39 English list, the same words hardware wallets use. The last word carries a 4-bit SHA-256 checksum:
@@ -104,9 +126,9 @@ A window schedules two callbacks: `Reminder` at `until - lead` (default lead 2 m
   audit/_install/               sign-in events
 ```
 
-Directories are `0700`. JSON is written to a temporary file in the same directory, synced, and renamed. `identity.json` holds the sealer `KeyRef`, the master key wrapped by the sealer, and the recovery salt and seal. `vault.json` holds the name, resources, unlock window, and the disk key wrapped by the master key (`CVK1` || nonce || ciphertext).
+Directories are `0700`. JSON is written to a temporary file in the same directory, synced, and renamed. `identity.json` (version 2) holds the registered methods, the unlock rule (each option's sealed share), the check, and the recovery salt and seal. Version 1 held the sealer `KeyRef` and the master key wrapped by the sealer instead of the methods and the rule; `identity.v1.json` is that file kept after the move. `vault.json` holds the name, resources, unlock window, and the disk key wrapped by the master key (`CVK1` || nonce || ciphertext).
 
-Audit kinds include `vault.created`, `vault.configured`, `vault.unlocked`, `vault.locked`, `vault.kept-open`, `vault.destroyed`, `vaults.destroyed`, `approval.refused`, `vault.unlock-failed`, `recovery.created`, `recovery.rotated`, `recovery.used`, `recovery.rejected`, and `vault.recovered`. Fields are durations, sizes, and causes. A refusal is audited. A reminder is an event and is not an audit record.
+Audit kinds include `vault.created`, `vault.configured`, `vault.unlocked`, `vault.locked`, `vault.kept-open`, `vault.destroyed`, `vaults.destroyed`, `approval.refused`, `vault.unlock-failed`, `recovery.created`, `recovery.rotated`, `recovery.used`, `recovery.rejected`, `vault.recovered`, `unlock.rule-adopted`, `unlock.rule-restored`, `unlock.rule-set` and `unlock.rule-reset`. Fields are durations, sizes, and causes. A refusal is audited. A reminder is an event and is not an audit record.
 
 ## Decisions
 

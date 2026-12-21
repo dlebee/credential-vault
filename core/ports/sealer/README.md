@@ -30,6 +30,8 @@ Approve(ctx, Request{Vault, Reason}) (Result, error)
 | `ErrNotApproved` | The fresh prompt was not `Approved`. |
 | `ErrKeyInvalidated` | Biometric enrolment changed after `CreateKey`. `Delete` still works. |
 | `ErrUnknownKey` | The reference is empty, unknown, or the label does not match. |
+| `ErrNoBiometry` | This Mac has no usable Touch ID: no sensor, none paired, or no fingerprint enrolled. Only those causes; `CreateKey` and `Unwrap`. |
+| `ErrEnclave` | Any other Secure Enclave or OS failure, with the OS detail wrapped. |
 
 ## Decisions
 

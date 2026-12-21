@@ -74,15 +74,16 @@ func (a *Agent) serveControl(ctx context.Context, conn *connReader, plugin strin
 		if err != nil {
 			break
 		}
-		if integrationMethod(c.Msg) {
+		line, err := appRequest(c.Msg)
+		if err != nil {
 			// Integration calls (cv/git/v1/git-credential, ...) carry
 			// tokens and kubeconfigs between daemons in this vault. They
 			// come only through the supervisor's relay, never from the Mac,
 			// so plugin.wasm cannot ask a daemon for them.
-			writeDaemonError(&mu, enc, c, errIntegrationFromApp)
+			writeDaemonError(&mu, enc, c, err)
 			continue
 		}
-		if err := links.send(fctx, c.Daemon, c.Msg); err != nil {
+		if err := links.send(fctx, c.Daemon, line); err != nil {
 			writeDaemonError(&mu, enc, c, err)
 		}
 	}
@@ -91,32 +92,108 @@ func (a *Agent) serveControl(ctx context.Context, conn *connReader, plugin strin
 	links.wait()
 }
 
-var errIntegrationFromApp = errors.New("integration calls come only from plugins in this vault")
+var (
+	errIntegrationFromApp = errors.New("integration calls come only from plugins in this vault")
+	errRequestFromApp     = errors.New("control lines from the app must be one JSON-RPC request")
+)
 
-// integrationMethod reports a request whose method is an integration call:
-// <namespace>/v<N>/<call>, so it contains a slash. Plain daemon methods
-// (status, login, ...) never do.
-// Every top-level "method" key counts, so a line naming it twice cannot
-// show one method here and another to the daemon.
-func integrationMethod(msg json.RawMessage) bool {
+// appRequestFields are the only members a line from the app may have: the
+// engine sends JSON-RPC requests and nothing else (protocol.Request).
+var appRequestFields = []string{"jsonrpc", "id", "method", "params"}
+
+// appRequest checks one line the app sends to a daemon and returns the line
+// to forward in its place.
+//
+// Daemons decode with encoding/json, which matches member names ignoring
+// case (Unicode simple folding) and keeps the last of several. A check
+// that read only the exact key "method" would judge one method while the
+// daemon ran another, for example {"Method":"cv/git/v1/git-credential"}.
+// So the line must be a single object whose members are exactly the
+// request fields, each spelled in lower case, none repeated in any case.
+// The method must be a string without a slash: integration calls
+// (<namespace>/v<N>/<call>) come only from daemons in this vault.
+//
+// The returned line is re-encoded from the members checked here, so the
+// daemon reads exactly what was judged.
+func appRequest(msg json.RawMessage) (json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(msg))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return false
+		return nil, errRequestFromApp
 	}
+	fields := make(map[string]json.RawMessage, len(appRequestFields))
+	var seen []string
 	for dec.More() {
-		k, err := dec.Token()
+		t, err := dec.Token()
 		if err != nil {
-			return true
+			return nil, errRequestFromApp
+		}
+		k, ok := t.(string)
+		if !ok {
+			return nil, errRequestFromApp
 		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return true
+			return nil, errRequestFromApp
 		}
-		if k != "method" {
+		for _, prev := range seen {
+			if strings.EqualFold(prev, k) {
+				return nil, errRequestFromApp
+			}
+		}
+		seen = append(seen, k)
+		if !knownAppField(k) {
+			return nil, errRequestFromApp
+		}
+		fields[k] = v
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return nil, errRequestFromApp
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errRequestFromApp
+	}
+
+	raw, ok := fields["method"]
+	if !ok || len(raw) == 0 || raw[0] != '"' {
+		return nil, errRequestFromApp
+	}
+	var method string
+	if err := json.Unmarshal(raw, &method); err != nil {
+		return nil, errRequestFromApp
+	}
+	if strings.Contains(method, "/") {
+		return nil, errIntegrationFromApp
+	}
+	canon, err := json.Marshal(method)
+	if err != nil {
+		return nil, errRequestFromApp
+	}
+	fields["method"] = canon
+
+	var out bytes.Buffer
+	out.WriteByte('{')
+	first := true
+	for _, name := range appRequestFields {
+		v, ok := fields[name]
+		if !ok {
 			continue
 		}
-		var m string
-		if json.Unmarshal(v, &m) != nil || strings.Contains(m, "/") {
+		if !first {
+			out.WriteByte(',')
+		}
+		first = false
+		out.WriteByte('"')
+		out.WriteString(name)
+		out.WriteString(`":`)
+		out.Write(v)
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
+}
+
+func knownAppField(k string) bool {
+	for _, name := range appRequestFields {
+		if k == name {
 			return true
 		}
 	}
@@ -141,7 +218,7 @@ func daemonErrorText(err error) string {
 		return "daemon not connected"
 	case errors.Is(err, supervisor.ErrUnknownPlugin):
 		return "unknown plugin"
-	case errors.Is(err, errIntegrationFromApp):
+	case errors.Is(err, errIntegrationFromApp), errors.Is(err, errRequestFromApp):
 		return err.Error()
 	default:
 		return "daemon control failed"

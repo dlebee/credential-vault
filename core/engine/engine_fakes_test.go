@@ -127,7 +127,26 @@ type nopUnlock struct{}
 
 func (nopUnlock) Unlock(context.Context, []byte) error { return nil }
 
+// diskGate is the fake guest's disk: it opens unless a test set refuse.
+type diskGate struct {
+	mu     sync.Mutex
+	refuse error
+}
+
+func (d *diskGate) Unlock(context.Context, []byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.refuse
+}
+
+func (d *diskGate) set(err error) {
+	d.mu.Lock()
+	d.refuse = err
+	d.mu.Unlock()
+}
+
 type harness struct {
+	disk      diskGate
 	t         *testing.T
 	root      string
 	eng       *engine.Engine
@@ -142,6 +161,9 @@ type harness struct {
 	caFile    string
 	secretOut string
 	box       *loginboxfake.Box
+	enc       *sealfake.Enclave
+	daemon    func(plugin, daemonName, installed string) (string, error)
+	opts      []func(*engine.Config)
 }
 
 var (
@@ -210,7 +232,7 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	t.Helper()
 	dist, daemon := requireHello(t)
 	// Unix channel sockets live under Root; darwin sun_path is 104 bytes.
@@ -240,35 +262,49 @@ func newHarness(t *testing.T) *harness {
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
-	eng, err := engine.New(engine.Config{
-		Root:        root,
-		Approver:    bio,
-		Sealer:      enc,
-		Hypervisor:  hyper,
-		Prompt:      pr,
+	h.enc = enc
+	h.daemon = func(plugin, daemonName, installed string) (string, error) {
+		if plugin == "hello" && daemonName == "hellod" {
+			return daemon, nil
+		}
+		if daemonName == "noopd" {
+			return noopdBin, nil
+		}
+		return installed, nil
+	}
+	h.opts = opts
+	h.eng = h.newEngine()
+	return h
+}
+
+// newEngine starts an engine on the harness root, as the app does at
+// launch. A test that restarts closes the previous engine first.
+func (h *harness) newEngine() *engine.Engine {
+	h.t.Helper()
+	cfg := engine.Config{
+		Root:        h.root,
+		Approver:    h.bio,
+		Sealer:      h.enc,
+		Hypervisor:  h.hyper,
+		Prompt:      h.prompt,
 		LoginBox:    h.box,
 		DialContext: h.dial,
 		Resolver:    pubDNS{},
-		Clock:       clock,
+		Clock:       h.clock,
 		Arch:        runtime.GOARCH,
 		// Not the public sites: nothing here may download a runtime.
-		Sources: &toolsrc.Resolver{KubeBase: "http://127.0.0.1:1"},
-		DaemonFile: func(plugin, daemonName, installed string) (string, error) {
-			if plugin == "hello" && daemonName == "hellod" {
-				return daemon, nil
-			}
-			if daemonName == "noopd" {
-				return noopdBin, nil
-			}
-			return installed, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+		Sources:    &toolsrc.Resolver{KubeBase: "http://127.0.0.1:1"},
+		DaemonFile: h.daemon,
 	}
-	t.Cleanup(func() { _ = eng.Close() })
-	h.eng = eng
-	return h
+	for _, opt := range h.opts {
+		opt(&cfg)
+	}
+	eng, err := engine.New(cfg)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = eng.Close() })
+	return eng
 }
 
 func (h *harness) dial(ctx context.Context, network, address string) (net.Conn, error) {
@@ -300,7 +336,7 @@ func (h *harness) guest(g vmfake.GuestEnv) {
 		ToolsDir:   filepath.Join(dir, "tools"),
 		DaemonsDir: filepath.Join(dir, "daemons"),
 		Supervisor: sup,
-		Unlocker:   nopUnlock{},
+		Unlocker:   &h.disk,
 		DialHost:   func() (net.Conn, error) { return g.DialHost(3128) },
 	})
 	if err != nil {
@@ -1124,6 +1160,50 @@ func TestUnlockAfterApprovalBeforeVM(t *testing.T) {
 
 // A Lock while the VM is still starting must not leave a session behind.
 // The next unlock used to fail with "vault prod is already open".
+// A disk that does not open (here: no usable keyslot) is recorded as a
+// failed unlock, never as an unlock or as a lock by the user, and the
+// vault stays locked. Once the disk opens, the unlock is recorded.
+func TestFailedDiskOpenIsNotAnUnlock(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	h.approve(1)
+	if _, err := h.eng.CreateVault(context.Background(), "prod", vaults.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	h.disk.set(errors.New("luks open /dev/vda: exit status 1: No usable keyslot is available."))
+	h.approve(1)
+	err := h.eng.Unlock(context.Background(), "prod", "unlock prod", 0)
+	if err == nil || !strings.Contains(err.Error(), "No usable keyslot") {
+		t.Fatalf("unlock with a refused disk: %v", err)
+	}
+	if !auditHas(t, h, "prod", vaults.AuditUnlocking) || !auditHas(t, h, "prod", vaults.AuditUnlockFailed) {
+		t.Fatal("want vault.unlocking then vault.unlock-failed")
+	}
+	if auditHas(t, h, "prod", vaults.AuditUnlocked) || auditHas(t, h, "prod", vaults.AuditLocked) {
+		t.Fatal("a failed open was recorded as an unlock or a lock")
+	}
+	list, err := h.eng.ListVaults()
+	if err != nil || len(list) != 1 || list[0].State == "open" {
+		t.Fatalf("after a failed open: %+v %v", list, err)
+	}
+
+	h.disk.set(nil)
+	h.approve(1)
+	if err := h.eng.Unlock(context.Background(), "prod", "unlock prod", 0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.eng.Audit("prod", audit.Filter{Kind: vaults.AuditUnlocked})
+	if err != nil || len(rows) == 0 {
+		t.Fatal("no vault.unlocked once the disk opened")
+	}
+	if rows[0].Fields["reason"] != "unlock prod" {
+		t.Fatalf("vault.unlocked lost who asked and why: %v", rows[0].Fields)
+	}
+	if err := h.eng.Lock("prod"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLockWhileStarting(t *testing.T) {
 	h := newHarness(t)
 	h.setup()

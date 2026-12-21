@@ -8,6 +8,7 @@ const TOUCH_CMDS = new Set([
   "setup.start",
   "vault.create",
   "vault.unlock",
+  "unlock.primary",
   "vault.keepOpen",
   "vault.destroy",
   "vault.destroyAll",
@@ -18,6 +19,7 @@ const TOUCH_CMDS = new Set([
   "plugin.update",
   "rules.unblock",
   "settings.catalog",
+  "state.trust",
   "vault.configure",
   "vault.setShells",
   "mcp.setEnabled",
@@ -89,6 +91,13 @@ export function createBridge(options = {}) {
       if (msg.ok) p.resolve(msg.result);
       else p.reject(new BridgeError(msg.error || "command failed"));
       return;
+    }
+    // The app is asking the person for this request: no timeout from now
+    // on, however long they take. The app always answers it.
+    if (msg.event === "request.waiting" && msg.data && msg.data.id != null && pending.has(String(msg.data.id))) {
+      const p = pending.get(String(msg.data.id));
+      clearTimeout(p.timer);
+      p.timer = null;
     }
     if (msg.event) {
       const fns = listeners.get(msg.event) || [];

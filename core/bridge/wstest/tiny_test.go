@@ -42,6 +42,13 @@ func (s *tinyCore) Destroy(context.Context, string, string) error { return nil }
 func (s *tinyCore) DestroyAll(context.Context, string) error      { return nil }
 func (s *tinyCore) Recover(context.Context) (int, error)          { return 0, nil }
 func (s *tinyCore) NewRecoveryCode(context.Context, string) error { return nil }
+func (s *tinyCore) UnlockSettings(context.Context) (engine.UnlockSettings, error) {
+	return engine.UnlockSettings{RuleFormat: true, K: 1, Slots: [][]string{{"touchid"}}}, nil
+}
+func (s *tinyCore) AdoptUnlockRule(context.Context) error                 { return nil }
+func (s *tinyCore) AddUnlockMethod(context.Context, string, string) error { return nil }
+func (s *tinyCore) StopUnlockMethod(context.Context, string) error        { return nil }
+func (s *tinyCore) UseUnlockMethod(context.Context, string) error         { return nil }
 func (s *tinyCore) Configure(context.Context, string, vaults.ConfigureOpts) error {
 	return nil
 }
@@ -78,3 +85,11 @@ var _ bridge.Core = (*tinyCore)(nil)
 func (s *tinyCore) Processes(_ context.Context, vault string) (engine.ProcessList, error) {
 	return engine.ProcessList{Vault: vault, Processes: []engine.Process{}}, nil
 }
+
+func (s *tinyCore) SetupOptions(context.Context) engine.SetupOptions {
+	return engine.SetupOptions{Methods: []engine.SetupMethod{{Kind: "touchid", Built: true, Availability: "available"}}, CanFinish: true}
+}
+func (s *tinyCore) SetupRecovery(context.Context) error       { return nil }
+func (s *tinyCore) SetupFinish(context.Context, string) error { return nil }
+
+func (s *tinyCore) SetPrimaryMethod(context.Context, string) error { return nil }

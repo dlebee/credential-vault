@@ -1,10 +1,13 @@
 // Package vaults is the Mac-side lifecycle of credential vaults.
 //
-// One Secure Enclave key wraps one master key. Each vault has its own
-// random disk key, wrapped by that master key, so replacing the enclave
-// key brings every vault back at once. A recovery code wraps the master
-// key a second time and is shown only when it is created. Unlock returns
-// a vault's disk key only after a fresh biometric approval.
+// One master key opens every vault: each vault has its own random disk
+// key, sealed by that master key, and its own lock window. The global
+// unlock rule (rule.go) says which methods open the master key: any K of
+// its slots, Touch ID alone at first. Earlier installations had one Secure
+// Enclave key wrap the master key directly; AdoptUnlockRule moves them
+// (migrate.go). A recovery code wraps the master key a second time and is
+// shown only when it is created. Unlock returns a vault's disk key only
+// after a fresh approval.
 package vaults
 
 import (
@@ -15,11 +18,15 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
+	"github.com/dlebee/credential-vault/core/ports/passkey"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -88,14 +95,17 @@ var maxUnlocks = [...]time.Duration{
 
 // Audit record kinds. Fields never contain key material or a recovery code.
 const (
-	AuditCreated          = "vault.created"
-	AuditUnlocked         = "vault.unlocked"
-	AuditLocked           = "vault.locked"
-	AuditKeptOpen         = "vault.kept-open"
-	AuditDestroyed        = "vault.destroyed"
-	AuditDestroyedAll     = "vaults.destroyed"
-	AuditApprovalRefused  = "approval.refused"
-	AuditUnlockFailed     = "vault.unlock-failed"
+	AuditCreated         = "vault.created"
+	AuditUnlocked        = "vault.unlocked"
+	AuditLocked          = "vault.locked"
+	AuditKeptOpen        = "vault.kept-open"
+	AuditDestroyed       = "vault.destroyed"
+	AuditDestroyedAll    = "vaults.destroyed"
+	AuditApprovalRefused = "approval.refused"
+	AuditUnlockFailed    = "vault.unlock-failed"
+	// AuditUnlocking: the key was released to open the disk; Opened or
+	// AbortUnlock follows with the outcome.
+	AuditUnlocking        = "vault.unlocking"
 	AuditRecoveryCreated  = "recovery.created"
 	AuditRecoveryRotated  = "recovery.rotated"
 	AuditRecoveryUsed     = "recovery.used"
@@ -103,8 +113,17 @@ const (
 	AuditRecoveryRefused  = "recovery.refused"
 	AuditRecovered        = "vault.recovered"
 	AuditConfigured       = "vault.configured"
+	// AuditWindowShortened: a shorter unlock window brought an open vault's
+	// end in. Fields: for (the time left now).
+	AuditWindowShortened = "vault.window-shortened"
 	// AuditShells records the Allow shells switch: fields allow=true|false.
 	AuditShells = "vault.shells"
+	// AuditUnlockRuleAdopted records the move to the unlock rule format.
+	AuditUnlockRuleAdopted = "unlock.rule-adopted"
+	// AuditUnlockRuleRestored records the return to the Touch ID format.
+	AuditUnlockRuleRestored = "unlock.rule-restored"
+	// AuditUnlockRuleSet records a new unlock rule: fields from, to.
+	AuditUnlockRuleSet = "unlock.rule-set"
 )
 
 var (
@@ -270,6 +289,12 @@ type Installation struct {
 	RecoveryCreated time.Time
 	// Vaults is how many vault folders are on disk.
 	Vaults int
+	// UnlockRule is true once the installation uses the unlock rule
+	// format; false means Touch ID alone wraps the master key (version 1)
+	// and [Manager.AdoptUnlockRule] can move it.
+	UnlockRule bool
+	// Rule describes the unlock rule when UnlockRule is true.
+	Rule RuleInfo
 }
 
 // Clock is the time source. AfterFunc must not call f before AfterFunc
@@ -306,6 +331,10 @@ type Config struct {
 	Sealer sealer.Sealer
 	// Approver is the Touch ID prompt for KeepOpen, Destroy, and DestroyAll.
 	Approver biometric.Approver
+	// ApprovalConfirm shows an approval's reason before a method that
+	// cannot show it is asked (see [ApprovalConfirm]). Nil means such
+	// methods cannot approve actions; they still unlock.
+	ApprovalConfirm ApprovalConfirm
 	// Clock is the time source. Nil means [WallClock].
 	Clock Clock
 	// MaxUnlock caps every window. Zero means [DefaultMaxUnlock].
@@ -315,6 +344,27 @@ type Config struct {
 	// Zero means [DefaultReminderLead]. A lead at least as long as the
 	// window suppresses the reminder for that window.
 	ReminderLead time.Duration
+	// Keys receives the state key each time Touch ID unwraps the master
+	// key, and authenticates each vault's window and shells switch. Nil
+	// makes a private keyring.
+	Keys *statemac.Keyring
+	// Passkey creates and asserts passkeys. Nil means the "passkey" unlock
+	// method is not built in on this machine. PasskeyRP is the relying party
+	// domain every passkey is registered for; empty keeps registration off.
+	Passkey   passkey.Passkey
+	PasskeyRP string
+	// SecurityKeys talks to FIDO2 security keys. Nil means the "fido2"
+	// unlock method is not built in on this machine.
+	SecurityKeys fido2.Token
+	// SecurityKeyPIN asks the user for a key's PIN, only when the key has one.
+	SecurityKeyPIN fido2.PINFunc
+	// MacPassword makes the keys of the Mac password unlock method; they are
+	// then used through Sealer. Nil means the "macpassword" method is not
+	// built in on this machine.
+	MacPassword sealer.PasswordKeys
+	// TouchID reports the Touch ID sensor without a prompt, so Touch ID can
+	// be offered as a method to add (or not, with the reason). Optional.
+	TouchID biometric.Checker
 }
 
 // Manager is the vault lifecycle for one root directory.
@@ -322,12 +372,28 @@ type Config struct {
 // A Manager must not be copied. Two Managers must not share a root: the
 // audit log allows one open writer.
 type Manager struct {
-	root     string
-	sealer   sealer.Sealer
-	approver biometric.Approver
-	clock    Clock
-	max      time.Duration
-	lead     time.Duration
+	root   string
+	sealer sealer.Sealer
+	// approver asks the installation's unlock rule (ruleApprover);
+	// touchApprover is the Touch ID approver it falls back to before the
+	// installation uses the rule format. confirm shows an approval's reason
+	// before a method that cannot show it.
+	approver      biometric.Approver
+	touchApprover biometric.Approver
+	confirm       ApprovalConfirm
+	// ruledSeen is set once this Manager saw the rule format; from then
+	// on approvals never fall back to touchApprover (see ruleApprover).
+	ruledSeen atomic.Bool
+	clock     Clock
+	max       time.Duration
+	lead      time.Duration
+	passkey   passkey.Passkey
+	passkeyRP string
+	secKeys   fido2.Token
+	secKeyPIN fido2.PINFunc
+	macPw     sealer.PasswordKeys
+	// touchCheck reports the Touch ID sensor without a prompt (optional).
+	touchCheck biometric.Checker
 
 	mu        sync.Mutex
 	windows   map[string]*window
@@ -335,6 +401,15 @@ type Manager struct {
 	logs      map[string]*audit.Log
 	events    chan Event
 	settingUp bool
+	// pending is a begun setup waiting for FinishSetup (setup.go).
+	pending *pendingSetup
+	keys    *statemac.Keyring
+
+	// testMethods adds method kinds in this package's tests only.
+	testMethods map[string]Method
+	// testWriteIdentity, when set (tests only), runs instead of each write
+	// of identity.json by writeIdentity and can make it fail.
+	testWriteIdentity func(*identityDisk) error
 }
 
 type window struct {
@@ -342,6 +417,9 @@ type window struct {
 	gen    uint64
 	remind Timer
 	lock   Timer
+	// pending is the reason of an UnlockPending whose disk has not opened
+	// yet; Opened records it on vault.unlocked.
+	pending string
 }
 
 // Open prepares root and returns a manager. Existing vaults are locked:
@@ -375,19 +453,39 @@ func Open(cfg Config) (*Manager, error) {
 		clock = WallClock
 	}
 	m := &Manager{
-		root:     root,
-		sealer:   cfg.Sealer,
-		approver: cfg.Approver,
-		clock:    clock,
-		max:      max,
-		lead:     lead,
-		windows:  map[string]*window{},
-		logs:     map[string]*audit.Log{},
-		events:   make(chan Event, eventBuffer),
+		root:          root,
+		sealer:        cfg.Sealer,
+		touchApprover: cfg.Approver,
+		confirm:       cfg.ApprovalConfirm,
+		secKeys:       cfg.SecurityKeys,
+		secKeyPIN:     cfg.SecurityKeyPIN,
+		clock:         clock,
+		max:           max,
+		lead:          lead,
+		windows:       map[string]*window{},
+		logs:          map[string]*audit.Log{},
+		events:        make(chan Event, eventBuffer),
+		keys:          cfg.Keys,
+		passkey:       cfg.Passkey,
+		passkeyRP:     cfg.PasskeyRP,
+		macPw:         cfg.MacPassword,
+		touchCheck:    cfg.TouchID,
+	}
+	if m.keys == nil {
+		m.keys = statemac.New()
+	}
+	m.approver = ruleApprover{m}
+	if id, err := loadIdentity(m.root); err == nil && id.ruled() {
+		m.ruledSeen.Store(true)
 	}
 	if err := ensureTree(m.root); err != nil {
 		return nil, err
 	}
+	// A damaged identity is reported by the calls that need it, as before.
+	if id, err := loadIdentity(m.root); err == nil && id != nil && id.StateMark != "" {
+		m.keys.SetAdopted(true)
+	}
+	m.keys.SetUnlocker(m.unlockState)
 	return m, nil
 }
 
@@ -420,11 +518,16 @@ func (m *Manager) Installation() (Installation, bool, error) {
 	if err != nil {
 		return Installation{}, false, err
 	}
-	return Installation{
+	inst := Installation{
 		Created:         id.Created,
 		RecoveryCreated: id.Recovery.Created,
 		Vaults:          len(names),
-	}, true, nil
+		UnlockRule:      id.ruled(),
+	}
+	if id.ruled() {
+		inst.Rule = ruleInfo(id)
+	}
+	return inst, true, nil
 }
 
 // List returns every vault, sorted by name. An empty root is an empty slice.
@@ -478,6 +581,69 @@ func vaultInfo(v storedVault) Vault {
 // not keep a copy. reason is the Touch ID sentence, passed unchanged to
 // the sealer.
 func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Duration) ([]byte, error) {
+	return m.unlock(ctx, name, reason, d, AuditUnlocked)
+}
+
+// UnlockPending is Unlock for a caller that still has to open the disk:
+// the key release is audited as vault.unlocking (before the key leaves,
+// so an audit failure still stops it), and the caller then reports the
+// outcome with Opened (vault.unlocked) or AbortUnlock (vault.unlock-failed,
+// window closed). A failed open is never recorded as an unlock or as a
+// lock by the user.
+func (m *Manager) UnlockPending(ctx context.Context, name, reason string, d time.Duration) ([]byte, error) {
+	return m.unlock(ctx, name, reason, d, AuditUnlocking)
+}
+
+// Opened records that the vault's disk opened after UnlockPending. A vault
+// locked while it was starting has its lock recorded already; there is
+// nothing more to record, and the caller stops the VM.
+func (m *Manager) Opened(name string) error {
+	if m == nil {
+		return errors.New("vaults: nil manager")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := m.windows[name]
+	if w == nil {
+		return nil
+	}
+	// The same fields as Unlock's entry: the window and who asked and why.
+	reason := w.pending
+	w.pending = ""
+	return m.audit(name, name, AuditUnlocked, unlockedFields(w.until.Sub(m.now()).Round(time.Second), reason))
+}
+
+// AbortUnlock closes the window UnlockPending opened when the disk did not
+// open. It audits vault.unlock-failed with the stage and the error, not a
+// lock, and emits Locked so the UI shows the vault closed.
+func (m *Manager) AbortUnlock(name, stage string, cause error) error {
+	if m == nil {
+		return errors.New("vaults: nil manager")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := m.windows[name]
+	if w == nil {
+		return nil
+	}
+	until := w.until
+	stopTimer(w.remind)
+	stopTimer(w.lock)
+	delete(m.windows, name)
+	fields := map[string]string{"cause": "open", "stage": stage}
+	if cause != nil {
+		msg := []rune(cause.Error())
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		fields["error"] = string(msg)
+	}
+	err := m.audit(name, name, AuditUnlockFailed, fields)
+	m.emit(Event{Kind: EventLocked, Name: name, Until: until})
+	return err
+}
+
+func (m *Manager) unlock(ctx context.Context, name, reason string, d time.Duration, action string) ([]byte, error) {
 	if err := m.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -509,17 +675,34 @@ func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Durati
 		m.mu.Unlock()
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
-	ref := id.Sealer
-	masterBlob := bytes.Clone(id.Master)
+	saved := *id
 	diskBlob := bytes.Clone(v.DiskKey)
 	m.mu.Unlock()
 
-	master, err := m.unwrapMaster(ctx, ref, masterBlob, reason)
+	master, err := m.unwrapMaster(ctx, &saved, reason)
 	if err != nil {
 		m.noteApproval(name, name, "unlock", err)
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
 	defer wipe(master)
+	m.keepMaster(master)
+
+	// The window and the shells switch decide access: check them now that
+	// the state key is in memory, and take the window from the checked file.
+	m.mu.Lock()
+	checked, err := loadVault(m.root, name)
+	m.mu.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
+	}
+	if err := m.verifyVault(checked); err != nil {
+		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
+	}
+	if checked.UnlockFor != v.UnlockFor {
+		if dur, err = m.chooseWindow(d, checked.UnlockFor); err != nil {
+			return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
+		}
+	}
 
 	disk, err := openAES(master, diskBlob, diskAAD(name))
 	if err != nil {
@@ -538,11 +721,14 @@ func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Durati
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
 	until := m.now().Add(dur)
-	if err := m.audit(name, name, AuditUnlocked, unlockedFields(dur, reason)); err != nil {
+	if err := m.audit(name, name, action, unlockedFields(dur, reason)); err != nil {
 		wipe(disk)
 		return nil, err
 	}
 	m.arm(name, until)
+	if action == AuditUnlocking {
+		m.windows[name].pending = reason
+	}
 	m.emit(Event{Kind: EventUnlocked, Name: name, Until: until})
 	out := bytes.Clone(disk)
 	wipe(disk)
@@ -774,24 +960,14 @@ func (m *Manager) ready(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) unwrapMaster(ctx context.Context, ref keyRefDisk, wrapped []byte, reason string) ([]byte, error) {
-	key := sealer.KeyRef{ID: ref.ID, Label: ref.Label}
-	plain, err := m.sealer.Unwrap(ctx, key, wrapped, reason)
-	if err != nil {
-		return nil, err
-	}
-	if len(plain) != keyLen {
-		wipe(plain)
-		return nil, fmt.Errorf("vaults: master key is %d bytes", len(plain))
-	}
-	return plain, nil
-}
-
 func (m *Manager) approve(ctx context.Context, vault, reason string) error {
 	if err := checkReason(reason); err != nil {
 		return err
 	}
-	res, err := m.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
+	// Through the keyring: when the state key is not in memory the rule
+	// is asked by unwrapping the master key, so the change that follows
+	// can be MACed without a second round of prompts.
+	res, err := m.keys.Approver(m.approver).Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
 	if err != nil {
 		return fmt.Errorf("vaults: approval: %w", err)
 	}

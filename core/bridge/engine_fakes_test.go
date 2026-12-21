@@ -22,7 +22,9 @@ import (
 	"github.com/dlebee/credential-vault/core/egress"
 	"github.com/dlebee/credential-vault/core/engine"
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
+	keyfake "github.com/dlebee/credential-vault/core/fakes/fido2"
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
+	pkfake "github.com/dlebee/credential-vault/core/fakes/passkey"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
 	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
@@ -123,6 +125,10 @@ type harness struct {
 	root    string
 	eng     *engine.Engine
 	bio     *biofake.Approver
+	touch   *biofake.Checker
+	enc     *sealfake.Enclave
+	pk      *pkfake.Authenticator
+	key     *keyfake.Key
 	hyper   *vmfake.Hypervisor
 	inet    *inetfake.Internet
 	clock   *fakeClock
@@ -235,7 +241,13 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-func newHarness(t *testing.T) *harness {
+// noKeysOrPasskeys is a build without the security-key and passkey
+// methods, for tests about what such a build offers.
+func noKeysOrPasskeys(cfg *engine.Config) {
+	cfg.SecurityKeys, cfg.Passkey, cfg.PasskeyRP = nil, nil, ""
+}
+
+func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	t.Helper()
 	dist, daemon := requireHello(t)
 	root, err := os.MkdirTemp("/tmp", "cvb")
@@ -246,6 +258,9 @@ func newHarness(t *testing.T) *harness {
 	bio := biofake.New()
 	pr := promptfake.New()
 	enc := sealfake.New(sealBridge{a: bio})
+	pk := pkfake.New()
+	// One fake security key, plugged in. Nothing here talks to real keys.
+	key := keyfake.NewKey()
 	hyper := vmfake.New()
 	inet, err := inetfake.Start(inetfake.Config{})
 	if err != nil {
@@ -258,18 +273,26 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, root: root, bio: bio, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
+	h := &harness{t: t, pk: pk, key: key, root: root, bio: bio, touch: &biofake.Checker{}, enc: enc, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
-	eng, err := engine.New(engine.Config{
-		Root:        root,
-		Approver:    bio,
-		Sealer:      enc,
-		Hypervisor:  hyper,
-		Prompt:      pr,
-		DialContext: h.dial,
-		Resolver:    pubDNS{},
+	cfg := engine.Config{
+		Root:     root,
+		Approver: bio,
+		TouchID:  h.touch,
+		Sealer:   enc,
+		// The fake enclave makes Mac password keys too, as the app's does.
+		MacPassword: enc,
+		Passkey:     pk,
+		PasskeyRP:   "keys.example.test",
+		// No SecurityKeyPIN: the engine asks the fake prompt's PIN window,
+		// as the app asks the native one.
+		SecurityKeys: keyfake.New(key),
+		Hypervisor:   hyper,
+		Prompt:       pr,
+		DialContext:  h.dial,
+		Resolver:     pubDNS{},
 		// Not the public sites: nothing here may download a runtime.
 		Sources: &toolsrc.Resolver{KubeBase: "http://127.0.0.1:1"},
 		Clock:   clock,
@@ -280,7 +303,11 @@ func newHarness(t *testing.T) *harness {
 			}
 			return installed, nil
 		},
-	})
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	eng, err := engine.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +493,7 @@ func TestEngineListCreateUnlock(t *testing.T) {
 	if got["ok"] != false {
 		t.Fatalf("cancelled unlock succeeded: %v", got)
 	}
-	if got["error"] != "Touch ID was not approved" {
+	if got["error"] != "Not approved. Nothing was changed." {
 		t.Fatalf("cancel error %v", got["error"])
 	}
 }
@@ -828,5 +855,300 @@ func TestEngineShells(t *testing.T) {
 	waitEvent(t, h.mem, "shell.exit")
 	if got := h.call("i2", "shell.input", `{"vault":"prod","id":"`+id+`","data":"`+in+`"}`); got["ok"] != false {
 		t.Fatalf("input to an ended shell: %v", got)
+	}
+}
+
+func TestEngineUnlockSettings(t *testing.T) {
+	h := newHarness(t)
+	if got := h.call("u0", "unlock.settings", "{}"); got["ok"] != false {
+		t.Fatalf("settings before setup: %v", got)
+	}
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	got := h.call("u1", "unlock.settings", "{}")
+	if got["ok"] != true {
+		t.Fatalf("settings: %v", got)
+	}
+	res := got["result"].(map[string]any)
+	// A new installation starts on the global rule "Touch ID alone".
+	if res["ruleFormat"] != true || res["moveOffered"] != false || res["k"] != float64(1) || res["otherMethods"] != false {
+		t.Fatalf("settings after setup: %v", res)
+	}
+	slots := res["slots"].([]any)
+	if len(slots) != 1 || slots[0].([]any)[0] != "touchid" {
+		t.Fatalf("slots: %v", slots)
+	}
+	// Each method says whether it is in the rule and whether its key still
+	// works on this Mac (the fake enclave's key does).
+	ms := res["methods"].([]any)
+	if len(ms) != 1 {
+		t.Fatalf("methods: %v", ms)
+	}
+	if m := ms[0].(map[string]any); m["id"] != "touchid" || m["inRule"] != true || m["usable"] != true {
+		t.Fatalf("touchid method: %v", m)
+	}
+	// Moving an installation already on the rule format asks nothing.
+	if got := h.call("u2", "unlock.adopt", "{}"); got["ok"] != true {
+		t.Fatalf("adopt on a new installation: %v", got)
+	}
+	t.Setenv("CV_NO_MIGRATE", "1")
+	got = h.call("u3", "unlock.settings", "{}")
+	if res := got["result"].(map[string]any); res["moveDisabled"] != true || res["moveOffered"] != false {
+		t.Fatalf("settings with CV_NO_MIGRATE: %v", got)
+	}
+	got = h.call("u4", "unlock.adopt", "{}")
+	if got["ok"] != false || !strings.Contains(fmt.Sprint(got["error"]), "turned off") {
+		t.Fatalf("adopt with CV_NO_MIGRATE: %v", got)
+	}
+}
+
+// A method that registers itself goes through the same commands as every
+// other: unlock.add, unlock.stop and unlock.use, whatever the kind.
+// The security key goes through the same app flow as the passkey: the
+// settings say whether one can be added (a key must be plugged in), adding
+// registers it with one touch and puts it in the rule after the current
+// rule approves (one more touch to seal), and stopping takes it out again
+// without touching it.
+func TestEngineAddSecurityKeyMethod(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	enrollable := func(id string) map[string]any {
+		res := h.call(id, "unlock.settings", "{}")["result"].(map[string]any)
+		en, ok := res["enrollable"].(map[string]any)
+		if !ok {
+			t.Fatalf("enrollable: %v", res["enrollable"])
+		}
+		return en
+	}
+	h.key.Plugged = false
+	if why, _ := enrollable("u1")["fido2"].(string); why != "Plug in a security key" {
+		t.Fatalf("no key plugged in: enrollable fido2 = %q", why)
+	}
+	h.approve(1)
+	if got := h.call("u2", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`); got["ok"] != false {
+		t.Fatalf("added a security key with none plugged in: %v", got)
+	}
+	h.key.Plugged = true
+	if why, ok := enrollable("u3")["fido2"]; !ok || why != "" {
+		t.Fatalf("key plugged in: enrollable fido2 = %v", why)
+	}
+	touches := h.key.Touches
+	h.approve(1)
+	got := h.call("u4", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`)
+	if got["ok"] != true {
+		t.Fatalf("add: %v", got)
+	}
+	if n := h.key.Touches - touches; n != 2 {
+		t.Fatalf("adding the key touched it %d times, want 2 (register, seal)", n)
+	}
+	res := got["result"].(map[string]any)
+	ms := res["methods"].([]any)
+	if len(ms) != 2 {
+		t.Fatalf("methods: %v", ms)
+	}
+	if m := ms[1].(map[string]any); m["id"] != "fido2" || m["kind"] != "fido2" || m["inRule"] != true {
+		t.Fatalf("security key method: %v", m)
+	}
+	if slots := res["slots"].([]any); len(slots) != 1 || len(slots[0].([]any)) != 2 {
+		t.Fatalf("slots: %v", slots)
+	}
+	// Stop using it: Touch ID approves, the key is not touched, it stays
+	// registered.
+	touches = h.key.Touches
+	h.approve(1)
+	got = h.call("u5", "unlock.stop", `{"id":"fido2"}`)
+	if got["ok"] != true {
+		t.Fatalf("stop: %v", got)
+	}
+	if h.key.Touches != touches {
+		t.Fatal("stopping the key touched it")
+	}
+	res = h.call("u6", "unlock.settings", "{}")["result"].(map[string]any)
+	if ms := res["methods"].([]any); len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
+		t.Fatalf("after stop: %v", ms)
+	}
+}
+
+// A security key with a PIN asks for it in the prompt's PIN window (never
+// the web view). Cancelling leaves nothing registered; a wrong PIN costs
+// one of the key's tries and the window shows how many are left.
+func TestEngineSecurityKeyPIN(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	h.key.SetPIN("4821")
+	// Cancelled PIN window: refused, nothing registered.
+	h.approve(1)
+	if got := h.call("u1", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`); got["ok"] != false {
+		t.Fatalf("added with the PIN window cancelled: %v", got)
+	}
+	res := h.call("u2", "unlock.settings", "{}")["result"].(map[string]any)
+	if len(res["methods"].([]any)) != 1 {
+		t.Fatalf("a cancelled PIN registered a method: %v", res["methods"])
+	}
+	// Wrong PIN, then the right one; registering and sealing each ask.
+	if err := h.prompt.ScriptPIN(
+		promptfake.Answer{Value: []byte("0000")},
+		promptfake.Answer{Value: []byte("4821")},
+		promptfake.Answer{Value: []byte("4821")},
+	); err != nil {
+		t.Fatal(err)
+	}
+	asked := len(h.prompt.PINRequests())
+	h.approve(1)
+	got := h.call("u3", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`)
+	if got["ok"] != true {
+		t.Fatalf("add with the PIN: %v", got)
+	}
+	reqs := h.prompt.PINRequests()[asked:]
+	if len(reqs) != 3 || reqs[0].Retries != 8 || reqs[1].Retries != 7 {
+		t.Fatalf("PIN windows: %+v", reqs)
+	}
+	if h.key.Retries() != 8 {
+		t.Fatalf("the key's tries were not reset by the right PIN: %d", h.key.Retries())
+	}
+	for _, r := range reqs {
+		if r.Reason == "" {
+			t.Fatalf("a PIN window without a reason: %+v", r)
+		}
+	}
+}
+
+// The primary method and a backup chosen for one request, end to end: the
+// security key becomes the primary (Touch ID approves the change), so the
+// next approval asks the key, not Touch ID; useMethod picks Touch ID for one
+// request; an unknown method is refused before any prompt.
+func TestEnginePrimaryMethodAndUseMethod(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	h.approve(1)
+	if got := h.call("u1", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`); got["ok"] != true {
+		t.Fatalf("add key: %v", got)
+	}
+	h.approve(1)
+	before := h.call("u1b", "unlock.settings", "{}")["result"].(map[string]any)
+	if before["asks"] != "Touch ID" {
+		t.Fatalf("asks before: %v", before["asks"])
+	}
+	got := h.call("u2", "unlock.primary", `{"id":"fido2"}`)
+	if got["ok"] != true || got["result"].(map[string]any)["primary"] != "fido2" {
+		t.Fatalf("make the key primary: %v", got)
+	}
+	// The names come from the methods themselves.
+	res := got["result"].(map[string]any)
+	if res["asks"] != "security key" {
+		t.Fatalf("asks with the key primary: %v", res["asks"])
+	}
+	if kn := res["kindNames"].(map[string]any); kn["macpassword"] != "Mac password" || kn["passkey"] != "iPhone passkey" || kn["touchid"] != "Touch ID" {
+		t.Fatalf("kind names: %v", kn)
+	}
+	for _, m := range res["methods"].([]any) {
+		if mm := m.(map[string]any); mm["name"] == "" || mm["name"] == nil {
+			t.Fatalf("a method without a name: %v", mm)
+		}
+	}
+	// Touch ID is not scripted: only the key may answer now.
+	touches := h.key.Touches
+	got = h.call("u3", "unlock.primary", `{"id":""}`)
+	if got["ok"] != true {
+		t.Fatalf("approval by the primary key: %v", got)
+	}
+	if h.key.Touches-touches != 1 {
+		t.Fatalf("the primary key was touched %d times", h.key.Touches-touches)
+	}
+	if len(h.prompt.ConfirmRequests()) == 0 {
+		t.Fatal("the key approved without showing the action")
+	}
+	// Back to fido2 as primary (the rule's order asks Touch ID first now),
+	// then Touch ID chosen for one request.
+	h.approve(1)
+	got = h.call("u4", "unlock.primary", `{"id":"fido2"}`)
+	if got["ok"] != true {
+		t.Fatalf("primary again: %v", got)
+	}
+	touches = h.key.Touches
+	h.approve(1)
+	got = h.call("u5", "unlock.primary", `{"id":"fido2","useMethod":"touchid"}`)
+	if got["ok"] != true {
+		t.Fatalf("approval with Touch ID chosen: %v", got)
+	}
+	if h.key.Touches != touches {
+		t.Fatal("the key was asked although Touch ID was chosen")
+	}
+	for _, bad := range []string{`"nope"`, `"bad id"`, `7`} {
+		touches = h.key.Touches
+		got = h.call("u6", "unlock.primary", `{"id":"fido2","useMethod":`+bad+`}`)
+		if got["ok"] != false || h.key.Touches != touches {
+			t.Fatalf("useMethod %s: %v (key touched %d)", bad, got, h.key.Touches-touches)
+		}
+	}
+}
+
+func TestEngineAddPasskeyMethod(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	res := h.call("u1", "unlock.settings", "{}")["result"].(map[string]any)
+	if en, ok := res["enrollable"].(map[string]any); !ok || en["passkey"] != "" {
+		t.Fatalf("enrollable: %v", res["enrollable"])
+	}
+	// A cancelled sheet changes nothing and does not say "Touch ID".
+	h.approve(1)
+	h.pk.SetApprove(false)
+	got := h.call("u2", "unlock.add", `{"kind":"passkey","label":"Credential Vault"}`)
+	if got["ok"] != false || strings.Contains(fmt.Sprint(got["error"]), "Touch ID") {
+		t.Fatalf("cancelled add: %v", got)
+	}
+	res = h.call("u3", "unlock.settings", "{}")["result"].(map[string]any)
+	if len(res["methods"].([]any)) != 1 {
+		t.Fatalf("a cancelled add registered a method: %v", res["methods"])
+	}
+	h.pk.SetApprove(true)
+	// The add asks the current rule once (Touch ID), then the passkey.
+	h.approve(1)
+	got = h.call("u4", "unlock.add", `{"kind":"passkey","label":"Credential Vault"}`)
+	if got["ok"] != true {
+		t.Fatalf("add: %v", got)
+	}
+	res = got["result"].(map[string]any)
+	ms := res["methods"].([]any)
+	if len(ms) != 2 {
+		t.Fatalf("methods: %v", ms)
+	}
+	if m := ms[1].(map[string]any); m["id"] != "passkey" || m["kind"] != "passkey" || m["inRule"] != true || m["usable"] != true {
+		t.Fatalf("passkey method: %v", m)
+	}
+	if slots := res["slots"].([]any); len(slots[0].([]any)) != 2 {
+		t.Fatalf("slots: %v", slots)
+	}
+	// Stop using it: still registered, not in the rule.
+	h.approve(1)
+	got = h.call("u5", "unlock.stop", `{"id":"passkey"}`)
+	if got["ok"] != true {
+		t.Fatalf("stop: %v", got)
+	}
+	ms = got["result"].(map[string]any)["methods"].([]any)
+	if len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
+		t.Fatalf("after stop: %v", ms)
+	}
+	h.approve(1)
+	if got = h.call("u6", "unlock.use", `{"id":"passkey"}`); got["ok"] != true {
+		t.Fatalf("use: %v", got)
+	}
+	// Unknown kinds are refused without touching anything.
+	if got = h.call("u7", "unlock.add", `{"kind":"nope"}`); got["ok"] != false {
+		t.Fatalf("unknown kind: %v", got)
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -73,6 +74,9 @@ var (
 	// ErrMutable means a GitHub release was not marked immutable.
 	// A development folder is not checked for that flag.
 	ErrMutable = errors.New("release is mutable")
+	// ErrAppTooOld means the release's manifest asks for a newer
+	// Credential Vault (minApp) than the one running.
+	ErrAppTooOld = errors.New("needs a newer Credential Vault")
 	// ErrConflict means the vault changed while the new release was
 	// being read or while Touch ID was up. Nothing from that call was
 	// written.
@@ -121,6 +125,13 @@ type Config struct {
 	QuietUpdates bool
 	// Clock stamps the installed record. Nil uses time.Now.
 	Clock func() time.Time
+	// Keys authenticates the installed lists and the publisher record
+	// (core/statemac). Nil writes and reads them without MACs.
+	Keys *statemac.Keyring
+	// AppVersion is the running Credential Vault release, such as 0.9.0.
+	// A release whose manifest sets a newer minApp is refused by Plan and
+	// Update. Empty or "dev" (a development build) skips that check.
+	AppVersion string
 }
 
 // Installer installs, updates, and removes plugins under one root.
@@ -139,6 +150,8 @@ type Installer struct {
 	releases releases.Source
 	quiet    bool
 	clock    func() time.Time
+	keys     *statemac.Keyring
+	app      string
 }
 
 // Open prepares an installer. Root is created at mode 0700.
@@ -177,6 +190,8 @@ func Open(cfg Config) (*Installer, error) {
 		releases: cfg.Releases,
 		quiet:    cfg.QuietUpdates,
 		clock:    cfg.Clock,
+		keys:     cfg.Keys,
+		app:      strings.TrimSpace(cfg.AppVersion),
 	}
 	if ins.clock == nil {
 		ins.clock = time.Now

@@ -76,7 +76,7 @@ func BuildDesktopExtension(root string) ([]byte, error) {
 		"name":             desktopExtName,
 		"display_name":     "credential-vault",
 		"version":          DesktopExtVersion,
-		"description":      "See your locked credential vaults and ask to unlock one, always with Touch ID on this Mac.",
+		"description":      "See your locked credential vaults and ask to unlock one, always with your approval on this Mac.",
 		"long_description": mcpbLong,
 		"author":           map[string]any{"name": "credential-vault", "url": "https://github.com/dlebee/credential-vault"},
 		"icon":             "icon.png",

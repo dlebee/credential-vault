@@ -1,0 +1,67 @@
+// Package fido2 is the port for FIDO2 security keys (YubiKey and others) used
+// as an unlock method. A key holds one credential with the hmac-secret
+// extension; for a 32-byte salt it returns a 32-byte secret that never leaves
+// the key unless the user touches it (and enters the PIN, if one is set).
+// A key is registered once for the whole installation; the app seals the
+// installation's master key under its secret.
+package fido2
+
+import (
+	"context"
+	"errors"
+)
+
+// Credential names one credential on one key. It is public: storing it
+// reveals nothing without the key.
+type Credential struct {
+	// ID is the credential id the key issued.
+	ID []byte
+	// UV is true when the key had a PIN at enrolment. The secret differs
+	// with and without the PIN, so the app must use the PIN every time.
+	UV bool
+}
+
+// PINFunc asks the user for the key's PIN. retries is how many attempts the
+// key has left before it blocks. Return an error to give up.
+type PINFunc func(ctx context.Context, retries int) (string, error)
+
+// SaltLen is the length of a salt and of a secret.
+const SaltLen = 32
+
+var (
+	// ErrNoKey means no security key is plugged in.
+	ErrNoKey = errors.New("fido2: no security key found")
+	// ErrNoCredential means keys are plugged in, none holds this credential
+	// (a different key, or the credential was deleted by a reset).
+	ErrNoCredential = errors.New("fido2: no plugged-in key has this credential")
+	// ErrNotTouched means the user did not touch the key in time, or
+	// cancelled.
+	ErrNotTouched = errors.New("fido2: the key was not touched")
+	// ErrNoHMACSecret means the key cannot do what the app needs: it is not
+	// a FIDO2 key (a U2F-only key), or it does not offer hmac-secret.
+	ErrNoHMACSecret = errors.New("fido2: this key does not support hmac-secret")
+	// ErrPINNeeded means the key needs a PIN and no PINFunc was given.
+	ErrPINNeeded = errors.New("fido2: the key needs a PIN")
+	// ErrPINInvalid means the PIN was wrong and the user gave up.
+	ErrPINInvalid = errors.New("fido2: wrong PIN")
+	// ErrPINAuthBlocked means too many wrong PINs in a row for now: unplug
+	// the key, plug it in again, and try once more.
+	ErrPINAuthBlocked = errors.New("fido2: too many wrong PINs; unplug the key and plug it in again")
+	// ErrPINBlocked means the key blocked its PIN after too many wrong
+	// tries. Only a reset of the key (which erases its credentials) helps.
+	ErrPINBlocked = errors.New("fido2: the key's PIN is blocked")
+)
+
+// Token talks to the plugged-in security keys.
+type Token interface {
+	// Present reports whether at least one key is plugged in. It never
+	// prompts and returns quickly.
+	Present(ctx context.Context) bool
+	// Enroll registers one new credential for rpID on a key. It needs a
+	// touch, and the PIN when the key has one (ask).
+	Enroll(ctx context.Context, rpID string, ask PINFunc) (Credential, error)
+	// Secret returns HMAC(credRandom, salt), 32 bytes, in one touch. It
+	// tries every plugged-in key until one holds c, without touching the
+	// others. It needs a touch, and the PIN when c.UV is set (ask).
+	Secret(ctx context.Context, rpID string, c Credential, ask PINFunc, salt []byte) ([]byte, error)
+}

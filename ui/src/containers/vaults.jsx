@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
 import { href } from "../routes.js";
 import { VaultsScreen } from "../screens.jsx";
-import { useScreenState } from "./state.js";
+import { handVaultError, useScreenState } from "./state.js";
+import { plainError } from "../errors.js";
 
 /** VaultsContainer runs the All vaults launcher. Unlocking a vault opens it. */
 export function VaultsContainer({ vaults, pluginsByVault, now, setupDone, onNew, bridge, refreshVaults, onTouchId }) {
@@ -16,7 +17,8 @@ export function VaultsContainer({ vaults, pluginsByVault, now, setupDone, onNew,
 
   // Go to the vault as soon as Touch ID approves (the engine reports the
   // vault open before its VM has finished starting); the vault page shows
-  // the rest of the start. A failed or cancelled unlock stays here.
+  // the rest of the start. A failed or cancelled unlock stays here, and one that fails after
+  // that is handed to the vault page.
   const onUnlock = (name) => {
     setUnlocking(name);
     let gone = false;
@@ -32,7 +34,14 @@ export function VaultsContainer({ vaults, pluginsByVault, now, setupDone, onNew,
       .run(
         "unlock",
         async () => {
-          await bridge.call("vault.unlock", { vault: name, reason: "unlock " + name });
+          try {
+            await bridge.call("vault.unlock", { vault: name, reason: "unlock " + name });
+          } catch (err) {
+            // Already on the vault page: this screen is gone, so hand the
+            // error over instead of losing it.
+            if (gone) handVaultError(name, plainError((err && err.message) || err || "failed"));
+            throw err;
+          }
           go();
           await refreshVaults();
         },

@@ -28,7 +28,58 @@ func (h *harness) controlHandler() http.Handler {
 	mux.HandleFunc("/__test/channels", h.handleChannels)
 	mux.HandleFunc("/__test/github/approve", h.handleGitHubApprove)
 	mux.HandleFunc("/__test/entra/approve", h.handleEntraApprove)
+	mux.HandleFunc("/__test/approval", h.handleApproval)
+	mux.HandleFunc("/__test/nobiometry", h.handleNoBiometry)
+	mux.HandleFunc("/__test/nopassword", h.handleNoPassword)
 	return mux
+}
+
+// handleNoBiometry makes the fake enclave act like a Mac with no usable
+// Touch ID (no sensor, none paired, none enrolled): {"on":true|false}.
+// With "invalidate":true it also drops the existing key, as removing every
+// fingerprint does.
+func (h *harness) handleNoBiometry(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		On         bool `json:"on"`
+		Invalidate bool `json:"invalidate"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if body.Invalidate {
+		h.Sealer.SimulateEnrollmentChange()
+	}
+	h.Sealer.SimulateNoBiometry(body.On)
+	if body.On {
+		h.Touch.Set(biometric.NotAvailable)
+	} else {
+		h.Touch.Set(biometric.Available)
+	}
+	writeJSON(w, map[string]any{"ok": true, "on": body.On})
+}
+
+// handleNoPassword makes the fake enclave act like a Mac with no login
+// password, so the Mac password method cannot be set up or used:
+// {"on":true|false}.
+func (h *harness) handleNoPassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		On bool `json:"on"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	h.Sealer.SimulateNoPassword(body.On)
+	writeJSON(w, map[string]any{"ok": true, "on": body.On})
 }
 
 func (h *harness) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -269,4 +320,29 @@ func loopbackRequest(r *http.Request) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
+}
+
+// handleApproval raises or ends the "an app asks to unlock" state an MCP
+// unlock shows while its Touch ID prompt is up, without an MCP client.
+func (h *harness) handleApproval(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Vault  string `json:"vault"`
+		App    string `json:"app"`
+		Reason string `json:"reason"`
+		Done   bool   `json:"done"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if body.Done {
+		h.Engine.ApprovalDone(body.Vault)
+	} else {
+		h.Engine.ApprovalPending(body.Vault, body.App, body.Reason)
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }

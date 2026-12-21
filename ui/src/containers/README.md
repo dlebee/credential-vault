@@ -12,7 +12,7 @@ routes). Presentational markup stays in `../screens.jsx`.
   `plugin.update`, recover, and so on).
 
 Global state stays in `../app.jsx`: the vault list, setup state, the bridge
-connection, settings needed for appearance and the buddy, the footer Touch ID
+connection, settings needed for appearance and the buddy, the footer approval
 indicator, `approval.pending`, and the unlock reminder.
 
 ## Build and test
@@ -32,9 +32,10 @@ Unit tests mount `App` with `test/fake-bridge.js`. They do not open a window.
 
 - A route that names a vault which is not in the list shows **No such vault**
   and a link to All vaults. The UI never falls back to another vault.
-- The footer shows **Waiting for Touch ID…** only while a prompting action is
+- The footer shows **Waiting for <method>…** (the method requests ask, from
+  the core's unlock settings; "authentication" when several are needed) only while a prompting action is
   in flight or `approval.pending` is active. Saving General settings does not.
-- `plugin.update` is one call that applies the update and asks Touch ID
+- `plugin.update` is one call that applies the update and asks for approval
   itself. When the answer lists new hosts or tools, the screen shows them.
 - Pairing asks for a name, then says the code is in a native window. The
   pairing code never appears in the page.

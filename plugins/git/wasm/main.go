@@ -1,20 +1,19 @@
 //go:build wasip1
 
 // Command wasm is the Git plugin's plugin.wasm. It draws the Hosts,
-// Signing keys, and Setup tabs and writes the exported gitconfig files.
+// Signing keys, and Setup tabs. It never writes git config text: it hands
+// the app the hosts, the channel token and the signing key (gitConfig),
+// and the app renders and checks the exported files itself.
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"sync/atomic"
 
 	pdk "github.com/extism/go-pdk"
 
-	"github.com/dlebee/credential-vault/plugins/git/gitconfig"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
@@ -140,31 +139,6 @@ func ui() int32 {
 		pdk.SetVar(varStatus, []byte(err.Error()))
 	}
 	if err := pdk.OutputJSON(view()); err != nil {
-		return fail(err)
-	}
-	return 0
-}
-
-// merge builds the shared include from every vault's gitconfig.
-//
-//go:wasmexport merge
-func merge() int32 {
-	var params protocol.MergeParams
-	if err := pdk.InputJSON(&params); err != nil {
-		return fail(fmt.Errorf("merge params: %w", err))
-	}
-	var b strings.Builder
-	b.WriteString("# credential-vault git: include every vault\n")
-	names := make([]string, 0, len(params.Files))
-	for vault := range params.Files {
-		names = append(names, vault)
-	}
-	sort.Strings(names)
-	for _, vault := range names {
-		fmt.Fprintf(&b, "[include]\n\tpath = %s.gitconfig\n", vault)
-	}
-	out := map[string]string{"contentBase64": base64.StdEncoding.EncodeToString([]byte(b.String()))}
-	if err := pdk.OutputJSON(out); err != nil {
 		return fail(err)
 	}
 	return 0
@@ -516,35 +490,29 @@ func refresh(hosts []string) error {
 	return nil
 }
 
+// writeExport hands the app this vault's git data. The app renders
+// <vault>.gitconfig and the shared include from it; the vault, the git
+// channel address and the helper path are the app's own.
 func writeExport() error {
-	vault := string(pdk.GetVar(varVault))
-	addr := string(pdk.GetVar(varGitAddr))
 	local := string(pdk.GetVar(varLocal))
 	hosts := loadHosts()
-	cfgHosts := make([]gitconfig.Host, 0, len(hosts))
+	params := protocol.GitConfigParams{Local: local, Hosts: []protocol.GitConfigHost{}}
 	for _, h := range hosts {
 		if h.Off {
 			continue // turned off: git on the Mac uses its own login there
 		}
-		row := gitconfig.Host{Patterns: h.Patterns}
+		row := protocol.GitConfigHost{Patterns: h.Patterns}
 		// Remote URL forms the serving plugin listed (Azure DevOps
 		// organizations: https://ORG@dev.azure.com/, https://org.visualstudio.com/).
 		for _, u := range h.URLs {
-			row.URLs = append(row.URLs, gitconfig.URL{Prefix: u.Prefix, Host: u.Host})
+			row.URLs = append(row.URLs, protocol.GitConfigURL{Prefix: u.Prefix, Host: u.Host})
 		}
-		cfgHosts = append(cfgHosts, row)
+		params.Hosts = append(params.Hosts, row)
 	}
 	var signing keyView
 	_ = json.Unmarshal(pdk.GetVar(varSigning), &signing)
-	body := gitconfig.Render(gitconfig.File{
-		Vault:   vault,
-		GitAddr: addr,
-		Local:   local,
-		Hosts:   cfgHosts,
-		Signing: gitconfig.Signing{Public: signing.Public, Sign: signing.Sign},
-		Helper:  strings.TrimSpace(string(pdk.GetVar(varHelper))),
-	})
-	return exportFile(vault+".gitconfig", body)
+	params.Signing = protocol.GitConfigSigning{Public: signing.Public, Sign: signing.Sign}
+	return gitConfig(params)
 }
 
 func view() map[string]any {
@@ -650,7 +618,7 @@ func hostsTab() []any {
 			"cancel":      map[string]any{"id": "cancel-add", "label": "Cancel"},
 			"children": []any{
 				map[string]any{"pick": map[string]any{"id": "add-source", "label": "Source", "mode": "single", "value": firstSource(), "options": sourceOptions()}},
-				map[string]any{"text": map[string]any{"value": "A plugin source adds every host that plugin signs in to, with its sign-in. Touch ID is asked for any address the vault can't reach yet. Your own host: type it below, then paste a token for it.", "tone": "muted"}},
+				map[string]any{"text": map[string]any{"value": "A plugin source adds every host that plugin signs in to, with its sign-in. Your unlock method is asked for any address the vault can't reach yet. Your own host: type it below, then paste a token for it.", "tone": "muted"}},
 				map[string]any{"field": map[string]any{"id": "custom-pattern", "kind": "text", "label": "Your own host", "placeholder": "git.example.com"}},
 				map[string]any{"select": map[string]any{
 					"id": "add-push", "label": "Push", "value": "denied",
@@ -921,12 +889,9 @@ func daemon(name, method string, params any) (json.RawMessage, error) {
 	return resp.Result, nil
 }
 
-func exportFile(name, content string) error {
+func gitConfig(params protocol.GitConfigParams) error {
 	id := nextID.Add(1)
-	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodExport, protocol.ExportParams{
-		Name:          name,
-		ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
-	})
+	req, err := protocol.NewRequest(protocol.NumberID(id), protocol.MethodGitConfig, params)
 	if err != nil {
 		return err
 	}
@@ -943,7 +908,7 @@ func exportFile(name, content string) error {
 		return err
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("export: %s", resp.Error.Message)
+		return fmt.Errorf("git config: %s", resp.Error.Message)
 	}
 	return nil
 }
@@ -1136,7 +1101,14 @@ func addSource(plugin, push string) error {
 			hosts = append(hosts, h+":443")
 			via[h+":443"] = plugin
 		}
-		if err := askHosts(hosts, "Git: add "+strings.Join(src.Ask, ", ")+" from "+src.Title, via); err != nil {
+		if allowed, err := askHosts(hosts, "Git: add "+strings.Join(src.Ask, ", ")+" from "+src.Title, via); err != nil {
+			// Where the vault cannot show its review window, a long list
+			// is asked in parts. If a later part was refused, give back
+			// what the earlier parts allowed: the source is added whole
+			// or not at all.
+			if len(allowed) > 0 {
+				_ = dropHosts(allowed)
+			}
 			return fmt.Errorf("%s was not added: %v", src.Title, err)
 		}
 	}
@@ -1146,9 +1118,11 @@ func addSource(plugin, push string) error {
 	return nil
 }
 
-// askHosts asks one Touch ID for every host; via names the plugin that
-// provided each one.
-func askHosts(hosts []string, reason string, via map[string]string) error {
+// askHosts asks the vault to allow hosts; via names the plugin that
+// provided each one. On an error, allowed lists the hosts that parts
+// approved before a refusal added (only when the vault asked in parts);
+// they stay allowed until given back.
+func askHosts(hosts []string, reason string, via map[string]string) (allowed []string, err error) {
 	id := nextID.Add(1)
 	params := map[string]any{"hosts": hosts, "reason": reason}
 	if len(via) > 0 {
@@ -1156,24 +1130,30 @@ func askHosts(hosts []string, reason string, via map[string]string) error {
 	}
 	req, err := protocol.NewRequest(protocol.NumberID(id), "askHosts", params)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	reply, err := callHost(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	msg, err := protocol.Decode(reply)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := msg.Response()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("%s", resp.Error.Message)
+		var data struct {
+			Added []string `json:"added"`
+		}
+		if len(resp.Error.Data) > 0 {
+			_ = json.Unmarshal(resp.Error.Data, &data)
+		}
+		return data.Added, fmt.Errorf("%s", resp.Error.Message)
 	}
-	return nil
+	return nil, nil
 }
 
 // dropHosts gives back addresses Git asked for. The vault drops only

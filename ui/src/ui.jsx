@@ -1,3 +1,4 @@
+import { waitingFor } from "./authname.js";
 import { createContext } from "preact";
 import { useContext, useState } from "preact/hooks";
 import { VERSION_LABEL } from "./version.js";
@@ -115,6 +116,15 @@ function CatalogIcon() {
   );
 }
 
+function UnlockIcon() {
+  return (
+    <svg {...NAV_ICON}>
+      <circle cx="7.5" cy="15.5" r="4" />
+      <path d="M10.5 12.5 20 3M16 7l3 3M14 9l2 2" />
+    </svg>
+  );
+}
+
 /**
  * titlebarMouseDown makes the top bar act as the macOS title bar: a press on
  * an empty part drags the window, a double-click zooms or minimizes. Links,
@@ -192,6 +202,10 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
             <CatalogIcon />
             <span>Plugin catalog</span>
           </a>
+          <a href={href("DUnlock")} class={route.screen === "DUnlock" ? "on" : ""}>
+            <UnlockIcon />
+            <span>Unlock methods</span>
+          </a>
         </nav>
         {children}
       </div>
@@ -201,10 +215,10 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
         </span>
         {touchIdWaiting ? (
           <span class="touch-wait" role="status">
-            <span class="g w" /> Waiting for Touch ID…
+            <span class="g w" /> {waitingFor()}…
           </span>
         ) : (
-          <span>Touch ID ready</span>
+          <span>Ready</span>
         )}
         <span class="grow mono"> </span>
         <span>Buddy on</span>
@@ -371,14 +385,16 @@ export function Loading({ text = "Loading…" }) {
 export function ErrorBox({ text, onDismiss, recovery }) {
   const [closed, setClosed] = useState("");
   if (!text || closed === text) return null;
+  // A refused state file points at Trust changed files: link to it.
+  const link = recovery || /so it is not used/.test(text);
   return (
     <div class="banner error dismissable" role="alert">
       <span class="banner-text">
         {text}
-        {recovery ? (
+        {link ? (
           <>
             {" "}
-            <a href="#/DSetRecovery">Settings, Recovery</a>
+            <a href="#/DSetRecovery">{recovery ? "Settings, Recovery" : "Open Settings, Recovery"}</a>
           </>
         ) : null}
       </span>

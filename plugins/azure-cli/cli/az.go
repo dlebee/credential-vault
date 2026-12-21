@@ -33,10 +33,15 @@ type azClient struct {
 	loginRunner Runner
 	azBin       string
 	kubeBin     string
-	configDir   string
-	env         []string
-	codeWait    time.Duration
-	poll        time.Duration
+	// kubeFixed is true when the kubelogin path was configured, not looked
+	// up; a looked-up one is looked up again, since kubelogin is an
+	// optional tool the app can add while the daemon runs.
+	kubeFixed bool
+	toolsDir  string
+	configDir string
+	env       []string
+	codeWait  time.Duration
+	poll      time.Duration
 }
 
 func newAZClient(cfg config) *azClient {
@@ -65,6 +70,8 @@ func newAZClient(cfg config) *azClient {
 		loginRunner: loginRunner,
 		azBin:       azBin,
 		kubeBin:     kubeBin,
+		kubeFixed:   cfg.KubeloginBin != "",
+		toolsDir:    cfg.ToolsDir,
 		configDir:   cfg.ConfigDir,
 		env:         toolEnv(cfg),
 		codeWait:    wait,
@@ -130,15 +137,20 @@ func (c *azClient) version(ctx context.Context) (string, error) {
 }
 
 func (c *azClient) kubeloginVersion(ctx context.Context) string {
-	if c.kubeBin == "" {
+	bin := c.kubeBin
+	if !c.kubeFixed {
+		// Added after the daemon started? It is in the tools folder now.
+		bin = lookTool("kubelogin", c.toolsDir)
+	}
+	if bin == "" {
 		return ""
 	}
-	if _, err := os.Stat(c.kubeBin); err != nil && !strings.Contains(c.kubeBin, string(os.PathSeparator)) {
-		if _, lookErr := exec.LookPath(c.kubeBin); lookErr != nil {
+	if _, err := os.Stat(bin); err != nil && !strings.Contains(bin, string(os.PathSeparator)) {
+		if _, lookErr := exec.LookPath(bin); lookErr != nil {
 			return ""
 		}
 	}
-	res, err := c.runner.Run(ctx, c.kubeBin, []string{"--version"}, c.env, nil)
+	res, err := c.runner.Run(ctx, bin, []string{"--version"}, c.env, nil)
 	if err != nil {
 		return ""
 	}

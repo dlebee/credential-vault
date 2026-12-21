@@ -87,6 +87,33 @@ describe("bridge client", () => {
     await expect(bridge.call("vault.list", {})).rejects.toThrow(/gone/);
   });
 
+  it("stops a command's timeout once the app says it is asking the person", async () => {
+    vi.useFakeTimers();
+    try {
+      const sent = [];
+      const win = {
+        webkit: { messageHandlers: { cv: { postMessage(obj) { sent.push(obj.id); } } } },
+        location: { protocol: "cv:", hostname: "app" },
+      };
+      const bridge = createBridge({ window: win, transport: "webkit" });
+      // plugin.event has the 30 s limit; this one prompts (kubelogin, add clusters).
+      let result = null;
+      const asked = bridge.call("plugin.event", {}).then((r) => (result = r));
+      // Another command that never prompts still times out.
+      const plain = bridge.call("plugin.catalog", {});
+      const plainFailed = expect(plain).rejects.toThrow(/timed out/);
+      win.cvReceive({ event: "request.waiting", data: { id: sent[0] } });
+      await vi.advanceTimersByTimeAsync(40 * 1000);
+      await plainFailed;
+      expect(result).toBe(null);
+      win.cvReceive({ id: sent[0], ok: true, result: { done: true } });
+      await asked;
+      expect(result).toEqual({ done: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never times out a command that waits for the person", async () => {
     vi.useFakeTimers();
     try {

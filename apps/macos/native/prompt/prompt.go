@@ -9,6 +9,7 @@ package prompt
 import (
 	"context"
 	"errors"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
 
 	port "github.com/dlebee/credential-vault/core/ports/prompt"
@@ -21,6 +22,9 @@ type ui interface {
 	askRecovery(ctx context.Context) ([]byte, error)
 	checkRecovery(ctx context.Context, groupA, groupB int) (typedA, typedB []byte, err error)
 	showPairing(ctx context.Context, name string, code []byte) error
+	reviewHosts(ctx context.Context, r port.HostReview) error
+	askPIN(ctx context.Context, req port.PINRequest) ([]byte, error)
+	confirmApproval(ctx context.Context, req port.ConfirmRequest) error
 }
 
 // Prompter draws the native windows. Construct with New.
@@ -34,7 +38,10 @@ func New() port.Prompter {
 	return &Prompter{ui: nativeUI{}}
 }
 
-var _ port.Prompter = (*Prompter)(nil)
+var (
+	_ port.Prompter     = (*Prompter)(nil)
+	_ port.HostReviewer = (*Prompter)(nil)
+)
 
 func newWith(u ui) *Prompter {
 	return &Prompter{ui: u}
@@ -59,6 +66,7 @@ func (p *Prompter) ready(ctx context.Context) error {
 // AskSecret implements core/ports/prompt.Prompter. The typed value is
 // returned as bytes. Internal copies are zeroed. The value is never logged.
 func (p *Prompter) AskSecret(ctx context.Context, req port.Request) ([]byte, error) {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -79,8 +87,52 @@ func (p *Prompter) AskSecret(ctx context.Context, req port.Request) ([]byte, err
 	return cloneAndWipe(got), nil
 }
 
+// AskPIN implements core/ports/prompt.PINAsker: a security key's PIN in a
+// native window with secure keyboard entry. Internal copies are zeroed. The
+// value is never logged.
+func (p *Prompter) AskPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	waiting.Notify()
+	if err := p.ready(ctx); err != nil {
+		return nil, err
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	got, err := p.ui.askPIN(ctx, req)
+	if err != nil {
+		wipe(got)
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		wipe(got)
+		return nil, err
+	}
+	return cloneAndWipe(got), nil
+}
+
+// ConfirmApproval implements core/ports/prompt.Confirmer: it shows what an
+// approval is for before a method that cannot show it is asked.
+func (p *Prompter) ConfirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	waiting.Notify()
+	if err := p.ready(ctx); err != nil {
+		return err
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ui.confirmApproval(ctx, req); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 // ShowRecoveryCode implements core/ports/prompt.Prompter.
 func (p *Prompter) ShowRecoveryCode(ctx context.Context, code []byte) error {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return err
 	}
@@ -96,6 +148,7 @@ func (p *Prompter) ShowRecoveryCode(ctx context.Context, code []byte) error {
 
 // AskRecoveryCode implements core/ports/prompt.Prompter.
 func (p *Prompter) AskRecoveryCode(ctx context.Context) ([]byte, error) {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -151,6 +204,7 @@ func (p *Prompter) CheckRecoveryCode(ctx context.Context, code []byte) error {
 
 // ShowPairingCode implements core/ports/prompt.Prompter.
 func (p *Prompter) ShowPairingCode(ctx context.Context, name string, code []byte) error {
+	waiting.Notify()
 	if err := p.ready(ctx); err != nil {
 		return err
 	}
@@ -165,4 +219,21 @@ func (p *Prompter) ShowPairingCode(ctx context.Context, name string, code []byte
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.ui.showPairing(ctx, name, shown)
+}
+
+// ReviewHosts implements core/ports/prompt.HostReviewer: an app-drawn
+// sheet that lists every address, one per line, the plugin's reason
+// labeled as its words, and the list's fingerprint, with Continue and
+// Cancel. Cancel is ErrCancelled.
+func (p *Prompter) ReviewHosts(ctx context.Context, r port.HostReview) error {
+	waiting.Notify()
+	if err := p.ready(ctx); err != nil {
+		return err
+	}
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ui.reviewHosts(ctx, r)
 }

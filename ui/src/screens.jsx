@@ -1,5 +1,7 @@
 import { SecretWait } from "./components/components.jsx";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { authName, waitingFor, withMethod } from "./authname.js";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { PluginScreen } from "./components/render.jsx";
 import {
   asArray,
@@ -67,8 +69,92 @@ function SetupShield() {
   );
 }
 
-export function SetupScreen({ step, pending, error, onStart, onOpenVaults, onRecover, onDismissError }) {
+/** What first-run setup says about Touch ID on this Mac, from the
+ * engine's prompt-free check. */
+function touchIdNow(availability) {
+  switch (availability) {
+    case "available":
+      return { ok: true, text: "Ready on this Mac." };
+    case "not-available":
+      return { ok: false, text: "Not available on this Mac right now: no sensor, none paired (a closed lid or a keyboard without Touch ID), or no fingerprint set up." };
+    case "locked-out":
+      return { ok: true, text: "Locked after too many tries. Unlock your Mac with its password, then try again." };
+    default:
+      return { ok: true, text: "Could not check Touch ID on this Mac. Trying it will tell." };
+  }
+}
+
+/** title capitalises a method's name for a heading: "security key" →
+ * "Security key". The name itself comes from the core. */
+export function title(name) {
+  if (!name || name.length < 2 || name[1] !== name[1].toLowerCase()) return name; // "iPhone passkey" stays
+  return name[0].toUpperCase() + name.slice(1);
+}
+
+/** What first-run setup says about the Mac password on this Mac. */
+function macPasswordNow(availability) {
+  return availability === "available"
+    ? { ok: true, text: "Your Mac's login password, in the system's password window. Works without Touch ID." }
+    : { ok: false, text: "Not available on this Mac: set a login password in System Settings first." };
+}
+
+/** One line per method kind, the same in setup and on Unlock methods. */
+const METHOD_SUMMARY = {
+  touchid: "Your fingerprint on this Mac",
+  macpassword: "Your Mac's login password",
+  fido2: "Plug in your key; touch it when it blinks",
+  passkey: "Face ID on your iPhone",
+};
+
+/** The warning every Mac password choice carries: the method is global. */
+export const MAC_PASSWORD_WARNING =
+  "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
+
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError }) {
   const current = step;
+  const methods = asArray(pick(options, "methods", "Methods"));
+  const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
+  const touch = methods.find((m) => pick(m, "kind", "Kind") === "touchid");
+  // Every method's name comes from the core (the method itself).
+  const nameOf = (kind) => {
+    const m = methods.find((x) => pick(x, "kind", "Kind") === kind);
+    return (m && pick(m, "name", "Name")) || kind;
+  };
+  const touchState = touchIdNow(touch ? pick(touch, "availability", "Availability") : "");
+  const pw = methods.find((m) => pick(m, "kind", "Kind") === "macpassword" && pick(m, "built", "Built"));
+  // One row per method, built the same way as "Add a method" on the Unlock
+  // methods screen: a one-line summary, the same button for every method
+  // that can be used, a plain reason or "Coming soon" otherwise.
+  const rows = ["touchid", "macpassword", "fido2", "passkey"]
+    .map((kind) => methods.find((m) => pick(m, "kind", "Kind") === kind))
+    .filter(Boolean)
+    .map((m) => {
+      const kind = pick(m, "kind", "Kind");
+      const built = !!pick(m, "built", "Built");
+      const avail = pick(m, "availability", "Availability");
+      let ok = built && avail === "available";
+      let reason = "";
+      let note = "";
+      if (kind === "touchid") {
+        ok = built && touchState.ok;
+        if (avail === "not-available") reason = "No Touch ID on this Mac";
+        if (avail === "locked-out") note = "Touch ID is locked after too many tries; unlock your Mac with its password first.";
+        note = note || (ok ? "" : touchState.text);
+      } else if (kind === "macpassword" && built && !ok) {
+        reason = "This Mac has no login password";
+      } else if (built && !ok) {
+        reason = pick(m, "reason", "Reason") || "Can't be used right now";
+      }
+      return { kind, name: title(nameOf(kind)), built, ok, reason, note, detail: pick(m, "detail", "Detail") || "" };
+    });
+  const anyOk = rows.some((r) => r.ok);
+  const [chosen, setChosen] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const choose = (kind) => {
+    setConfirm("");
+    setChosen(kind);
+    onChoose(kind);
+  };
   return (
     <main class="page setup-page">
       <div class="setup-card">
@@ -82,20 +168,93 @@ export function SetupScreen({ step, pending, error, onStart, onOpenVaults, onRec
           <div class="setup-body">
             <SetupShield />
             <h1 class="h">Keep your CLI logins sealed</h1>
-            <p class="mut">A vault is a small encrypted space on this Mac for tools like the Azure CLI and kubectl. Their logins live inside it, and nothing can use them until you touch the sensor.</p>
+            <p class="mut">A vault is a small encrypted space on this Mac for tools like the Azure CLI and kubectl. Their logins live inside it, and nothing can use them until you unlock it.</p>
             <ul class="setup-points">
-              <li>Each unlock lasts a few minutes, then the vault locks again.</li>
-              <li>Everything that happens is written to an audit log.</li>
-              <li>Losing a vault never loses anything you can't get back: you'd sign in again.</li>
+              <li>First you write down a recovery code. It always opens every vault.</li>
+              <li>Then you pick how you unlock day to day.</li>
+              <li>Each unlock lasts a few minutes, then the vault locks again, and everything is written to an audit log.</li>
             </ul>
-            <p class="mut small">Takes about two minutes</p>
+            {!canFinish ? (
+              <p class="mut small" role="note">
+                This Mac has no unlock method Credential Vault can use yet: Touch ID isn't available here
+                {pw ? ", and this Mac has no login password" : ", and the other methods aren't built yet"}. Setup can't finish on this Mac, so it
+                won't show a recovery code it couldn't use. Nothing has been written.
+              </p>
+            ) : (
+              <p class="mut small">Takes about two minutes</p>
+            )}
           </div>
         ) : null}
-        {current === 1 || current === 2 ? (
+        {current === 1 ? (
           <div class="setup-body">
-            <h1 class="h">{current === 1 ? "Write down your recovery code" : "Check your backup"}</h1>
+            <h1 class="h">Write down your recovery code</h1>
             <p role="status">Continue in the window that opened.</p>
-            <p class="mut">The recovery code is shown and typed only in that native window, never on this page.</p>
+            <p class="mut">The recovery code is shown and typed only in that native window, never on this page. It takes effect when you finish the next step.</p>
+          </div>
+        ) : null}
+        {current === 2 ? (
+          <div class="setup-body">
+            <h1 class="h">Choose how to unlock</h1>
+            <p class="mut">
+              Pick the main way to open your vaults. It is one setting for the whole app, and every vault still keeps its own key and its own lock. Your
+              recovery code always works too.
+            </p>
+            <ul class="um-list setup-methods" role="list" aria-label="Unlock methods">
+              {rows.map((r) => {
+                const warning = addWarning(r.kind);
+                const asking = confirm === r.kind && r.ok;
+                return (
+                  <li key={r.kind} class="um-row" role="listitem" aria-label={r.name} aria-disabled={r.ok ? undefined : "true"} data-state={r.ok ? "ready" : r.built ? "unavailable" : "soon"}>
+                    <span class="um-name">
+                      <span class="body-strong">{r.name}</span>
+                      {r.kind === "touchid" && r.ok ? <span class="badge um-rec">Recommended</span> : null}
+                      <InfoToggle label={"About " + r.name}>
+                        <MethodNotes kind={r.kind} />
+                        {warning && r.kind !== "passkey" ? <span class="info-line">{warning}</span> : null}
+                        {r.note ? <span class="info-line">{r.note}</span> : null}
+                        {!r.built ? <span class="info-line">Not in this build of Credential Vault yet.</span> : null}
+                        {r.detail ? <span class="info-line">Details: {r.detail}</span> : null}
+                        <span class="info-line">You can add more methods later, on Unlock methods.</span>
+                      </InfoToggle>
+                    </span>
+                    <span class="um-state small mut">{!r.built ? "" : r.ok ? METHOD_SUMMARY[r.kind] : r.reason}</span>
+                    <span class="um-actions">
+                      {asking ? (
+                        <>
+                          <button type="button" class="btn q s" onClick={() => setConfirm("")} disabled={pending}>
+                            Cancel
+                          </button>
+                          <button type="button" class="btn p s" onClick={() => choose(r.kind)} disabled={pending}>
+                            {"Use " + nameOf(r.kind)}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          class={r.ok ? "btn p s" : "btn s um-off"}
+                          onClick={() => (warning ? setConfirm(r.kind) : choose(r.kind))}
+                          disabled={pending || !r.ok}
+                        >
+                          {pending && chosen === r.kind ? waitingFor(nameOf(r.kind)) : !r.built ? "Coming soon" : "Use " + nameOf(r.kind)}
+                        </button>
+                      )}
+                    </span>
+                    {asking ? (
+                      <span class="um-confirm small" role="note">
+                        {warning}
+                      </span>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+            <p class="mut small">You can add more methods later, on Unlock methods.</p>
+            {!anyOk ? (
+              <p class="mut small" role="note">
+                Nothing is saved until a method is set up. Your recovery code waits for 15 minutes; if Touch ID comes back (open the lid, connect the
+                keyboard), check again.
+              </p>
+            ) : null}
           </div>
         ) : null}
         {current === 3 ? (
@@ -106,11 +265,18 @@ export function SetupScreen({ step, pending, error, onStart, onOpenVaults, onRec
         ) : null}
         {current === 0 ? (
           <div class="setup-actions">
-            <button type="button" class="btn p" onClick={onStart} disabled={pending}>
+            <button type="button" class="btn p" onClick={onStart} disabled={pending || !canFinish}>
               Get started
             </button>
             <button type="button" class="btn q" onClick={onRecover}>
               Recover vaults…
+            </button>
+          </div>
+        ) : null}
+        {current === 2 && !anyOk ? (
+          <div class="setup-actions">
+            <button type="button" class="btn q" onClick={onCheckAgain} disabled={pending}>
+              Check again
             </button>
           </div>
         ) : null}
@@ -188,8 +354,8 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
                       </a>
                     </>
                   ) : (
-                    <button type="button" class="btn p s" aria-label="Unlock with Touch ID" disabled={!!unlocking} onClick={() => onUnlock(name)}>
-                      {busy ? "Waiting for Touch ID" : "Unlock"}
+                    <button type="button" class="btn p s" aria-label="Unlock" disabled={!!unlocking} onClick={() => onUnlock(name)}>
+                      {busy ? waitingFor() : withMethod("Unlock")}
                     </button>
                   )}
                 </span>
@@ -230,24 +396,57 @@ function FingerprintIcon() {
   );
 }
 
+/**
+ * UnlockChoices is the unlock settings a locked vault's card needs: the
+ * primary method and the rule's methods ({ primary, methods: [{ id, kind }] }).
+ * Without it the card says only "Unlock": the primary method answers.
+ */
+export const UnlockChoices = createContext(null);
+
 /** UnlockCard fills the tab area of a locked vault: one large round
- * fingerprint button in the middle. */
+ * button in the middle that asks the primary method. When the rule has
+ * other methods, "Use another method" asks one of them for this unlock. */
 export function UnlockCard({ vault, pending, onUnlock }) {
-  const name = vaultName(vault);
+  const choices = useContext(UnlockChoices);
+  const [picking, setPicking] = useState(false);
+  const [asking, setAsking] = useState("");
+  const methods = asArray(choices && choices.methods);
+  const primary = (choices && choices.primary) || (methods[0] && methods[0].id) || "";
+  const primaryName = primary ? methodName(primary, methods) : "";
+  const others = methods.filter((m) => m.id !== primary);
+  const unlock = (id) => {
+    setAsking(id ? methodName(id, methods) : primaryName);
+    if (onUnlock) id ? onUnlock(id) : onUnlock();
+  };
   return (
     <div class={"unlock-card" + (pending ? " waiting" : "")}>
-      <button type="button" class="unlock-big" onClick={onUnlock} disabled={pending} aria-label="Unlock with Touch ID">
+      <button type="button" class="unlock-big" onClick={() => unlock("")} disabled={pending} aria-label={primaryName ? "Unlock with " + primaryName : "Unlock"}>
         <span class="unlock-ring">
           <FingerprintIcon />
         </span>
-        <span class="unlock-label">Unlock with Touch ID</span>
+        <span class="unlock-label">{primaryName ? "Unlock with " + primaryName : "Unlock"}</span>
       </button>
       <h2 class="h">{vaultLabel(vault)} is locked</h2>
       {pending ? (
-        <p role="status">Waiting for Touch ID</p>
+        <p role="status">{waitingFor(asking || primaryName || undefined)}</p>
       ) : (
         <p class="mut">Its plugins, tools and rules are sealed until you unlock it.</p>
       )}
+      {others.length && !pending ? (
+        picking ? (
+          <div class="unlock-others" role="group" aria-label="Other unlock methods">
+            {others.map((m) => (
+              <button type="button" class="btn s" key={m.id} onClick={() => unlock(m.id)}>
+                {"Use " + methodName(m.id, methods)}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <button type="button" class="btn s ghost" onClick={() => setPicking(true)}>
+            Use another method
+          </button>
+        )
+      ) : null}
     </div>
   );
 }
@@ -289,7 +488,10 @@ export function PluginsScreen({
               {plugins.length === 0 ? <Empty text="No plugins in this vault yet." /> : null}
               {plugins.map((p) => {
                 const id = pluginId(p);
-                const st = pluginStatus(views[id] || (id === (rec && pluginId(rec)) ? view : null));
+                const notice = pick(p, "notice", "Notice");
+                const st = notice
+                  ? { level: "warning", text: "Update needed" }
+                  : pluginStatus(views[id] || (id === (rec && pluginId(rec)) ? view : null));
                 return (
                   <a key={id} href={href("DVault", name, id)} class={"plugin-tab" + (id === (rec && pluginId(rec)) ? " on" : "")}>
                     <StatusDot level={st ? st.level : "ready"} />
@@ -300,7 +502,7 @@ export function PluginsScreen({
                   </a>
                 );
               })}
-              <a href={href("DCatalog")} class="btn q s">
+              <a href={href("DCatalog", name)} class="btn q s">
                 + Add plugin
               </a>
             </div>
@@ -318,6 +520,14 @@ export function PluginsScreen({
                     </button>
                   </span>
                 </div>
+                {pick(rec, "notice", "Notice") ? (
+                  <div class="banner reminder-banner" role="status">
+                    <span class="banner-text">{pick(rec, "notice", "Notice")}</span>
+                    <button type="button" class="btn s" onClick={() => onUpdate && onUpdate(pluginId(rec))}>
+                      Update {pluginName(rec)}
+                    </button>
+                  </div>
+                ) : null}
                 {loading ? <Loading text="Loading plugin…" /> : null}
                 {viewError ? <ErrorBox text={viewError} onDismiss={onDismissError} recovery={viewError === FINGERPRINT_ERROR} /> : null}
                 {secretWait ? <SecretWait /> : null}
@@ -598,10 +808,10 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
             <span title="Comes from a value you set, such as your git hosts">
               <span class="badge">your value</span> from your settings
             </span>
-            <span title="Approved one at a time with Touch ID">
-              <span class="badge w">asked</span> approved with Touch ID
+            <span title="Approved by you, one at a time">
+              <span class="badge w">asked</span> approved by you
             </span>
-            <span title="Refused and never asked about again. Unblocking asks for Touch ID.">
+            <span title="Refused and never asked about again. Unblocking asks for your approval.">
               <span class="badge e">blocked</span> refused
             </span>
           </div>
@@ -651,7 +861,7 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                         <td style={{ textAlign: "right" }}>
                           {blocked ? (
                             pendingHost === host ? (
-                              <span role="status">waiting for Touch ID</span>
+                              <span role="status">{"w" + waitingFor().slice(1)}</span>
                             ) : (
                               <button type="button" class="btn q s" onClick={() => onUnblock(host)}>
                                 Unblock…
@@ -746,7 +956,7 @@ export function VaultSettingsScreen({ vault, now, onKeep, onLock, pending, onDes
         <SettingSelect
           id="unlock-for"
           label="Unlock for"
-          hint={"How long " + name + " stays open after Touch ID. Changing this asks for Touch ID."}
+          hint={"How long " + name + " stays open after it is unlocked. Changing this asks for your approval."}
           value={normalizeDuration(pick(vault, "unlockFor", "UnlockFor") || "15m")}
           options={withStoredOption(
             UNLOCK_FOR_OPTIONS,
@@ -800,7 +1010,7 @@ export function VaultSettingsScreen({ vault, now, onKeep, onLock, pending, onDes
           <div class="copy">
             <div class="body-strong">{pick(vault, "shells", "Shells") ? "Shells are allowed" : "Shells are off"}</div>
             <div class="mut small">
-              A shell is a terminal inside {name} with every plugin's tools and sign-ins. Turning this on asks for Touch ID. Turning it off closes any open shell.
+              A shell is a terminal inside {name} with every plugin's tools and sign-ins. Turning this on asks for your approval. Turning it off closes any open shell.
             </div>
           </div>
           <button
@@ -832,7 +1042,7 @@ export function VaultSettingsScreen({ vault, now, onKeep, onLock, pending, onDes
   );
 }
 
-export function CatalogScreen({ plugins, installed, settings, loading, error, onCatalogSettings, onDismissError }) {
+export function CatalogScreen({ plugins, installed, settings, loading, error, onCatalogSettings, onDismissError, forVault, forVaultLabel }) {
   const list = asArray(plugins);
   const cat = (settings && settings.catalog) || {};
   return (
@@ -870,9 +1080,13 @@ export function CatalogScreen({ plugins, installed, settings, loading, error, on
                 <span class="mut" style={{ fontSize: "12px" }}>
                   {where ? "In " + where : "Not added"}
                 </span>
-                <a href={href("DInstall", id)} class="btn s">
-                  Add to a vault…
-                </a>
+                {forVault && asArray(installed[forVault]).some((r) => pluginId(r) === id) ? (
+                  <span class="mut small">Already in {forVaultLabel || forVault}</span>
+                ) : (
+                  <a href={forVault ? href("DInstall", id, forVault) : href("DInstall", id)} class="btn s">
+                    {forVault ? "Add to " + (forVaultLabel || forVault) + "…" : "Add to a vault…"}
+                  </a>
+                )}
               </div>
             </div>
           );
@@ -970,7 +1184,7 @@ export function InstallProgress({ progress, fallback }) {
   if (p.phase === "approve") {
     return (
       <div class="install-progress" role="status">
-        Downloads done and checked. Waiting for Touch ID
+        {"Downloads done and checked. " + waitingFor()}
       </div>
     );
   }
@@ -989,7 +1203,7 @@ export function InstallProgress({ progress, fallback }) {
   );
 }
 
-export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, setSelectedVault, variables, setVariables, customHost, setCustomHost, pending, error, onAdd, onCancel, onDismissError, progress }) {
+export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, setSelectedVault, fixedVault, variables, setVariables, customHost, setCustomHost, pending, error, onAdd, onCancel, onDismissError, progress, optionalChosen, onToggleOptional }) {
   if (!plan) {
     return (
       <main class="page">
@@ -1036,6 +1250,15 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
           {pick(plan, "tag", "Tag")} matches its SHA256SUMS
         </span>
       </div>
+      {fixedVault ? (
+        <p class="install-into" aria-label="Into vault">
+          Into <b>{vaultLabel(vaults.find((v) => vaultName(v) === vault) || { name: vault })}</b>
+          <span class="mut small">
+            {" · "}
+            {vaults.some((v) => vaultName(v) === vault && vaultState(v) !== "open") ? "locked · unlocking it adds it" : "open"}
+          </span>
+        </p>
+      ) : (
       <section>
         <h3 class="h">Which vault</h3>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
@@ -1053,13 +1276,14 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
                 <span class={"dot" + (vault === n ? " on" : "")} />
                 <span>
                   <b>{vaultLabel(v)}</b>
-                  <div class="mut small">{has ? "already has " + pick(plan, "name", "Name") : vaultState(v) !== "open" ? "locked · Touch ID unlocks it to add" : "open"}</div>
+                  <div class="mut small">{has ? "already has " + pick(plan, "name", "Name") : vaultState(v) !== "open" ? "locked · unlocking it adds it" : "open"}</div>
                 </span>
               </button>
             );
           })}
         </div>
       </section>
+      )}
       {vars.map((vr) => {
         const vname = pick(vr, "name", "Name");
         const choices = asArray(pick(vr, "choices", "Choices"));
@@ -1133,7 +1357,7 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
             </table>
           </div>
         ) : null}
-        <p class="mut small">{pick(plan, "dynamic", "Dynamic") ? "May ask you, with Touch ID, to reach more hosts later." : "It never asks for other hosts."}</p>
+        <p class="mut small">{pick(plan, "dynamic", "Dynamic") ? "May ask for your approval to reach more hosts later." : "It never asks for other hosts."}</p>
       </section>
       <section>
         <h3 class="h">What it brings</h3>
@@ -1154,14 +1378,29 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
                   <td>{pick(t, "source", "Source") || "tool"}</td>
                 </tr>
               ))}
-              {optional.map((t) => (
-                <tr key={pick(t, "name", "Name")}>
-                  <td>
-                    <b>{pick(t, "name", "Name")}</b> <span class="mut">optional</span>
-                  </td>
-                  <td>{pick(t, "description", "Description")}</td>
-                </tr>
-              ))}
+              {optional.map((t) => {
+                const name = pick(t, "name", "Name");
+                const range = pick(t, "range", "Range");
+                const on = !!(optionalChosen && optionalChosen[name]);
+                return (
+                  <tr key={name} class="install-optional">
+                    <td>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          disabled={!onToggleOptional || pending}
+                          onChange={() => onToggleOptional && onToggleOptional(name)}
+                          aria-label={"Also add " + name}
+                        />{" "}
+                        <b>{name}</b> <span class="mut">optional</span>
+                      </label>
+                      {range ? <div class="mut small mono">{"newest within " + range}</div> : null}
+                    </td>
+                    <td>{pick(t, "description", "Description")}</td>
+                  </tr>
+                );
+              })}
               {daemons.map((d) => (
                 <tr key={pick(d, "name", "Name")}>
                   <td>
@@ -1193,8 +1432,8 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
         ) : (
           <button type="button" class="btn p" onClick={onAdd} disabled={!vault}>
             {vault && vaults.find((v) => vaultName(v) === vault && vaultState(v) !== "open")
-              ? "Unlock " + vault + " and add with Touch ID"
-              : "Add with Touch ID"}
+              ? "Unlock " + vault + " and add with " + (authName() || "authentication")
+              : withMethod("Add")}
           </button>
         )}
       </div>
@@ -1373,7 +1612,7 @@ function BuddyPreview({ now, keepOpenAdds }) {
         <div class="mut small">
           <p>Floats above other apps where you put it, and comes back there. The app icon on top opens Credential Vault; right-click hides the buddy.</p>
           <p>
-            Each vault is a dial: the ring drains with the time left. Press inside to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. Unlock and Keep open ask for Touch ID.
+            Each vault is a dial: the ring drains with the time left. Press inside to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. Unlock and Keep open ask for your approval.
           </p>
           <p>
             Before a vault locks, a bubble pops out beside the buddy with <b>{keepOpenLabel(keepOpenAdds)}</b>; its × lets it lock.
@@ -1428,6 +1667,12 @@ const IconFinger = () => (
     <path d="M7 10a5 5 0 0 1 10 0M8.5 15a5 5 0 0 1-1-3M16.8 11c0 3-.6 5.6-1.8 8M12 10c0 4-.8 7.3-2.4 10M9.8 12c0 2.4-.4 4.4-1.2 6" />
   </svg>
 );
+const IconAsk = () => (
+  <svg {...BI}>
+    <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" />
+    <path d="M12 17h.01" />
+  </svg>
+);
 const IconKey = () => (
   <svg {...BI}>
     <circle cx="8" cy="15" r="4" />
@@ -1437,7 +1682,7 @@ const IconKey = () => (
 /** BuddyDial is one vault: its name above, a ring that drains with the
  * time left, and the action inside. Locking soon splits the inside into
  * Keep open (left) and Lock (right). */
-function BuddyDial({ v, now, soon, working, onLock, onUnlock, onKeep, onOpen }) {
+function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, onOpen }) {
   const name = vaultName(v);
   const open = vaultState(v) === "open";
   const size = 56;
@@ -1460,7 +1705,11 @@ function BuddyDial({ v, now, soon, working, onLock, onUnlock, onKeep, onOpen }) 
             <circle cx="28" cy="28" r={r} fill="none" class="fill" stroke-width="4" stroke-linecap="round" stroke-dasharray={frac * c + " " + c} transform="rotate(-90 28 28)" />
           ) : null}
         </svg>
-        {busy ? (
+        {asking ? (
+          <span class="dial-in ask" role="status" aria-label={"Asking to unlock " + name} title={waitingFor()}>
+            <IconAsk />
+          </span>
+        ) : busy ? (
           <span class="dial-in wait" role="status" aria-label={"Waiting for " + name}>
             …
           </span>
@@ -1478,12 +1727,12 @@ function BuddyDial({ v, now, soon, working, onLock, onUnlock, onKeep, onOpen }) 
             <IconLock />
           </button>
         ) : (
-          <button type="button" class="dial-in" aria-label="Unlock" title={"Unlock " + name + " with Touch ID"} disabled={!!working} onClick={() => onUnlock(name)}>
+          <button type="button" class="dial-in" aria-label="Unlock" title={"Unlock " + name} disabled={!!working} onClick={() => onUnlock(name)}>
             <IconFinger />
           </button>
         )}
       </div>
-      <span class="dial-time mono">{busy ? "waiting" : open ? left : "locked"}</span>
+      <span class="dial-time mono">{asking ? "asking" : busy ? "waiting" : open ? left : "locked"}</span>
       <span class="sr-only">{status}</span>
     </div>
   );
@@ -1510,7 +1759,32 @@ function BuddyBubble({ v, now, side, working, keepOpenAdds, onKeep, onDismiss })
   );
 }
 
-export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote }) {
+/** AskBubble is the speech bubble beside the pill while an app asks to
+ * unlock a vault: who asks, for which vault, and why. Touch ID answers. */
+function AskBubble({ approval, side }) {
+  const app = approval.app || "An app";
+  const vault = approval.vault || "a vault";
+  // The reason is the Touch ID text: "unlock vault “dev” for 7 minutes
+  // because Claude Desktop asked: “push the branch”". Show the parts.
+  const reason = String(approval.reason || "");
+  const asked = reason.match(/asked: “([^]*)”\s*$/);
+  const why = asked ? asked[1] : reason;
+  const span = reason.match(/ for (\d+ (?:minutes?|hours?))/);
+  return (
+    <div class={"bud-bubble bud-ask " + (side === "left" ? "to-right" : "to-left")} role="status" aria-label={app + " asks to unlock " + vault}>
+      <div class="bub-top">
+        <span>
+          <b>{app}</b> asks to unlock <b>{vault}</b>
+          {span ? " for " + span[1] : ""}
+        </span>
+      </div>
+      {why ? <div class="bub-why">“{why}”</div> : null}
+      <div class="bub-hint">Answer in the approval prompt</div>
+    </div>
+  );
+}
+
+export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote, approval }) {
   const anyOpen = vaults.some((v) => vaultState(v) === "open");
   const soonOf = (v) => {
     const open = vaultState(v) === "open";
@@ -1524,10 +1798,14 @@ export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, re
     .sort((a, b) => remainingMs(pick(a, "openUntil", "OpenUntil"), now) - remainingMs(pick(b, "openUntil", "OpenUntil"), now))[0];
   // A short note from the app (such as which sign-in gh uses) shows in the
   // same place when no vault is about to lock.
-  const showNote = !bubble && note;
+  // An app asking to unlock comes first: it waits on the person now.
+  const ask = approval && (approval.vault || approval.app) ? approval : null;
+  const showBubble = !ask && bubble;
+  const showNote = !ask && !bubble && note;
   return (
-    <div class={"buddy-wrap" + (bubble || showNote ? " has-bubble" : "") + (side === "left" ? " side-left" : "")} ref={cardRef}>
-      {bubble ? <BuddyBubble v={bubble} now={now} side={side} working={working} keepOpenAdds={keepOpenAdds} onKeep={onKeep} onDismiss={onDismissBubble} /> : null}
+    <div class={"buddy-wrap" + (ask || bubble || showNote ? " has-bubble" : "") + (side === "left" ? " side-left" : "")} ref={cardRef}>
+      {ask ? <AskBubble approval={ask} side={side} /> : null}
+      {showBubble ? <BuddyBubble v={bubble} now={now} side={side} working={working} keepOpenAdds={keepOpenAdds} onKeep={onKeep} onDismiss={onDismissBubble} /> : null}
       {showNote ? (
         <div class={"bud-bubble bud-note " + (side === "left" ? "to-right" : "to-left")} role="status">
           <div class="bub-top">
@@ -1561,7 +1839,7 @@ export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, re
         {vaults.map((v) => {
           const name = vaultName(v);
           const soon = soonOf(v);
-          return <BuddyDial key={name} v={v} now={now} soon={soon} working={working} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
+          return <BuddyDial key={name} v={v} now={now} soon={soon} working={working} asking={!!ask && ask.vault === name} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
         })}
         <div class="bud-foot">
           <button
@@ -1655,14 +1933,14 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
       <TabPanel labelledBy={settingsTabId("DSetPaired")}>
       {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
       {pairShown ? <p role="status">The pairing code is shown in a native window.</p> : null}
-      {pending ? <p role="status">Waiting for Touch ID</p> : null}
+      {pending ? <p role="status">{waitingFor()}</p> : null}
       {tab === "general" ? (
         <div class="mcp-pane">
       <div class="setting-row">
         <div class="copy">
           <div class="body-strong">{p.enabled ? "MCP is on" : "MCP is off"}</div>
           <div class="mut small">
-            When off, no AI app can ask to open a vault and nothing new can be paired. Your paired apps stay listed. Turning it back on asks for Touch ID.
+            When off, no AI app can ask to open a vault and nothing new can be paired. Your paired apps stay listed. Turning it back on asks for your approval.
           </div>
         </div>
         <button
@@ -1695,7 +1973,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
               <div class="mut small">
                 {p.claudeDesktop
                   ? "✓ Extension installed, paired as Claude Desktop."
-                  : "Installs the credential-vault extension in Claude Desktop with its own pairing. Asks for Touch ID the first time; Claude then asks you to confirm."}
+                  : "Installs the credential-vault extension in Claude Desktop with its own pairing. Asks for your approval the first time; Claude then asks you to confirm."}
               </div>
             </div>
             <button
@@ -1711,7 +1989,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">Pair a new app</div>
-            <div class="mut small">Name the app, such as Claude Code or Cursor. Asks for Touch ID; the name appears in every unlock prompt it causes.</div>
+            <div class="mut small">Name the app, such as Claude Code or Cursor. Asks for your approval; the name appears in every unlock prompt it causes.</div>
           </div>
           <button type="button" class="btn s" onClick={() => onPair && onPair()}>
             Pair an app…
@@ -1779,7 +2057,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
             );
           })}
           <p class="mut small">
-            The Claude Code extension uses this pairing's code file; the code itself is never copied into Claude Code. Reveal code shows it here after Touch ID, for other apps; it can only ask to unlock, and every unlock still needs Touch ID.
+            The Claude Code extension uses this pairing's code file; the code itself is never copied into Claude Code. Reveal code shows it here after your approval, for other apps; it can only ask to unlock, and every unlock still needs your approval.
           </p>
         </div>
       ) : null}
@@ -1790,7 +2068,427 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
   );
 }
 
-export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onDestroyAll, error, onDismissError, recovered }) {
+/**
+ * A method's name, from the core (each method names itself): "Touch ID",
+ * "security key". A second one of a kind ("fido2-2") is "security key 2".
+ * An id without a known method is shown as it is.
+ */
+function methodName(id, methods) {
+  const m = asArray(methods).find((x) => pick(x, "id", "ID") === id);
+  const name = m && pick(m, "name", "Name");
+  if (!name) return id;
+  const kind = pick(m, "kind", "Kind");
+  if (id === kind) return name;
+  const n = String(id).startsWith(kind + "-") ? String(id).slice(kind.length + 1) : "";
+  return /^[0-9]+$/.test(n) ? name + " " + n : id;
+}
+
+/** The global unlock rule in words: "Touch ID alone", "2 of: Touch ID; key A or key B". */
+export function unlockRuleText(unlock) {
+  const k = pick(unlock, "k", "K") || 1;
+  const slots = asArray(pick(unlock, "slots", "Slots"));
+  const methods = pick(unlock, "methods", "Methods");
+  const names = slots.map((s) => asArray(s).map((id) => methodName(id, methods)).join(" or "));
+  if (slots.length === 1 && k === 1) return names[0] + " alone";
+  if (k === slots.length) return "all of: " + names.join("; ");
+  return k + " of: " + names.join("; ");
+}
+
+/** The offer to move to the unlock settings, shown once per start until moved. */
+export function UnlockMoveBanner({ pending, onMove, onLater, error, onDismissError }) {
+  return (
+    <section class="move-banner" role="region" aria-label="New unlock settings">
+      <div class="copy">
+        <div class="body-strong">Move to the new unlock settings</div>
+        <div class="mut small">
+          {"One approval with " + (authName() || "your unlock method") + "."} Every vault keeps its own key and its own lock, and your recovery code stays the same. A copy of the
+          earlier sign-in is kept so the move can be undone. <a href={href("DUnlock")}>How vaults open</a>
+        </div>
+        {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+      </div>
+      <div class="trust-act">
+        <button type="button" class="btn q s" onClick={onLater} disabled={pending}>
+          Not now
+        </button>
+        <button type="button" class="btn p s" onClick={onMove} disabled={pending}>
+          {pending ? waitingFor() : "Move now"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * What each method is and what it guards against, from how it works. No
+ * scores or rankings: the notes state the mechanism, and "Not checked here"
+ * names what this app has not verified. Whether to use a method stays the
+ * person's choice.
+ */
+const METHOD_NOTES = {
+  touchid: {
+    about: "Your fingerprint on this Mac.",
+    guards: "Needs this Mac and one of its enrolled fingerprints. The key is made in the Secure Enclave and cannot be copied off this Mac.",
+    unknown: "Not checked here: how hard the fingerprint sensor is to fool (that is Apple's hardware).",
+  },
+  recovery: {
+    about: "12 words that open every vault on their own, without the rule. They cannot be turned off.",
+    guards: "Lets you back in when every other method is gone. Anyone who has the words and your files can open every vault, so keep them offline.",
+    unknown: "",
+  },
+  macpassword: {
+    about: "The password you sign in to this Mac with, typed in the system's password window.",
+    guards:
+      "Works without Touch ID. The key is made in the Secure Enclave and cannot be copied off this Mac, but it is only as strong as the password: someone who sees or guesses it can open every vault on this Mac.",
+    unknown: "Not checked here: whether changing your login password keeps this key working. If it stops working, use your recovery code.",
+  },
+  fido2: {
+    about: "A FIDO2 key such as a YubiKey. A spare key counts as the same key.",
+    guards: "Needs the physical key to be plugged in. Its secret stays on the key.",
+    unknown: "Not built yet, so nothing about it is checked here.",
+  },
+  passkey: {
+    about: "A passkey approved with Face ID on your iPhone, or on a Mac that has the passkey.",
+    guards:
+      "Needs a device signed in to your Apple Account. The passkey syncs through iCloud Keychain, so anyone who controls that account, or any device signed in to it, can approve this unlock. It is not tied to this Mac.",
+    unknown:
+      "Not checked here: that the same secret comes back from every device and sharing path. The app checks it once, on this Mac, when you add it. Needs a signed build with a passkey domain set up; if that is missing, adding is refused with the reason.",
+  },
+};
+
+function MethodNotes({ kind }) {
+  const n = METHOD_NOTES[kind];
+  if (!n) return <p class="mut card-about">No notes for this method yet.</p>;
+  return (
+    <>
+      <p class="mut card-about">{n.about}</p>
+      <p class="small card-guards">
+        <span class="body-strong">Protects with: </span>
+        {n.guards}
+      </p>
+      {n.unknown ? <p class="mut small card-guards">{n.unknown}</p> : null}
+    </>
+  );
+}
+
+/**
+ * The unlock methods still to come. They are listed so the page says what
+ * is planned, never offered: no button, nothing to set up.
+ */
+const LATER_METHODS = [
+  { kind: "touchid" },
+  { kind: "macpassword" },
+  { kind: "fido2" },
+  { kind: "passkey" },
+];
+
+/**
+ * methodState says what the configuration and this Mac report for one
+ * registered method, kept apart: in the rule or not (from the rule's slots),
+ * and whether its key is still intact here (the engine's prompt-free check;
+ * unknown when not reported). That check does not say whether the sensor
+ * can be used right now (a closed lid): the app has no such data yet.
+ * Nothing is assumed from the method's kind.
+ */
+export function methodState(m, inRule) {
+  const id = pick(m, "id", "ID");
+  const usable = pick(m, "usable", "Usable");
+  const ruled = inRule.has(id);
+  const device =
+    usable === true
+      ? "Its key is intact on this Mac"
+      : usable === false
+        ? "Its key no longer works on this Mac. Use the recovery code."
+        : "Not checked on this Mac";
+  if (!ruled) return { key: "registered", badge: "Not in the rule", tone: "", config: "Registered, but the rule does not use it", device };
+  if (usable === false) return { key: "broken", badge: "Needs recovery", tone: "w", config: "In the rule", device };
+  return { key: "enabled", badge: "Enabled", tone: "r", config: "In the rule", device };
+}
+
+let infoSeq = 0;
+
+/**
+ * InfoToggle is a small (i) that shows its details in a popover: on hover
+ * after a short delay, and on keyboard focus. It stays open while the
+ * pointer is on the icon or the popover, and closes on leaving both, on
+ * blur and on Esc. A click does nothing special.
+ */
+export function InfoToggle({ label, children }) {
+  const [open, setOpen] = useState(false);
+  const [up, setUp] = useState(false);
+  const [id] = useState(() => "info-" + ++infoSeq);
+  const timer = useRef(null);
+  const btn = useRef(null);
+  // Open upward when the icon sits low and there is more room above.
+  useLayoutEffect(() => {
+    if (!open || !btn.current || typeof window === "undefined") return;
+    const r = btn.current.getBoundingClientRect();
+    const below = (window.innerHeight || 0) - r.bottom;
+    setUp(below < 320 && r.top > below);
+  }, [open]);
+  const clear = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+  };
+  const show = (delay) => {
+    clear();
+    timer.current = setTimeout(() => setOpen(true), delay);
+  };
+  const hide = () => {
+    clear();
+    timer.current = setTimeout(() => setOpen(false), 100);
+  };
+  useEffect(() => clear, []);
+  return (
+    <span class="info" onMouseEnter={() => show(150)} onMouseLeave={hide}>
+      <button
+        ref={btn}
+        type="button"
+        class="info-btn"
+        aria-label={label}
+        aria-describedby={open ? id : undefined}
+        aria-expanded={open ? "true" : "false"}
+        onFocus={() => show(0)}
+        onBlur={hide}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            clear();
+            setOpen(false);
+          }
+        }}
+      >
+        i
+      </button>
+      {open ? (
+        <span class={"info-pop small" + (up ? " up" : "")} role="tooltip" id={id}>
+          {children}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+// The warning shown before a method that widens who can open the vaults.
+function addWarning(kind) {
+  if (kind === "macpassword") return MAC_PASSWORD_WARNING;
+  if (kind === "passkey") return "It syncs through iCloud Keychain: anyone who controls that account, or any device signed in to it, can approve.";
+  return "";
+}
+
+/**
+ * UnlockScreen is built around what you can do: your methods (the default
+ * marked, set another as default, remove one), and the methods you can add.
+ * A state shows only when something is wrong. Details sit behind each (i).
+ * The recovery code is not a method here: it lives in Settings › Recovery.
+ */
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, error, onDismissError }) {
+  const [confirm, setConfirm] = useState("");
+  const slots = asArray(pick(unlock, "slots", "Slots"));
+  const primary = pick(unlock, "primary", "Primary") || (asArray(slots[0])[0] || "");
+  const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
+  const offered = !!pick(unlock, "moveOffered", "MoveOffered");
+  const methods = asArray(pick(unlock, "methods", "Methods"));
+  const kinds = methods.map((m) => pick(m, "kind", "Kind"));
+  // A kind the core can register reports "" (ready) or a plain reason in
+  // `enrollable`, with details in `enrollInfo`; a kind missing there is not
+  // in this build at all.
+  const enrollable = pick(unlock, "enrollable", "Enrollable") || {};
+  const enrollInfo = pick(unlock, "enrollInfo", "EnrollInfo") || {};
+  const canEnrol = (kind) => Object.prototype.hasOwnProperty.call(enrollable, kind);
+  const kindNames = pick(unlock, "kindNames", "KindNames") || {};
+  // Only kinds this build can register are listed: a kind the core reports
+  // nothing for (not released yet) is not shown at all.
+  const toAdd = LATER_METHODS.filter((l) => !kinds.includes(l.kind) && canEnrol(l.kind)).map((l) => ({ kind: l.kind, name: title(kindNames[l.kind] || l.kind) }));
+  const inRule = new Set(slots.flatMap((sl) => asArray(sl)));
+  const ruleCount = methods.filter((m) => inRule.has(pick(m, "id", "ID"))).length;
+  const simple = slots.length === 1 && (pick(unlock, "k", "K") || 1) === 1;
+  const asks = pick(unlock, "asks", "Asks");
+  const defaultName = asks || (simple && primary ? title(methodName(primary, methods)) : "");
+  const touch = pick(unlock, "touchID", "TouchID");
+  const touchNow = {
+    available: "Touch ID can be used on this Mac now.",
+    "not-available": "Touch ID isn't available on this Mac right now.",
+    "locked-out": "Touch ID is locked after too many tries; unlock your Mac with its password.",
+  }[touch];
+  const problem = (m, st) => {
+    if (st.key === "broken") return "Needs recovery";
+    if (st.key === "registered") return "Not in use";
+    if (pick(m, "kind", "Kind") === "touchid" && (touch === "not-available" || touch === "locked-out")) return "Touch ID unavailable right now";
+    return "";
+  };
+  return (
+    <main class="page unlock-page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Unlock methods</h1>
+          {unlock ? (
+            <p class="unlock-sub">
+              <span aria-label="Default method">{defaultName ? "Default: " + defaultName : "Rule: " + unlockRuleText(unlock)}</span>{" "}
+              <InfoToggle label="About unlock methods">
+                One setup for the whole app: a method in use opens every vault, never just one. Your methods open one master key; each vault still has its
+                own key and lock. Every request asks the default; you can pick another for one unlock. Now: {unlockRuleText(unlock)}.
+              </InfoToggle>
+            </p>
+          ) : null}
+        </div>
+      </div>
+      {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+      {loading && !unlock ? <Loading /> : null}
+      {unlock ? (
+        <>
+          {!ruleFormat ? (
+            <div class="setting-row">
+              <div class="copy">
+                <div class="body-strong">New unlock settings</div>
+                <div class="mut small">
+                  {offered
+                    ? "Moves to the new unlock settings with one approval with " + (authName() || "your unlock method") + ". Vaults and the recovery code stay as they are."
+                    : "Turned off on this Mac (CV_NO_MIGRATE). Vaults open as before."}
+                </div>
+              </div>
+              {offered ? (
+                <button type="button" class="btn s" onClick={onMove} disabled={pending === "move"}>
+                  {pending === "move" ? waitingFor() : "Move now…"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          <section class="um-section" aria-label="Your methods">
+            <h2 class="um-h">Your methods</h2>
+            <ul class="um-list" aria-label="Unlock methods" role="list">
+              {methods.map((m) => {
+                const id = pick(m, "id", "ID");
+                const kind = pick(m, "kind", "Kind");
+                const st = methodState(m, inRule);
+                const name = title(methodName(id, methods));
+                const bad = problem(m, st);
+                const isDefault = ruleFormat && inRule.has(id) && primary === id && ruleCount > 0;
+                const last = inRule.has(id) && ruleCount <= 1;
+                return (
+                  <li class="um-row" key={id} role="listitem" aria-label={name} data-state={st.key}>
+                    <span class="um-name">
+                      <span class="body-strong">{name}</span>
+                      <InfoToggle label={"About " + name}>
+                        <MethodNotes kind={kind} />
+                        <span class="info-line">
+                          {st.config}. {st.device}.
+                        </span>
+                        {kind === "touchid" && touchNow ? <span class="info-line">{touchNow}</span> : null}
+                        {kind === "macpassword" ? <span class="info-line">{MAC_PASSWORD_WARNING}</span> : null}
+                      </InfoToggle>
+                    </span>
+                    <span class={"um-state small" + (bad && bad !== "Not in use" ? " warn" : " mut")}>{bad}</span>
+                    <span class="um-actions">
+                      {isDefault ? <span class="badge ok um-pill">Default</span> : null}
+                      {ruleFormat && inRule.has(id) && !isDefault && onPrimary ? (
+                        <button type="button" class="btn q s" onClick={() => onPrimary(id)} disabled={!!pending}>
+                          {pending === "primary:" + id ? waitingFor() : "Set as default"}
+                        </button>
+                      ) : null}
+                      {canEnrol(kind) && !inRule.has(id) ? (
+                        <button type="button" class="btn q s" onClick={() => onUse && onUse(id)} disabled={!!pending}>
+                          {pending === "use:" + id ? waitingFor() : "Use again"}
+                        </button>
+                      ) : null}
+                      {inRule.has(id) && canEnrol(kind) ? (
+                        <button
+                          type="button"
+                          class="btn q s"
+                          onClick={() => onStop && onStop(id)}
+                          disabled={!!pending || last}
+                          title={last ? "Your only method can't be removed. Add another first." : undefined}
+                        >
+                          {pending === "stop:" + id ? waitingFor() : "Remove"}
+                        </button>
+                      ) : null}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {ruleFormat && ruleCount === 1 ? (
+              <p class="um-warn small" role="note">
+                Only one method opens your vaults. Add another so losing it never leaves you with only the recovery code.
+              </p>
+            ) : null}
+          </section>
+
+          {toAdd.length ? (
+            <section class="um-section" aria-label="Add a method">
+              <h2 class="um-h">Add a method</h2>
+              <ul class="um-list" role="list" aria-label="Methods to add">
+                {toAdd.map((l) => {
+                  const built = canEnrol(l.kind);
+                  const info = enrollInfo[l.kind] || {};
+                  const why = built ? enrollable[l.kind] : "";
+                  const soon = !built || !!pick(info, "notBuilt", "NotBuilt");
+                  const ready = built && !why && !soon;
+                  const detail = pick(info, "detail", "Detail");
+                  const warning = addWarning(l.kind);
+                  return (
+                    <li class="um-row" key={l.kind} role="listitem" aria-label={l.name} data-state={ready ? "addable" : soon ? "soon" : "unavailable"}>
+                      <span class="um-name">
+                        <span class="body-strong">{l.name}</span>
+                        <InfoToggle label={"About " + l.name}>
+                          <MethodNotes kind={l.kind} />
+                          {warning && l.kind !== "passkey" ? <span class="info-line">{warning}</span> : null}
+                          {soon ? <span class="info-line">Not in this build of Credential Vault yet.</span> : null}
+                          {detail ? <span class="info-line">Details: {detail}</span> : null}
+                          <span class="info-line">Adding asks your current method once, then this method's own. Your recovery code stays.</span>
+                        </InfoToggle>
+                      </span>
+                      <span class="um-state small mut">{soon ? "" : why || METHOD_SUMMARY[l.kind] || ""}</span>
+                      <span class="um-actions">
+                        {confirm === l.kind && ready ? (
+                          <>
+                            <button type="button" class="btn q s" onClick={() => setConfirm("")} disabled={!!pending}>
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              class="btn p s"
+                              onClick={() => {
+                                setConfirm("");
+                                onAdd && onAdd(l.kind);
+                              }}
+                              disabled={!!pending}
+                            >
+                              {withMethod("Add")}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            class={ready ? "btn p s" : "btn s um-off"}
+                            disabled={!ready || !!pending}
+                            onClick={() => (warning ? setConfirm(l.kind) : onAdd && onAdd(l.kind))}
+                          >
+                            {pending === "add:" + l.kind ? waitingFor() : soon ? "Coming soon" : "Add"}
+                          </button>
+                        )}
+                      </span>
+                      {confirm === l.kind && ready ? (
+                        <span class="um-confirm small" role="note">
+                          {warning}
+                        </span>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ) : null}
+
+          <p class="mut small um-foot">
+            Lost access? Use your recovery code in <a href={href("DSetRecovery")}>Settings › Recovery</a>.
+          </p>
+        </>
+      ) : null}
+    </main>
+  );
+}
+
+export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onConfirmTrust, onCancelTrust, refused, onDestroyAll, error, onDismissError, recovered, trusted }) {
   return (
     <main class="page">
       <div class="page-head">
@@ -1801,13 +2499,18 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
       </div>
       <SettingsTabs screen="DSetRecovery" />
       <TabPanel labelledBy={settingsTabId("DSetRecovery")}>
-      <p>Every vault shares one sign-in. Touch ID on this Mac, backed by one recovery code.</p>
+      <p>
+        Every vault shares one sign-in, backed by one recovery code. The ways to open them are on <a href={href("DUnlock")}>Unlock methods</a>.
+      </p>
       {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
       {shown ? (
         <p role="status">The recovery code is shown in a native sheet.</p>
       ) : null}
       {recovered != null ? (
         <p role="status">Recovered {recovered} vaults</p>
+      ) : null}
+      {trusted != null ? (
+        <p role="status">Trusted {trusted} files as they are now</p>
       ) : null}
 
       <section>
@@ -1817,7 +2520,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">Recover vaults</div>
-            <div class="mut small">If Touch ID no longer opens them (a new Mac, a reset Touch ID), this brings every vault back at once with your recovery code.</div>
+            <div class="mut small">If your unlock methods no longer open them (a new Mac, changed fingerprints, a lost key), this brings every vault back at once with your recovery code.</div>
           </div>
           <button type="button" class="btn s" onClick={onRecover}>
             Recover vaults…
@@ -1826,11 +2529,47 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">New recovery code</div>
-            <div class="mut small">Makes a new code for all vaults and retires the old one. Asks for Touch ID.</div>
+            <div class="mut small">Makes a new code for all vaults and retires the old one. Asks for your approval.</div>
           </div>
           <button type="button" class="btn s" onClick={onNewCode}>
             Make a new code…
           </button>
+        </div>
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">Trust changed files</div>
+            <div class="mut small">Plugin, network rule and settings files that another program changed are refused until you check them. This trusts them as they are now. Asks for your approval.</div>
+          </div>
+          <button type="button" class="btn s" onClick={onTrust} disabled={setup === false || refused != null}>
+            Trust changed files…
+          </button>
+          {refused != null ? (
+            <div class="trust-check" role="group" aria-label="Files to trust">
+              {refused.length > 0 ? (
+                <>
+                  <div class="body-strong">Changed outside Credential Vault</div>
+                  <ul class="trust-files">
+                    {refused.map((f) => (
+                      <li class="mono" key={f}>
+                        {f}
+                      </li>
+                    ))}
+                  </ul>
+                  <div class="mut small">Trust these only if you changed them yourself.</div>
+                </>
+              ) : (
+                <div class="mut small">No file has been refused since Credential Vault started. Unlock the vault that failed first to see which files changed.</div>
+              )}
+              <div class="trust-act">
+                <button type="button" class="btn q s" onClick={onCancelTrust} disabled={pending === "trust"}>
+                  Cancel
+                </button>
+                <button type="button" class="btn p s" onClick={onConfirmTrust} disabled={refused.length === 0 || pending === "trust"}>
+                  {pending === "trust" ? waitingFor() : "Trust these files"}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
       <section class="careful">
@@ -1840,7 +2579,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">Destroy all vaults</div>
-            <div class="mut small">Deletes every vault, its disk and every sign-in in it, and the shared recovery code. Asks for Touch ID. Cannot be undone.</div>
+            <div class="mut small">Deletes every vault, its disk and every sign-in in it, and the shared recovery code. Asks for your approval. Cannot be undone.</div>
             {setup === false ? <div class="mut small">Nothing to destroy yet</div> : null}
           </div>
           <button type="button" class="btn s d" onClick={onDestroyAll} disabled={setup === false}>
@@ -1985,14 +2724,14 @@ export function NewVaultDialog({ name, setName, label, setLabel, pending, error,
         </label>
         <p id="new-vault-hint" class="mut small">{hint}</p>
         {pending ? (
-          <p role="status">Waiting for Touch ID</p>
+          <p role="status">{waitingFor()}</p>
         ) : (
           <div class="row-actions">
             <button type="button" class="btn q" onClick={onClose}>
               Cancel
             </button>
             <button type="button" class="btn p" onClick={onCreate} disabled={!ok}>
-              Create with Touch ID
+              {withMethod("Create")}
             </button>
           </div>
         )}
@@ -2014,7 +2753,7 @@ export function ConfirmDialog({ title, body, confirmLabel, danger, pending, touc
               <progress aria-label={working} />
             </div>
           ) : (
-            <p role="status">{touchId ? "Waiting for Touch ID" : "Working…"}</p>
+            <p role="status">{touchId ? waitingFor() : "Working…"}</p>
           )
         ) : (
           <div class="row-actions">
@@ -2048,7 +2787,7 @@ export function NameDialog({ title, name, setName, pending, touchId, error, conf
           />
         </label>
         {pending ? (
-          <p role="status">{touchId ? "Waiting for Touch ID" : "Working…"}</p>
+          <p role="status">{touchId ? waitingFor() : "Working…"}</p>
         ) : (
           <div class="row-actions">
             <button type="button" class="btn q" onClick={onClose}>

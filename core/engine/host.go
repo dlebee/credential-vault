@@ -86,6 +86,8 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 		return e.hostDaemon(ctx, vault, plugin, req)
 	case protocol.MethodExport:
 		return e.hostExport(vault, plugin, m, req)
+	case protocol.MethodGitConfig:
+		return e.hostGitConfig(vault, plugin, m, req)
 	case protocol.MethodAskHost:
 		return e.hostAsk(ctx, vault, plugin, req)
 	case "askHosts":
@@ -101,7 +103,7 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 	case "askSecret":
 		return e.hostSecret(ctx, vault, plugin, m, req)
 	case "macHookup":
-		return e.hostMacHookup(vault, plugin, m, req)
+		return e.hostMacHookup(ctx, vault, plugin, m, req)
 	case "loginBox":
 		// Whether the throwaway login box is installed, so a plugin shows
 		// its "Create one in a throwaway browser" button only when it works.
@@ -150,6 +152,18 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, req prot
 	body, err := protocol.DecodeContent(params.ContentBase64)
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
+	}
+	if exportFormat(plugin) == formatGitConfig {
+		// Git's config is rendered by the app from data (gitConfig). Text
+		// written by plugin.wasm is never judged or moved into place. A
+		// Git that still sends text predates gitConfig: say to update it.
+		// Old Git shows this message as its tab's status.
+		if run := e.plugin(vault, plugin); run != nil {
+			run.rawGitExport.Store(true)
+		}
+		err := errors.New(gitUpdateMessage + " (git config text from a plugin is refused: the app writes Git's config from gitConfig data)")
+		e.auditExportRefuse(vault, plugin, params.Name, len(body), err)
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, gitUpdateMessage)
 	}
 	if err := e.filterExport(vault, plugin, m, params.Name, body); err != nil {
 		e.auditExportRefuse(vault, plugin, params.Name, len(body), err)
@@ -202,7 +216,7 @@ func (e *Engine) holdShared(plugin, name string, files map[string][]byte) ([]byt
 	case formatKubeconfig:
 		return []byte("apiVersion: v1\nkind: Config\n"), nil
 	case formatGitConfig:
-		return []byte("# credential-vault git: include every vault\n"), nil
+		return renderSharedGit(files)
 	}
 	var out []byte
 	for _, body := range files {
@@ -273,7 +287,7 @@ func (e *Engine) hostAddTool(ctx context.Context, vault, plugin string, m *manif
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	if res != biometric.Approved {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, "Touch ID was not approved")
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, "not approved")
 	}
 	locked, err := e.installer.LockOptional(ctx, vault, plugin, params.Tool)
 	if err != nil {
@@ -320,7 +334,7 @@ func (e *Engine) hostRemoveTool(ctx context.Context, vault, plugin string, m *ma
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	if res != biometric.Approved {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, "Touch ID was not approved")
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, "not approved")
 	}
 	if !e.toolUsedByOther(vault, plugin, params.Tool) {
 		if err := e.agentDropTool(ctx, sess.machine, params.Tool); err != nil {
@@ -375,6 +389,10 @@ func (e *Engine) agentDropTool(ctx context.Context, m vm.Machine, name string) e
 func (e *Engine) pluginMergeLocked(run *pluginRun, name string, files map[string][]byte) ([]byte, error) {
 	if run == nil || run.wasm == nil {
 		return nil, errors.New("plugin is not running")
+	}
+	if run.manifest != nil && exportFormat(run.manifest.ID) == formatGitConfig {
+		// Git's shared include is the app's own: plugin.wasm is not asked.
+		return renderSharedGit(files)
 	}
 	enc := map[string]string{}
 	for v, b := range files {
@@ -590,8 +608,6 @@ func marshalResp(id protocol.ID, result any, code int, message string) (json.Raw
 	return json.Marshal(resp)
 }
 
-// hostAskMany approves several hosts with one Touch ID, such as the API
-// addresses of every cluster just added.
 // hostDropHosts removes hosts the plugin itself asked for and no longer
 // needs. No prompt: it only takes access away.
 func (e *Engine) hostDropHosts(vault, plugin string, req protocol.Request) (json.RawMessage, error) {
@@ -615,6 +631,12 @@ func (e *Engine) hostDropHosts(vault, plugin string, req protocol.Request) (json
 	return marshalResp(req.ID, map[string]any{"dropped": dropped}, 0, "")
 }
 
+// hostAskMany approves several hosts with Touch ID, such as the API
+// addresses of every cluster just added. A long list is asked in parts,
+// each naming its own addresses. The result lists the hosts added. When a
+// part is refused after earlier parts were approved, the reply is an
+// error whose data is {"added": [...]}: those hosts stay allowed, and the
+// plugin can keep or give them back.
 func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req protocol.Request) (json.RawMessage, error) {
 	var params struct {
 		Hosts  []string `json:"hosts"`
@@ -630,11 +652,25 @@ func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req prot
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, "plugin has no daemon")
 	}
 	added, err := e.rules.AskMany(ctx, vault, plugin, daemon, params.Hosts, params.Reason, params.Via)
-	if err != nil {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	if err == nil || len(added) > 0 {
+		e.bump(vault)
+		_ = e.egress.Recheck(vault)
 	}
-	e.bump(vault)
-	_ = e.egress.Recheck(vault)
+	if err != nil {
+		if len(added) == 0 {
+			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		}
+		msg := fmt.Sprintf("only %s allowed: %v", strings.Join(added, ", "), err)
+		perr, perrErr := protocol.NewError(protocol.CodeInternalError, msg, map[string]any{"added": added})
+		if perrErr != nil {
+			return nil, perrErr
+		}
+		resp, rerr := protocol.NewErrorResponse(req.ID, perr)
+		if rerr != nil {
+			return nil, rerr
+		}
+		return json.Marshal(resp)
+	}
 	if added == nil {
 		added = []string{}
 	}

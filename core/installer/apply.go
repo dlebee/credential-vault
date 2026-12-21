@@ -224,6 +224,11 @@ func (ins *Installer) commit(ctx context.Context, plan InstallPlan, lock resolve
 		undoFiles()
 		return err
 	}
+	files, err := digestDir(dest)
+	if err != nil {
+		undoFiles()
+		return err
+	}
 	idx.Plugins[plan.ID] = storedPlugin{
 		ID:         plan.ID,
 		Name:       plan.Name,
@@ -240,6 +245,7 @@ func (ins *Installer) commit(ctx context.Context, plan InstallPlan, lock resolve
 		Variables:  copyVars(vars),
 		Optional:   optionalNames(lock),
 		Installed:  now,
+		Files:      files,
 	}
 	if err := ins.saveIndex(plan.Vault, idx); err != nil {
 		undoFiles()

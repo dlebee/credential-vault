@@ -14,12 +14,13 @@ async function setup() {
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("throwaway login box button", () => {
-  it("is hidden when the box is not installed", async () => {
+  it("is disabled with the reason when the box is not installed", async () => {
     const { root, show, button } = await setup();
     show(undefined);
     expect(button()).toBeUndefined();
     show({ available: false, open: false });
-    expect(button()).toBeUndefined();
+    expect(button().disabled).toBe(true);
+    expect(text(root)).toContain("Throwaway browser not installed");
     // The usual routes stay: the link and Copy.
     expect(root.querySelector("a").getAttribute("href")).toBe("https://github.com/login/device");
     expect(text(root)).toContain("Copy");

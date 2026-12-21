@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"io"
 	"strings"
 	"sync"
@@ -342,14 +344,20 @@ func (s *Server) callTool(ctx context.Context, pair Pair, name string, args map[
 		if !showNames {
 			scope = "open or locked only"
 		}
-		return map[string]any{
+		out := map[string]any{
 			"name":       pair.Name,
 			"vaults":     scope,
 			"canUnlock":  true,
 			"canLock":    true,
 			"pairedAt":   pair.PairedAt,
 			"promptSays": dialogText(unlockReason(pair.Name, "<vault>", "<N> minutes", "<your reason>")),
-		}, nil
+		}
+		if l, ok := s.engine.(UnlockMethodLister); ok {
+			if ms, err := l.UnlockMethods(ctx); err == nil {
+				out["unlockMethods"] = ms
+			}
+		}
+		return out, nil
 
 	case "unlock_vault":
 		if !showNames {
@@ -359,6 +367,15 @@ func (s *Server) callTool(ctx context.Context, pair Pair, name string, args map[
 		minutes := 0
 		if n, ok := asInt(args["minutes"]); ok {
 			minutes = n
+		}
+		if v, present := args["method"]; present {
+			method, ok := v.(string)
+			if !ok || !validMethodID(method) {
+				return nil, errors.New("method must be an unlock method id from whoami")
+			}
+			// The vault manager checks it against the unlock rule; the
+			// rule, its threshold and a cancel are unchanged.
+			ctx = unlockchoice.With(ctx, method)
 		}
 		return s.unlock(ctx, pair, vname, why, minutes)
 
@@ -469,6 +486,11 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 
 	wctx, cancel := context.WithTimeout(ctx, s.wait)
 	defer cancel()
+	// Before Touch ID the state key may not be in memory, so the pairing
+	// could only be read. The unlock checks it right after Touch ID,
+	// before the vault starts.
+	pairID := pair.ID
+	wctx = statemac.WithGate(wctx, func() error { return s.pairings.Confirm(pairID) })
 	res, err := s.engine.Unlock(wctx, name, pair.Name, reason, window)
 	if err != nil {
 		switch {
@@ -501,4 +523,17 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 	default:
 		return unlockJSON{Vault: name, Result: res.Result, Until: res.Until, Message: res.Result}, nil
 	}
+}
+
+// validMethodID accepts 1 to 64 of a-z, A-Z, 0-9, '-' and '_'.
+func validMethodID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
 }

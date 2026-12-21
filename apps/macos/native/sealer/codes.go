@@ -9,4 +9,5 @@ const (
 	codeInvalidated int32 = 4
 	codeWithdrawn   int32 = 5
 	codeUnavailable int32 = 6
+	codeNoBiometry  int32 = 7
 )

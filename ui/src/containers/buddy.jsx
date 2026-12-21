@@ -63,7 +63,7 @@ function useFitPanel(ref) {
   }, []);
 }
 
-export function BuddyContainer({ vaults, now, settings, reminder, onDismissReminder, bridge, refreshVaults, onTouchId }) {
+export function BuddyContainer({ vaults, now, settings, reminder, onDismissReminder, approval, bridge, refreshVaults, onTouchId }) {
   const screen = useScreenState();
   const buddy = (settings && settings.buddy) || {};
   const shown = buddy.vaults === "open" ? vaults.filter((v) => vaultState(v) === "open") : vaults;
@@ -197,6 +197,7 @@ export function BuddyContainer({ vaults, now, settings, reminder, onDismissRemin
       onDismissBubble={onDismissBubble}
       note={note}
       onDismissNote={() => setNote("")}
+      approval={approval}
     />
   );
 }

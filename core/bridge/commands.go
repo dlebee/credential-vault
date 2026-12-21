@@ -1,13 +1,17 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
@@ -18,11 +22,24 @@ import (
 )
 
 func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any, error) {
+	// Any command may carry useMethod: the unlock method to ask for this one
+	// request instead of the primary (the person picked a backup). It is
+	// taken off before the command's own strict decoding.
+	ctx, args, err := takeUseMethod(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	switch cmd {
 	case "vault.list":
 		return b.vaultList(args)
 	case "setup.start":
 		return b.setupStart(ctx, args)
+	case "setup.methods":
+		return b.setupMethods(ctx, args)
+	case "setup.recovery":
+		return b.setupRecovery(ctx, args)
+	case "setup.finish":
+		return b.setupFinish(ctx, args)
 	case "vault.create":
 		return b.vaultCreate(ctx, args)
 	case "vault.unlock":
@@ -39,6 +56,18 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.vaultRecover(ctx, args)
 	case "vault.newRecoveryCode":
 		return b.vaultNewCode(ctx, args)
+	case "unlock.settings":
+		return b.unlockSettings(ctx, args)
+	case "unlock.adopt":
+		return b.unlockAdopt(ctx, args)
+	case "unlock.add":
+		return b.unlockAdd(ctx, args)
+	case "unlock.stop":
+		return b.unlockStop(ctx, args)
+	case "unlock.use":
+		return b.unlockUse(ctx, args)
+	case "unlock.primary":
+		return b.unlockPrimary(ctx, args)
 	case "vault.configure":
 		return b.vaultConfigure(ctx, args)
 	case "vault.setShells":
@@ -89,6 +118,10 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.settingsBuddy(args)
 	case "settings.catalog":
 		return b.settingsCatalog(ctx, args)
+	case "state.trust":
+		return b.stateTrust(ctx, args)
+	case "state.refused":
+		return b.stateRefused(args)
 	case "mcp.state":
 		return b.mcpState(args)
 	case "mcp.setEnabled":
@@ -163,6 +196,58 @@ func (b *Bridge) setupStart(ctx context.Context, args json.RawMessage) (any, err
 	}
 	if err := b.core.Setup(ctx); err != nil {
 		return nil, err
+	}
+	return map[string]any{"done": true}, nil
+}
+
+func (b *Bridge) setupMethods(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	return b.core.SetupOptions(ctx), nil
+}
+
+func (b *Bridge) setupRecovery(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	if err := b.core.SetupRecovery(ctx); err != nil {
+		return nil, err
+	}
+	return b.core.SetupOptions(ctx), nil
+}
+
+type setupFinishArgs struct {
+	Method string `json:"method"`
+}
+
+func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, error) {
+	var a setupFinishArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	switch a.Method {
+	case vaults.MethodTouchID, vaults.MethodMacPassword, vaults.MethodFIDO2, vaults.MethodPasskey:
+	default:
+		return nil, errf("That unlock method isn't available. Set up with one the setup page offers; add others later in Settings.")
+	}
+	if err := b.core.SetupFinish(ctx, a.Method); err != nil {
+		if errors.Is(err, vaults.ErrNoPendingSetup) {
+			return nil, errf("The recovery code waited too long or was not made. Start setup again; it shows a new code.")
+		}
+		if errors.Is(err, vaults.ErrMethodNotAvailable) {
+			return nil, errf("That unlock method isn't available yet in this build. Set up with one the setup page offers; add others later in Settings.")
+		}
+		if a.Method == vaults.MethodMacPassword && errors.Is(err, sealer.ErrNotApproved) {
+			return nil, errf("The Mac password was not entered. Try again.")
+		}
+		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrNotApproved) {
+			return nil, errf("The security key was not touched. Plug it in, then try again and touch it when it blinks.")
+		}
+		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrUnknownKey) {
+			return nil, errf("No security key was found. Plug it in and try again.")
+		}
+		return nil, mapApprove(err)
 	}
 	return map[string]any{"done": true}, nil
 }
@@ -307,6 +392,145 @@ func (b *Bridge) vaultRecover(ctx context.Context, args json.RawMessage) (any, e
 	return map[string]any{"recovered": true, "vaults": n}, nil
 }
 
+func (b *Bridge) unlockSettings(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockAdopt(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	if err := b.core.AdoptUnlockRule(ctx); err != nil {
+		if errors.Is(err, engine.ErrMoveDisabled) {
+			return nil, errf("The move to the new unlock settings is turned off on this Mac.")
+		}
+		return nil, mapApprove(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+type unlockAddArgs struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+}
+
+type unlockIDArgs struct {
+	ID string `json:"id"`
+}
+
+// unlockAdd, unlockStop and unlockUse are the one app flow for every unlock
+// method: the kind picks the adapter in the core, never a command here.
+func (b *Bridge) unlockAdd(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockAddArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.Kind == "" || len(a.Kind) > 32 || len(a.Label) > 64 {
+		return nil, errf("Choose a method to add.")
+	}
+	if err := b.core.AddUnlockMethod(ctx, a.Kind, a.Label); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockStop(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := b.core.StopUnlockMethod(ctx, a.ID); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockUse(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := b.core.UseUnlockMethod(ctx, a.ID); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockPrimary(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.ID != "" {
+		if err := checkMethodID(a.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := b.core.SetPrimaryMethod(ctx, a.ID); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+// takeUseMethod moves an optional top-level "useMethod" from args onto ctx.
+func takeUseMethod(ctx context.Context, args json.RawMessage) (context.Context, json.RawMessage, error) {
+	if len(args) == 0 || !bytes.Contains(args, []byte(`"useMethod"`)) {
+		return ctx, args, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(args, &m); err != nil {
+		return ctx, args, nil // not an object: the command's own decoding reports it
+	}
+	raw, ok := m["useMethod"]
+	if !ok {
+		return ctx, args, nil
+	}
+	var id string
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return ctx, nil, errors.New("useMethod must be a method id")
+	}
+	if err := checkMethodID(id); err != nil {
+		return ctx, nil, err
+	}
+	delete(m, "useMethod")
+	rest, err := json.Marshal(m)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return unlockchoice.With(ctx, id), rest, nil
+}
+
+// checkMethodID accepts the method ids the app makes and the ones set up
+// elsewhere: 1 to 64 of a-z, A-Z, 0-9, '-' and '_'.
+func checkMethodID(id string) error {
+	if id == "" || len(id) > 64 {
+		return errors.New("a method id has 1 to 64 characters")
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return errors.New("a method id has only letters, digits, '-' and '_'")
+		}
+	}
+	return nil
+}
+
+// mapMethodErr words errors of the method flows without naming Touch ID:
+// the prompt that was refused may be any method's.
+func mapMethodErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, vaults.ErrMethodSecretChanged):
+		return mapUserErr(err)
+	case errors.Is(err, sealer.ErrNotApproved), errors.Is(err, vaults.ErrNotApproved), errors.Is(err, mcp.ErrNotApproved):
+		return errf("Not approved. Nothing was changed.")
+	}
+	return mapUserErr(err)
+}
+
 func (b *Bridge) vaultNewCode(ctx context.Context, args json.RawMessage) (any, error) {
 	var a reasonArgs
 	if err := decodeArgs(args, &a); err != nil {
@@ -394,7 +618,7 @@ func (b *Bridge) pluginPlan(ctx context.Context, args json.RawMessage) (any, err
 	if err := checkVault(a.Vault); err != nil {
 		return nil, err
 	}
-	src, err := b.planSource(a)
+	src, err := b.planSource(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +633,7 @@ func (b *Bridge) pluginPlan(ctx context.Context, args json.RawMessage) (any, err
 	return planView(id, plan), nil
 }
 
-func (b *Bridge) planSource(a planArgs) (installer.Source, error) {
+func (b *Bridge) planSource(ctx context.Context, a planArgs) (installer.Source, error) {
 	if err := checkRepoPart(a.Owner, "owner", a.Folder == ""); err != nil {
 		return installer.Source{}, err
 	}
@@ -433,6 +657,14 @@ func (b *Bridge) planSource(a planArgs) (installer.Source, error) {
 		}
 		if !st.Catalog.DeveloperFolder {
 			return installer.Source{}, errf("installing from a folder is off")
+		}
+		// The switch must be authenticated, not just on in the file.
+		if c, ok := b.settings.(interface {
+			CheckDeveloperFolder(context.Context) error
+		}); ok {
+			if err := c.CheckDeveloperFolder(ctx); err != nil {
+				return installer.Source{}, mapUserErr(err)
+			}
 		}
 		if err := checkFolder(a.Folder); err != nil {
 			return installer.Source{}, err
@@ -488,6 +720,11 @@ func (b *Bridge) pluginInstall(ctx context.Context, args json.RawMessage) (any, 
 	reason := a.Reason
 	if reason == "" {
 		reason = "Add " + plan.Name + " to vault " + plan.Vault
+		// One approval covers the plugin and the optional tools chosen
+		// with it, so the prompt names them.
+		if chosen := chosenOptional(a.Optional); len(chosen) > 0 {
+			reason += " with " + strings.Join(chosen, " and ")
+		}
 	}
 	if err := b.core.Install(ctx, plan, installer.Choices{Optional: a.Optional, Variables: a.Variables}, reason); err != nil {
 		return nil, mapApprove(err)
@@ -982,6 +1219,47 @@ func (b *Bridge) settingsCatalog(ctx context.Context, args json.RawMessage) (any
 	return s.Catalog, nil
 }
 
+// stateTruster is the engine's way out after a refused file: trust the
+// plugin, rule and settings files as they are now, after Touch ID.
+type stateTruster interface {
+	TrustState(ctx context.Context) ([]string, error)
+}
+
+func (b *Bridge) stateTrust(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct{}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	t, ok := b.core.(stateTruster)
+	if !ok {
+		return nil, errf("trusting files is not available")
+	}
+	files, err := t.TrustState(ctx)
+	if err != nil {
+		return nil, mapApprove(err)
+	}
+	if files == nil {
+		files = []string{}
+	}
+	return map[string]any{"files": len(files), "list": files}, nil
+}
+
+// stateRefuser lists the files refused since the app started.
+type stateRefuser interface {
+	RefusedFiles() []string
+}
+
+func (b *Bridge) stateRefused(args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	files := []string{}
+	if r, ok := b.core.(stateRefuser); ok {
+		files = append(files, r.RefusedFiles()...)
+	}
+	return map[string]any{"files": files}, nil
+}
+
 func mapApprove(err error) error {
 	return mapUserErr(err)
 }
@@ -990,6 +1268,15 @@ func mapUserErr(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrEnclave) {
+		return err // userError words these; never relabel them "not approved"
+	}
+	if errors.Is(err, sealer.ErrNoPassword) {
+		return errf("This Mac has no login password. Set one in System Settings to use the Mac password.")
+	}
+	if errors.Is(err, vaults.ErrMethodSecretChanged) {
+		return errf("A method answered, but its secret is not the one saved, so it can't open your vaults. Use another method or your recovery code.")
+	}
 	if errors.Is(err, sealer.ErrKeyInvalidated) {
 		return errf("Your fingerprints changed, so Touch ID can no longer open your vaults. Use Recover vaults with your recovery code (Settings, Recovery).")
 	}
@@ -997,11 +1284,11 @@ func mapUserErr(err error) error {
 		return errf("That recovery code does not match this Mac.")
 	}
 	if errors.Is(err, vaults.ErrNotApproved) || errors.Is(err, mcp.ErrNotApproved) {
-		return errf("Touch ID was not approved")
+		return errf("Not approved. Nothing was changed.")
 	}
 	msg := err.Error()
 	if strings.Contains(msg, "not approved") || strings.Contains(msg, "cancelled") {
-		return errf("Touch ID was not approved")
+		return errf("Not approved. Nothing was changed.")
 	}
 	return err
 }
@@ -1054,4 +1341,16 @@ func (b *Bridge) setFileLimit(ctx context.Context, args json.RawMessage) (any, e
 		return nil, err
 	}
 	return b.limits.State()
+}
+
+// chosenOptional lists the optional tools ticked for an install, sorted.
+func chosenOptional(m map[string]bool) []string {
+	var out []string
+	for name, on := range m {
+		if on {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

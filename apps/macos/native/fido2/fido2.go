@@ -1,0 +1,366 @@
+//go:build (darwin || linux) && cgo
+
+// Package fido2 is the libfido2 implementation of core/ports/fido2: it
+// talks to YubiKeys and other FIDO2 keys over USB HID, with the hmac-secret
+// extension. libfido2 is linked statically on macOS.
+//
+// Build the libraries first:
+//
+//	make -C apps/macos/native fido2
+package fido2
+
+/*
+#include <fido.h>
+#include <stdlib.h>
+#include <string.h>
+*/
+import "C"
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
+	"sync"
+	"unsafe"
+
+	port "github.com/dlebee/credential-vault/core/ports/fido2"
+)
+
+// source is one openable key.
+type source struct {
+	path string
+	open func() (*C.fido_dev_t, error)
+}
+
+// Token is the libfido2 token. Construct with New.
+type Token struct {
+	// list returns the keys to try. Real: every HID FIDO device. Tests
+	// replace it with virtual keys.
+	list func() ([]source, error)
+	// timeoutMS is how long a touch may take. Zero means 30 s.
+	timeoutMS int
+	mu        sync.Mutex // libfido2 allows one operation per key; one at a time is simpler
+}
+
+var _ port.Token = (*Token)(nil)
+
+var initOnce sync.Once
+
+// New returns a token over the plugged-in security keys.
+func New() *Token {
+	initOnce.Do(func() { C.fido_init(0) })
+	return &Token{list: hidSources}
+}
+
+func hidSources() ([]source, error) {
+	const max = 16
+	l := C.fido_dev_info_new(max)
+	defer C.fido_dev_info_free(&l, max)
+	var n C.size_t
+	if r := C.fido_dev_info_manifest(l, max, &n); r != C.FIDO_OK {
+		return nil, fmt.Errorf("fido2: listing keys: %s", C.GoString(C.fido_strerr(r)))
+	}
+	var out []source
+	for i := C.size_t(0); i < n; i++ {
+		path := C.GoString(C.fido_dev_info_path(C.fido_dev_info_ptr(l, i)))
+		out = append(out, source{path: path, open: func() (*C.fido_dev_t, error) {
+			d := C.fido_dev_new()
+			cs := C.CString(path)
+			defer C.free(unsafe.Pointer(cs))
+			if r := C.fido_dev_open(d, cs); r != C.FIDO_OK {
+				C.fido_dev_free(&d)
+				return nil, fmt.Errorf("fido2: opening a key: %s", C.GoString(C.fido_strerr(r)))
+			}
+			return d, nil
+		}})
+	}
+	return out, nil
+}
+
+func (t *Token) Present(context.Context) bool {
+	s, err := t.list()
+	return err == nil && len(s) > 0
+}
+
+// libfido2 status codes this package acts on.
+const (
+	codePINInvalid   = C.FIDO_ERR_PIN_INVALID
+	codePINBlocked   = C.FIDO_ERR_PIN_BLOCKED
+	codePINAuthBlock = C.FIDO_ERR_PIN_AUTH_BLOCKED
+	codeNoCred       = C.FIDO_ERR_NO_CREDENTIALS
+)
+
+// mapCode turns a libfido2 status into the port's errors. Anything else is
+// returned as text only: it never carries input or output bytes.
+func mapCode(what string, r C.int) error {
+	switch r {
+	case C.FIDO_OK:
+		return nil
+	case C.FIDO_ERR_USER_ACTION_TIMEOUT, C.FIDO_ERR_ACTION_TIMEOUT, C.FIDO_ERR_TIMEOUT,
+		C.FIDO_ERR_OPERATION_DENIED, C.FIDO_ERR_KEEPALIVE_CANCEL:
+		return port.ErrNotTouched
+	case codeNoCred:
+		return port.ErrNoCredential
+	case codePINInvalid:
+		return port.ErrPINInvalid
+	case codePINBlocked:
+		return port.ErrPINBlocked
+	case codePINAuthBlock:
+		return port.ErrPINAuthBlocked
+	case C.FIDO_ERR_PIN_REQUIRED:
+		return port.ErrPINNeeded
+	}
+	return fmt.Errorf("fido2: %s: %s", what, C.GoString(C.fido_strerr(r)))
+}
+
+// watch cancels the key's pending touch when ctx ends. The returned func
+// must be called when the operation returns.
+func watch(ctx context.Context, d *C.fido_dev_t) func() {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		select {
+		case <-ctx.Done():
+			C.fido_dev_cancel(d)
+		case <-done:
+		}
+	}()
+	return func() { close(done); <-finished }
+}
+
+func (t *Token) setTimeout(d *C.fido_dev_t) {
+	ms := t.timeoutMS
+	if ms == 0 {
+		ms = 30000
+	}
+	C.fido_dev_set_timeout(d, C.int(ms))
+}
+
+func retries(d *C.fido_dev_t) int {
+	var n C.int
+	if C.fido_dev_get_retry_count(d, &n) != C.FIDO_OK {
+		return 0
+	}
+	return int(n)
+}
+
+// supportsHMACSecret says whether the key is a FIDO2 key that offers the
+// hmac-secret extension. Without it a credential would enrol and then never
+// give a secret.
+func supportsHMACSecret(d *C.fido_dev_t) bool {
+	if !bool(C.fido_dev_is_fido2(d)) {
+		return false
+	}
+	ci := C.fido_cbor_info_new()
+	defer C.fido_cbor_info_free(&ci)
+	if C.fido_dev_get_cbor_info(d, ci) != C.FIDO_OK {
+		return false
+	}
+	n := int(C.fido_cbor_info_extensions_len(ci))
+	if n == 0 {
+		return false
+	}
+	for _, e := range unsafe.Slice(C.fido_cbor_info_extensions_ptr(ci), n) {
+		if C.GoString(e) == "hmac-secret" {
+			return true
+		}
+	}
+	return false
+}
+
+// openFirst opens the first key that opens. A key that is plugged in but
+// cannot be opened (another program holds it) is reported with its reason, so
+// the person is not told "no key" while one is in the port.
+func openFirst(srcs []source) (*C.fido_dev_t, error) {
+	var last error
+	for _, s := range srcs {
+		d, err := s.open()
+		if err == nil {
+			return d, nil
+		}
+		last = err
+	}
+	return nil, fmt.Errorf("%w: %w", port.ErrNoKey, last)
+}
+
+// withPIN runs op, asking for the PIN when needed and again after a wrong
+// one, until ask gives up or the key blocks.
+func withPIN(ctx context.Context, d *C.fido_dev_t, need bool, ask port.PINFunc, op func(pin *C.char) C.int) error {
+	if !need {
+		return mapCode("operation", op(nil))
+	}
+	if ask == nil {
+		return port.ErrPINNeeded
+	}
+	for {
+		pin, err := ask(ctx, retries(d))
+		if err != nil {
+			return fmt.Errorf("%w: %w", port.ErrPINInvalid, err)
+		}
+		// The PIN lives in C memory only while libfido2 uses it.
+		cp := C.CString(pin)
+		r := op(cp)
+		C.memset(unsafe.Pointer(cp), 0, C.size_t(len(pin)))
+		C.free(unsafe.Pointer(cp))
+		if r != codePINInvalid {
+			return mapCode("operation", r)
+		}
+	}
+}
+
+func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.Credential, error) {
+	waiting.Notify()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return port.Credential{}, fmt.Errorf("%w: %w", port.ErrNotTouched, err)
+	}
+	srcs, err := t.list()
+	if err != nil {
+		return port.Credential{}, err
+	}
+	if len(srcs) == 0 {
+		return port.Credential{}, port.ErrNoKey
+	}
+	d, err := openFirst(srcs)
+	if err != nil {
+		return port.Credential{}, err
+	}
+	defer func() { C.fido_dev_close(d); C.fido_dev_free(&d) }()
+	if !supportsHMACSecret(d) {
+		return port.Credential{}, port.ErrNoHMACSecret
+	}
+	t.setTimeout(d)
+	stop := watch(ctx, d)
+	defer stop()
+
+	c := C.fido_cred_new()
+	defer C.fido_cred_free(&c)
+	hash, uid := make([]byte, 32), make([]byte, 16)
+	if _, err := rand.Read(hash); err != nil {
+		return port.Credential{}, err
+	}
+	if _, err := rand.Read(uid); err != nil {
+		return port.Credential{}, err
+	}
+	crp, name := C.CString(rp), C.CString("Credential Vault")
+	defer C.free(unsafe.Pointer(crp))
+	defer C.free(unsafe.Pointer(name))
+	for _, r := range []C.int{
+		C.fido_cred_set_type(c, C.COSE_ES256),
+		C.fido_cred_set_clientdata_hash(c, (*C.uchar)(&hash[0]), 32),
+		C.fido_cred_set_rp(c, crp, name),
+		C.fido_cred_set_user(c, (*C.uchar)(&uid[0]), 16, name, nil, nil),
+		C.fido_cred_set_extensions(c, C.FIDO_EXT_HMAC_SECRET),
+	} {
+		if err := mapCode("credential setup", r); err != nil {
+			return port.Credential{}, err
+		}
+	}
+	uv := bool(C.fido_dev_has_pin(d))
+	if err := withPIN(ctx, d, uv, ask, func(pin *C.char) C.int { return C.fido_dev_make_cred(d, c, pin) }); err != nil {
+		return port.Credential{}, err
+	}
+	id := C.GoBytes(unsafe.Pointer(C.fido_cred_id_ptr(c)), C.int(C.fido_cred_id_len(c)))
+	return port.Credential{ID: id, UV: uv}, nil
+}
+
+// holds asks a key, without a touch, whether it holds cred ("up=false").
+func holds(d *C.fido_dev_t, rp *C.char, id []byte) bool {
+	a := C.fido_assert_new()
+	defer C.fido_assert_free(&a)
+	hash := make([]byte, 32)
+	for _, r := range []C.int{
+		C.fido_assert_set_rp(a, rp),
+		C.fido_assert_set_clientdata_hash(a, (*C.uchar)(&hash[0]), 32),
+		C.fido_assert_allow_cred(a, (*C.uchar)(&id[0]), C.size_t(len(id))),
+		C.fido_assert_set_up(a, C.FIDO_OPT_FALSE),
+	} {
+		if r != C.FIDO_OK {
+			return false
+		}
+	}
+	// No PIN: a silent check needs none. Any error but "no credentials"
+	// (for instance a key that insists on a touch) counts as maybe.
+	r := C.fido_dev_get_assert(d, a, nil)
+	return r != codeNoCred
+}
+
+func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask port.PINFunc, salt []byte) ([]byte, error) {
+	waiting.Notify()
+	if len(c.ID) == 0 || len(salt) != port.SaltLen {
+		return nil, errors.New("fido2: a credential and a 32-byte salt are needed")
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", port.ErrNotTouched, err)
+	}
+	srcs, err := t.list()
+	if err != nil {
+		return nil, err
+	}
+	if len(srcs) == 0 {
+		return nil, port.ErrNoKey
+	}
+	crp := C.CString(rp)
+	defer C.free(unsafe.Pointer(crp))
+	var opened bool
+	var lastOpen error
+	for _, src := range srcs {
+		d, err := src.open()
+		if err != nil {
+			lastOpen = err
+			continue
+		}
+		opened = true
+		out, err := t.secretOn(ctx, d, crp, c, ask, salt)
+		C.fido_dev_close(d)
+		C.fido_dev_free(&d)
+		if errors.Is(err, port.ErrNoCredential) {
+			continue // another key: try the next
+		}
+		return out, err
+	}
+	if !opened {
+		return nil, fmt.Errorf("%w: %w", port.ErrNoKey, lastOpen)
+	}
+	return nil, port.ErrNoCredential
+}
+
+func (t *Token) secretOn(ctx context.Context, d *C.fido_dev_t, rp *C.char, c port.Credential, ask port.PINFunc, salt []byte) ([]byte, error) {
+	if !holds(d, rp, c.ID) {
+		return nil, port.ErrNoCredential
+	}
+	t.setTimeout(d)
+	stop := watch(ctx, d)
+	defer stop()
+	a := C.fido_assert_new()
+	defer C.fido_assert_free(&a)
+	hash := make([]byte, 32)
+	if _, err := rand.Read(hash); err != nil {
+		return nil, err
+	}
+	for _, r := range []C.int{
+		C.fido_assert_set_rp(a, rp),
+		C.fido_assert_set_clientdata_hash(a, (*C.uchar)(&hash[0]), 32),
+		C.fido_assert_allow_cred(a, (*C.uchar)(&c.ID[0]), C.size_t(len(c.ID))),
+		C.fido_assert_set_extensions(a, C.FIDO_EXT_HMAC_SECRET),
+		C.fido_assert_set_hmac_salt(a, (*C.uchar)(&salt[0]), C.size_t(len(salt))),
+	} {
+		if err := mapCode("assertion setup", r); err != nil {
+			return nil, err
+		}
+	}
+	if err := withPIN(ctx, d, c.UV, ask, func(pin *C.char) C.int { return C.fido_dev_get_assert(d, a, pin) }); err != nil {
+		return nil, err
+	}
+	n := int(C.fido_assert_hmac_secret_len(a, 0))
+	if n != port.SaltLen {
+		return nil, fmt.Errorf("fido2: the key returned %d secret bytes, want %d", n, port.SaltLen)
+	}
+	return C.GoBytes(unsafe.Pointer(C.fido_assert_hmac_secret_ptr(a, 0)), C.int(n)), nil
+}

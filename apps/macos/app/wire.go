@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	fido2port "github.com/dlebee/credential-vault/core/ports/fido2"
+	passkeyport "github.com/dlebee/credential-vault/core/ports/passkey"
 	"io"
 	"log"
 	"net"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/dlebee/credential-vault/apps/macos/loginbox"
 	"github.com/dlebee/credential-vault/apps/macos/native/biometric"
+	"github.com/dlebee/credential-vault/apps/macos/native/fido2"
+	"github.com/dlebee/credential-vault/apps/macos/native/passkey"
 	"github.com/dlebee/credential-vault/apps/macos/native/prompt"
 	"github.com/dlebee/credential-vault/apps/macos/native/sealer"
 	"github.com/dlebee/credential-vault/apps/macos/vz"
@@ -22,6 +26,7 @@ import (
 	"github.com/dlebee/credential-vault/core/bridge"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
+	sealerport "github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 )
 
@@ -88,6 +93,9 @@ func Start(root string, lay BundleLayout) (*App, error) {
 
 	approver := biometric.New()
 	seal := sealer.New(approver)
+	// The native sealer also makes Mac password keys (a .devicePasscode
+	// Secure Enclave key); they are used through seal like Touch ID keys.
+	macPw, _ := seal.(sealerport.PasswordKeys)
 	pr := prompt.New()
 	hyper := vz.New(vz.Config{Images: lay.Images})
 	if hyper == nil {
@@ -120,10 +128,24 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// (apps/macos/images/loginbox, make install ROOT=<root>); without it
 	// neither the device-code component nor the token prompt offers it.
 	box := loginbox.New(loginbox.Config{Dir: filepath.Join(root, "loginbox"), Logf: log.Printf})
+	// Dev builds only: installed plugin files that equal the bundled build
+	// are accepted (and recorded) even though they differ from the record.
+	bundled := ""
+	if appVersion == "dev" && lay.Resources != "" {
+		bundled = filepath.Join(lay.Resources, "dev-plugins")
+	}
 	eng, err := engine.New(engine.Config{
-		Root:         root,
-		Approver:     approver,
-		Sealer:       seal,
+		Root:      root,
+		Approver:  approver,
+		TouchID:   biometric.NewChecker(),
+		Sealer:    seal,
+		Passkey:   passkeyPort(),
+		PasskeyRP: passkeyRP,
+		// Security keys through libfido2. A key's PIN is asked in the
+		// native prompt's PIN window (Prompt below), with secure keyboard
+		// entry.
+		SecurityKeys: securityKeyPort(),
+		MacPassword:  macPw,
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),
 		Sources:      &toolsrc.Resolver{},
@@ -134,11 +156,16 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Helper:       helper,
 		MaxUnlock:    maxUnlock,
 		ReminderLead: lead,
+		AppVersion:   appVersion,
+
+		BundledPlugins: bundled,
 	})
 	if err != nil {
 		_ = lock.Close()
 		return nil, err
 	}
+	// The development-folder switch is authenticated with the state key.
+	settings.SetKeys(eng.StateKeys())
 	// Dev builds only: plugins just refreshed from the bundle carry their
 	// new manifests' rules (Kubernetes no longer listing the cloud hosts).
 	if appVersion == "dev" {
@@ -152,7 +179,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		}
 	}
 
-	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: root, Approver: approver})
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: root, Approver: eng.Approver(), Keys: eng.StateKeys()})
 	if err != nil {
 		_ = eng.Close()
 		_ = lock.Close()
@@ -174,7 +201,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		_ = lock.Close()
 		return nil, err
 	}
-	mcpEng := NewMCPEngine(eng, approver)
+	mcpEng := NewMCPEngine(eng, eng.Approver())
 	srv := mcp.NewServer(mcpEng, pairs)
 
 	h := &Handler{
@@ -182,7 +209,8 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Version:   appVersion,
 		Engine:    eng,
 		MCPServer: srv,
-		Approver:  approver,
+		// Approvals ask the installation's unlock rule, not Touch ID alone.
+		Approver: eng.Approver(),
 	}
 
 	if helper != "" {
@@ -273,4 +301,21 @@ func (a *App) Shutdown() error {
 		}
 	}
 	return first
+}
+
+// passkeyPort is the iPhone passkey port, or nil while moreMethods is off.
+// It returns the interface, so off is a true nil.
+func passkeyPort() passkeyport.Passkey {
+	if moreMethods != "1" {
+		return nil
+	}
+	return passkey.New()
+}
+
+// securityKeyPort is the security key port, or nil while moreMethods is off.
+func securityKeyPort() fido2port.Token {
+	if moreMethods != "1" {
+		return nil
+	}
+	return fido2.New()
 }

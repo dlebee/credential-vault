@@ -45,12 +45,13 @@ func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created
 	saved := *id
 	m.mu.Unlock()
 
-	master, err := m.unwrapMaster(ctx, saved.Sealer, saved.Master, createReason(name))
+	master, _, err := m.approveMaster(ctx, &saved, name, createReason(name))
 	if err != nil {
 		m.noteApproval(installLog, name, "create", err)
 		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
 	}
 	defer wipe(master)
+	m.keepMaster(master)
 
 	sealed, err := newSealedDisk(master, name)
 	if err != nil {
@@ -63,7 +64,7 @@ func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created
 	if err != nil {
 		return Created{}, err
 	}
-	if cur == nil || cur.Sealer.ID != saved.Sealer.ID {
+	if !sameInstallation(cur, &saved) {
 		return Created{}, fmt.Errorf("vaults: create %s: installation changed during approval", name)
 	}
 	if _, err := loadVault(m.root, name); err == nil {
@@ -86,6 +87,9 @@ func (m *Manager) writeVault(name string, opt Options, sealed []byte) error {
 		CPUs:      opt.CPUs,
 		UnlockFor: opt.UnlockFor,
 		DiskKey:   sealed,
+	}
+	if err := m.sealVault(context.Background(), &v, createReason(name)); err != nil {
+		return err
 	}
 	if err := storeVault(m.root, v); err != nil {
 		return err
@@ -203,6 +207,17 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 			return fmt.Errorf("vaults: destroy all: delete sign-in key: %w", err)
 		}
 	}
+	if id != nil {
+		impl := m.methods()
+		for _, r := range id.Methods {
+			if meth, ok := impl[r.Kind]; ok {
+				if err := meth.Forget(ctx, r); err != nil {
+					return fmt.Errorf("vaults: destroy all: delete %s key: %w", r.ID, err)
+				}
+			}
+		}
+	}
+	m.dropBackup()
 	var joined error
 	for _, name := range names {
 		if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy-all"}); err != nil {
@@ -219,6 +234,8 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 	if err := os.Remove(identityPath(m.root)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		joined = errors.Join(joined, fmt.Errorf("vaults: destroy all: identity: %w", err))
 	}
+	m.keys.Clear()
+	m.ruledSeen.Store(false) // a new setup may follow
 	if err := m.audit(installLog, "", AuditDestroyedAll, map[string]string{
 		"vaults": fmt.Sprintf("%d", len(names)),
 	}); err != nil {
@@ -292,7 +309,13 @@ func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts)
 	}
 	cur.MemoryMB = next.MemoryMB
 	cur.CPUs = next.CPUs
-	cur.UnlockFor = next.UnlockFor
+	if cur.UnlockFor != next.UnlockFor {
+		cur.UnlockFor = next.UnlockFor
+		// The approval above put the state key in memory.
+		if err := m.sealVault(ctx, &cur, configureWindowReason(name, next.UnlockFor)); err != nil {
+			return fmt.Errorf("vaults: configure %s: %w", name, err)
+		}
+	}
 	fields := vaultFields(next)
 	if opt.Label != nil && *opt.Label != cur.Label {
 		cur.Label = *opt.Label
@@ -301,7 +324,39 @@ func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts)
 	if err := storeVault(m.root, cur); err != nil {
 		return fmt.Errorf("vaults: configure %s: %w", name, err)
 	}
-	return m.audit(name, name, AuditConfigured, fields)
+	if err := m.audit(name, name, AuditConfigured, fields); err != nil {
+		return err
+	}
+	if windowChanged {
+		return m.shortenOpenWindow(name, next.UnlockFor, max)
+	}
+	return nil
+}
+
+// shortenOpenWindow brings an open vault's end in to now plus its new
+// window when that is sooner: 12 minutes left with the window changed to 5
+// leaves 5. A longer window never extends the current unlock; the next
+// unlock uses it. The caller holds m.mu and has approved the change.
+func (m *Manager) shortenOpenWindow(name string, d, max time.Duration) error {
+	m.expireDue()
+	w := m.windows[name]
+	if w == nil {
+		return nil
+	}
+	dur, err := resolveWindow(d, max, true)
+	if err != nil {
+		return fmt.Errorf("vaults: configure %s: %w", name, err)
+	}
+	until := m.now().Add(dur)
+	if !until.Before(w.until) {
+		return nil
+	}
+	if err := m.audit(name, name, AuditWindowShortened, map[string]string{"for": dur.String()}); err != nil {
+		return err
+	}
+	m.arm(name, until)
+	m.emit(Event{Kind: EventUnlocked, Name: name, Until: until})
+	return nil
 }
 
 // SetMaxUnlock changes the app-wide cap. d must be 1h, 8h, or 24h.

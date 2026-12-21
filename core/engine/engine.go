@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -21,13 +22,16 @@ import (
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"github.com/dlebee/credential-vault/core/ports/loginbox"
+	"github.com/dlebee/credential-vault/core/ports/passkey"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/manifest"
@@ -54,8 +58,28 @@ type Config struct {
 	Root string
 	// Approver is Touch ID for KeepOpen, Destroy, install, and rules.
 	Approver biometric.Approver
+	// TouchID reports, without a prompt, whether Touch ID can be used now.
+	// Optional: nil reports Unknown and setup is not held back.
+	TouchID biometric.Checker
 	// Sealer unwraps the master key on Unlock.
 	Sealer sealer.Sealer
+	// Passkey is the platform passkey provider for the iPhone passkey unlock
+	// method; PasskeyRP is the relying party domain this build registers
+	// passkeys for. Nil or empty keeps the method off.
+	Passkey   passkey.Passkey
+	PasskeyRP string
+	// SecurityKeys talks to FIDO2 security keys (YubiKey and others) for the
+	// security-key unlock method. Nil keeps the method off. SecurityKeyPIN
+	// asks for a key's PIN, only for a key that has one; nil uses the Prompt's
+	// native PIN window when it has one, and otherwise refuses such keys
+	// (they are reported as not approved).
+	SecurityKeys   fido2.Token
+	SecurityKeyPIN fido2.PINFunc
+	// MacPassword makes the keys of the Mac password unlock method (the
+	// native sealer; they are used through Sealer). Nil keeps the method
+	// off. Anyone who knows the login password can then meet a rule it is
+	// in, for every vault.
+	MacPassword sealer.PasswordKeys
 	// Hypervisor creates vault VMs.
 	Hypervisor vm.Hypervisor
 	// Releases updates a plugin installed from a repository. Nil is allowed
@@ -91,20 +115,39 @@ type Config struct {
 	// ReminderLead is how long before lock the reminder fires. Zero uses
 	// vaults.DefaultReminderLead. A later SetUnlockLimits call may turn it off.
 	ReminderLead time.Duration
+	// BundledPlugins is the folder of plugins built into a dev build of
+	// the app (Resources/dev-plugins). An installed file that differs from
+	// its record but equals the bundled build's file is accepted and
+	// recorded, because dev builds refresh installed plugins from it.
+	// Empty in release builds.
+	BundledPlugins string
+	// AppVersion is the running app's release, such as 0.9.0. A plugin
+	// release whose minApp is newer is refused at install and update.
+	// Empty or "dev" (development builds and tests) skips that check.
+	AppVersion string
 }
 
 // Engine is the running app core. Do not copy it.
 type Engine struct {
-	root       string
-	arch       string
-	approver   biometric.Approver
-	hyper      vm.Hypervisor
-	prompt     prompt.Prompter
-	box        loginbox.Box
-	daemonFile func(plugin, daemon, installedPath string) (string, error)
-	helper     string
-	clock      vaults.Clock
-	sources    *toolsrc.Resolver
+	root     string
+	arch     string
+	approver biometric.Approver
+	// baseApprover is the vault manager's approver: the installation's
+	// unlock rule, or Touch ID before the rule format. approver asks it
+	// too, but unwraps the master key instead while the state key is not
+	// in memory (core/statemac).
+	baseApprover biometric.Approver
+	touchID      biometric.Checker
+	macPw        sealer.PasswordKeys
+	keys         *statemac.Keyring
+	bundled      string
+	hyper        vm.Hypervisor
+	prompt       prompt.Prompter
+	box          loginbox.Box
+	daemonFile   func(plugin, daemon, installedPath string) (string, error)
+	helper       string
+	clock        vaults.Clock
+	sources      *toolsrc.Resolver
 
 	vaults    *vaults.Manager
 	rules     *rules.Store
@@ -126,6 +169,9 @@ type Engine struct {
 	closed   bool
 	cancel   context.CancelFunc
 	gen      map[string]uint64
+	// refresh lists vaults whose rules are refreshed from their checked
+	// manifests at the next unlock (dev builds, see RefreshRules).
+	refresh map[string]bool
 }
 
 type session struct {
@@ -148,12 +194,17 @@ type pluginRun struct {
 	wasm     *wasmhost.Plugin
 	manifest *manifest.Manifest
 	record   installer.Record
+	// channels are the channel addresses the app gave this plugin at start.
+	channels map[string]protocol.Channel
 	pending  []pendingExport
 	notes    []protocol.Notification
 	// stopped is set once stop ran during a lock.
 	stopped bool
 	// started is when plugin.wasm was loaded and started.
 	started time.Time
+	// rawGitExport is set when the Git plugin sent git config text, which
+	// this app refuses: that Git predates gitConfig and must be updated.
+	rawGitExport atomic.Bool
 }
 
 // pendingExport is a per-vault file written while plugin.wasm was inside a
@@ -201,21 +252,28 @@ func New(cfg Config) (*Engine, error) {
 		return nil, fmt.Errorf("engine: root: %w", err)
 	}
 
+	keys := statemac.New()
 	e := &Engine{
-		root:       cfg.Root,
-		arch:       arch,
-		approver:   cfg.Approver,
-		hyper:      cfg.Hypervisor,
-		prompt:     cfg.Prompt,
-		box:        cfg.LoginBox,
-		daemonFile: cfg.DaemonFile,
-		helper:     cfg.Helper,
-		clock:      clock,
-		sources:    cfg.Sources,
-		open:       map[string]*session{},
-		starting:   map[string]bool{},
-		events:     make(chan Event, eventBuffer),
-		gen:        map[string]uint64{},
+		root:         cfg.Root,
+		arch:         arch,
+		approver:     keys.Approver(cfg.Approver),
+		baseApprover: cfg.Approver,
+		touchID:      cfg.TouchID,
+		macPw:        cfg.MacPassword,
+		keys:         keys,
+		bundled:      cfg.BundledPlugins,
+		refresh:      map[string]bool{},
+		hyper:        cfg.Hypervisor,
+		prompt:       cfg.Prompt,
+		box:          cfg.LoginBox,
+		daemonFile:   cfg.DaemonFile,
+		helper:       cfg.Helper,
+		clock:        clock,
+		sources:      cfg.Sources,
+		open:         map[string]*session{},
+		starting:     map[string]bool{},
+		events:       make(chan Event, eventBuffer),
+		gen:          map[string]uint64{},
 	}
 
 	// Against the public sites, tool downloads go through the engine's
@@ -234,35 +292,59 @@ func New(cfg Config) (*Engine, error) {
 	}
 
 	mgr, err := vaults.Open(vaults.Config{
-		Root:         cfg.Root,
-		Sealer:       cfg.Sealer,
-		Approver:     cfg.Approver,
-		Clock:        clock,
-		MaxUnlock:    cfg.MaxUnlock,
-		ReminderLead: cfg.ReminderLead,
+		Root:           cfg.Root,
+		Sealer:         cfg.Sealer,
+		Passkey:        cfg.Passkey,
+		PasskeyRP:      cfg.PasskeyRP,
+		SecurityKeys:   cfg.SecurityKeys,
+		SecurityKeyPIN: securityKeyPIN(cfg),
+		MacPassword:    cfg.MacPassword,
+		TouchID:        cfg.TouchID,
+		// Touch ID approves until the installation uses the unlock rule.
+		Approver:        e.approver,
+		ApprovalConfirm: approvalConfirm(cfg.Prompt),
+		Keys:            keys,
+		Clock:           clock,
+		MaxUnlock:       cfg.MaxUnlock,
+		ReminderLead:    cfg.ReminderLead,
 	})
 	if err != nil {
 		return nil, err
 	}
 	e.vaults = mgr
+	// From here every approval goes through the installation's unlock
+	// rule (core/vaults approve.go): the methods the person chose, not
+	// Touch ID alone. The state-key wrapper still loads the state key when
+	// it is not in memory.
+	e.baseApprover = mgr.Approver()
+	e.approver = keys.Approver(e.baseApprover)
+	keys.SetReporter(e.reportRefusal)
 
 	logFn := func(vault string) (*audit.Log, error) { return mgr.Log(vault) }
 
-	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), cfg.Approver, logFn, rules.WithClock(clock.Now))
+	ruleOpts := []rules.Option{rules.WithClock(clock.Now), rules.WithKeys(keys), rules.WithApproverName(e.approverName)}
+	// A plugin's long address list is shown in the app's own window
+	// before one Touch ID, when the prompter can show it.
+	if r, ok := cfg.Prompt.(prompt.HostReviewer); ok && r != nil {
+		ruleOpts = append(ruleOpts, rules.WithReviewer(r))
+	}
+	rs, err := rules.Open(filepath.Join(cfg.Root, "rules"), e.approver, logFn, ruleOpts...)
 	if err != nil {
 		return nil, err
 	}
 	e.rules = rs
 
 	ins, err := installer.Open(installer.Config{
-		Root:     cfg.Root,
-		Approver: cfg.Approver,
-		Rules:    rs,
-		Logs:     logFn,
-		Arch:     arch,
-		Sources:  cfg.Sources,
-		Releases: cfg.Releases,
-		Clock:    clock.Now,
+		Root:       cfg.Root,
+		Approver:   e.approver,
+		Keys:       keys,
+		Rules:      rs,
+		Logs:       logFn,
+		Arch:       arch,
+		Sources:    cfg.Sources,
+		Releases:   cfg.Releases,
+		Clock:      clock.Now,
+		AppVersion: cfg.AppVersion,
 	})
 	if err != nil {
 		return nil, err
@@ -368,4 +450,26 @@ func (e *Engine) loadManifest(vault, id, version string) (*manifest.Manifest, er
 		return nil, err
 	}
 	return manifest.Parse(raw)
+}
+
+// securityKeyPIN is the PIN function security keys use: the one given, or
+// else the native secure prompt's PIN window when the prompt has one.
+func securityKeyPIN(cfg Config) fido2.PINFunc {
+	if cfg.SecurityKeyPIN != nil || cfg.SecurityKeys == nil {
+		return cfg.SecurityKeyPIN
+	}
+	if a, ok := cfg.Prompt.(prompt.PINAsker); ok {
+		return pinFromPrompt(a)
+	}
+	return nil
+}
+
+// Approver is the approver every part of the app uses: the installation's
+// unlock rule (Touch ID before the rule format), with the state key loaded
+// when it is not in memory.
+func (e *Engine) Approver() biometric.Approver {
+	if e == nil {
+		return nil
+	}
+	return e.approver
 }

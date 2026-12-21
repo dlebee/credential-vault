@@ -25,6 +25,18 @@ type fakeUI struct {
 	pairName   string
 	pairCode   []byte
 	pairErr    error
+	review     port.HostReview
+	reviewErr  error
+	pin        []byte
+	pinErr     error
+	lastPIN    port.PINRequest
+	confirmErr error
+	lastConf   port.ConfirmRequest
+}
+
+func (f *fakeUI) reviewHosts(ctx context.Context, r port.HostReview) error {
+	f.review = r
+	return f.reviewErr
 }
 
 func (f *fakeUI) askSecret(ctx context.Context, req port.Request) ([]byte, error) {
@@ -59,6 +71,19 @@ func (f *fakeUI) showPairing(ctx context.Context, name string, code []byte) erro
 	f.pairName = name
 	f.pairCode = append([]byte(nil), code...)
 	return f.pairErr
+}
+
+func (f *fakeUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	f.lastPIN = req
+	if f.pinErr != nil {
+		return nil, f.pinErr
+	}
+	return append([]byte(nil), f.pin...), nil
+}
+
+func (f *fakeUI) confirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	f.lastConf = req
+	return f.confirmErr
 }
 
 func sampleReq() port.Request {
@@ -195,6 +220,14 @@ type checkUI struct {
 	groups [][]byte
 }
 
+func (c *checkUI) confirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	return errors.New("unused")
+}
+
+func (c *checkUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	return nil, errors.New("unused")
+}
+
 func (c *checkUI) askSecret(ctx context.Context, req port.Request) ([]byte, error) {
 	return c.inner.askSecret(ctx, req)
 }
@@ -210,6 +243,9 @@ func (c *checkUI) checkRecovery(ctx context.Context, groupA, groupB int) ([]byte
 }
 func (c *checkUI) showPairing(ctx context.Context, name string, code []byte) error {
 	return c.inner.showPairing(ctx, name, code)
+}
+func (c *checkUI) reviewHosts(ctx context.Context, r port.HostReview) error {
+	return c.inner.reviewHosts(ctx, r)
 }
 
 func TestGroupsMatchWords(t *testing.T) {
@@ -274,5 +310,93 @@ func TestAcceptRecoveryWords(t *testing.T) {
 		if err := acceptRecovery([]byte(c)); err == nil {
 			t.Fatalf("%q accepted", c)
 		}
+	}
+}
+
+func TestReviewHostsValidatesAndPasses(t *testing.T) {
+	ui := &fakeUI{}
+	p := newWith(ui)
+	r := port.HostReview{Vault: "prod", Plugin: "Git", Hosts: []string{"a.example.com:443", "b.example.com:443"}, Reason: "Add hosts", Fingerprint: "7F3A"}
+	if err := p.ReviewHosts(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(ui.review.Hosts) != 2 || ui.review.Fingerprint != "7F3A" {
+		t.Fatalf("review %+v", ui.review)
+	}
+	ui.reviewErr = port.ErrCancelled
+	if err := p.ReviewHosts(context.Background(), r); err != port.ErrCancelled {
+		t.Fatalf("cancel err %v", err)
+	}
+	bad := r
+	bad.Hosts = []string{"a.example.com:443\nevil.example.com:443"}
+	if err := p.ReviewHosts(context.Background(), bad); err == nil {
+		t.Fatal("an address with a newline was shown")
+	}
+	bad = r
+	bad.Hosts = nil
+	if err := p.ReviewHosts(context.Background(), bad); err == nil {
+		t.Fatal("an empty list was shown")
+	}
+}
+
+func TestAskPINPassesTheRequestAndReturnsACopy(t *testing.T) {
+	ui := &fakeUI{pin: []byte("4821")}
+	p := newWith(ui)
+	got, err := p.AskPIN(context.Background(), port.PINRequest{Reason: "Unlock Credential Vault", Retries: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "4821" {
+		t.Fatalf("got %q", got)
+	}
+	if ui.lastPIN.Reason != "Unlock Credential Vault" || ui.lastPIN.Retries != 3 {
+		t.Fatalf("request %+v", ui.lastPIN)
+	}
+	wipe(got)
+}
+
+func TestAskPINCancelAndValidation(t *testing.T) {
+	p := newWith(&fakeUI{pinErr: port.ErrCancelled})
+	if _, err := p.AskPIN(context.Background(), port.PINRequest{Reason: "x"}); !errors.Is(err, port.ErrCancelled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	ui := &fakeUI{pin: []byte("1234")}
+	p = newWith(ui)
+	for _, req := range []port.PINRequest{{Reason: ""}, {Reason: "x", Retries: -1}, {Reason: "line\nbreak"}} {
+		if _, err := p.AskPIN(context.Background(), req); err == nil {
+			t.Fatalf("%+v was shown", req)
+		}
+	}
+	if ui.lastPIN != (port.PINRequest{}) {
+		t.Fatalf("an invalid request reached the window: %+v", ui.lastPIN)
+	}
+}
+
+func TestConfirmApproval(t *testing.T) {
+	ui := &fakeUI{}
+	p := newWith(ui)
+	req := port.ConfirmRequest{Vault: "prod", Reason: "Allow api.example.com in prod", Method: "security key"}
+	if err := p.ConfirmApproval(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if ui.lastConf != req {
+		t.Fatalf("request %+v", ui.lastConf)
+	}
+	if err := p.ConfirmApproval(context.Background(), port.ConfirmRequest{Reason: "Pair Claude", Method: "iPhone passkey"}); err != nil {
+		t.Fatalf("no vault: %v", err)
+	}
+	p = newWith(&fakeUI{confirmErr: port.ErrCancelled})
+	if err := p.ConfirmApproval(context.Background(), req); !errors.Is(err, port.ErrCancelled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	ui = &fakeUI{}
+	p = newWith(ui)
+	for _, bad := range []port.ConfirmRequest{{Reason: "", Method: "x"}, {Reason: "x", Method: ""}, {Reason: "a\nb", Method: "x"}} {
+		if err := p.ConfirmApproval(context.Background(), bad); err == nil {
+			t.Fatalf("%+v was shown", bad)
+		}
+	}
+	if ui.lastConf != (port.ConfirmRequest{}) {
+		t.Fatalf("an invalid request reached the window: %+v", ui.lastConf)
 	}
 }

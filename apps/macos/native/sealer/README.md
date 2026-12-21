@@ -32,6 +32,19 @@ key, so an enrolment change is reported on unwrap.
 
 No keychain access group is required. Ad hoc signing is enough.
 
+## Key policies and detection
+
+`CreateKey` makes a Touch ID key. `CreateKeyWithPolicy(ctx, label, policy)`
+on the concrete `*Sealer` also offers the Mac login password
+(`PolicyPassword`, its own key, one per unlock method). The policy is stored in the
+key file (`policy`, absent for Touch ID keys, so older builds still read
+them; other keys use a version 2 file an older build refuses) and decides whether the unlock sheet shows "Use Password…". Creating
+and wrapping never prompt.
+
+`ReadCapabilities` and `Detect` say which methods this Mac can offer,
+without a prompt. Not yet tested on real hardware: the password path through a real
+sheet, a Mac with no Touch ID, and a login password change.
+
 ## Build and test
 
 ```bash

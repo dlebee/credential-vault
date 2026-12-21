@@ -8,14 +8,18 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/control"
 	"github.com/dlebee/credential-vault/core/egress"
 	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/resolver"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
@@ -80,13 +84,32 @@ func (e *Engine) ListVaults() ([]Vault, error) {
 // Setup saves the shared sign-in and recovery code. No vault is created.
 // The code is shown and checked only in native sheets, then wiped.
 func (e *Engine) Setup(ctx context.Context) error {
+	if err := e.SetupRecovery(ctx); err != nil {
+		return err
+	}
+	if err := e.SetupFinish(ctx, vaults.MethodTouchID); err != nil {
+		e.vaults.CancelSetup()
+		return err
+	}
+	return nil
+}
+
+// SetupRecovery is the first half of setup: the recovery code is shown and
+// checked in the native sheets, and kept with a new master key in memory
+// until SetupFinish. Nothing is written. It is refused when no built
+// unlock method can be used on this Mac, so no code is shown for a setup
+// that could not finish.
+func (e *Engine) SetupRecovery(ctx context.Context) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return e.vaults.Setup(ctx, func(code string) error {
+	if !e.SetupOptions(ctx).CanFinish {
+		return fmt.Errorf("engine: setup: %w", sealer.ErrNoBiometry)
+	}
+	return e.vaults.BeginSetup(ctx, func(code string) error {
 		buf := []byte(code)
 		defer wipe(buf)
 		return e.prompt.ShowRecoveryCode(ctx, buf)
@@ -96,6 +119,46 @@ func (e *Engine) Setup(ctx context.Context) error {
 		return e.prompt.CheckRecoveryCode(ctx, buf)
 	})
 }
+
+// SetupFinish enrols the chosen unlock method (Touch ID, the Mac password,
+// a security key or a passkey, when this build has it) and writes the
+// installation. When the
+// chosen method cannot be used on this Mac it stops before any key is made
+// or prompt shown; the code stays waiting.
+func (e *Engine) SetupFinish(ctx context.Context, method string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if method == vaults.MethodTouchID && e.TouchIDAvailability(ctx) == biometric.NotAvailable {
+		return fmt.Errorf("engine: setup: %w", sealer.ErrNoBiometry)
+	}
+	if method == vaults.MethodMacPassword {
+		if err := e.macPasswordAvailable(ctx); err != nil {
+			return fmt.Errorf("engine: setup: %w", err)
+		}
+	}
+	if err := e.vaults.FinishSetup(ctx, method); err != nil {
+		return err
+	}
+	// A new installation MACs its state from the start. Files left from an
+	// earlier one (MCP pairings, app settings, the publisher record, after
+	// Destroy all) are trusted under the new key, as setup's Touch ID allowed.
+	files, err := e.sealAll()
+	if err != nil {
+		return fmt.Errorf("engine: setup: %w", err)
+	}
+	if len(files) > 0 {
+		_ = e.vaults.Audit("", statemac.KindAdopted, map[string]string{"files": strings.Join(files, ", "), "cause": "setup"})
+	}
+	return nil
+}
+
+// SetupPending reports whether a checked recovery code waits for
+// SetupFinish.
+func (e *Engine) SetupPending() bool { return e != nil && e.vaults.SetupPending() }
 
 // CreateVault creates a locked vault and an empty disk image file.
 // Setup must already have saved the recovery code.
@@ -184,16 +247,22 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.teardown(vault, true)
 	}
 
-	key, err := e.vaults.Unlock(ctx, vault, reason, d)
+	key, err := e.vaults.UnlockPending(ctx, vault, reason, d)
 	notify()
 	if err != nil {
 		return err
 	}
 	defer wipe(key)
+	// The state key is in memory now: check the files that decide what
+	// this vault may do before anything starts.
+	if err := e.checkUnlockState(ctx, vault); err != nil {
+		_ = e.vaults.AbortUnlock(vault, "check", err)
+		return err
+	}
 
 	info, err := e.vaultInfo(vault)
 	if err != nil {
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "check", err)
 		return err
 	}
 	machine, err := e.hyper.Create(ctx, vm.Spec{
@@ -204,36 +273,44 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		DiskKey:  key,
 	})
 	if err != nil {
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
 	ln, err := machine.Listen(vm.EgressPort)
 	if err != nil {
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
 	if err := machine.Start(ctx); err != nil {
 		_ = ln.Close()
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
 
+	stage := "boot"
 	fail := func(cause error) error {
 		_ = ln.Close()
 		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = machine.Stop(stopCtx)
 		cancel()
-		_ = e.vaults.Lock(vault)
+		_ = e.vaults.AbortUnlock(vault, stage, cause)
 		return cause
 	}
 
 	if err := e.waitAgent(ctx, machine); err != nil {
 		return fail(err)
 	}
+	stage = "disk"
 	if err := e.agentUnlock(ctx, machine, key); err != nil {
 		return fail(err)
 	}
-	if err := e.pushInstalled(ctx, vault, machine); err != nil {
+	// The disk is open: only now is the vault recorded as unlocked.
+	stage = "start"
+	if err := e.vaults.Opened(vault); err != nil {
+		return fail(err)
+	}
+	refused, err := e.pushInstalled(ctx, vault, machine)
+	if err != nil {
 		return fail(err)
 	}
 
@@ -285,9 +362,17 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		return err
 	}
 	for _, rec := range recs {
-		e.markStarting(vault, rec.ID, true)
+		if refused[rec.ID] == nil {
+			e.markStarting(vault, rec.ID, true)
+		}
 	}
+	e.refreshChecked(vault, recs, refused)
 	for _, rec := range recs {
+		// A plugin whose files were refused is not started.
+		if err := refused[rec.ID]; err != nil {
+			e.refusePlugin(vault, rec.ID, err)
+			continue
+		}
 		// One plugin that cannot start must not keep the vault locked: it is
 		// recorded and skipped, and the others start.
 		if err := e.startPlugin(ctx, vault, rec); err != nil {
@@ -461,34 +546,63 @@ func (e *Engine) vaultInfo(name string) (vaults.Vault, error) {
 	return vaults.Vault{}, fmt.Errorf("engine: vault %s not found", name)
 }
 
-func (e *Engine) pushInstalled(ctx context.Context, vault string, machine vm.Machine) error {
+// pushInstalled pushes every installed plugin's tools and daemons and
+// starts the daemons. A plugin whose files do not match its checked
+// record is not pushed; it is returned in refused with the reason.
+func (e *Engine) pushInstalled(ctx context.Context, vault string, machine vm.Machine) (map[string]error, error) {
 	recs, err := e.installer.Installed(vault)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	refused := map[string]error{}
 	var start []map[string]any
 	for _, rec := range recs {
 		part, err := e.pushPluginFiles(ctx, vault, machine, rec)
+		if statemac.IsRefused(err) {
+			refused[rec.ID] = err
+			continue
+		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		start = append(start, part...)
 	}
 	if start == nil {
 		start = []map[string]any{}
 	}
-	return e.agentStart(ctx, machine, start)
+	return refused, e.agentStart(ctx, machine, start)
 }
 
+// pushPluginFiles checks and pushes one plugin's tools and daemons. Every
+// file is compared with the checked installed record as it is read, so a
+// file changed on disk is refused before it reaches the vault.
 func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.Machine, rec installer.Record) ([]map[string]any, error) {
 	dir := e.pluginDir(vault, rec.ID, rec.Version)
-	m, err := e.loadManifest(vault, rec.ID, rec.Version)
+	pf, err := e.pluginFiles(vault, rec)
 	if err != nil {
 		return nil, err
 	}
-	lock, err := resolver.Load(filepath.Join(dir, "tools.lock"))
+	m, err := pf.manifest()
 	if err != nil {
 		return nil, err
+	}
+	rawLock, err := pf.read(installer.LockName)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := resolver.Parse(rawLock)
+	if err != nil {
+		return nil, err
+	}
+	// Every daemon is checked before any tool is fetched or pushed.
+	daemonBodies := map[string][]byte{}
+	for name := range m.Daemons {
+		asset := fmt.Sprintf("%s-linux-%s", name, e.arch)
+		body, err := pf.read(asset)
+		if err != nil {
+			return nil, err
+		}
+		daemonBodies[name] = body
 	}
 	if err := e.installRuntimes(ctx, machine, m); err != nil {
 		return nil, err
@@ -502,16 +616,18 @@ func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.M
 	for name, daemon := range m.Daemons {
 		asset := fmt.Sprintf("%s-linux-%s", name, e.arch)
 		path := filepath.Join(dir, asset)
+		body := daemonBodies[name]
 		if e.daemonFile != nil {
+			// Tests only: a host-built daemon replaces the checked asset.
 			alt, err := e.daemonFile(rec.ID, name, path)
 			if err != nil {
 				return nil, err
 			}
-			path = alt
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
+			if alt != path {
+				if body, err = os.ReadFile(alt); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if err := e.agentPush(ctx, machine, "daemon", map[string]any{
 			"plugin": rec.ID,
@@ -707,4 +823,407 @@ func (e *Engine) stopChannels(vault string) {
 	for _, r := range recs {
 		_ = e.channels.Stop(vault, r.ID)
 	}
+}
+
+// NoMigrateEnv turns off the move to the unlock rule format: the app keeps
+// the earlier format (Touch ID alone wraps the master key), offers no move
+// and refuses one. For one release, in case the move misbehaves somewhere.
+const NoMigrateEnv = "CV_NO_MIGRATE"
+
+func moveDisabled() bool { return os.Getenv(NoMigrateEnv) != "" }
+
+// TouchIDAvailability reports whether Touch ID can be used on this Mac now,
+// without a prompt. Unknown when the app has no checker.
+func (e *Engine) TouchIDAvailability(ctx context.Context) biometric.Availability {
+	if e == nil || e.touchID == nil {
+		return biometric.Unknown
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.touchID.Availability(ctx)
+}
+
+// SetupMethod is one unlock method the first-run setup lists.
+type SetupMethod struct {
+	Kind string `json:"kind"`
+	// Name is how the app names it, from the method itself when built.
+	Name string `json:"name"`
+	// Built is false for a method this app does not have yet: listed so
+	// the page is honest about what is planned, never offered.
+	Built bool `json:"built"`
+	// Availability on this Mac now, for a built method: available,
+	// not-available, locked-out or unknown.
+	Availability string `json:"availability,omitempty"`
+	// Reason says why a built method cannot be used now (a key not
+	// plugged in, a build without a passkey domain).
+	Reason string `json:"reason,omitempty"`
+	// Detail is the full reason, for the details popover.
+	Detail string `json:"detail,omitempty"`
+}
+
+// SetupOptions is what the first-run setup can offer on this Mac. The
+// recovery code is always made by setup and is not a choice.
+type SetupOptions struct {
+	Methods []SetupMethod `json:"methods"`
+	// CanFinish is false when no built method can be used on this Mac:
+	// setup would stop before writing anything.
+	CanFinish bool `json:"canFinish"`
+	// Pending is true when a checked recovery code waits for a method.
+	Pending bool `json:"pending"`
+}
+
+// SetupMethodKinds still to come in setup, listed by SetupOptions as not
+// built. They are added afterwards, from the unlock settings.
+var laterMethodKinds = []string{"fido2", "passkey"}
+
+// SetupOptions lists the unlock methods for first-run setup. It asks
+// nothing and shows no prompt.
+func (e *Engine) SetupOptions(ctx context.Context) SetupOptions {
+	touch := e.TouchIDAvailability(ctx)
+	pw := SetupMethod{Kind: vaults.MethodMacPassword}
+	pwOK := false
+	if e != nil && e.macPw != nil {
+		pw.Built = true
+		pw.Availability = string(biometric.NotAvailable)
+		if e.macPasswordAvailable(ctx) == nil {
+			pw.Availability = string(biometric.Available)
+			pwOK = true
+		}
+	}
+	out := SetupOptions{
+		Methods:   []SetupMethod{{Kind: vaults.MethodTouchID, Built: true, Availability: string(touch)}, pw},
+		CanFinish: touch != biometric.NotAvailable || pwOK,
+		Pending:   e.SetupPending(),
+	}
+	// A security key and a passkey register themselves the same way at
+	// setup as later; a kind this build lacks is listed as not built.
+	var enrollable map[string]vaults.EnrollInfo
+	if e != nil && e.vaults != nil {
+		enrollable = e.vaults.EnrollableInfo(ctx)
+	}
+	for _, k := range laterMethodKinds {
+		info, built := enrollable[k]
+		// A kind this build has no port for is not listed at all.
+		if !built {
+			continue
+		}
+		// A kind this build cannot offer at all (no passkey domain, no
+		// libfido2) is listed as not built: "Coming soon", never offered.
+		built = built && !info.NotBuilt
+		m := SetupMethod{Kind: k, Built: built, Detail: info.Detail}
+		if built {
+			m.Availability = string(biometric.Available)
+			if info.Reason != "" {
+				m.Availability, m.Reason = string(biometric.NotAvailable), info.Reason
+			} else {
+				out.CanFinish = true
+			}
+		}
+		out.Methods = append(out.Methods, m)
+	}
+	for i := range out.Methods {
+		if e != nil && e.vaults != nil {
+			out.Methods[i].Name = e.vaults.MethodName(out.Methods[i].Kind)
+		}
+	}
+	return out
+}
+
+// macPasswordAvailable reports, without a prompt, whether the Mac password
+// method can be used on this Mac now; nil when it can.
+func (e *Engine) macPasswordAvailable(ctx context.Context) error {
+	if e == nil || e.macPw == nil {
+		return vaults.ErrMethodNotAvailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.macPw.PasswordAvailable(ctx)
+}
+
+// UnlockMethod is a registered unlock method. Being registered, being in
+// the rule and working on this Mac are three separate facts.
+type UnlockMethod struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	// Name is how the app names it ("Touch ID", "Mac password"), from the
+	// method's own implementation.
+	Name string `json:"name"`
+	// InRule is true when some slot of the rule names this method, so it
+	// takes part in opening the vaults.
+	InRule bool `json:"inRule"`
+	// Usable is the method's own prompt-free check (vaults.Method.Usable):
+	// false once its key no longer works on this Mac (a Touch ID key after
+	// the fingerprints changed, or a key that is gone). A method only out
+	// of reach for now (a security key not plugged in) reports true. Nil
+	// when the check could not be made.
+	Usable *bool `json:"usable,omitempty"`
+}
+
+// UnlockSettings describes how every vault is opened. The rule is global:
+// one rule for the installation, not per vault.
+type UnlockSettings struct {
+	// RuleFormat is true once the installation uses the unlock rule.
+	RuleFormat bool `json:"ruleFormat"`
+	// MoveOffered is true when the app should offer the move (earlier
+	// format, and NoMigrateEnv not set).
+	MoveOffered bool `json:"moveOffered"`
+	// MoveDisabled is true when NoMigrateEnv is set.
+	MoveDisabled bool `json:"moveDisabled"`
+	// K of Slots must answer; each slot lists method ids that can answer
+	// for it (a spare key is a second id in a slot). Earlier format: k=1
+	// and Touch ID alone.
+	K       int            `json:"k"`
+	Slots   [][]string     `json:"slots"`
+	Methods []UnlockMethod `json:"methods"`
+	// TouchID is whether Touch ID can be used on this Mac now (prompt-free):
+	// available, not-available, locked-out or unknown. It is about the
+	// sensor, not about any one key (see UnlockMethod.Usable).
+	TouchID string `json:"touchID"`
+	// OtherMethods is false while Touch ID is the only built-in method:
+	// then recovery can bring back Touch ID, but a Mac where no Touch ID
+	// key can be made has no method to recover to yet.
+	OtherMethods bool `json:"otherMethods"`
+	// Enrollable says, per method kind this build can register, "" when one
+	// can be registered now, or why not. A kind missing here cannot be
+	// registered from the app at all.
+	Enrollable map[string]string `json:"enrollable"`
+	// EnrollInfo is Enrollable with the full reason (for the details) and
+	// whether this build cannot offer the kind at all ("Coming soon").
+	EnrollInfo map[string]vaults.EnrollInfo `json:"enrollInfo"`
+	// Primary is the method asked by default ("" means the rule's order);
+	// another can be chosen for one request.
+	Primary string `json:"primary"`
+	// Asks names the method a request asks by default ("Touch ID", "Mac
+	// password"): the primary, else the rule's first. Empty when the rule
+	// needs several methods, so no single one answers: say "authentication".
+	Asks string `json:"asks"`
+	// KindNames names every method kind the app knows, from the methods
+	// themselves (or the core's names for kinds this build lacks), so the
+	// UI never names a method on its own.
+	KindNames map[string]string `json:"kindNames"`
+}
+
+// UnlockSettings reports the installation's unlock rule and, per method,
+// whether it is in the rule and whether its key still works on this Mac.
+// It asks nothing and shows no prompt.
+func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
+	if e == nil {
+		return UnlockSettings{}, errors.New("engine: nil engine")
+	}
+	inst, ok, err := e.vaults.Installation()
+	if err != nil {
+		return UnlockSettings{}, err
+	}
+	if !ok {
+		return UnlockSettings{}, vaults.ErrNoInstallation
+	}
+	out := UnlockSettings{MoveDisabled: moveDisabled(), TouchID: string(e.TouchIDAvailability(ctx)), KindNames: map[string]string{}}
+	for _, k := range []string{vaults.MethodTouchID, vaults.MethodMacPassword, vaults.MethodFIDO2, vaults.MethodPasskey} {
+		out.KindNames[k] = e.vaults.MethodName(k)
+	}
+	if !inst.UnlockRule {
+		out.MoveOffered = !out.MoveDisabled
+		out.K = 1
+		out.Slots = [][]string{{vaults.MethodTouchID}}
+		out.Methods = []UnlockMethod{{ID: vaults.MethodTouchID, Kind: vaults.MethodTouchID, Name: e.vaults.MethodName(vaults.MethodTouchID), InRule: true}}
+		out.Asks = e.vaults.MethodName(vaults.MethodTouchID)
+	} else {
+		out.RuleFormat = true
+		out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
+		out.Primary = inst.Rule.Primary
+		out.Asks = e.askedName(inst)
+		inRule := map[string]bool{}
+		for _, slot := range inst.Rule.Slots {
+			for _, id := range slot {
+				inRule[id] = true
+			}
+		}
+		for _, m := range inst.Rule.Methods {
+			out.Methods = append(out.Methods, UnlockMethod{ID: m.ID, Kind: m.Kind, Name: e.vaults.MethodName(m.Kind), InRule: inRule[m.ID]})
+			if m.Kind != vaults.MethodTouchID {
+				out.OtherMethods = true
+			}
+		}
+	}
+	// The usability check never fails the settings: without it the page
+	// says the state is unknown rather than guessing.
+	if usable, err := e.vaults.MethodsUsable(ctx); err == nil {
+		for i := range out.Methods {
+			if u, ok := usable[out.Methods[i].ID]; ok {
+				u := u
+				out.Methods[i].Usable = &u
+			}
+		}
+	}
+	out.EnrollInfo = e.vaults.EnrollableInfo(ctx)
+	out.Enrollable = map[string]string{}
+	for k, info := range out.EnrollInfo {
+		out.Enrollable[k] = info.Reason
+	}
+	return out, nil
+}
+
+// AddUnlockMethod registers a new unlock method of kind for the whole app
+// and makes it one more way to meet the rule (any one of them opens the
+// master key, and so every vault; each vault keeps its own key and lock).
+// It works for every kind that can register itself: the kind brings only
+// its own enrolment. The current rule is met first with its own prompt, so
+// nobody at an unlocked Mac can widen it unseen. A method that registers
+// but cannot be added stays registered and "not in the rule".
+func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if label == "" {
+		label = "Credential Vault"
+	}
+	st, err := e.UnlockSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if why, ok := st.Enrollable[kind]; !ok {
+		return fmt.Errorf("engine: %q cannot be registered here", kind)
+	} else if why != "" {
+		return fmt.Errorf("engine: %s cannot be set up on this Mac: %s", kind, why)
+	}
+	// Adding goes into the simple rule (any one method). Check that before
+	// registering: a registration that then cannot join the rule would be
+	// left unused, and for a passkey it already exists in the user's
+	// passkeys.
+	if !simpleRule(st) {
+		return fmt.Errorf("engine: %s can only be added while any one method unlocks; change the rule with the full rule editor", kind)
+	}
+	id := kind
+	for n := 2; ; n++ {
+		if !hasMethod(st.Methods, id) {
+			break
+		}
+		id = fmt.Sprintf("%s-%d", kind, n)
+	}
+	if err := e.vaults.EnrollMethod(ctx, kind, id, label); err != nil {
+		return err
+	}
+	if err := e.vaults.AddToRule(ctx, "Add "+kind+" to how Credential Vault unlocks", id); err != nil {
+		return fmt.Errorf("engine: %s was registered but is not in the rule yet: %w", kind, err)
+	}
+	return nil
+}
+
+// StopUnlockMethod takes a registered method out of the rule. It stays
+// registered and can be added again; the rule keeps at least one method and
+// the recovery code is not part of the rule.
+func (e *Engine) StopUnlockMethod(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.RemoveFromRule(ctx, "Stop using "+id+" to unlock", id)
+}
+
+// simpleRule reports whether the installation uses the rule format with the
+// simple rule (any one method of one slot), the only rule a method can be
+// added to without the full rule editor.
+func simpleRule(st UnlockSettings) bool {
+	return st.RuleFormat && st.K == 1 && len(st.Slots) == 1
+}
+
+func hasMethod(ms []UnlockMethod, id string) bool {
+	for _, m := range ms {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// SetPrimaryMethod makes a method of the rule the one asked by default
+// ("" for the rule's order). It is approved like any change, and audited.
+func (e *Engine) SetPrimaryMethod(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reason := "Ask the rule's methods in order"
+	if id != "" {
+		name := id
+		if st, err := e.UnlockSettings(ctx); err == nil {
+			for _, m := range st.Methods {
+				if m.ID == id && m.Name != "" {
+					name = m.Name
+				}
+			}
+		}
+		reason = "Make " + name + " the unlock method Credential Vault asks first"
+	}
+	return e.vaults.SetPrimary(ctx, reason, id)
+}
+
+// UseUnlockMethod re-adds a registered method to the rule.
+func (e *Engine) UseUnlockMethod(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.AddToRule(ctx, "Use "+id+" to unlock", id)
+}
+
+// ErrMoveDisabled is returned by AdoptUnlockRule when NoMigrateEnv is set.
+var ErrMoveDisabled = errors.New("engine: the move to the unlock settings is turned off (" + NoMigrateEnv + ")")
+
+// AdoptUnlockRule moves the installation to the unlock rule format with
+// one Touch ID prompt. Vault files and the recovery code do not change.
+func (e *Engine) AdoptUnlockRule(ctx context.Context) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if moveDisabled() {
+		return ErrMoveDisabled
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.AdoptUnlockRule(ctx)
+}
+
+// askedName names the method a request asks by default: the primary, else
+// the rule's first; "" when the rule needs several methods. Before the rule
+// format it is Touch ID.
+func (e *Engine) askedName(inst vaults.Installation) string {
+	if !inst.UnlockRule {
+		return e.vaults.MethodName(vaults.MethodTouchID)
+	}
+	if inst.Rule.K != 1 {
+		return ""
+	}
+	first := inst.Rule.Primary
+	if first == "" && len(inst.Rule.Slots) > 0 && len(inst.Rule.Slots[0]) > 0 {
+		first = inst.Rule.Slots[0][0]
+	}
+	for _, m := range inst.Rule.Methods {
+		if m.ID == first {
+			return e.vaults.MethodName(m.Kind)
+		}
+	}
+	return ""
+}
+
+// approverName is askedName for the installation on disk now ("" when there
+// is none yet).
+func (e *Engine) approverName() string {
+	inst, ok, err := e.vaults.Installation()
+	if err != nil || !ok {
+		return ""
+	}
+	return e.askedName(inst)
 }

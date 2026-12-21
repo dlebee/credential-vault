@@ -1,0 +1,177 @@
+import { describe, expect, it, beforeEach } from "vitest";
+import { mount, text, waitFor } from "./helpers.jsx";
+import { createFakeBridge } from "./fake-bridge.js";
+import { resetEngineClock } from "../src/format.js";
+
+beforeEach(() => {
+  document.body.innerHTML = "";
+  location.hash = "";
+  resetEngineClock();
+});
+
+function fresh(extra = {}) {
+  const bridge = createFakeBridge();
+  bridge.state.setup = false;
+  bridge.state.vaults = [];
+  Object.assign(bridge.state, extra);
+  const calls = [];
+  const inner = bridge.call.bind(bridge);
+  bridge.call = (cmd, args) => {
+    calls.push([cmd, args]);
+    return inner(cmd, args);
+  };
+  return { bridge, calls };
+}
+
+const button = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent.includes(label));
+
+describe("first-run setup", () => {
+  it("does the recovery code first, then asks for the main method", async () => {
+    const { bridge, calls } = fresh();
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    const cmds = calls.map((c) => c[0]);
+    expect(cmds.indexOf("setup.recovery")).toBeGreaterThan(-1);
+    expect(cmds).not.toContain("setup.finish");
+    expect(cmds).not.toContain("setup.start");
+    expect(text(root)).toContain("You can add more methods later");
+    expect(text(root)).toContain("Your recovery code always works too");
+    const items = [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")];
+    // Methods this build does not have (security key, passkey) are not shown.
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password"]);
+    // Only Touch ID can be chosen; the others say Coming soon. Every row
+    // has the same kind of button; only Touch ID carries "Recommended".
+    const acts = (i) => [...i.querySelectorAll("button")].filter((b) => !b.classList.contains("info-btn"));
+    for (const i of items.slice(1)) {
+      expect(i.getAttribute("aria-disabled")).toBe("true");
+      expect(acts(i).map((b) => b.textContent)).toEqual(["Coming soon"]);
+      expect(acts(i)[0].disabled).toBe(true);
+    }
+    expect(items[0].textContent).toContain("Your fingerprint on this Mac");
+    expect(items[0].querySelector(".um-rec").textContent).toBe("Recommended");
+    expect(acts(items[0])[0].className).toBe("btn p s");
+    button(root, "Use Touch ID").click();
+    await waitFor(() => text(root).includes("You're set up"));
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "touchid" });
+  });
+
+  it("sets up with the Mac password on a Mac without Touch ID, warning that it opens every vault", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", macPassword: "available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    expect(button(root, "Get started").disabled).toBe(false);
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    const items = [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")];
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password"]);
+    expect(items[0].getAttribute("aria-disabled")).toBe("true");
+    expect(items[1].getAttribute("aria-disabled")).toBeNull();
+    expect(items[0].textContent).toContain("No Touch ID on this Mac");
+    expect(items[0].querySelector(".um-rec")).toBeNull();
+    expect(button(root, "Use Touch ID").disabled).toBe(true);
+    expect(text(root)).not.toContain("Nothing is saved until a method is set up");
+    // The warning shows before the choice is made, with Cancel.
+    button(root, "Use Mac password").click();
+    await waitFor(() => !!items[1].querySelector(".um-confirm"));
+    expect(items[1].querySelector(".um-confirm").textContent).toContain("can then unlock every vault");
+    expect(calls.map((c) => c[0])).not.toContain("setup.finish");
+    button(items[1], "Use Mac password").click();
+    await waitFor(() => text(root).includes("You're set up"));
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "macpassword" });
+  });
+
+  it("sets up with a security key, and shows a passkey this build cannot use with its reason", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available", passkey: "vaults: passkey: no relying party domain is configured in this build" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    expect(button(root, "Get started").disabled).toBe(false);
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    const item = (n) => [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")].find((i) => i.getAttribute("aria-label") === n);
+    expect(item("Security key").getAttribute("aria-disabled")).toBeNull();
+    expect(item("Security key").textContent).toContain("touch it when it blinks");
+    expect(item("iPhone passkey").getAttribute("aria-disabled")).toBe("true");
+    expect(item("iPhone passkey").textContent).not.toContain("vaults:");
+    expect(button(item("iPhone passkey"), "Coming soon").disabled).toBe(true);
+    item("iPhone passkey").querySelector("button.info-btn").dispatchEvent(new Event("focus"));
+    await waitFor(() => item("iPhone passkey").textContent.includes("no relying party domain"));
+    button(item("Security key"), "Use security key").click();
+    await waitFor(() => text(root).includes("You're set up"));
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2" });
+  });
+
+  it("offers both when both work, Touch ID first", async () => {
+    const { bridge, calls } = fresh({ macPassword: "available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    expect(button(root, "Use Touch ID").disabled).toBe(false);
+    expect(button(root, "Use Mac password").disabled).toBe(false);
+    expect(button(root, "Use Touch ID").className).toContain(" p");
+    button(root, "Use Touch ID").click();
+    await waitFor(() => text(root).includes("You're set up"));
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "touchid" });
+  });
+
+  it("negative control: no Touch ID and no login password still cannot start", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", macPassword: "not-available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!root.querySelector("[role='note']"));
+    expect(root.querySelector("[role='note']").textContent).toContain("no login password");
+    expect(button(root, "Get started").disabled).toBe(true);
+    expect(calls.map((c) => c[0])).not.toContain("setup.recovery");
+  });
+
+  it("on a Mac with no usable method, says so and shows no code", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!root.querySelector("[role='note']"));
+    expect(root.querySelector("[role='note']").textContent).toContain("won't show a recovery code it couldn't use");
+    expect(button(root, "Get started").disabled).toBe(true);
+    expect(calls.map((c) => c[0])).not.toContain("setup.recovery");
+    // Recovery of an earlier installation stays offered.
+    expect(button(root, "Recover vaults").disabled).toBe(false);
+  });
+
+  it("keeps the code waiting when Touch ID goes away at the method step", async () => {
+    const { bridge } = fresh();
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    bridge.state.touchID = "not-available";
+    button(root, "Use Touch ID").click();
+    await waitFor(() => text(root).includes("Touch ID isn't available on this Mac"));
+    expect(text(root)).toContain("Choose how to unlock");
+    expect(text(root)).not.toContain("fingerprints changed");
+    await waitFor(() => button(root, "Use Touch ID").disabled === true);
+    expect(text(root)).toContain("Nothing is saved until a method is set up");
+    expect(bridge.state.setup).toBe(false);
+    bridge.state.touchID = "available";
+    button(root, "Check again").click();
+    await waitFor(() => button(root, "Use Touch ID").disabled === false);
+    button(root, "Use Touch ID").click();
+    await waitFor(() => text(root).includes("You're set up"));
+  });
+
+  it("resumes at the method step when a checked code is waiting", async () => {
+    const { bridge } = fresh({ setupPending: true });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+  });
+
+  it("shows the sensor state on the Unlock methods page, apart from the key", async () => {
+    const bridge = createFakeBridge();
+    bridge.state.unlock = { ...bridge.state.unlock, touchID: "not-available" };
+    const { root } = await mount("#/DUnlock", bridge);
+    // The row says it short; its (i) tells the sensor apart from the key.
+    await waitFor(() => text(root).includes("Touch ID unavailable right now"));
+    root.querySelector("button.info-btn[aria-label='About Touch ID']").dispatchEvent(new Event("focus"));
+    await waitFor(() => text(root).includes("Its key is intact on this Mac"));
+    expect(text(root)).toContain("Touch ID isn't available on this Mac right now");
+    expect(text(root)).toContain("Its key is intact on this Mac");
+  });
+});

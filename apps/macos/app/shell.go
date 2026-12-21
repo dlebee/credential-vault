@@ -28,7 +28,7 @@ func (h *Handler) Shell(ctx context.Context, vault string, cols, rows int) (func
 		return nil, errors.New("shells are not available")
 	}
 	if err := eng.Approve(ctx, vault, "Open a shell in vault "+vault+" from a terminal"); err != nil {
-		return nil, errors.New("Touch ID did not approve the shell")
+		return nil, errors.New("the shell was not approved")
 	}
 	var (
 		mu      sync.Mutex

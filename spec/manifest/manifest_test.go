@@ -721,3 +721,29 @@ var invalidCases = []invalidCase{
 	{name: "license expression", yaml: idHead("license: Apache 2.0\n"), want: []string{"license"}},
 	{name: "localhost is a host but bare tld is not", yaml: idHead("networkRules:\n  static: [\"*.io:443\"]\n"), want: []string{"top-level domain"}},
 }
+
+func TestMinApp(t *testing.T) {
+	m := mustParse(t, base)
+	if m.MinApp != "" {
+		t.Fatalf("minApp = %q, want empty", m.MinApp)
+	}
+	withMin := strings.Replace(base, "protocol:", "minApp: \"0.9.0\"\nprotocol:", 1)
+	m = mustParse(t, withMin)
+	if m.MinApp != "0.9.0" {
+		t.Fatalf("minApp = %q", m.MinApp)
+	}
+	for _, bad := range []string{`"v0.9.0"`, `"0.9"`, `"latest"`, `0.9`, `""`} {
+		doc := strings.Replace(base, "protocol:", "minApp: "+bad+"\nprotocol:", 1)
+		_, err := Parse([]byte(doc))
+		if bad == `""` {
+			// An empty string is the same as leaving the field out.
+			if err != nil {
+				t.Fatalf("minApp %s: %v", bad, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("minApp %s accepted", bad)
+		}
+	}
+}

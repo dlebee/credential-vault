@@ -9,6 +9,8 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
   const screen = useScreenState();
   const [catalog, setCatalog] = useState([]);
   const [plan, setPlan] = useState(null);
+  // Optional tools ticked on the install page (none by default).
+  const [optionalChosen, setOptionalChosen] = useState({});
   const [installVault, setInstallVault] = useState("");
   const [variables, setVariables] = useState({});
   const [customHost, setCustomHost] = useState("");
@@ -38,8 +40,10 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
           return;
         }
         const parts = repoParts(pick(entry, "repository", "Repository"), pick(entry, "path", "Path"));
+        // Started from a vault's page: that vault, no picking again.
+        const given = route.extra && vaults.find((x) => vaultName(x) === route.extra);
         const locked = vaults.find((x) => vaultState(x) !== "open");
-        const target = (locked && vaultName(locked)) || (vaults[0] && vaultName(vaults[0])) || "";
+        const target = (given && vaultName(given)) || (locked && vaultName(locked)) || (vaults[0] && vaultName(vaults[0])) || "";
         if (!target) return;
         setInstallVault(target);
         return planPlugin(bridge, { vault: target, owner: parts.owner, repo: parts.repo, path: parts.path }).then((p) => {
@@ -61,7 +65,8 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
     return () => {
       gone = true;
     };
-  }, [route.vault, vaults.length]);
+  }, [route.vault, route.extra, vaults.length]);
+  const fixed = !!(route.extra && vaults.some((x) => vaultName(x) === route.extra));
 
   return (
     <InstallScreen
@@ -70,6 +75,7 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
       vaults={vaults}
       pluginsByVault={pluginsByVault}
       selectedVault={installVault}
+      fixedVault={fixed}
       setSelectedVault={(n) => {
         setInstallVault(n);
         const cat = catalog.find((p) => pluginId(p) === route.vault);
@@ -84,10 +90,12 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
       customHost={customHost}
       setCustomHost={setCustomHost}
       pending={screen.busy === "install"}
+      optionalChosen={optionalChosen}
+      onToggleOptional={(name) => setOptionalChosen((c) => ({ ...c, [name]: !c[name] }))}
       error={screen.error}
       onDismissError={screen.dismiss}
       onCancel={() => {
-        go(href("DCatalog"));
+        go(fixed ? href("DVault", route.extra) : href("DCatalog"));
       }}
       onAdd={() =>
         screen.run(
@@ -102,7 +110,12 @@ export function InstallContainer({ bridge, route, vaults, pluginsByVault, refres
                 path: parts.path,
                 variables,
               });
-              await bridge.call("plugin.install", { planId: pick(fresh, "planId", "PlanID"), variables });
+              // Optional tools ticked here are added with the plugin, under
+              // the same one approval; the rest stay out, as before.
+              const optional = Object.fromEntries(Object.entries(optionalChosen).filter(([, on]) => on));
+              const args = { planId: pick(fresh, "planId", "PlanID"), variables };
+              if (Object.keys(optional).length) args.optional = optional;
+              await bridge.call("plugin.install", args);
               await refreshVaults();
               go(href("DVault", installVault, pick(plan, "id", "ID")));
             }

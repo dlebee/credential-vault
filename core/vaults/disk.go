@@ -11,9 +11,19 @@ import (
 	"sort"
 	"syscall"
 	"time"
+
+	"github.com/dlebee/credential-vault/core/ports/sealer"
 )
 
-const fileVersion = 1
+// fileVersion is the format where the Touch ID key wraps the master key.
+// ruleVersion is the format where the installation's unlock rule (rule.go)
+// splits the master key over its unlock methods. Only identity.json
+// differs: vault.json, each vault's disk key sealed by the master key, and
+// the recovery record are the same in both.
+const (
+	fileVersion = 1
+	ruleVersion = 2
+)
 
 func identityPath(root string) string { return filepath.Join(root, "identity.json") }
 func vaultsDir(root string) string    { return filepath.Join(root, "vaults") }
@@ -25,13 +35,32 @@ func vaultPath(root, name string) string {
 }
 
 // identityDisk is the shared sign-in. It holds wrapped keys, never plaintext.
+//
+// Version 1 has Sealer and Master: the Touch ID key and the master key it
+// wraps. Version 2 has Methods (the registered unlock methods), Rule (the
+// master key split over them) and Check (binds the rebuilt key). Recovery
+// wraps the master key in both versions, so the same 12 words keep working.
 type identityDisk struct {
 	Version  int          `json:"version"`
 	Created  time.Time    `json:"created"`
-	Sealer   keyRefDisk   `json:"sealer"`
-	Master   []byte       `json:"master"`
+	Sealer   keyRefDisk   `json:"sealer,omitzero"`
+	Master   []byte       `json:"master,omitempty"`
 	Recovery recoveryDisk `json:"recovery"`
+	// StateMark is set once the installation MACs its state files (see
+	// core/statemac). Absent on an installation made before that.
+	StateMark string `json:"stateMark,omitempty"`
+
+	Methods []MethodRecord `json:"methods,omitempty"`
+	Rule    *ruleDisk      `json:"rule,omitempty"`
+	Check   []byte         `json:"check,omitempty"`
+	// Primary is the method id asked by default (see [Manager.SetPrimary]).
+	// It is a preference, not part of the rule: it never changes K or
+	// which methods can answer, only which one is asked first. Empty means
+	// the rule's own order.
+	Primary string `json:"primary,omitempty"`
 }
+
+func (id *identityDisk) ruled() bool { return id != nil && id.Version == ruleVersion }
 
 // keyRefDisk mirrors sealer.KeyRef so this file does not need the sealer
 // type in the JSON helper. The manager converts at the boundary.
@@ -39,6 +68,8 @@ type keyRefDisk struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 }
+
+func (r keyRefDisk) ref() sealer.KeyRef { return sealer.KeyRef{ID: r.ID, Label: r.Label} }
 
 // recoveryDisk is the master key wrapped by the recovery code.
 // Salt is the HKDF salt. Blob is the AES-GCM seal (CVK1).
@@ -60,6 +91,10 @@ type vaultDisk struct {
 	// vault. Absent means false.
 	Shells  bool   `json:"shells,omitempty"`
 	DiskKey []byte `json:"diskKey"`
+	// WindowMAC authenticates the unlock window; ShellsMAC authenticates
+	// shells being on. Both are made with the state key (core/statemac).
+	WindowMAC string `json:"windowMac,omitempty"`
+	ShellsMAC string `json:"shellsMac,omitempty"`
 }
 
 type storedVault struct {
@@ -71,6 +106,8 @@ type storedVault struct {
 	UnlockFor time.Duration
 	Shells    bool
 	DiskKey   []byte
+	WindowMAC string
+	ShellsMAC string
 }
 
 func ensureTree(root string) error {
@@ -104,11 +141,27 @@ func loadIdentity(root string) (*identityDisk, error) {
 	if err := json.Unmarshal(b, &id); err != nil {
 		return nil, fmt.Errorf("vaults: identity: %w", err)
 	}
-	if id.Version != fileVersion {
+	switch id.Version {
+	case fileVersion:
+		if id.Sealer.ID == "" || id.Sealer.Label == "" || len(id.Master) == 0 {
+			return nil, errors.New("vaults: identity is missing the sign-in key")
+		}
+	case ruleVersion:
+		if err := id.Rule.validate(); err != nil {
+			return nil, err
+		}
+		if len(id.Check) == 0 || len(id.Master) != 0 {
+			return nil, errors.New("vaults: identity's unlock rule is incomplete")
+		}
+		for _, ids := range id.Rule.methodIDs() {
+			for _, mid := range ids {
+				if _, ok := findMethod(id.Methods, mid); !ok {
+					return nil, fmt.Errorf("vaults: unlock rule names unknown method %q", mid)
+				}
+			}
+		}
+	default:
 		return nil, fmt.Errorf("vaults: identity version %d is not supported", id.Version)
-	}
-	if id.Sealer.ID == "" || id.Sealer.Label == "" || len(id.Master) == 0 {
-		return nil, errors.New("vaults: identity is missing the sign-in key")
 	}
 	if len(id.Recovery.Salt) == 0 || len(id.Recovery.Blob) == 0 {
 		return nil, errors.New("vaults: identity is missing the recovery record")
@@ -120,7 +173,9 @@ func storeIdentity(root string, id *identityDisk) error {
 	if id == nil {
 		return errors.New("vaults: nil identity")
 	}
-	id.Version = fileVersion
+	if id.Version == 0 {
+		id.Version = fileVersion
+	}
 	id.Created = id.Created.UTC()
 	id.Recovery.Created = id.Recovery.Created.UTC()
 	if err := ensureTree(root); err != nil {
@@ -181,6 +236,8 @@ func loadVault(root, name string) (storedVault, error) {
 		UnlockFor: d,
 		Shells:    disk.Shells,
 		DiskKey:   disk.DiskKey,
+		WindowMAC: disk.WindowMAC,
+		ShellsMAC: disk.ShellsMAC,
 	}, nil
 }
 
@@ -198,6 +255,11 @@ func storeVault(root string, v storedVault) error {
 		UnlockFor: v.UnlockFor.String(),
 		Shells:    v.Shells,
 		DiskKey:   v.DiskKey,
+		WindowMAC: v.WindowMAC,
+		ShellsMAC: v.ShellsMAC,
+	}
+	if !v.Shells {
+		disk.ShellsMAC = ""
 	}
 	return writeJSON(vaultPath(root, v.Name), &disk)
 }

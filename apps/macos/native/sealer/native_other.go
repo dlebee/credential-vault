@@ -9,7 +9,7 @@ import (
 
 type realNative struct{}
 
-func (realNative) create(string, string) error {
+func (realNative) create(string, string, Policy) error {
 	return errors.New("sealer: Secure Enclave requires darwin with cgo")
 }
 

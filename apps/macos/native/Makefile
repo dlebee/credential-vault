@@ -9,9 +9,9 @@
 NATIVE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 SWIFTC := swiftc -O -parse-as-library -emit-library -static
 
-.PHONY: all biometric sealer prompt clean
+.PHONY: all biometric sealer prompt passkey fido2 clean
 
-all: biometric sealer prompt
+all: biometric sealer prompt passkey fido2
 
 biometric: $(NATIVE)biometric/libcvbiometric.a
 
@@ -28,5 +28,19 @@ prompt: $(NATIVE)prompt/libcvprompt.a
 $(NATIVE)prompt/libcvprompt.a: $(NATIVE)prompt/prompt.swift
 	$(SWIFTC) -module-name cvprompt -o $@ $<
 
+passkey: $(NATIVE)passkey/libcvpasskey.a
+
+$(NATIVE)passkey/libcvpasskey.a: $(NATIVE)passkey/passkey.swift
+	$(SWIFTC) -module-name cvpasskey -o $@ $<
+
+# libfido2, libcbor and libcrypto, static, for security-key unlock. Builds
+# from pinned sources (downloads them). CV_FIDO2_FROM="<prefix> ..." copies
+# prebuilt archives instead, offline.
+fido2: $(NATIVE)fido2/libs/lib/libfido2.a
+
+$(NATIVE)fido2/libs/lib/libfido2.a: $(NATIVE)../../../third_party/fido2/build.sh $(NATIVE)../../../third_party/fido2/manifest.txt
+	$(NATIVE)../../../third_party/fido2/build.sh $(NATIVE)fido2/libs
+
 clean:
-	rm -f $(NATIVE)biometric/libcvbiometric.a $(NATIVE)sealer/libcvsealer.a $(NATIVE)prompt/libcvprompt.a
+	rm -f $(NATIVE)biometric/libcvbiometric.a $(NATIVE)sealer/libcvsealer.a $(NATIVE)prompt/libcvprompt.a $(NATIVE)passkey/libcvpasskey.a
+	rm -rf $(NATIVE)fido2/libs

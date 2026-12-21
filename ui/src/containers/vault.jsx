@@ -1,3 +1,4 @@
+import { withMethod } from "../authname.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { asArray, pick, pluginId, pluginName, vaultName, vaultState } from "../format.js";
 import { href, resolveSelectedPlugin } from "../routes.js";
@@ -11,8 +12,9 @@ import {
   RulesScreen,
   VaultSettingsScreen,
   ShellsScreen,
+  UnlockChoices,
 } from "../screens.jsx";
-import { useScreenState } from "./state.js";
+import { onVaultErrorHanded, takeVaultError, useScreenState } from "./state.js";
 import { ShellsContainer } from "./shells.jsx";
 import { ProcessesScreen } from "../processes.jsx";
 import { VaultProblem } from "../ui.jsx";
@@ -36,6 +38,18 @@ export function VaultContainer({
 }) {
   const screen = useScreenState();
   const vault = findVault(vaults, route.vault);
+  // An unlock started on the All vaults list that failed after it brought
+  // us here: show its error on this page.
+  useEffect(() => {
+    const show = () => {
+      const text = takeVaultError(route.vault);
+      if (text) screen.setError(text);
+    };
+    show();
+    return onVaultErrorHanded((n) => {
+      if (n === route.vault) show();
+    });
+  }, [route.vault]);
   const [view, setView] = useState(null);
   const [viewError, setViewError] = useState("");
   const [pluginViews, setPluginViews] = useState({});
@@ -178,6 +192,29 @@ export function VaultContainer({
     }
   }, [route.screen, route.vault, route.extra, selectedPlugin, vault && vaultState(vault), installedPlugins.length]);
 
+  // Before any early return: hooks keep their order on every render.
+  const lockedForChoices = !!vault && vaultState(vault) !== "open";
+  // The unlock settings for the locked card: the primary method, and the
+  // rule's others for "Use another method" (one request only).
+  const [choices, setChoices] = useState(null);
+  useEffect(() => {
+    if (!lockedForChoices) return undefined;
+    let live = true;
+    bridge
+      .call("unlock.settings", {})
+      .then((u) => {
+        if (!live || !u || !u.ruleFormat) return;
+        const inRule = new Set(asArray(u.slots).flat());
+        const methods = asArray(u.methods)
+          .filter((m) => inRule.has(pick(m, "id", "ID")))
+          .map((m) => ({ id: pick(m, "id", "ID"), kind: pick(m, "kind", "Kind"), name: pick(m, "name", "Name") }));
+        setChoices({ primary: u.primary || "", methods });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [bridge, lockedForChoices]);
   if (!vault) return <MissingVault />;
 
   const name = vaultName(vault);
@@ -213,11 +250,13 @@ export function VaultContainer({
   const procProblem = !locked && procs ? pick(procs, "problem", "Problem") : "";
   const pluginScreen = PLUGIN_SCREENS.includes(route.screen);
 
-  const onUnlock = () =>
+  const onUnlock = (method) =>
     screen.run(
       "unlock",
       async () => {
-        await bridge.call("vault.unlock", { vault: name, reason: "unlock " + name });
+        const args = { vault: name, reason: "unlock " + name };
+        if (typeof method === "string" && method) args.useMethod = method;
+        await bridge.call("vault.unlock", args);
         await refreshVaults();
       },
       { touchId: true, onTouchId }
@@ -424,7 +463,9 @@ export function VaultContainer({
 
   return (
     <>
-      <VaultProblem.Provider value={route.screen !== "DProcesses" ? procProblem : ""}>{page}</VaultProblem.Provider>
+      <UnlockChoices.Provider value={choices}>
+        <VaultProblem.Provider value={route.screen !== "DProcesses" ? procProblem : ""}>{page}</VaultProblem.Provider>
+      </UnlockChoices.Provider>
       {confirm && confirm.kind === "destroy" ? (
         <ConfirmDialog
           title={"Destroy vault " + name + "?"}
@@ -481,7 +522,7 @@ export function VaultContainer({
               {updateAsk.tools.length ? <p>New tools: {updateAsk.tools.join(", ")}</p> : null}
             </>
           }
-          confirmLabel="Update with Touch ID"
+          confirmLabel={withMethod("Update")}
           pending={screen.busy === "update"}
           touchId
           onClose={() => setUpdateAsk(null)}

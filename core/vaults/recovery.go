@@ -251,7 +251,7 @@ func (m *Manager) Recover(ctx context.Context, code string) error {
 	}
 	m.mu.Unlock()
 
-	if err := m.ensureUnusable(ctx, saved.Sealer); err != nil {
+	if err := m.recoveryAllowed(ctx, &saved); err != nil {
 		if errors.Is(err, ErrSealerKeyUsable) {
 			_ = m.note(installLog, "", AuditRecoveryRefused, map[string]string{"cause": "key-usable"})
 		}
@@ -267,15 +267,47 @@ func (m *Manager) Recover(ctx context.Context, code string) error {
 		return fmt.Errorf("vaults: recover: %w", err)
 	}
 	defer wipe(master)
+	m.keepMaster(master)
 
 	ref, err := m.sealer.CreateKey(ctx, SealerLabel)
 	if err != nil {
 		return fmt.Errorf("vaults: recover: create sign-in key: %w", err)
 	}
-	wrapped, err := m.sealer.Wrap(ctx, ref, master)
-	if err != nil {
-		m.abandonKey(ref)
-		return fmt.Errorf("vaults: recover: wrap master key: %w", err)
+	newKey := keyRefDisk{ID: ref.ID, Label: ref.Label}
+
+	// Version 1: the new key wraps the master key. Version 2: the new key
+	// replaces only the dead Touch ID method's key, and the person's rule
+	// is rebuilt as it was (same slots, same k) over the same master key.
+	// Recovery never changes the rule: if it still cannot be met (another
+	// method is gone too), changing it is the separate, audited
+	// ResetUnlockRule.
+	var next *identityDisk
+	var gone []MethodRecord
+	if saved.ruled() {
+		recs := append([]MethodRecord(nil), saved.Methods...)
+		for i, r := range recs {
+			if r.ID == MethodTouchID {
+				gone = append(gone, r)
+				recs[i].Key = newKey
+			}
+		}
+		next, err = m.ruleIdentity(ctx, saved, recs, master, saved.Rule.K, saved.Rule.methodIDs())
+		if err != nil {
+			m.abandonKey(ref)
+			return fmt.Errorf("vaults: recover: %w", err)
+		}
+	} else {
+		wrapped, err := m.sealer.Wrap(ctx, ref, master)
+		if err != nil {
+			m.abandonKey(ref)
+			return fmt.Errorf("vaults: recover: wrap master key: %w", err)
+		}
+		copied := saved
+		copied.Sealer, copied.Master = newKey, wrapped
+		next = &copied
+		if saved.Sealer.ID != "" {
+			gone = append(gone, MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: saved.Sealer})
+		}
 	}
 
 	m.mu.Lock()
@@ -285,23 +317,27 @@ func (m *Manager) Recover(ctx context.Context, code string) error {
 		m.abandonKey(ref)
 		return err
 	}
-	if cur == nil || cur.Sealer.ID != saved.Sealer.ID {
+	if !sameInstallation(cur, &saved) {
 		m.abandonKey(ref)
 		return errors.New("vaults: recover: installation changed")
 	}
-	cur.Sealer = keyRefDisk{ID: ref.ID, Label: ref.Label}
-	cur.Master = wrapped
-	if err := storeIdentity(m.root, cur); err != nil {
+	// Keep what changed meanwhile outside the keys (the adopted mark).
+	next.StateMark = cur.StateMark
+	if err := m.writeIdentity(next); err != nil {
 		m.abandonKey(ref)
 		return err
 	}
+	// A kept version-1 copy names the Touch ID key that just died.
+	m.dropBackup()
 	fields := map[string]string{"vaults": fmt.Sprintf("%d", len(names))}
-	if saved.Sealer.ID != "" {
-		old := sealer.KeyRef{ID: saved.Sealer.ID, Label: saved.Sealer.Label}
+	impl := m.methods()
+	for _, r := range gone {
 		// Background: the new key is already durable. A cancelled ctx must
 		// not skip dropping the key the installation no longer names.
-		if err := m.sealer.Delete(context.Background(), old); err != nil && !errors.Is(err, sealer.ErrUnknownKey) {
-			fields["cause"] = "old-key-remains"
+		if meth, ok := impl[r.Kind]; ok {
+			if err := meth.Forget(context.Background(), r); err != nil {
+				fields["cause"] = "old-key-remains"
+			}
 		}
 	}
 	for _, name := range names {
@@ -343,7 +379,7 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 	saved := *id
 	m.mu.Unlock()
 
-	master, err := m.unwrapMaster(ctx, saved.Sealer, saved.Master, reason)
+	master, _, err := m.approveMaster(ctx, &saved, "", reason)
 	if err != nil {
 		if errors.Is(err, ErrNotApproved) || errors.Is(err, sealer.ErrKeyInvalidated) {
 			result := "not-approved"
@@ -358,6 +394,7 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 		return fmt.Errorf("vaults: new recovery code: %w", err)
 	}
 	defer wipe(master)
+	m.keepMaster(master)
 
 	code, rec, err := sealRecovery(m.now(), master)
 	if err != nil {
@@ -379,7 +416,7 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 	if err != nil {
 		return err
 	}
-	if cur == nil || cur.Sealer.ID != saved.Sealer.ID {
+	if !sameInstallation(cur, &saved) {
 		return errors.New("vaults: new recovery code: installation changed")
 	}
 	previous := cur.Recovery
@@ -387,10 +424,28 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 	if err := storeIdentity(m.root, cur); err != nil {
 		return err
 	}
+	m.noteRuled(cur)
 	if err := m.audit(installLog, "", AuditRecoveryRotated, nil); err != nil {
 		cur.Recovery = previous
 		_ = storeIdentity(m.root, cur)
 		return err
+	}
+	return nil
+}
+
+// recoveryAllowed reports nil when Recover may re-enrol Touch ID: the
+// Touch ID key is gone for good (fingerprints changed, or the key was
+// deleted), which the Secure Enclave reports without guessing. A key that
+// still works must not be bypassed. Other methods are never judged here:
+// whether a security key is lost or just unplugged cannot be told, so
+// changing the rule around one is ResetUnlockRule, the person's choice.
+func (m *Manager) recoveryAllowed(ctx context.Context, id *identityDisk) error {
+	if !id.ruled() {
+		return m.ensureUnusable(ctx, id.Sealer)
+	}
+	r, ok := findMethod(id.Methods, MethodTouchID)
+	if !ok || m.methods()[MethodTouchID].Usable(ctx, r) {
+		return ErrSealerKeyUsable
 	}
 	return nil
 }

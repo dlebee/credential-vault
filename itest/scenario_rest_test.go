@@ -90,7 +90,7 @@ func TestScenarioMCP(t *testing.T) {
 	h := NewHarness(t)
 	h.CreateVault("prod")
 
-	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: h.Root, Approver: h.Bio, Clock: h.Clock})
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: h.Root, Approver: h.Bio, Clock: h.Clock, Keys: h.Engine.StateKeys()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +507,7 @@ func TestScenarioBridge(t *testing.T) {
 	if err := set.Put(st); err != nil {
 		t.Fatal(err)
 	}
-	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: h.Root, Approver: h.Bio, Clock: h.Clock})
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: h.Root, Approver: h.Bio, Clock: h.Clock, Keys: h.Engine.StateKeys()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +619,7 @@ func TestScenarioBridgeParity(t *testing.T) {
 	if err := set.Put(st); err != nil {
 		t.Fatal(err)
 	}
-	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: h.Root, Approver: h.Bio, Clock: h.Clock})
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: h.Root, Approver: h.Bio, Clock: h.Clock, Keys: h.Engine.StateKeys()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -735,7 +735,7 @@ func TestScenarioMCPApproval(t *testing.T) {
 	h := NewHarness(t)
 	h.CreateVault("prod")
 
-	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: h.Root, Approver: h.Bio, Clock: h.Clock})
+	pairs, err := mcp.OpenPairings(mcp.PairingsConfig{Root: h.Root, Approver: h.Bio, Clock: h.Clock, Keys: h.Engine.StateKeys()})
 	if err != nil {
 		t.Fatal(err)
 	}

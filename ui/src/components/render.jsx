@@ -214,7 +214,7 @@ function Node({ node, host, renderChildren }) {
     case "filePick":
       return <FilePick id={value.id} label={value.label} accept={value.accept} host={host} />;
     case "button":
-      return <Button id={value.id} label={value.label} needs={value.needs} host={host} />;
+      return <Button id={value.id} label={value.label} needs={value.needs} approval={value.approval === true} host={host} />;
     case "switch":
       return <Switch id={value.id} label={value.label} on={value.value} hint={value.hint} disabled={value.disabled} host={host} />;
     case "deviceCode":

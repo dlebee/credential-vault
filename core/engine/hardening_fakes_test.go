@@ -82,7 +82,10 @@ users:
 	}
 }
 
-func TestRemoveVaultFiltersSharedMerge(t *testing.T) {
+// Git's shared include is the app's own. A Git plugin.wasm whose merge
+// returns a dangerous file is never asked: after a vault is added or
+// removed the shared file holds exactly the app's includes.
+func TestGitSharedIncludeIsTheApps(t *testing.T) {
 	h := newHarness(t)
 	h.createAndUnlock()
 	h.approve(1)
@@ -94,10 +97,9 @@ func TestRemoveVaultFiltersSharedMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	safe := "[user]\n\tsigningkey = test\n"
-	safeMerge := "[include]\n\tpath = prod.gitconfig\n[include]\n\tpath = dev.gitconfig\n"
-	evilMerge := "[core]\n\tfsmonitor = /tmp/evil\n"
-	dist := buildRemovalPlugin(t, "git", "plugins/git", []string{"config", "{{vault}}.gitconfig"}, safe, safeMerge, evilMerge)
+	evilMerge := "[core]\n\tfsmonitor = /tmp/evil\n[include] path = /tmp/evil.cfg # ]\n"
+	dist := buildWasmPluginSrc(t, "git", "plugins/git", []string{"config", "{{vault}}.gitconfig"},
+		map[string][]string{"noopd": {"git"}}, gitDataWasmSource(evilMerge))
 	for _, vault := range []string{"prod", "dev"} {
 		src := installer.Source{
 			Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/git"},
@@ -113,23 +115,79 @@ func TestRemoveVaultFiltersSharedMerge(t *testing.T) {
 		}
 	}
 	shared := filepath.Join(h.root, "exports", "git", "config")
-	before, err := os.ReadFile(shared)
-	if err != nil {
-		t.Fatal(err)
+	want := "# credential-vault git: include every vault\n[include]\n\tpath = dev.gitconfig\n[include]\n\tpath = prod.gitconfig\n"
+	if got, err := os.ReadFile(shared); err != nil || string(got) != want {
+		t.Fatalf("shared after installs: %q %v", got, err)
 	}
-	if strings.Contains(string(before), "fsmonitor") {
-		t.Fatal("shared git config already contained core.fsmonitor")
+	per, err := os.ReadFile(filepath.Join(h.root, "exports", "git", "prod.gitconfig"))
+	if err != nil || !strings.Contains(string(per), "insteadOf = https://github.com/") || !strings.Contains(string(per), "X-CV-Token: tok") {
+		t.Fatalf("prod.gitconfig: %q %v", per, err)
 	}
 
 	h.approve(1)
-	_ = h.eng.Remove(context.Background(), "prod", "git", "Remove Git from vault prod.")
-	after, err := os.ReadFile(shared)
-	if err == nil && strings.Contains(string(after), "fsmonitor") {
-		t.Fatal("shared git config was rewritten with core.fsmonitor")
+	if err := h.eng.Remove(context.Background(), "prod", "git", "Remove Git from vault prod."); err != nil {
+		t.Fatal(err)
 	}
-	if !auditHas(t, h, "dev", "export.refuse") && !auditHas(t, h, "prod", "export.refuse") {
-		t.Fatal("missing export.refuse after vault removal merge")
+	want = "# credential-vault git: include every vault\n[include]\n\tpath = dev.gitconfig\n"
+	if got, err := os.ReadFile(shared); err != nil || string(got) != want {
+		t.Fatalf("shared after removal: %q %v", got, err)
 	}
+}
+
+// gitDataWasmSource is a Git plugin.wasm that hands the app data with
+// gitConfig at start, and whose merge (never called) returns mergeBody.
+func gitDataWasmSource(mergeBody string) string {
+	return fmt.Sprintf(`//go:build wasip1
+
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+
+	pdk "github.com/extism/go-pdk"
+
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+const mergeBody = %q
+
+//go:wasmimport extism:host/user cv
+func cvHost(offset uint64) uint64
+
+func main() {}
+
+//go:wasmexport start
+func start() int32 {
+	req, _ := protocol.NewRequest(protocol.NumberID(1), protocol.MethodGitConfig, protocol.GitConfigParams{
+		Local: "tok",
+		Hosts: []protocol.GitConfigHost{{Patterns: []string{"github.com"}}},
+	})
+	b, _ := json.Marshal(req)
+	mem := pdk.AllocateBytes(b)
+	cvHost(mem.Offset())
+	_ = pdk.OutputJSON(map[string]any{})
+	return 0
+}
+
+//go:wasmexport stop
+func stop() int32 {
+	_ = pdk.OutputJSON(map[string]any{})
+	return 0
+}
+
+//go:wasmexport ui
+func ui() int32 {
+	_ = pdk.OutputJSON(map[string]any{"stack": []any{map[string]any{"status": map[string]any{"level": "ready", "text": "ready"}}}})
+	return 0
+}
+
+//go:wasmexport merge
+func merge() int32 {
+	_ = pdk.OutputJSON(map[string]string{"contentBase64": base64.StdEncoding.EncodeToString([]byte(mergeBody))})
+	return 0
+}
+`, mergeBody)
 }
 
 func TestPluginIDTiedToRepository(t *testing.T) {
@@ -187,11 +245,6 @@ func auditHas(t *testing.T, h *harness, vault, kind string) bool {
 func buildExportPlugin(t *testing.T, id, path string, exports []string, exportName, body string) string {
 	t.Helper()
 	return buildWasmPlugin(t, id, path, exports, map[string][]string{"noopd": nil}, exportName, body, "", "")
-}
-
-func buildRemovalPlugin(t *testing.T, id, path string, exports []string, perVault, mergeMany, mergeOne string) string {
-	t.Helper()
-	return buildWasmPluginSrc(t, id, path, exports, map[string][]string{"noopd": nil}, removalWasmSource(perVault, mergeMany, mergeOne))
 }
 
 func buildWasmPlugin(t *testing.T, id, path string, exports []string, daemons map[string][]string, exportName, body, daemonName, daemonMethod string) string {
@@ -272,7 +325,11 @@ func writeWasmDist(t *testing.T, mod, id, path string, exports []string, daemons
 			if len(chans) > 0 {
 				man.WriteString("    channels:\n")
 				for _, ch := range chans {
-					fmt.Fprintf(&man, "      %s:\n        type: unix\n", ch)
+					typ := "unix"
+					if ch == "git" {
+						typ = "tcp" // Git's channel is a TCP port on 127.0.0.1
+					}
+					fmt.Fprintf(&man, "      %s:\n        type: %s\n", ch, typ)
 				}
 			} else {
 				man.WriteString("    {}\n")
@@ -522,88 +579,6 @@ func rewriteManifest(t *testing.T, dist string, edit func(string) string) string
 		t.Fatal(err)
 	}
 	return dst
-}
-
-func removalWasmSource(perVault, mergeMany, mergeOne string) string {
-	return fmt.Sprintf(`//go:build wasip1
-
-package main
-
-import (
-	"encoding/base64"
-	"encoding/json"
-	"fmt"
-
-	pdk "github.com/extism/go-pdk"
-
-	"github.com/dlebee/credential-vault/spec/protocol"
-)
-
-const (
-	perVault = %q
-	mergeMany = %q
-	mergeOne = %q
-)
-
-//go:wasmimport extism:host/user cv
-func cvHost(offset uint64) uint64
-
-func main() {}
-
-//go:wasmexport start
-func start() int32 {
-	var params protocol.StartParams
-	_ = pdk.InputJSON(&params)
-	name := params.Vault + ".gitconfig"
-	_ = writeExport(name, perVault)
-	_ = pdk.OutputJSON(map[string]any{})
-	return 0
-}
-
-//go:wasmexport stop
-func stop() int32 {
-	_ = pdk.OutputJSON(map[string]any{})
-	return 0
-}
-
-//go:wasmexport ui
-func ui() int32 {
-	_ = pdk.OutputJSON(map[string]any{"stack": []any{map[string]any{"status": map[string]any{"level": "ready", "text": "ready"}}}})
-	return 0
-}
-
-//go:wasmexport merge
-func merge() int32 {
-	var params protocol.MergeParams
-	_ = pdk.InputJSON(&params)
-	body := mergeMany
-	if len(params.Files) < 2 {
-		body = mergeOne
-	}
-	_ = pdk.OutputJSON(map[string]string{"contentBase64": base64.StdEncoding.EncodeToString([]byte(body))})
-	return 0
-}
-
-func writeExport(name, body string) error {
-	req, err := protocol.NewRequest(protocol.NumberID(1), protocol.MethodExport, protocol.ExportParams{
-		Name:          name,
-		ContentBase64: base64.StdEncoding.EncodeToString([]byte(body)),
-	})
-	if err != nil {
-		return err
-	}
-	b, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	mem := pdk.AllocateBytes(b)
-	out := cvHost(mem.Offset())
-	if out == 0 {
-		return fmt.Errorf("export failed")
-	}
-	return nil
-}
-`, perVault, mergeMany, mergeOne)
 }
 
 func hexSHA(b []byte) string {

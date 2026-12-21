@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -264,6 +265,47 @@ func kinds(t *testing.T, root, name string) []string {
 	return out
 }
 
+// lastFields returns the fields of the last audit record of kind in the
+// log name, or nil.
+func lastFields(t *testing.T, root, name, kind string) map[string]string {
+	t.Helper()
+	dir := filepath.Join(root, "audit", name)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".jsonl") {
+			files = append(files, e.Name())
+		}
+	}
+	sort.Strings(files)
+	var last map[string]string
+	for _, file := range files {
+		b, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range bytes.Split(b, []byte("\n")) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var rec struct {
+				Kind   string            `json:"kind"`
+				Fields map[string]string `json:"fields"`
+			}
+			if err := json.Unmarshal(line, &rec); err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			if rec.Kind == kind {
+				last = rec.Fields
+			}
+		}
+	}
+	return last
+}
+
 func hasKind(kinds []string, want string) bool {
 	for _, k := range kinds {
 		if k == want {
@@ -319,9 +361,31 @@ func flipJSONBytes(t *testing.T, path, field string) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	s, ok := m[field].(string)
+	// field is a dotted path: "diskKey", "rule.slots.0.options.0.sealed".
+	parts := strings.Split(field, ".")
+	var parent any = m
+	for _, p := range parts[:len(parts)-1] {
+		switch c := parent.(type) {
+		case map[string]any:
+			parent = c[p]
+		case []any:
+			i, err := strconv.Atoi(p)
+			if err != nil || i >= len(c) {
+				t.Fatalf("%s: bad index %s", field, p)
+			}
+			parent = c[i]
+		default:
+			t.Fatalf("%s: %s is %T", field, p, parent)
+		}
+	}
+	obj, ok := parent.(map[string]any)
 	if !ok {
-		t.Fatalf("%s is %T", field, m[field])
+		t.Fatalf("%s: parent is %T", field, parent)
+	}
+	last := parts[len(parts)-1]
+	s, ok := obj[last].(string)
+	if !ok {
+		t.Fatalf("%s is %T", field, obj[last])
 	}
 	raw, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
@@ -331,7 +395,7 @@ func flipJSONBytes(t *testing.T, path, field string) {
 		t.Fatal("empty field")
 	}
 	raw[len(raw)-1] ^= 0xff
-	m[field] = base64.StdEncoding.EncodeToString(raw)
+	obj[last] = base64.StdEncoding.EncodeToString(raw)
 	out, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -595,9 +659,16 @@ func TestKeepOpen(t *testing.T) {
 	if ev.Kind != vaults.EventUnlocked || !ev.Until.Equal(wantUntil) {
 		t.Fatalf("keep event %+v want until %s", ev, wantUntil)
 	}
+	// The Touch ID sheet shows the action word for word. The action's
+	// target vault is not part of the sheet (biometric.Request: every word
+	// the person reads is in Reason); the approval records it in the audit,
+	// with the methods that answered.
 	reqs := f.bio.Requests()
-	if len(reqs) != 5 || reqs[4].Reason != "Keep vault prod open for 15 minutes" || reqs[4].Vault != "prod" {
+	if len(reqs) != 5 || reqs[4].Reason != "Keep vault prod open for 15 minutes" {
 		t.Fatalf("prompts %+v", reqs)
+	}
+	if got := lastFields(t, f.root, "_install", vaults.AuditApproved); got["vault"] != "prod" || got["methods"] != vaults.MethodTouchID {
+		t.Fatalf("approval audit %v, want vault prod by touchid", got)
 	}
 
 	f.clock.Advance(5 * time.Minute) // old deadline
@@ -663,8 +734,11 @@ func TestDestroy(t *testing.T) {
 		t.Fatal("identity was removed with one vault")
 	}
 	reqs := f.bio.Requests()
-	if reqs[len(reqs)-1].Reason != "Destroy vault prod" || reqs[len(reqs)-1].Vault != "prod" {
+	if reqs[len(reqs)-1].Reason != "Destroy vault prod" {
 		t.Fatalf("destroy prompt %+v", reqs[len(reqs)-1])
+	}
+	if got := lastFields(t, f.root, "_install", vaults.AuditApproved); got["vault"] != "prod" || got["methods"] != vaults.MethodTouchID {
+		t.Fatalf("approval audit %v, want vault prod by touchid", got)
 	}
 }
 
@@ -1039,24 +1113,28 @@ func TestTamperedWrappedKey(t *testing.T) {
 			t.Fatal("tampered key opened the window")
 		}
 	})
-	t.Run("master key", func(t *testing.T) {
-		t.Parallel()
-		f := newFix(t)
-		f.create("prod", vaults.Options{})
-		f.script(biometric.Approved)
-		flipJSONBytes(t, filepath.Join(f.root, "identity.json"), "master")
-		_, err := f.m.Unlock(context.Background(), "prod", "unlock prod", 0)
-		if err == nil || errors.Is(err, vaults.ErrNotApproved) {
-			t.Fatalf("error %v", err)
-		}
-		list, err := f.m.List()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if list[0].State != vaults.StateLocked {
-			t.Fatal("tampered master key opened the window")
-		}
-	})
+	// The master key is split by the installation's unlock rule in
+	// identity.json; the check binds the rebuilt key.
+	for _, field := range []string{"rule.slots.0.options.0.sealed", "check"} {
+		t.Run("master key "+field, func(t *testing.T) {
+			t.Parallel()
+			f := newFix(t)
+			f.create("prod", vaults.Options{})
+			f.script(biometric.Approved)
+			flipJSONBytes(t, filepath.Join(f.root, "identity.json"), field)
+			_, err := f.m.Unlock(context.Background(), "prod", "unlock prod", 0)
+			if err == nil || errors.Is(err, vaults.ErrNotApproved) {
+				t.Fatalf("error %v", err)
+			}
+			list, err := f.m.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if list[0].State != vaults.StateLocked {
+				t.Fatal("tampered master key opened the window")
+			}
+		})
+	}
 }
 
 func TestNames(t *testing.T) {
@@ -1208,6 +1286,34 @@ func TestRestartLocks(t *testing.T) {
 	}
 }
 
+// A second vault, created and unlocked after the first, opens with the
+// same disk key after a restart as before it: the key is sealed under the
+// master key at create, not tied to the process that made it.
+func TestRestartKeepsEachVaultsDiskKey(t *testing.T) {
+	t.Parallel()
+	f := newFix(t)
+	f.create("first", vaults.Options{})
+	f.script(biometric.Approved)
+	first := f.unlock("first", "unlock first", 0)
+	f.create("second", vaults.Options{})
+	f.script(biometric.Approved)
+	second := f.unlock("second", "unlock second", 0)
+	if bytes.Equal(first, second) {
+		t.Fatal("two vaults share a disk key")
+	}
+	m, err := vaults.Open(vaults.Config{Root: f.root, Sealer: f.enc, Approver: f.bio, Clock: f.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.script(biometric.Approved, biometric.Approved)
+	if !bytes.Equal(second, f.unlockOn(m, "second")) {
+		t.Fatal("second vault's disk key changed across restart")
+	}
+	if !bytes.Equal(first, f.unlockOn(m, "first")) {
+		t.Fatal("first vault's disk key changed across restart")
+	}
+}
+
 func (f *fix) unlockOn(m *vaults.Manager, name string) []byte {
 	f.t.Helper()
 	key, err := m.Unlock(context.Background(), name, "unlock "+name, 0)
@@ -1354,6 +1460,55 @@ func TestConfigureMemoryAndWindow(t *testing.T) {
 	}
 	if list[0].UnlockFor != time.Hour {
 		t.Fatalf("window %s", list[0].UnlockFor)
+	}
+}
+
+// A shorter unlock window brings an open vault's end in: 12 minutes left
+// with the window changed to 5 leaves 5. A longer one never extends it.
+func TestConfigureShorterWindowShortensOpenVault(t *testing.T) {
+	t.Parallel()
+	f := newFix(t)
+	f.create("prod", vaults.Options{UnlockFor: 15 * time.Minute})
+	if err := f.m.SetReminderLead(0); err != nil {
+		t.Fatal(err)
+	}
+	f.script(biometric.Approved)
+	_ = f.unlock("prod", "unlock prod", 0)
+	take(t, f.m.Events())
+	f.clock.Advance(3 * time.Minute) // 12 minutes left
+
+	five := 5 * time.Minute
+	f.script(biometric.Approved)
+	if err := f.m.Configure(context.Background(), "prod", vaults.ConfigureOpts{UnlockFor: &five}); err != nil {
+		t.Fatal(err)
+	}
+	ev := take(t, f.m.Events())
+	if ev.Kind != vaults.EventUnlocked || !ev.Until.Equal(f.clock.Now().Add(five)) {
+		t.Fatalf("event %+v, want unlocked until now+5m", ev)
+	}
+	if !hasKind(auditKinds(t, f.root, "prod"), vaults.AuditWindowShortened) {
+		t.Fatal("no vault.window-shortened in the audit")
+	}
+	f.clock.Advance(5*time.Minute - time.Second)
+	noEvent(t, f.m.Events())
+	f.clock.Advance(time.Second)
+	if ev := take(t, f.m.Events()); ev.Kind != vaults.EventLocked {
+		t.Fatalf("event %+v, want locked at the new end", ev)
+	}
+
+	// Open again with 5 minutes; a longer window leaves the end alone.
+	f.script(biometric.Approved)
+	_ = f.unlock("prod", "unlock prod", 0)
+	take(t, f.m.Events())
+	hour := time.Hour
+	f.script(biometric.Approved)
+	if err := f.m.Configure(context.Background(), "prod", vaults.ConfigureOpts{UnlockFor: &hour}); err != nil {
+		t.Fatal(err)
+	}
+	noEvent(t, f.m.Events())
+	f.clock.Advance(5 * time.Minute)
+	if ev := take(t, f.m.Events()); ev.Kind != vaults.EventLocked {
+		t.Fatalf("event %+v, want locked at the old end", ev)
 	}
 }
 

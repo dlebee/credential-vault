@@ -873,7 +873,7 @@ func checkButton(v value, path string, w *walk) error {
 	if err := propsObject(path, v); err != nil {
 		return err
 	}
-	if err := unknownProps(path, v, "id", "label", "needs"); err != nil {
+	if err := unknownProps(path, v, "id", "label", "needs", "approval"); err != nil {
 		return err
 	}
 	if err := requireProps(path, v, "id", "label"); err != nil {
@@ -893,6 +893,14 @@ func checkButton(v value, path string, w *walk) error {
 			return err
 		}
 		w.needs = append(w.needs, need{path: path + ".needs", id: v.get("needs").s})
+	}
+	// approval: true marks a button whose click asks the person to approve.
+	// The app adds "with <the method that will be asked>" to the label; a
+	// plugin cannot know the method, so it never names one.
+	if v.has("approval") {
+		if err := checkBool(path+".approval", v.get("approval")); err != nil {
+			return err
+		}
 	}
 	return nil
 }

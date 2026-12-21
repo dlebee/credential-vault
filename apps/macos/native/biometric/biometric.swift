@@ -89,18 +89,26 @@ private func mapCanEvaluate(_ error: NSError?) -> Int32 {
 @_cdecl("cv_biometric_evaluate")
 public func cv_biometric_evaluate(
     _ reason: UnsafePointer<CChar>,
+    _ allowPassword: Int32,
     _ token: Int64,
     _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
 ) -> Int32 {
+    let policy: LAPolicy = allowPassword == 0 ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
     let text = String(cString: reason)
     let ctx = LAContext()
     ctx.localizedReason = text
-    ctx.localizedFallbackTitle = ""
+    // Biometrics only: hide the fallback button. With the Mac password
+    // allowed, keep the system's own button and behaviour: a custom title
+    // could turn the click into a userFallback error instead of a password
+    // field (not yet tested on real hardware either way).
+    if allowPassword == 0 {
+        ctx.localizedFallbackTitle = ""
+    }
     ctx.touchIDAuthenticationAllowableReuseDuration = 0
     ctx.localizedCancelTitle = "Cancel"
 
     var canErr: NSError?
-    guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canErr) else {
+    guard ctx.canEvaluatePolicy(policy, error: &canErr) else {
         err.pointee = cstr(canErr?.localizedDescription ?? "biometry unavailable")
         return mapCanEvaluate(canErr)
     }
@@ -113,7 +121,7 @@ public func cv_biometric_evaluate(
     let done = DispatchSemaphore(value: 0)
     var ok = false
     var evalErr: Error?
-    ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: text) { success, e in
+    ctx.evaluatePolicy(policy, localizedReason: text) { success, e in
         ok = success
         evalErr = e
         done.signal()
@@ -127,4 +135,25 @@ public func cv_biometric_evaluate(
     let code = mapLA(evalErr)
     err.pointee = cstr(evalErr?.localizedDescription ?? "not approved")
     return code
+}
+
+// Prompt-free check: can Touch ID be used now? 0 available, 1 no sensor /
+// none paired / none enrolled, 5 locked out, 8 anything else (unknown).
+@_cdecl("cv_biometric_available")
+public func cv_biometric_available() -> Int32 {
+    var canErr: NSError?
+    if LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canErr) {
+        return 0
+    }
+    guard let e = canErr, e.domain == LAErrorDomain else { return 8 }
+    switch e.code {
+    case LAError.biometryNotAvailable.rawValue,
+         LAError.biometryNotEnrolled.rawValue,
+         LAError.biometryNotPaired.rawValue:
+        return 1
+    case LAError.biometryLockout.rawValue:
+        return 5
+    default:
+        return 8
+    }
 }

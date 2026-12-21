@@ -891,7 +891,7 @@ func (c *clock) set(t time.Time) {
 	c.mu.Unlock()
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, opts ...rules.Option) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	h := &harness{
@@ -909,7 +909,7 @@ func newHarness(t *testing.T) *harness {
 			return nil, errors.New("audit disk full")
 		}
 		return h.log, nil
-	}, rules.WithClock(h.clk.now))
+	}, append([]rules.Option{rules.WithClock(h.clk.now)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1325,5 +1325,32 @@ func TestDropAsked(t *testing.T) {
 	}
 	if _, err := h.s.DropAsked("prod", "linode", []string{"aks-b.example.com:443"}); err == nil {
 		t.Fatal("drop for a plugin that is not installed succeeded")
+	}
+}
+
+// The How column names the unlock method that approved an asked host, from
+// the installation (WithApproverName); "Approved" when none is named.
+func TestAskHowNamesTheApprovingMethod(t *testing.T) {
+	ctx := context.Background()
+	name := "Mac password"
+	h := newHarness(t, rules.WithApproverName(func() string { return name }))
+	h.installSamples(t)
+	if err := h.bio.Script(biometric.Approved, biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.s.Ask(ctx, "prod", "kubernetes", "kubed", "aks.example.com", "Allow cluster aks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.How != "Mac password, 19 Dec 2026 00:51 UTC" {
+		t.Fatalf("how = %q", got.How)
+	}
+	name = ""
+	got, err = h.s.Ask(ctx, "prod", "kubernetes", "kubed", "eks.example.com", "Allow cluster eks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.How != "Approved, 19 Dec 2026 00:51 UTC" {
+		t.Fatalf("how with no single method = %q", got.How)
 	}
 }

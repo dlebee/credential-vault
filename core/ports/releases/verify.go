@@ -270,3 +270,8 @@ func matchHash(got, want string) error {
 	}
 	return nil
 }
+
+// ParseSums reads a SHA256SUMS file into file name -> lower-case hex digest.
+func ParseSums(sums []byte) (map[string]string, error) {
+	return parseSums(string(sums))
+}

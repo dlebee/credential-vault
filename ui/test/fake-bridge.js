@@ -202,6 +202,7 @@ function defaultState() {
       ],
     },
     updateAsks: { newHosts: [], newTools: [] },
+    unlock: { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }], otherMethods: false },
     fail: {},
     delay: 0,
   };
@@ -216,6 +217,45 @@ export function createFakeBridge(overrides = {}) {
     for (const fn of listeners.get(event) || []) fn(data);
   }
 
+  const NO_TOUCH =
+    "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. Choose another unlock method on this page, or set up Touch ID and try again. Your recovery code stays valid.";
+  // state.macPassword: undefined is a build without the Mac password
+  // method; "available" or "not-available" mirrors the core's check.
+  // state.securityKey / state.passkey: undefined is a build without the
+  // method; "available", or the reason it cannot be set up now.
+  function extraMethod(kind, st) {
+    // As the engine: a kind this build has no port for is not listed.
+    if (st === undefined) return null;
+    if (st === "available") return { kind, built: true, availability: "available" };
+    // As the engine: a reason that says this build cannot offer the kind
+    // makes it "not built" ("Coming soon"), with the reason as the detail.
+    if (/in this build|no relying party/.test(st)) return { kind, built: false, detail: st };
+    return { kind, built: true, availability: "not-available", reason: st };
+  }
+  // The core names every method (from the method itself); the fake does the
+  // same, and says which one a request asks by default.
+  const KIND_NAMES = { touchid: "Touch ID", macpassword: "Mac password", fido2: "security key", passkey: "iPhone passkey" };
+  function withNames(u) {
+    if (!u) return u;
+    const methods = (u.methods || []).map((m) => ({ ...m, name: m.name || KIND_NAMES[m.kind] || m.kind }));
+    let asks = "";
+    if ((u.k || 1) === 1) {
+      const first = u.primary || ((u.slots || [])[0] || [])[0] || "";
+      const m = methods.find((x) => x.id === first);
+      asks = m ? m.name : "";
+    }
+    return { ...u, methods, asks: u.asks !== undefined ? u.asks : asks, kindNames: { ...KIND_NAMES } };
+  }
+  function setupOptions() {
+    const t = state.touchID || "available";
+    const pw = state.macPassword ? { kind: "macpassword", built: true, availability: state.macPassword } : { kind: "macpassword", built: false };
+    return {
+      methods: [{ kind: "touchid", built: true, availability: t }, pw, extraMethod("fido2", state.securityKey), extraMethod("passkey", state.passkey)].filter(Boolean).map((m) => ({ ...m, name: KIND_NAMES[m.kind] })),
+      canFinish: t !== "not-available" || state.macPassword === "available" || state.securityKey === "available" || state.passkey === "available",
+      pending: !!state.setupPending,
+    };
+  }
+
   async function call(cmd, args = {}) {
     if (gone) throw new Error("The bridge is gone");
     if (state.delay) await new Promise((r) => setTimeout(r, state.delay));
@@ -224,6 +264,30 @@ export function createFakeBridge(overrides = {}) {
       case "vault.list":
         return { vaults: state.vaults, setup: state.setup !== false };
       case "setup.start":
+        state.setup = true;
+        return { done: true };
+      case "setup.methods":
+        return setupOptions();
+      case "setup.recovery":
+        if (!setupOptions().canFinish) throw new Error(NO_TOUCH);
+        state.setupPending = true;
+        return setupOptions();
+      case "setup.finish":
+        if (args.method === "fido2" || args.method === "passkey") {
+          const st = args.method === "fido2" ? state.securityKey : state.passkey;
+          if (st !== "available") throw new Error("That unlock method isn't available here.");
+          if (!state.setupPending) throw new Error("The recovery code waited too long or was not made. Start setup again; it shows a new code.");
+          state.setupPending = false;
+          state.setup = true;
+          return { done: true };
+        }
+        if (args.method !== "touchid" && !(args.method === "macpassword" && state.macPassword))
+          throw new Error("That unlock method isn't available yet. Touch ID is the only one for now.");
+        if (!state.setupPending) throw new Error("The recovery code waited too long or was not made. Start setup again; it shows a new code.");
+        if (args.method === "touchid" && state.touchID === "not-available") throw new Error(NO_TOUCH);
+        if (args.method === "macpassword" && state.macPassword !== "available")
+          throw new Error("This Mac has no login password. Set one in System Settings to use the Mac password.");
+        state.setupPending = false;
         state.setup = true;
         return { done: true };
       case "vault.create": {
@@ -273,6 +337,46 @@ export function createFakeBridge(overrides = {}) {
         return { recovered: true, vaults: state.vaults.length };
       case "vault.newRecoveryCode":
         return { shown: true };
+      case "unlock.settings":
+        return withNames(state.unlock);
+      case "unlock.add": {
+        // Mirrors the core: refused with its reason, else registered and put
+        // in the rule's first slot.
+        const why = (state.unlock.enrollable || {})[args.kind];
+        if (why === undefined) throw new Error("engine: " + args.kind + " cannot be registered here");
+        if (why) throw new Error(args.kind + " cannot be set up on this Mac: " + why);
+        const id = args.kind;
+        state.unlock = {
+          ...state.unlock,
+          methods: [...state.unlock.methods, { id, kind: args.kind, inRule: true, usable: true }],
+          slots: [[...state.unlock.slots[0], id], ...state.unlock.slots.slice(1)],
+        };
+        return withNames(state.unlock);
+      }
+      case "unlock.stop":
+        state.unlock = {
+          ...state.unlock,
+          methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: false } : m)),
+          slots: [state.unlock.slots[0].filter((x) => x !== args.id)],
+        };
+        return withNames(state.unlock);
+      case "unlock.use":
+        state.unlock = {
+          ...state.unlock,
+          methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: true } : m)),
+          slots: [[...state.unlock.slots[0], args.id]],
+        };
+        return withNames(state.unlock);
+      case "unlock.primary":
+        state.unlock = { ...state.unlock, primary: args.id || "" };
+        return withNames(state.unlock);
+      case "unlock.adopt":
+        state.unlock = { ...state.unlock, ruleFormat: true, moveOffered: false };
+        return withNames(state.unlock);
+      case "state.refused":
+        return { files: state.refused || ["rules/prod.json"] };
+      case "state.trust":
+        return { files: 3 };
       case "plugin.catalog":
         return { plugins: state.catalog };
       case "plugin.installed":
@@ -289,7 +393,7 @@ export function createFakeBridge(overrides = {}) {
           path: args.path,
           tag: (args.path || "plugins/git") + "/v0.1.0",
           tools: [{ Name: "git", Version: "2.47.1", Range: ">=2.45 <3", Source: "rpm" }],
-          optional: [],
+          optional: state.planOptional || [],
           daemons: [{ Name: "proxy" }, { Name: "agent" }],
           hosts: ["github.com:443", "dev.azure.com:443"],
           dynamic: false,
@@ -312,6 +416,10 @@ export function createFakeBridge(overrides = {}) {
         return { vault: args.vault, plugin: args.plugin };
       case "plugin.update": {
         const asks = state.updateAsks || { newHosts: [], newTools: [] };
+        state.updated = (state.updated || []).concat(args.vault + "/" + args.plugin);
+        for (const p of state.plugins[args.vault] || []) {
+          if (p.ID === args.plugin) delete p.Notice;
+        }
         return { updated: true, newHosts: asks.newHosts || [], newTools: asks.newTools || [] };
       }
       case "plugin.view":

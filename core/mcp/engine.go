@@ -114,3 +114,24 @@ type ActivityEntry struct {
 	Result string            `json:"result,omitempty"`
 	Detail map[string]string `json:"detail,omitempty"`
 }
+
+// UnlockMethodLister is the optional part of an Engine that lists the
+// installation's unlock methods, so a paired app can name one with
+// unlock_vault's method. Method ids and kinds only; nothing secret.
+type UnlockMethodLister interface {
+	UnlockMethods(ctx context.Context) (UnlockMethods, error)
+}
+
+// UnlockMethods is what whoami shows of the unlock settings.
+type UnlockMethods struct {
+	// Primary is the method asked by default; "" means the rule's order.
+	Primary string `json:"primary"`
+	// Methods are the ones in the unlock rule, which unlock_vault may name.
+	Methods []UnlockMethodInfo `json:"methods"`
+}
+
+// UnlockMethodInfo is one method of the unlock rule.
+type UnlockMethodInfo struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+}

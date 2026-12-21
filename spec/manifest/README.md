@@ -29,6 +29,8 @@ Versions and ranges must be YAML strings. `version: 1.10` is a float and is refu
 
 Plugin `version` is semver (`major.minor.patch`, optional pre-release and build) without a leading `v`. The release tag is `v<version>`, or `<path>/v<version>` when `path` is set. `path` is a relative folder: no leading slash, no `.` or `..` segment.
 
+`minApp` is optional: the oldest Credential Vault release the plugin works with, a semver without a leading `v` (`minApp: "0.9.0"`). Set it when a release calls a host method or relies on behaviour that older apps lack. An app older than `minApp` refuses to install the release, or update to it, with a message asking to update Credential Vault first. A development build of the app (version `dev`) skips the check. Leave it out when the plugin works with every app; note that apps before 0.9.0 do not know the field and refuse the manifest as an unknown key.
+
 `id`, tool names, daemon names, channel names, and `suggest` match `[a-z0-9-]` and do not start or end with a dash. Variable names are a letter followed by letters or digits. `vault` and `plugin` cannot be declared.
 
 `repository` is exactly `github.com/owner/repo`. Owner and repo follow GitHub's shape. A trailing `.git` and a URL or an extra path segment are refused.

@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
 	"time"
 
@@ -17,18 +18,24 @@ import (
 )
 
 type stubCore struct {
-	mu          sync.Mutex
-	vaults      []engine.Vault
-	setup       bool
-	created     engine.Created
-	unlocks     int
-	events      chan engine.Event
-	approveErr  error
-	unlockHold  <-chan struct{}
-	recoverHold <-chan struct{}
-	planHold    bool
-	inUnlock    int
-	maxUnlock   int
+	mu sync.Mutex
+	// installReason and installChoices are the last Install's.
+	installReason  string
+	installChoices installer.Choices
+	vaults         []engine.Vault
+	setup          bool
+	created        engine.Created
+	unlocks        int
+	events         chan engine.Event
+	approveErr     error
+	unlockHold     <-chan struct{}
+	recoverHold    <-chan struct{}
+	planHold       bool
+	// planPrompt makes Plan "ask the person" (waiting.Notify) and wait
+	// for the channel to close, as a plugin call that prompts does.
+	planPrompt <-chan struct{}
+	inUnlock   int
+	maxUnlock  int
 }
 
 func newStub() *stubCore {
@@ -98,6 +105,13 @@ func (s *stubCore) Recover(ctx context.Context) (int, error) {
 	return 1, nil
 }
 func (s *stubCore) NewRecoveryCode(context.Context, string) error { return nil }
+func (s *stubCore) UnlockSettings(context.Context) (engine.UnlockSettings, error) {
+	return engine.UnlockSettings{RuleFormat: true, K: 1, Slots: [][]string{{"touchid"}}}, nil
+}
+func (s *stubCore) AdoptUnlockRule(context.Context) error                 { return nil }
+func (s *stubCore) AddUnlockMethod(context.Context, string, string) error { return nil }
+func (s *stubCore) StopUnlockMethod(context.Context, string) error        { return nil }
+func (s *stubCore) UseUnlockMethod(context.Context, string) error         { return nil }
 func (s *stubCore) Configure(context.Context, string, vaults.ConfigureOpts) error {
 	return nil
 }
@@ -113,17 +127,30 @@ func (s *stubCore) OpenShell(context.Context, string, int, int, engine.ShellSink
 	return nil, engine.ErrShellsOff
 }
 func (s *stubCore) Installed(string) ([]installer.Record, error) { return nil, nil }
-func (s *stubCore) Plan(ctx context.Context, _ installer.Source, _ string, _ map[string][]string) (installer.InstallPlan, error) {
+func (s *stubCore) Plan(ctx context.Context, _ installer.Source, vault string, _ map[string][]string) (installer.InstallPlan, error) {
 	s.mu.Lock()
 	hold := s.planHold
+	prompt := s.planPrompt
 	s.mu.Unlock()
+	if prompt != nil {
+		waiting.Notify()
+		select {
+		case <-prompt:
+		case <-ctx.Done():
+			return installer.InstallPlan{}, ctx.Err()
+		}
+		return installer.InstallPlan{ID: "azure-cli", Name: "Azure CLI", Vault: vault}, nil
+	}
 	if hold {
 		<-ctx.Done()
 		return installer.InstallPlan{}, ctx.Err()
 	}
-	return installer.InstallPlan{}, nil
+	return installer.InstallPlan{ID: "azure-cli", Name: "Azure CLI", Vault: vault}, nil
 }
-func (s *stubCore) Install(context.Context, installer.InstallPlan, installer.Choices, string) error {
+func (s *stubCore) Install(_ context.Context, _ installer.InstallPlan, c installer.Choices, reason string) error {
+	s.mu.Lock()
+	s.installReason, s.installChoices = reason, c
+	s.mu.Unlock()
 	return nil
 }
 func (s *stubCore) Remove(context.Context, string, string, string) error { return nil }
@@ -151,3 +178,11 @@ var _ bridge.Core = (*stubCore)(nil)
 func (s *stubCore) Processes(_ context.Context, vault string) (engine.ProcessList, error) {
 	return engine.ProcessList{Vault: vault, Processes: []engine.Process{}}, nil
 }
+
+func (s *stubCore) SetupOptions(context.Context) engine.SetupOptions {
+	return engine.SetupOptions{Methods: []engine.SetupMethod{{Kind: "touchid", Built: true, Availability: "available"}}, CanFinish: true}
+}
+func (s *stubCore) SetupRecovery(context.Context) error       { return nil }
+func (s *stubCore) SetupFinish(context.Context, string) error { return nil }
+
+func (s *stubCore) SetPrimaryMethod(context.Context, string) error { return nil }

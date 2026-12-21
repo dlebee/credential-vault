@@ -402,6 +402,52 @@ func TestUserWaitHasNoTimeout(t *testing.T) {
 	}
 }
 
+// A command with a time limit (plugin.plan here, like plugin.event) that
+// asks the person is not timed out while they answer: the bridge stops its
+// limit and tells the page (request.waiting) for that request.
+func TestPromptLiftsTheCommandLimit(t *testing.T) {
+	core := newStub()
+	answer := make(chan struct{})
+	core.planPrompt = answer
+	b, err := bridge.New(bridge.Config{Core: core, ActivityEvery: -1, CommandWait: 80 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	mem := bridge.NewMemory()
+	t.Cleanup(mem.Close)
+	if err := b.Attach(mem); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan map[string]any, 1)
+	go func() {
+		done <- callWait(t, mem, "w1", "plugin.plan", `{"vault":"prod","owner":"acme","repo":"hello"}`, 3*time.Second)
+	}()
+	time.Sleep(300 * time.Millisecond) // well past the 80 ms limit
+	select {
+	case got := <-done:
+		t.Fatalf("timed out while the person was asked: %v", got)
+	default:
+	}
+	signaled := false
+	for _, raw := range mem.Sent() {
+		var msg map[string]any
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg["event"] == "request.waiting" && msg["data"].(map[string]any)["id"] == "w1" {
+			signaled = true
+		}
+	}
+	if !signaled {
+		t.Fatal("no request.waiting for w1")
+	}
+	close(answer)
+	if got := <-done; got["ok"] != true {
+		t.Fatalf("plugin.plan after the answer: %v", got)
+	}
+}
+
 type errString string
 
 func (e errString) Error() string { return string(e) }
@@ -427,4 +473,36 @@ func callWait(t *testing.T, mem *bridge.Memory, id, cmd, args string, wait time.
 	}
 	t.Fatalf("no reply for %s %s", id, cmd)
 	return nil
+}
+
+// One approval covers the plugin and the optional tools ticked with it, so
+// the prompt names them; unticked tools are not mentioned or installed.
+func TestInstallNamesChosenOptionalTools(t *testing.T) {
+	stub := newStub()
+	_, mem := startBridge(t, stub)
+	for _, c := range []struct {
+		args, want string
+		tool       bool
+	}{
+		{`"optional":{"kubelogin":true}`, "Add Azure CLI to vault prod with kubelogin", true},
+		{`"optional":{"kubelogin":false}`, "Add Azure CLI to vault prod", false},
+		{`"variables":null`, "Add Azure CLI to vault prod", false},
+	} {
+		n := fmt.Sprint(len(c.args))
+		got := callWait(t, mem, "p"+n, "plugin.plan", `{"vault":"prod","owner":"acme","repo":"azure"}`, 2*time.Second)
+		if got["ok"] != true {
+			t.Fatalf("plan: %v", got)
+		}
+		planID, _ := got["result"].(map[string]any)["planId"].(string)
+		got = call(t, mem, "i"+n, "plugin.install", `{"planId":"`+planID+`",`+c.args+`}`)
+		if got["ok"] != true {
+			t.Fatalf("install %s: %v", c.args, got)
+		}
+		stub.mu.Lock()
+		reason, chosen := stub.installReason, stub.installChoices.Optional["kubelogin"]
+		stub.mu.Unlock()
+		if reason != c.want || chosen != c.tool {
+			t.Fatalf("%s: reason %q, kubelogin %v", c.args, reason, chosen)
+		}
+	}
 }

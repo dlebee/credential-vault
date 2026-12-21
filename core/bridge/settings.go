@@ -1,12 +1,15 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 // Settings is the app-wide preferences the engine does not store.
@@ -108,9 +111,135 @@ func (m *MemorySettings) Put(s Settings) error {
 }
 
 // FileSettings stores settings as JSON under an absolute directory.
+//
+// Turning the development folder on asks Touch ID in the app, so the file
+// carries a MAC for it made with the state key (core/statemac). An edit
+// that turns it on without that MAC is refused: the folder counts as off.
 type FileSettings struct {
 	path string
 	mu   sync.Mutex
+	keys *statemac.Keyring
+}
+
+// settingsIntegrity is stored beside the settings in the same file.
+type settingsIntegrity struct {
+	// DeveloperFolder authenticates catalog.developerFolder being on.
+	DeveloperFolder string `json:"developerFolder,omitempty"`
+}
+
+const settingsRel = "settings.json"
+
+func devFolderData() []byte { return statemac.Fields("catalog.developerFolder=true") }
+
+// SetKeys authenticates the development-folder switch with k from now on.
+// The app passes the engine's keyring right after the engine starts.
+func (f *FileSettings) SetKeys(k *statemac.Keyring) {
+	if f == nil || k == nil {
+		return
+	}
+	f.mu.Lock()
+	f.keys = k
+	f.mu.Unlock()
+	k.AddAdopter(f.adopt)
+}
+
+func (f *FileSettings) read() (Settings, settingsIntegrity, error) {
+	raw, err := os.ReadFile(f.path)
+	if err != nil {
+		return Settings{}, settingsIntegrity{}, err
+	}
+	if len(raw) > 64<<10 {
+		return Settings{}, settingsIntegrity{}, errors.New("bridge: settings file too large")
+	}
+	s := DefaultSettings()
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return Settings{}, settingsIntegrity{}, err
+	}
+	var extra struct {
+		Integrity settingsIntegrity `json:"integrity"`
+	}
+	_ = json.Unmarshal(raw, &extra)
+	return s, extra.Integrity, nil
+}
+
+func (f *FileSettings) write(s Settings, in settingsIntegrity) error {
+	type fileForm struct {
+		Settings
+		Integrity *settingsIntegrity `json:"integrity,omitempty"`
+	}
+	form := fileForm{Settings: s}
+	if in.DeveloperFolder != "" {
+		form.Integrity = &in
+	}
+	raw, err := json.MarshalIndent(form, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := f.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, f.path)
+}
+
+// devFolderErr checks the MAC of the development folder being on: nil,
+// statemac.ErrNoKey (not checked yet), or a reported refusal.
+func (f *FileSettings) devFolderErr(in settingsIntegrity) error {
+	if f.keys == nil {
+		return nil
+	}
+	return f.keys.Verify("", settingsRel+" (development folder)", settingsRel+"#developerFolder", devFolderData(), in.DeveloperFolder)
+}
+
+// CheckDeveloperFolder makes sure installing from a folder is on and
+// authenticated, asking Touch ID first when the state key is not in
+// memory yet.
+func (f *FileSettings) CheckDeveloperFolder(ctx context.Context) error {
+	if f == nil {
+		return errors.New("bridge: nil settings")
+	}
+	f.mu.Lock()
+	keys := f.keys
+	f.mu.Unlock()
+	if keys != nil && !keys.HasKey() {
+		if err := keys.Ensure(ctx, "Install a plugin from a development folder"); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, in, err := f.read()
+	if err != nil {
+		return err
+	}
+	if !s.Catalog.DeveloperFolder {
+		return errf("installing from a folder is off")
+	}
+	return f.devFolderErr(in)
+}
+
+func (f *FileSettings) adopt() ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, in, err := f.read()
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !s.Catalog.DeveloperFolder {
+		return nil, nil
+	}
+	mac, err := f.keys.Sum(settingsRel+"#developerFolder", devFolderData())
+	if err != nil {
+		return nil, err
+	}
+	in.DeveloperFolder = mac
+	if err := f.write(s, in); err != nil {
+		return nil, err
+	}
+	return []string{settingsRel}, nil
 }
 
 // OpenFileSettings reads dir/settings.json, or creates it with defaults.
@@ -141,19 +270,19 @@ func (f *FileSettings) Get() (Settings, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	raw, err := os.ReadFile(f.path)
+	s, in, err := f.read()
 	if err != nil {
-		return Settings{}, err
-	}
-	if len(raw) > 64<<10 {
-		return Settings{}, errors.New("bridge: settings file too large")
-	}
-	s := DefaultSettings()
-	if err := json.Unmarshal(raw, &s); err != nil {
 		return Settings{}, err
 	}
 	if err := validateSettings(s); err != nil {
 		return Settings{}, err
+	}
+	if s.Catalog.DeveloperFolder {
+		// A refused switch reads as off. Not checked yet (no key in
+		// memory) reads as on; installing from a folder checks it again.
+		if err := f.devFolderErr(in); err != nil && !errors.Is(err, statemac.ErrNoKey) {
+			s.Catalog.DeveloperFolder = false
+		}
 	}
 	return s, nil
 }
@@ -166,17 +295,29 @@ func (f *FileSettings) Put(s Settings) error {
 	if err := validateSettings(s); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
+	f.mu.Lock()
+	keys := f.keys
+	_, prev, _ := f.read()
+	f.mu.Unlock()
+	var in settingsIntegrity
+	if s.Catalog.DeveloperFolder && keys != nil {
+		// Keep a MAC that checks out (or cannot be checked yet); make a new
+		// one otherwise. The app asked Touch ID before turning it on, which
+		// put the state key in memory.
+		err := keys.Check(settingsRel+"#developerFolder", devFolderData(), prev.DeveloperFolder)
+		if prev.DeveloperFolder != "" && (err == nil || errors.Is(err, statemac.ErrNoKey)) {
+			in.DeveloperFolder = prev.DeveloperFolder
+		} else {
+			mac, err := keys.Seal(context.Background(), settingsRel+"#developerFolder", devFolderData(), "Turn on installing plugins from a development folder")
+			if err != nil {
+				return err
+			}
+			in.DeveloperFolder = mac
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	tmp := f.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, f.path)
+	return f.write(s, in)
 }
 
 func validateSettings(s Settings) error {

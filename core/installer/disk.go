@@ -52,12 +52,22 @@ type Record struct {
 	Optional []string
 	// Installed is when the record was written, in UTC.
 	Installed time.Time
+	// Notice is set by the engine, never stored: one sentence for the
+	// plugin's tab when this version must be updated to work with this
+	// app (Git before 0.2.0). Empty when nothing is needed.
+	Notice string `json:",omitempty"`
 }
 
 type indexFile struct {
 	Version int                     `json:"version"`
 	Vault   string                  `json:"vault"`
 	Plugins map[string]storedPlugin `json:"plugins"`
+	// MAC authenticates the list with the state key (core/statemac).
+	MAC string `json:"mac,omitempty"`
+
+	// unverified is set when the list was read before the state key was
+	// in memory. It may be shown; it is not saved or used to start anything.
+	unverified bool
 }
 
 type storedPlugin struct {
@@ -76,6 +86,8 @@ type storedPlugin struct {
 	Variables  map[string][]string `json:"variables,omitempty"`
 	Optional   []string            `json:"optional,omitempty"`
 	Installed  time.Time           `json:"installed"`
+	// Files is the SHA-256 of every file in the version folder.
+	Files map[string]string `json:"files,omitempty"`
 }
 
 // Installed returns the plugins recorded in vault, sorted by id.
@@ -209,6 +221,10 @@ func within(root, path string) error {
 }
 
 func (ins *Installer) loadIndex(vault string) (*indexFile, error) {
+	return ins.loadIndexAs(vault, true)
+}
+
+func (ins *Installer) loadIndexAs(vault string, verify bool) (*indexFile, error) {
 	path, err := ins.indexPath(vault)
 	if err != nil {
 		return nil, err
@@ -238,6 +254,11 @@ func (ins *Installer) loadIndex(vault string) (*indexFile, error) {
 	}
 	if idx.Version != indexVersion {
 		return nil, fmt.Errorf("installer: load %s: version %d is not supported", vault, idx.Version)
+	}
+	if verify {
+		if err := ins.verifyIndex(vault, &idx); err != nil {
+			return nil, fmt.Errorf("installer: load %s: %w", vault, err)
+		}
 	}
 	if idx.Vault != vault {
 		return nil, fmt.Errorf("installer: load %s: file says vault %s", vault, idx.Vault)
@@ -288,6 +309,9 @@ func (ins *Installer) saveIndex(vault string, idx *indexFile) error {
 	idx.Vault = vault
 	if idx.Plugins == nil {
 		idx.Plugins = map[string]storedPlugin{}
+	}
+	if err := ins.sealIndex(vault, idx); err != nil {
+		return err
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

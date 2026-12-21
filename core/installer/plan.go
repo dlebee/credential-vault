@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/dlebee/credential-vault/core/ports/releases"
+	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
@@ -268,6 +269,9 @@ func (ins *Installer) plan(ctx context.Context, src Source, vault string, vars m
 		return InstallPlan{}, fmt.Errorf("installer: %w", err)
 	}
 	if err := matchRepo(m, src.Repo); err != nil {
+		return InstallPlan{}, err
+	}
+	if err := checkMinApp(m, ins.app); err != nil {
 		return InstallPlan{}, err
 	}
 	if err := ins.checkPublisher(m.ID, m.Repository); err != nil {
@@ -616,3 +620,38 @@ func declaredVars(m *manifest.Manifest, vars map[string][]string) map[string][]s
 	}
 	return out
 }
+
+// checkMinApp refuses a release whose manifest needs a newer app than app.
+// A development build ("dev"), an empty version, and an app version that
+// is not a semver skip the check.
+func checkMinApp(m *manifest.Manifest, app string) error {
+	if m == nil || m.MinApp == "" || app == "" || app == "dev" {
+		return nil
+	}
+	cmp, err := toolsrc.Compare(app, m.MinApp)
+	if err != nil || cmp >= 0 {
+		return nil
+	}
+	return &AppTooOldError{Plugin: m.Name, Version: m.Version, MinApp: m.MinApp, App: strings.TrimPrefix(app, "v")}
+}
+
+// AppTooOldError is returned by Plan and Update when a release's minApp is
+// newer than the running app. errors.Is(err, ErrAppTooOld) is true.
+type AppTooOldError struct {
+	// Plugin is the plugin's display name, such as Git.
+	Plugin string
+	// Version is the release that was refused.
+	Version string
+	// MinApp is the release's minApp.
+	MinApp string
+	// App is the running app's version.
+	App string
+}
+
+func (e *AppTooOldError) Error() string {
+	return fmt.Sprintf("installer: %s %s needs Credential Vault %s or newer; this is %s. Update Credential Vault first.",
+		e.Plugin, e.Version, e.MinApp, e.App)
+}
+
+// Is reports ErrAppTooOld.
+func (e *AppTooOldError) Is(target error) bool { return target == ErrAppTooOld }

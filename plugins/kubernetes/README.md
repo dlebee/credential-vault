@@ -38,7 +38,7 @@ Exports:
 
 - `kube/{{vault}}.config` — contexts named `<vault>/<cluster>`, server = channel address, client cert/key/CA from `start`
 - `kube/config` — `merge` of the vaults whose file starts with `# cv-shared: open`. Each vault's file starts with that line: `open` while the vault is unlocked and its switch (**List <vault> in the shared kubeconfig while unlocked**, Use tab, kept in the plugin store) is on, `locked` once `stop` rewrites it at lock (the engine applies exports written in `stop`), `off` while the switch is off. The vault's own file always keeps its clusters; files without the line count as open. `plugin.wasm` implements `merge`. Shared merge runs after plugin.wasm returns. The engine scenario installs the real `dist/` and checks that `exports/kubernetes/kube/config` contains both vaults' contexts. plugin.wasm merge of two vaults is also checked in the wasm test.
-- **kubectl on this Mac uses the shared kubeconfig** (Use tab, one switch for the whole Mac): the app, not `plugin.wasm`, makes `~/.kube/config` a link to `kube/config` through the `macHookup` host call. Your own `~/.kube/config` is renamed to `~/.kube/config.credential-vault-original`, never written, and a copy is kept in `<root>/kube-hookup/backup`; off removes the link and renames your file back unchanged. If something else replaced `~/.kube/config` while it was on, off leaves that alone and the switch stays disabled until you put your file back. Removing Kubernetes from its last vault turns it off. A `KUBECONFIG` set in your shell still wins over `~/.kube/config`.
+- **kubectl on this Mac uses the shared kubeconfig** (Use tab, one switch for the whole Mac): the app, not `plugin.wasm`, makes `~/.kube/config` a link to `kube/config` through the `macHookup` host call. Turning it on asks for Touch ID in the app's own prompt, naming the plugin and kubectl on this Mac; turning it off asks nothing. Your own `~/.kube/config` is renamed to `~/.kube/config.credential-vault-original`, never written, and a copy is kept in `<root>/kube-hookup/backup`; off removes the link and renames your file back unchanged. If something else replaced `~/.kube/config` while it was on, off leaves that alone and the switch stays disabled until you put your file back. Removing Kubernetes from its last vault turns it off. A `KUBECONFIG` set in your shell still wins over `~/.kube/config`.
 
 ## Daemon protocol
 
@@ -62,7 +62,7 @@ The kubectl channel is `CV_CHANNEL_KUBECTL_SOCKET`. State lives in `CV_DATA_DIR`
 ## Screen states
 
 - Home: status, cluster table, Add clusters, Import kubeconfig, Remove, KUBECONFIG copy line (matches `DVault` and `kubernetes.json`)
-- Add: grouped picker, select all / clear / per-group select, submit with Touch ID (matches `DK8sAdd`)
+- Add: grouped picker, select all / clear / per-group select, submit with one approval by the person's unlock method; the button sets `approval` and the app names the method (matches `DK8sAdd`)
 - Busy: progress while discover, add, or import runs. The `ui` call returns this tree immediately; a later notify (or `jobStatus` on open) moves to the result.
 - Warning / error: kubectl missing, or kubelogin missing when an AKS cluster needs it
 
@@ -70,7 +70,7 @@ The kubectl channel is `CV_CHANNEL_KUBECTL_SOCKET`. State lives in `CV_DATA_DIR`
 
 Copied from `docs/rewrite/samples/manifests/kubernetes.cvplugin.yaml` with author `credential-vault`, both linux daemon assets, description, and license. No secret channel: this plugin does not take a typed token. Imported kubeconfig bytes travel in the `filePick` event because that is how the component set delivers a file; they are forwarded to `kubed` and never shown in a view or log.
 
-Network rules: each cluster's address is dynamic (Touch ID per cluster). To find
+Network rules: each cluster's address is dynamic (approved per cluster). To find
 clusters, kubed runs `az`, `doctl` and `linode-cli` itself, so the plugin also lists
 their API hosts as static rules: `login.microsoftonline.com`, `management.azure.com`,
 `api.digitalocean.com` and `api.linode.com` (port 443). The owner chose this over

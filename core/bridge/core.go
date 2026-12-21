@@ -21,6 +21,12 @@ type Core interface {
 	// SetupDone reports whether Setup saved the recovery code.
 	SetupDone() (bool, error)
 	Setup(ctx context.Context) error
+	// SetupOptions lists the unlock methods first-run setup can offer;
+	// SetupRecovery shows and checks the recovery code; SetupFinish enrols
+	// the chosen method and writes the installation.
+	SetupOptions(ctx context.Context) engine.SetupOptions
+	SetupRecovery(ctx context.Context) error
+	SetupFinish(ctx context.Context, method string) error
 	CreateVault(ctx context.Context, name string, opt vaults.Options) (engine.Created, error)
 	Unlock(ctx context.Context, vault, reason string, d time.Duration) error
 	KeepOpen(ctx context.Context, vault string, d time.Duration) error
@@ -29,6 +35,19 @@ type Core interface {
 	DestroyAll(ctx context.Context, reason string) error
 	Recover(ctx context.Context) (int, error)
 	NewRecoveryCode(ctx context.Context, reason string) error
+	// UnlockSettings reports the global unlock rule; AdoptUnlockRule moves
+	// an installation from the earlier Touch ID format to it.
+	UnlockSettings(ctx context.Context) (engine.UnlockSettings, error)
+	AdoptUnlockRule(ctx context.Context) error
+	// AddUnlockMethod registers a method of kind and adds it to the rule;
+	// StopUnlockMethod takes one out of the rule, UseUnlockMethod puts a
+	// registered one back. Every kind goes through the same three.
+	AddUnlockMethod(ctx context.Context, kind, label string) error
+	StopUnlockMethod(ctx context.Context, id string) error
+	UseUnlockMethod(ctx context.Context, id string) error
+	// SetPrimaryMethod makes a method of the rule the one asked by default
+	// ("" for the rule's order).
+	SetPrimaryMethod(ctx context.Context, id string) error
 	Configure(ctx context.Context, vault string, opt vaults.ConfigureOpts) error
 	SetUnlockLimits(maxUnlock, reminderLead time.Duration) error
 	Approve(ctx context.Context, vault, reason string) error

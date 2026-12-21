@@ -7,7 +7,16 @@ import (
 	"fmt"
 	"io"
 	"unicode/utf8"
+
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/statemac"
 )
+
+// NoTouchIDMessage is what the page shows when this Mac has no usable Touch
+// ID (sealer.ErrNoBiometry). It names the cause and does not promise that
+// recovery can finish: with Touch ID the only method, it cannot here.
+const NoTouchIDMessage = "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. " +
+	"Choose another unlock method on this page, or set up Touch ID and try again. Your recovery code stays valid."
 
 var (
 	errTooLarge  = errors.New("message too large")
@@ -178,16 +187,31 @@ func userError(err error) string {
 		return "message too nested"
 	case errors.Is(err, errBadJSON), errors.Is(err, errBadUTF8), errors.Is(err, errTrailing):
 		return "invalid message"
+	case errors.Is(err, sealer.ErrNoBiometry):
+		return NoTouchIDMessage
+	case errors.Is(err, sealer.ErrEnclave):
+		return shortError(fmt.Errorf("The Secure Enclave on this Mac reported an error, and nothing was changed (%w)", err))
 	default:
 		return shortError(err)
 	}
 }
+
+// maxErrorBytes caps an error shown to the page. Long enough for a whole
+// sentence of advice; anything longer is cut on a character boundary.
+const maxErrorBytes = 400
 
 func shortError(err error) string {
 	if err == nil {
 		return ""
 	}
 	msg := err.Error()
+	// A refused state file says what to do about it; the wrapping
+	// ("unlock prod: rules: load prod: ") only pushes that out of the
+	// message.
+	var refused *statemac.RefusedError
+	if errors.As(err, &refused) {
+		msg = refused.Error()
+	}
 	if msg == "" {
 		return "request failed"
 	}
@@ -198,8 +222,12 @@ func shortError(err error) string {
 			break
 		}
 	}
-	if len(msg) > 180 {
-		msg = msg[:180]
+	if len(msg) > maxErrorBytes {
+		cut := maxErrorBytes
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut] + "…"
 	}
 	return msg
 }

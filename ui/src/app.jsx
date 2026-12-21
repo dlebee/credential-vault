@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { asArray, engineNow, formatMSS, noteEngineTime, pick, remainingMs, vaultLabel, vaultName } from "./format.js";
 import { applyAppearance } from "./errors.js";
+import { setAuthName } from "./authname.js";
 import { href, parseRoute } from "./routes.js";
-import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog } from "./screens.jsx";
+import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog, UnlockMoveBanner } from "./screens.jsx";
 import { ErrorBox, Loading, setShellVaults, Shell, titlebarMouseDown } from "./ui.jsx";
 import { BuddyContainer } from "./containers/buddy.jsx";
 import { CatalogContainer } from "./containers/catalog.jsx";
+import { UnlockContainer } from "./containers/unlock.jsx";
 import { InstallContainer } from "./containers/install.jsx";
 import { SettingsAboutContainer, SettingsBuddyContainer, SettingsGeneralContainer, SettingsPairedContainer, SettingsRecoveryContainer } from "./containers/settings.jsx";
 import { SetupContainer } from "./containers/setup.jsx";
@@ -33,6 +35,11 @@ export function App({ bridge }) {
   const [newName, setNewName] = useState("");
   const [newLabel, setNewLabel] = useState("");
   const [reminder, setReminder] = useState(null);
+  // The offer to move to the unlock settings: shown on each start until the
+  // move is made; "Not now" hides it until the next start.
+  const [moveOffered, setMoveOffered] = useState(false);
+  const [moveLater, setMoveLater] = useState(false);
+  const moveScreen = useScreenState();
 
   const routeRef = useRef(route);
   const vaultsRef = useRef(vaults);
@@ -50,7 +57,23 @@ export function App({ bridge }) {
     setTouchDepth((n) => Math.max(0, n + (on ? 1 : -1)));
   }
 
+  // The name of the unlock method requests ask, for every waiting label and
+  // approval button. Re-read with the vault list: the primary can change.
+  const [, setAuth] = useState("");
+  async function refreshAuthName() {
+    try {
+      const u = await bridge.call("unlock.settings", {});
+      const n = (u && typeof u.asks === "string" && u.asks) || "";
+      setAuthName(n);
+      setAuth(n);
+    } catch {
+      setAuthName("");
+      setAuth("");
+    }
+  }
+
   async function refreshVaults() {
+    refreshAuthName();
     const res = await bridge.call("vault.list", {});
     const list = asArray(pick(res, "vaults", "Vaults"));
     setShellVaults(list.filter((v) => pick(v, "shells", "Shells")).map((v) => vaultName(v)));
@@ -89,6 +112,12 @@ export function App({ bridge }) {
       const s = await bridge.call("settings.get", {});
       setSettings(s);
       applyAppearance(pick(pick(s, "general", "General") || {}, "appearance", "Appearance") || "dark");
+      try {
+        const u = await bridge.call("unlock.settings", {});
+        setMoveOffered(!!pick(u, "moveOffered", "MoveOffered"));
+      } catch {
+        setMoveOffered(false); // before setup there is nothing to move
+      }
     } catch (err) {
       setLoadError(err.message || "Could not load");
       if (bridge.gone) setBridgeGone(true);
@@ -271,7 +300,28 @@ export function App({ bridge }) {
       />
     );
   } else if (route.screen === "DCatalog") {
-    page = <CatalogContainer bridge={bridge} pluginsByVault={pluginsByVault} settings={settings} setSettings={setSettings} onTouchId={onTouchId} />;
+    const forVault = route.vault && findVault(vaults, route.vault) ? route.vault : "";
+    page = (
+      <CatalogContainer
+        bridge={bridge}
+        pluginsByVault={pluginsByVault}
+        settings={settings}
+        setSettings={setSettings}
+        onTouchId={onTouchId}
+        forVault={forVault}
+        forVaultLabel={forVault ? vaultLabel(findVault(vaults, forVault)) : ""}
+      />
+    );
+  } else if (route.screen === "DUnlock") {
+    page = (
+      <UnlockContainer
+        bridge={bridge}
+        vaults={vaults}
+        now={now}
+        onTouchId={onTouchId}
+        onMoved={(u) => setMoveOffered(!!pick(u, "moveOffered", "MoveOffered"))}
+      />
+    );
   } else if (route.screen === "DInstall") {
     page = <InstallContainer bridge={bridge} route={route} vaults={vaults} pluginsByVault={pluginsByVault} refreshVaults={refreshVaults} onTouchId={onTouchId} />;
   } else if (route.screen === "DSettings") {
@@ -302,6 +352,7 @@ export function App({ bridge }) {
         settings={settings}
         reminder={reminderVault}
         onDismissReminder={() => setReminder(null)}
+        approval={approval}
         bridge={bridge}
         refreshVaults={refreshVaults}
         onTouchId={onTouchId}
@@ -340,7 +391,7 @@ export function App({ bridge }) {
   return (
     <>
       <div class="toasts">
-        {approval ? <ApprovalBanner app={approval.app || ""} vault={approval.vault || ""} reason={approval.reason || ""} /> : null}
+        {approval && route.screen !== "buddy" ? <ApprovalBanner app={approval.app || ""} vault={approval.vault || ""} reason={approval.reason || ""} /> : null}
         {reminderVault && route.screen !== "buddy" ? (
           <MainReminder
             name={vaultLabel(reminderVault)}
@@ -352,6 +403,24 @@ export function App({ bridge }) {
       </div>
       {setupDone === true || route.screen === "buddy" ? (
         <Shell route={route} vaults={vaults} now={now} buddy={buddy} touchIdWaiting={touchIdWaiting} onNewVault={() => setNewOpen(true)}>
+          {moveOffered && !moveLater && route.screen !== "buddy" ? (
+            <UnlockMoveBanner
+              pending={moveScreen.busy === "move"}
+              error={moveScreen.error}
+              onDismissError={moveScreen.dismiss}
+              onLater={() => setMoveLater(true)}
+              onMove={() =>
+                moveScreen.run(
+                  "move",
+                  async () => {
+                    const u = await bridge.call("unlock.adopt", {});
+                    setMoveOffered(!!pick(u, "moveOffered", "MoveOffered"));
+                  },
+                  { touchId: true, onTouchId }
+                )
+              }
+            />
+          ) : null}
           {page}
         </Shell>
       ) : (

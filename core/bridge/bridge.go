@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/dlebee/credential-vault/core/ports/waiting"
+	"sort"
 	"sync"
 	"time"
 
@@ -131,6 +133,18 @@ type Bridge struct {
 	boxOpen *boxState
 	boxGen  uint64
 	jobs    chan []byte
+
+	// inflight is every command being run, by request id, with the timer
+	// that cancels it after wait. A prompt to the person stops the timers
+	// (waiting.Notify) and tells the page to stop its own.
+	fmu      sync.Mutex
+	inflight map[string]*inflight
+	unsub    func()
+}
+
+type inflight struct {
+	timer    *time.Timer
+	signaled bool
 }
 
 // New wires a bridge. Call [Bridge.Attach] to start receiving.
@@ -175,10 +189,36 @@ func New(cfg Config) (*Bridge, error) {
 		plans:     map[string]installer.InstallPlan{},
 		jobs:      make(chan []byte, MaxQueued),
 	}
+	b.inflight = map[string]*inflight{}
+	b.unsub = waiting.Subscribe(b.onWaiting)
 	for i := 0; i < MaxInFlight; i++ {
 		go b.worker()
 	}
 	return b, nil
+}
+
+// onWaiting runs when the app is about to ask the person something. Every
+// command in flight may be the one waiting on it: none of them is timed
+// out any more, here or on the page (request.waiting). A command that
+// never prompts keeps its limit. Lifting an unrelated command's limit is
+// harmless: the app always answers it.
+func (b *Bridge) onWaiting() {
+	b.fmu.Lock()
+	var ids []string
+	for id, f := range b.inflight {
+		if f.timer != nil {
+			f.timer.Stop()
+		}
+		if !f.signaled {
+			f.signaled = true
+			ids = append(ids, id)
+		}
+	}
+	b.fmu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		b.send(Event{Event: "request.waiting", Data: map[string]any{"id": id}})
+	}
 }
 
 func (b *Bridge) worker() {
@@ -249,6 +289,9 @@ func (b *Bridge) Close() error {
 		return nil
 	}
 	b.closed = true
+	if b.unsub != nil {
+		b.unsub()
+	}
 	if b.cancel != nil {
 		b.cancel()
 	}
@@ -292,12 +335,27 @@ func (b *Bridge) dispatch(msg []byte) (string, any, error) {
 	if looksSecret(req.Cmd) {
 		return req.ID, nil, errf("unknown command")
 	}
-	ctx := context.Background()
-	var cancel context.CancelFunc
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := &inflight{}
 	if !waitsOnUser(req.Cmd) {
-		ctx, cancel = context.WithTimeout(ctx, b.wait)
-		defer cancel()
+		f.timer = time.AfterFunc(b.wait, cancel)
 	}
+	if req.ID != "" && b.inflight != nil {
+		b.fmu.Lock()
+		b.inflight[req.ID] = f
+		b.fmu.Unlock()
+		defer func() {
+			b.fmu.Lock()
+			delete(b.inflight, req.ID)
+			b.fmu.Unlock()
+		}()
+	}
+	defer func() {
+		if f.timer != nil {
+			f.timer.Stop()
+		}
+	}()
 	result, err := b.run(ctx, req.Cmd, req.Args)
 	if err == nil && changesVaultList(req.Cmd) {
 		b.sendListChanged(req.Args)
@@ -310,7 +368,7 @@ func (b *Bridge) dispatch(msg []byte) (string, any, error) {
 // window and the buddy) is told to reload its list.
 func changesVaultList(cmd string) bool {
 	switch cmd {
-	case "setup.start", "vault.create", "vault.destroy", "vault.destroyAll", "vault.recover":
+	case "setup.start", "setup.finish", "vault.create", "vault.destroy", "vault.destroyAll", "vault.recover":
 		return true
 	default:
 		return false
@@ -336,12 +394,13 @@ func (b *Bridge) sendListChanged(args json.RawMessage) {
 
 func waitsOnUser(cmd string) bool {
 	switch cmd {
-	case "setup.start",
+	case "setup.start", "setup.recovery", "setup.finish",
 		"vault.create", "vault.unlock", "vault.keepOpen",
 		"vault.destroy", "vault.destroyAll",
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
+		"unlock.adopt", "unlock.add", "unlock.stop", "unlock.use", "unlock.primary",
 		"plugin.install", "plugin.remove", "plugin.update",
-		"rules.unblock", "settings.catalog",
+		"rules.unblock", "settings.catalog", "state.trust",
 		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop",
 		"system.setFileLimit":
 		return true

@@ -274,6 +274,43 @@ func TestPluginWasmAskHostDeclined(t *testing.T) {
 	}
 }
 
+// A long list may be asked in parts. When a later part is refused, the
+// clusters whose address an earlier part allowed are kept and only the
+// others are taken out.
+func TestPluginWasmAskHostsPartial(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	h.declineAsk = true
+	h.partialAdded = []string{"aks-prod.example.com:443"}
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0", "c1"}})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+	h.addCluster("aks-prod", "Azure · Subscription A", "1.29")
+	h.addCluster("aks-staging", "Azure · Subscription B", "1.39")
+	h.resetCalls()
+
+	view := uiCall(t, p, protocol.UIParams{
+		Kind: protocol.UINotify,
+		Name: "addDone",
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[
+			{"name":"aks-prod","host":"AKS-prod.example.com"},
+			{"name":"aks-staging","host":"aks-staging.example.com"}
+		]}}`),
+	})
+	mustTree(t, view, "partly approved")
+	got := strings.Join(h.allParams("removeClusters"), " ")
+	if strings.Contains(got, "aks-prod") || !strings.Contains(got, "aks-staging") {
+		t.Fatalf("removeClusters %q, want only aks-staging", got)
+	}
+	if !strings.Contains(string(view), "dropped aks-staging") {
+		t.Fatalf("partial decline not shown %s", view)
+	}
+}
+
 // Every new cluster address is approved with one Touch ID. Declining it
 // takes all the new clusters out again.
 func TestPluginWasmAskHostsOnePrompt(t *testing.T) {
@@ -383,6 +420,9 @@ type fakeHost struct {
 	statusErr    error
 	declineAsk   bool
 	declineHosts map[string]bool
+	// partialAdded, when set, makes a declined askHosts report these
+	// hosts as allowed by parts approved before the refusal.
+	partialAdded []string
 	jobStatus    map[string]any
 	dropped      []string
 	mac          string // the macHookup state: on or off
@@ -503,7 +543,11 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			}
 			h.mu.Unlock()
 			if decline {
-				resp, err := protocol.NewErrorResponse(got.ID, protocol.Error{Code: protocol.CodeInternalError, Message: "askHost declined"})
+				perr := protocol.Error{Code: protocol.CodeInternalError, Message: "askHost declined"}
+				if len(h.partialAdded) > 0 {
+					perr, _ = protocol.NewError(protocol.CodeInternalError, "only part allowed: askHost declined", map[string]any{"added": h.partialAdded})
+				}
+				resp, err := protocol.NewErrorResponse(got.ID, perr)
 				if err != nil {
 					return nil, err
 				}

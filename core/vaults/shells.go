@@ -39,6 +39,12 @@ func (m *Manager) SetShells(ctx context.Context, name string, allow bool) error 
 		return fmt.Errorf("vaults: shells %s: %w", name, err)
 	}
 	cur.Shells = allow
+	if allow {
+		// The approval above put the state key in memory.
+		if err := m.sealVault(ctx, &cur, "Allow shells in vault "+name); err != nil {
+			return fmt.Errorf("vaults: shells %s: %w", name, err)
+		}
+	}
 	if err := storeVault(m.root, cur); err != nil {
 		return fmt.Errorf("vaults: shells %s: %w", name, err)
 	}
@@ -54,10 +60,17 @@ func (m *Manager) ShellsAllowed(name string) (bool, error) {
 		return false, err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	v, err := loadVault(m.root, name)
+	m.mu.Unlock()
 	if err != nil {
 		return false, err
 	}
-	return v.Shells, nil
+	if !v.Shells {
+		return false, nil
+	}
+	// Shells being on decides access: it counts only with a valid MAC.
+	if err := m.keys.Verify(v.Name, vaultFile(v.Name)+" (shells)", shellsLabel(v.Name), shellsData(v), v.ShellsMAC); err != nil {
+		return false, err
+	}
+	return true, nil
 }

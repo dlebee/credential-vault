@@ -10,6 +10,7 @@ import (
 	"github.com/dlebee/credential-vault/core/egress"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/rules"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/spec/components"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -25,6 +26,9 @@ func (e *Engine) PluginView(ctx context.Context, vault, plugin string) (json.Raw
 	}
 	run := e.waitPlugin(ctx, vault, plugin)
 	if run == nil || run.wasm == nil {
+		if msg := e.startError(vault, plugin); statemac.IsRefusedText(msg) {
+			return errorView("plugin is not running: " + msg), nil
+		}
 		return errorView("plugin is not running"), nil
 	}
 	params, err := json.Marshal(protocol.UIParams{Kind: protocol.UIOpen})
@@ -85,12 +89,36 @@ func (e *Engine) waitPlugin(ctx context.Context, vault, plugin string) *pluginRu
 		if !e.isOpen(vault) && !e.isStarting(vault) || !e.isInstalled(vault, plugin) || time.Now().After(deadline) {
 			return nil
 		}
+		// A plugin that was refused, or failed to start, is not coming.
+		if !e.isStarting(vault) && !e.pluginStarting(vault, plugin) && e.startError(vault, plugin) != "" {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// startError is the last start error of a plugin of an open vault, or "".
+func (e *Engine) startError(vault, plugin string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if sess := e.open[vault]; sess != nil {
+		return sess.startErrs[plugin]
+	}
+	return ""
+}
+
+// pluginStarting reports whether the plugin is being started now.
+func (e *Engine) pluginStarting(vault, plugin string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if sess := e.open[vault]; sess != nil {
+		return sess.starting[plugin]
+	}
+	return false
 }
 
 func (e *Engine) isStarting(vault string) bool {
@@ -130,7 +158,7 @@ func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 		return err
 	}
 	if res != biometric.Approved {
-		return errors.New("engine: Touch ID was not approved")
+		return errors.New("engine: not approved")
 	}
 	return nil
 }

@@ -43,6 +43,12 @@ type Prompter struct {
 	checks     []CheckAnswer
 	pairings   [][]byte
 	pairCancel bool
+	reviews    []port.HostReview
+	reviewErr  error
+	pins       []Answer
+	pinShown   []port.PINRequest
+	confirms   []bool
+	confShown  []port.ConfirmRequest
 }
 
 // CheckAnswer is one scripted CheckRecoveryCode result.
@@ -54,7 +60,12 @@ type CheckAnswer struct {
 // New returns a prompter with an empty script.
 func New() *Prompter { return &Prompter{} }
 
-var _ port.Prompter = (*Prompter)(nil)
+var (
+	_ port.Prompter     = (*Prompter)(nil)
+	_ port.HostReviewer = (*Prompter)(nil)
+	_ port.PINAsker     = (*Prompter)(nil)
+	_ port.Confirmer    = (*Prompter)(nil)
+)
 
 // Script appends answers. AskSecret consumes them in order.
 func (p *Prompter) Script(answers ...Answer) error {
@@ -338,4 +349,161 @@ func (a Answer) String() string {
 		return "cancel"
 	}
 	return fmt.Sprintf("value(%d)", len(a.Value))
+}
+
+// ReviewHosts implements prompt.HostReviewer. It records the review and
+// continues unless SetReview set an answer.
+func (p *Prompter) ReviewHosts(ctx context.Context, r port.HostReview) error {
+	if p == nil {
+		return errors.New("prompt: nil prompter")
+	}
+	if ctx == nil {
+		return errors.New("prompt: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if errors.Is(p.reviewErr, port.ErrUnavailable) {
+		return p.reviewErr
+	}
+	r.Hosts = append([]string(nil), r.Hosts...)
+	p.reviews = append(p.reviews, r)
+	return p.reviewErr
+}
+
+// SetReview sets what ReviewHosts returns: nil to continue,
+// prompt.ErrCancelled to cancel, or prompt.ErrUnavailable to act like a
+// prompter that cannot show the window (nothing is recorded then).
+func (p *Prompter) SetReview(err error) error {
+	if p == nil {
+		return errors.New("prompt: nil prompter")
+	}
+	p.mu.Lock()
+	p.reviewErr = err
+	p.mu.Unlock()
+	return nil
+}
+
+// Reviews returns copies of every host review that was shown.
+func (p *Prompter) Reviews() []port.HostReview {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]port.HostReview, len(p.reviews))
+	for i, r := range p.reviews {
+		r.Hosts = append([]string(nil), r.Hosts...)
+		out[i] = r
+	}
+	return out
+}
+
+// ScriptPIN appends answers for AskPIN. An empty script cancels.
+func (p *Prompter) ScriptPIN(answers ...Answer) error {
+	if p == nil {
+		return errors.New("prompt: script PIN: nil prompter")
+	}
+	p.mu.Lock()
+	p.pins = append(p.pins, answers...)
+	p.mu.Unlock()
+	return nil
+}
+
+// PINRequests returns a copy of every PIN request that was shown.
+func (p *Prompter) PINRequests() []port.PINRequest {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]port.PINRequest(nil), p.pinShown...)
+}
+
+// AskPIN implements port.PINAsker with the ScriptPIN answers.
+func (p *Prompter) AskPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	if p == nil {
+		return nil, errors.New("prompt: nil prompter")
+	}
+	if ctx == nil {
+		return nil, errors.New("prompt: nil context")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	p.pinShown = append(p.pinShown, req)
+	var ans Answer
+	if len(p.pins) == 0 {
+		ans.Cancel = true
+	} else {
+		ans = p.pins[0]
+		p.pins = p.pins[1:]
+	}
+	p.mu.Unlock()
+	if ans.Wait {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if ans.Cancel {
+		return nil, port.ErrCancelled
+	}
+	return append([]byte(nil), ans.Value...), nil
+}
+
+// ScriptConfirm appends answers for ConfirmApproval: true continues, false
+// cancels. An empty script continues, so a test only scripts a cancel.
+func (p *Prompter) ScriptConfirm(answers ...bool) error {
+	if p == nil {
+		return errors.New("prompt: script confirm: nil prompter")
+	}
+	p.mu.Lock()
+	p.confirms = append(p.confirms, answers...)
+	p.mu.Unlock()
+	return nil
+}
+
+// ConfirmRequests returns a copy of every approval confirmation shown.
+func (p *Prompter) ConfirmRequests() []port.ConfirmRequest {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]port.ConfirmRequest(nil), p.confShown...)
+}
+
+// ConfirmApproval implements port.Confirmer with the ScriptConfirm answers.
+func (p *Prompter) ConfirmApproval(ctx context.Context, req port.ConfirmRequest) error {
+	if p == nil {
+		return errors.New("prompt: nil prompter")
+	}
+	if ctx == nil {
+		return errors.New("prompt: nil context")
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.confShown = append(p.confShown, req)
+	ok := true
+	if len(p.confirms) > 0 {
+		ok, p.confirms = p.confirms[0], p.confirms[1:]
+	}
+	p.mu.Unlock()
+	if !ok {
+		return port.ErrCancelled
+	}
+	return nil
 }

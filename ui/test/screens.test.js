@@ -1,3 +1,4 @@
+import { setAuthName } from "../src/authname.js";
 import { describe, expect, it, beforeEach } from "vitest";
 import { mount, text, waitFor } from "./helpers.jsx";
 import { createFakeBridge } from "./fake-bridge.js";
@@ -60,7 +61,8 @@ describe("screens", () => {
     expect(text(root)).not.toContain("+ New vault");
     const start = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Get started"));
     start.click();
-    await waitFor(() => text(root).includes("You're set up") || text(root).includes("Continue in the window that opened"));
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Use Touch ID")).click();
     await waitFor(() => text(root).includes("You're set up"));
     expect(text(root)).toContain("Create vaults whenever you need them");
     const open = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Open Vaults"));
@@ -75,7 +77,7 @@ describe("screens", () => {
     bridge.state.vaults = [];
     const inner = bridge.call.bind(bridge);
     bridge.call = async (cmd, args = {}) => {
-      if (cmd === "setup.start") await new Promise((r) => setTimeout(r, 250));
+      if (cmd === "setup.recovery") await new Promise((r) => setTimeout(r, 250));
       return inner(cmd, args);
     };
     const { root } = await mount("#/DVaults", bridge);
@@ -83,7 +85,7 @@ describe("screens", () => {
     start.click();
     await waitFor(() => text(root).includes("Continue in the window that opened"));
     expect(text(root)).toContain("Write down your recovery code");
-    await waitFor(() => text(root).includes("You're set up"));
+    await waitFor(() => text(root).includes("Choose how to unlock"));
   });
 
   it("renders vault plugins tab from the plugin tree", async () => {
@@ -171,6 +173,49 @@ describe("screens", () => {
     expect(text(root)).not.toContain("Open when a tool needs it");
   });
 
+  it("offers each optional tool at install, unticked, and adds the ticked ones in the same install", async () => {
+    const bridge = createFakeBridge();
+    bridge.state.planOptional = [{ Name: "kubelogin", Range: ">=0.2.22 <0.3", Description: "Lets kubectl sign in to AKS clusters with your az login" }];
+    const calls = [];
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      calls.push({ cmd, args });
+      return call(cmd, args);
+    };
+    const { root } = await mount("#/DInstall/git", bridge);
+    const box = () => root.querySelector("input[type=checkbox][aria-label='Also add kubelogin']");
+    await waitFor(() => !!box());
+    expect(box()).toBeTruthy();
+    expect(box().checked).toBe(false);
+    expect(text(root)).toContain("newest within >=0.2.22 <0.3");
+    box().click();
+    await waitFor(() => box().checked);
+    expect(box().checked).toBe(true);
+    const add = [...root.querySelectorAll("button")].find((b) => /^(Add with|Unlock .+ and add with)/.test(b.textContent.trim()));
+    expect(add).toBeTruthy();
+    add.click();
+    await waitFor(() => calls.some((c) => c.cmd === "plugin.install"));
+    const install = calls.find((c) => c.cmd === "plugin.install");
+    expect(install && install.args.optional).toEqual({ kubelogin: true });
+  });
+
+  it("leaves optional tools out when none is ticked", async () => {
+    const bridge = createFakeBridge();
+    bridge.state.planOptional = [{ Name: "kubelogin", Range: ">=0.2.22 <0.3", Description: "x" }];
+    const calls = [];
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      calls.push({ cmd, args });
+      return call(cmd, args);
+    };
+    const { root } = await mount("#/DInstall/git", bridge);
+    await waitFor(() => !!root.querySelector("input[aria-label='Also add kubelogin']"));
+    const add = [...root.querySelectorAll("button")].find((b) => /^(Add with|Unlock .+ and add with)/.test(b.textContent.trim()));
+    add.click();
+    await waitFor(() => calls.some((c) => c.cmd === "plugin.install"));
+    expect(calls.find((c) => c.cmd === "plugin.install").args.optional).toBeUndefined();
+  });
+
   it("renders catalog and install", async () => {
     const { root } = await mount("#/DCatalog");
     await waitFor(() => text(root).includes("Plugin catalog"));
@@ -192,7 +237,8 @@ describe("screens", () => {
     const inst = await mount("#/DInstall/git");
     await waitFor(() => text(inst.root).includes("Add Git") || text(inst.root).includes("Which vault"));
     expect(text(inst.root)).toContain("Which vault");
-    expect(text(inst.root)).toMatch(/add with Touch ID/i);
+    // The button names the method that will be asked (Touch ID here).
+    expect([...inst.root.querySelectorAll("button")].some((b) => /^(Add with Touch ID|Unlock .+ and add with Touch ID)$/.test(b.textContent.trim()))).toBe(true);
     document.body.innerHTML = "";
     const needsHosts = createFakeBridge();
     const inner = needsHosts.call.bind(needsHosts);
@@ -205,6 +251,39 @@ describe("screens", () => {
     const planned = await mount("#/DInstall/git", needsHosts);
     await waitFor(() => text(planned.root).includes("Add Git") || text(planned.root).includes("Which vault"));
     expect(text(planned.root)).toContain("Git hosts this vault serves");
+  });
+
+  it("adds a plugin from a vault's page into that vault, without picking it again", async () => {
+    // The vault page's Add plugin carries the vault into the catalog.
+    const page = await mount("#/DVault/research");
+    await waitFor(() => !!page.root.querySelector("a[href='#/DCatalog/research']"));
+    document.body.innerHTML = "";
+    // The catalog then adds into that vault.
+    const cat = await mount("#/DCatalog/research");
+    await waitFor(() => !!cat.root.querySelector("a[href='#/DInstall/git/research']"));
+    expect(cat.root.querySelector("a[href='#/DInstall/git/research']").textContent).toContain("Add to research");
+    document.body.innerHTML = "";
+    // The install page uses it: no picker, the plan is for that vault.
+    const bridge = createFakeBridge();
+    const planned = [];
+    const inner = bridge.call.bind(bridge);
+    bridge.call = (cmd, args = {}) => {
+      if (cmd === "plugin.plan") planned.push(args.vault);
+      return inner(cmd, args);
+    };
+    const inst = await mount("#/DInstall/git/research", bridge);
+    await waitFor(() => !!inst.root.querySelector("[aria-label='Into vault']"));
+    expect(text(inst.root)).not.toContain("Which vault");
+    expect(inst.root.querySelector("[aria-label='Into vault']").textContent).toContain("research");
+    expect(inst.root.querySelector("[aria-label='Into vault']").textContent).toContain("locked · unlocking it adds it");
+    expect(planned.length).toBeGreaterThan(0);
+    expect(planned.every((v) => v === "research")).toBe(true);
+    expect([...inst.root.querySelectorAll("button")].some((b) => /^Unlock research and add with /.test(b.textContent.trim()))).toBe(true);
+    document.body.innerHTML = "";
+    // From the catalog alone, the picker stays.
+    const plain = await mount("#/DInstall/git");
+    await waitFor(() => text(plain.root).includes("Which vault"));
+    expect(plain.root.querySelector("[aria-label='Into vault']")).toBeNull();
   });
 
   it("renders general settings tabs", async () => {
@@ -263,6 +342,36 @@ describe("screens", () => {
     btn.click();
     await waitFor(() => text(root).includes("native sheet"));
     expect(text(root)).toContain("shown in a native sheet");
+  });
+
+  it("trusts changed files from the recovery settings", async () => {
+    const bridge = createFakeBridge();
+    const calls = [];
+    const inner = bridge.call.bind(bridge);
+    bridge.call = async (cmd, args = {}) => {
+      calls.push(cmd);
+      return inner(cmd, args);
+    };
+    const { root } = await mount("#/DSetRecovery", bridge);
+    const btn = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust changed files"));
+    expect(btn).toBeTruthy();
+    btn.click();
+    // The files come first; Touch ID only after the person confirms.
+    await waitFor(() => text(root).includes("rules/prod.json"));
+    expect(calls).not.toContain("state.trust");
+    [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust these files")).click();
+    await waitFor(() => text(root).includes("Trusted 3 files"));
+    expect(calls).toContain("state.trust");
+  });
+
+  it("does not offer to trust when no file was refused", async () => {
+    const bridge = createFakeBridge();
+    bridge.state.refused = [];
+    const { root } = await mount("#/DSetRecovery", bridge);
+    [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust changed files")).click();
+    await waitFor(() => text(root).includes("No file has been refused"));
+    const confirm = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Trust these files"));
+    expect(confirm.disabled).toBe(true);
   });
 
   it("renders secure prompt wait without a token field", async () => {
@@ -384,6 +493,28 @@ describe("screens", () => {
     bridge.emit("activity.tick", { vault: "prod" });
     await waitFor(() => text(root).includes("TICKED-RULE.example:443"));
     expect(text(root)).toContain("TICKED-RULE.example:443");
+  });
+
+  it("shows an app asking to unlock as a bubble, with a question mark on the dial", async () => {
+    const { root, bridge } = await mount("#/buddy");
+    await waitFor(() => !!root.querySelector(".dial"));
+    bridge.emit("approval.pending", {
+      vault: "git",
+      app: "Claude Code",
+      reason: "unlock vault “git” for 7 minutes because Claude Code asked: “push the branch”",
+    });
+    await waitFor(() => !!root.querySelector(".bud-ask"));
+    const bubble = root.querySelector(".bud-ask");
+    expect(bubble.textContent).toContain("Claude Code asks to unlock git for 7 minutes");
+    expect(bubble.textContent).toContain("“push the branch”");
+    // No toast banner inside the buddy window.
+    expect(root.querySelector(".toasts .banner")).toBeFalsy();
+    const dial = [...root.querySelectorAll(".dial")].find((d) => d.textContent.includes("git"));
+    expect(dial.querySelector('.dial-in.ask[aria-label="Asking to unlock git"]')).toBeTruthy();
+    expect(dial.querySelector('button[aria-label="Lock"], button[aria-label="Unlock"]')).toBeFalsy();
+    bridge.emit("approval.done", { vault: "git" });
+    await waitFor(() => !root.querySelector(".bud-ask"));
+    expect(root.querySelector(".dial-in.ask")).toBeFalsy();
   });
 
   it("shows a vault.reminder inside the buddy row, with no separate card", async () => {
@@ -595,7 +726,7 @@ describe("screens", () => {
     input.value = "Zed";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    const confirm = [...root.querySelectorAll("[role=dialog] button")].find((b) => b.textContent.includes("Pair with Touch ID"));
+    const confirm = [...root.querySelectorAll("[role=dialog] button")].find((b) => b.textContent.trim() === "Pair with Touch ID");
     confirm.click();
     await waitFor(() => text(root).includes("native window") && bridge.state.mcp.apps.some((a) => a.name === "Zed"));
     expect(text(root)).toContain("The pairing code is shown in a native window.");
@@ -713,6 +844,22 @@ describe("screens", () => {
     expect(text(root)).toContain("Updated kubernetes");
   });
 
+  it("shows an app notice on a plugin that needs an update, with an Update button", async () => {
+    const bridge = createFakeBridge();
+    const msg = "Update Git: this version of Credential Vault needs Git 0.2.0 or newer to set up git on this Mac.";
+    bridge.state.plugins.git.find((p) => p.ID === "git").Notice = msg;
+    const { root } = await mount("#/DVault/git/git", bridge);
+    await waitFor(() => text(root).includes(msg));
+    const tab = [...root.querySelectorAll(".plugin-tab")].find((a) => a.textContent.includes("Git") && !a.textContent.includes("GitHub"));
+    expect(tab?.textContent).toContain("Update needed");
+    expect(tab?.querySelector(".g.w")).toBeTruthy();
+    const update = [...root.querySelectorAll(".banner button")].find((b) => b.textContent === "Update Git");
+    update.click();
+    await waitFor(() => !text(root).includes(msg));
+    expect(bridge.state.updated).toContain("git/git");
+    expect(text(root)).not.toContain("Update needed");
+  });
+
   it("hides catalog Check for updates and Add a repository", async () => {
     const { root } = await mount("#/DCatalog");
     await waitFor(() => text(root).includes("Plugin catalog"));
@@ -726,7 +873,7 @@ describe("all vaults launcher", () => {
     const { root } = await mount("#/DVaults");
     const row = [...root.querySelectorAll("li.vrow")].find((r) => r.textContent.includes("research"));
     expect(row).toBeTruthy();
-    const unlock = [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock");
+    const unlock = [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock with Touch ID");
     unlock.click();
     await waitFor(() => location.hash.includes("DVault/research"));
     expect(location.hash).toContain("DVault/research");
@@ -746,10 +893,29 @@ describe("all vaults launcher", () => {
     };
     const { root } = await mount("#/DVaults", bridge);
     const row = [...root.querySelectorAll("li.vrow")].find((r) => r.textContent.includes("research"));
-    [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock").click();
+    [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock with Touch ID").click();
     await waitFor(() => location.hash.includes("DVault/research"));
     expect(location.hash).toContain("DVault/research");
     release();
+  });
+
+  it("shows an unlock that fails after Touch ID on the vault page", async () => {
+    const bridge = createFakeBridge();
+    const orig = bridge.call.bind(bridge);
+    let fail;
+    bridge.call = (cmd, args) => {
+      if (cmd === "vault.unlock") {
+        bridge.emit("vault.changed", { vault: args.vault, state: "open" });
+        return new Promise((_, rej) => (fail = rej));
+      }
+      return orig(cmd, args);
+    };
+    const { root } = await mount("#/DVaults", bridge);
+    const row = [...root.querySelectorAll("li.vrow")].find((r) => r.textContent.includes("research"));
+    [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Unlock with Touch ID").click();
+    await waitFor(() => location.hash.includes("DVault/research"));
+    fail(new Error("rules/research.json was changed outside Credential Vault, so it is not used"));
+    await waitFor(() => text(root).includes("rules/research.json was changed outside Credential Vault"));
   });
 
   it("offers Open and Lock on an open vault", async () => {
@@ -836,8 +1002,10 @@ describe("install progress", () => {
     const bar = root.querySelector("progress");
     expect(bar.max).toBe(52428800);
     expect(bar.value).toBe(26214400);
+    // No method known (the name is reset): the neutral word.
+    setAuthName("");
     render(h(InstallProgress, { progress: { phase: "approve" } }), root);
-    expect(text(root)).toContain("Downloads done and checked. Waiting for Touch ID");
+    expect(text(root)).toContain("Downloads done and checked. Waiting for authentication");
     render(h(InstallProgress, { progress: { phase: "transfer" } }), root);
     expect(text(root)).toContain("Installing in the vault");
     render(h(InstallProgress, { progress: null, fallback: "Preparing the install…" }), root);
