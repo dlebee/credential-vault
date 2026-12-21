@@ -325,7 +325,7 @@ func TestApproveStopsAtTheFirstDecline(t *testing.T) {
 	}
 }
 
-// Finding 9: Touch ID that is not there (no sensor, lid closed, locked out)
+// Touch ID that is not there (no sensor, lid closed, locked out)
 // is skipped, so another method meets "any one"; it never lowers K.
 func TestApproveWithoutTouchIDUsesTheOtherMethods(t *testing.T) {
 	k := newKeyRig(t)
@@ -487,7 +487,7 @@ func TestManagerApprovalAsksTheRuleOnce(t *testing.T) {
 	}
 }
 
-// Finding 1: the actions that rebuild the master key themselves (a new
+// The actions that rebuild the master key themselves (a new
 // recovery code, a rule change, a new vault) are approvals too: a method
 // that cannot show the reason needs the confirmation, and a cancel stops.
 func TestActionRoutesConfirmBeforeAKey(t *testing.T) {

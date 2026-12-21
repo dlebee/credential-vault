@@ -42,7 +42,7 @@ them; other keys use a version 2 file an older build refuses) and decides whethe
 and wrapping never prompt.
 
 `ReadCapabilities` and `Detect` say which methods this Mac can offer,
-without a prompt. Unproven (see lab e27): the password path through a real
+without a prompt. Not yet tested on real hardware: the password path through a real
 sheet, a Mac with no Touch ID, and a login password change.
 
 ## Build and test

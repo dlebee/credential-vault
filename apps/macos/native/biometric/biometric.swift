@@ -100,7 +100,7 @@ public func cv_biometric_evaluate(
     // Biometrics only: hide the fallback button. With the Mac password
     // allowed, keep the system's own button and behaviour: a custom title
     // could turn the click into a userFallback error instead of a password
-    // field (unproven either way, see lab e27).
+    // field (not yet tested on real hardware either way).
     if allowPassword == 0 {
         ctx.localizedFallbackTitle = ""
     }
