@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,5 +79,34 @@ func TestStatusIsInstantAfterFirstLook(t *testing.T) {
 	}
 	if run2.runs.Load() == before {
 		t.Fatal("status after forget did not run az")
+	}
+}
+
+// kubelogin added while the daemon runs (the app's "Add kubelogin"): a fresh
+// status (forget, as Refresh and the add do) finds it in the tools folder.
+// Before, the daemon kept the versions it asked at start and the page kept
+// offering to add kubelogin.
+func TestKubeloginAddedWhileRunningIsFound(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no kubelogin anywhere else
+	tools := t.TempDir()
+	run := &countRunner{}
+	d := newDaemon(config{ConfigDir: t.TempDir(), AZBin: "az", ToolsDir: tools, Runner: run})
+	st, err := d.status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.KubeloginInstalled {
+		t.Fatal("kubelogin reported before it was added")
+	}
+	if err := os.WriteFile(filepath.Join(tools, "kubelogin"), []byte("#!/bin/sh\necho kubelogin version v0.2.23\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.forget()
+	st, err = d.status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.KubeloginInstalled {
+		t.Fatalf("kubelogin added to the tools folder was not found: %+v", st)
 	}
 }

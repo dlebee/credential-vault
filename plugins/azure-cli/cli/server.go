@@ -420,6 +420,9 @@ const (
 func (d *daemon) forget() {
 	d.mu.Lock()
 	d.cached = nil
+	// Tool versions too: an optional tool (kubelogin) may have been added
+	// since they were asked.
+	d.azVer, d.kubeVer, d.versionsAsked = "", "", false
 	dir := d.cfg.ConfigDir
 	d.mu.Unlock()
 	if dir != "" {

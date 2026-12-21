@@ -156,6 +156,10 @@ func handleClick(id string) error {
 			return err
 		}
 		_ = notifyAudit("azure.addTool", map[string]string{"tool": "kubelogin"})
+		// Ask the daemon again, not its cached answer: kubelogin is new.
+		if _, err := daemonCall("status", json.RawMessage(`{"fresh":true}`)); err != nil {
+			return err
+		}
 		return refresh()
 	default:
 		return refresh()
