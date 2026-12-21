@@ -133,9 +133,12 @@ type Engine struct {
 	flowMu     sync.Mutex
 	flowCancel context.CancelFunc
 	flowGo     chan struct{}
-	root       string
-	arch       string
-	approver   biometric.Approver
+	// keyTokens holds the security key's PIN/UV auth tokens in memory; they are
+	// wiped when a vault locks and when one is destroyed.
+	keyTokens fido2.Clearer
+	root      string
+	arch      string
+	approver  biometric.Approver
 	// baseApprover is the vault manager's approver: the installation's
 	// unlock rule, or Touch ID before the rule format. approver asks it
 	// too, but unwraps the master key instead while the state key is not
@@ -278,6 +281,9 @@ func New(cfg Config) (*Engine, error) {
 		starting:     map[string]bool{},
 		events:       make(chan Event, eventBuffer),
 		gen:          map[string]uint64{},
+	}
+	if c, ok := cfg.SecurityKeys.(fido2.Clearer); ok {
+		e.keyTokens = c
 	}
 
 	// Against the public sites, tool downloads go through the engine's

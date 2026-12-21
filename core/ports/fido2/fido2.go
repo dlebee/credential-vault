@@ -130,3 +130,24 @@ func Reason(ctx context.Context) string {
 	r, _ := ctx.Value(reasonKey{}).(string)
 	return r
 }
+
+type freshPINKey struct{}
+
+// WithFreshPIN says this operation must ask for the PIN even if a PIN/UV auth
+// token is held (changing who can open the vaults: adding or removing a key,
+// the unlock rule, the default).
+func WithFreshPIN(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshPINKey{}, true)
+}
+
+// FreshPIN reports whether [WithFreshPIN] was set.
+func FreshPIN(ctx context.Context) bool {
+	f, _ := ctx.Value(freshPINKey{}).(bool)
+	return f
+}
+
+// Clearer is a Token that holds PIN/UV auth tokens in memory. Clear wipes them
+// (the vaults locked, or the installation was removed).
+type Clearer interface {
+	Clear()
+}

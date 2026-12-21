@@ -121,6 +121,9 @@ func (m *Manager) EnrollableInfo(ctx context.Context) map[string]EnrollInfo {
 // rule exactly as they were and stores nothing. Steps are reported to a
 // [WithProgress] function.
 func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
@@ -370,6 +373,9 @@ func (m *Manager) RemoveFromRule(ctx context.Context, reason, id string) error {
 // meanwhile (another add, a stricter rule) makes this fail instead of being
 // overwritten. identity.json is written in one step.
 func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add bool) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
@@ -501,6 +507,9 @@ func (m *Manager) RenameMethod(ctx context.Context, id, name string) error {
 // method. The key itself is forgotten (a security key's credential stays on
 // the physical key, harmlessly).
 func (m *Manager) RemoveMethod(ctx context.Context, reason, id string) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
 	if err := m.ready(ctx); err != nil {
 		return err
 	}

@@ -89,11 +89,13 @@ func (e *Engine) watchVaults(ctx context.Context) {
 			case vaults.EventReminder:
 				e.emit(Event{Kind: EventReminder, Vault: ev.Name, Until: ev.Until, Time: ev.Time, State: "open"})
 			case vaults.EventLocked:
+				e.clearKeyTokens()
 				_ = e.teardown(ev.Name, false)
 				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "locked", Time: ev.Time, Until: ev.Until})
 			case vaults.EventUnlocked:
 				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "open", Time: ev.Time, Until: ev.Until})
 			case vaults.EventDestroyed:
+				e.clearKeyTokens()
 				_ = e.teardown(ev.Name, false)
 				e.stopChannels(ev.Name)
 				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "destroyed", Time: ev.Time})
@@ -124,4 +126,12 @@ func (e *Engine) Logs() []LogLine {
 	out := make([]LogLine, len(e.logs))
 	copy(out, e.logs)
 	return out
+}
+
+// clearKeyTokens wipes the security keys' held PIN/UV auth tokens: after a lock
+// the next approval asks for the PIN again.
+func (e *Engine) clearKeyTokens() {
+	if e != nil && e.keyTokens != nil {
+		e.keyTokens.Clear()
+	}
 }

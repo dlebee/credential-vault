@@ -290,3 +290,105 @@ func TestEndToEndAgainstTheSimulator(t *testing.T) {
 		t.Fatalf("4: unlock with A after removing B: %v", err)
 	}
 }
+
+// The key's PIN/UV auth token is held (in memory, only the token): after the PIN
+// once, approvals are touch only. The PIN is asked again after a lock, after an
+// unplug (the key drops its token), and always when who can open the vaults
+// changes. The key decides the token's lifetime; the simulator's setting is
+// exercised by its own tests.
+func TestHeldTokenMakesApprovalsTouchOnly(t *testing.T) {
+	sim := startSim(t)
+	pins := map[string]string{"Security key": "1234", "Security key 2": "5678"}
+	asked := 0
+	h := newHarness(t, func(cfg *engine.Config) {
+		cfg.SecurityKeys = fido2.NewSocketDir(sim.dir)
+		cfg.SecurityKeyPIN = func(ctx context.Context, _ int) (string, error) {
+			asked++
+			return pins[portfido2.KeyName(ctx)], nil
+		}
+	})
+	ctx := context.Background()
+	sim.auto("a", true)
+	sim.auto("b", true)
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.SetupFinish(vaults.WithDeferredSetup(ctx), vaults.MethodFIDO2); err != nil {
+		t.Fatal(err)
+	}
+	sim.plug("b", true)
+	if err := h.eng.AddUnlockMethod(vaults.WithAfterSetup(ctx), vaults.MethodFIDO2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.SetupCommit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sim.plug("b", false) // key A alone from here
+
+	// Touch only: the token from setup still stands.
+	before := asked
+	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := h.eng.Unlock(ctx, "prod", "unlock prod", 0); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	if asked != before {
+		t.Fatalf("create and unlock asked for the PIN %d times with a token held", asked-before)
+	}
+
+	// A lock wipes the held tokens: the next unlock asks once, then it is touch only again.
+	h.eng.Lock("prod")
+	before = asked
+	if err := h.eng.Unlock(ctx, "prod", "unlock prod", 0); err != nil {
+		t.Fatalf("unlock after a lock: %v", err)
+	}
+	if asked != before+1 {
+		t.Fatalf("after a lock the PIN was asked %d times, want 1", asked-before)
+	}
+	before = asked
+	if _, err := h.eng.CreateVault(ctx, "dev", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatalf("second create: %v", err)
+	}
+	if asked != before {
+		t.Fatalf("a second approval asked for the PIN again (%d)", asked-before)
+	}
+
+	// An unplug: the key drops its token, the app is told it is no good (PIN_AUTH_INVALID)
+	// and asks once for a fresh one.
+	sim.plug("a", false)
+	sim.plug("a", true)
+	before = asked
+	if _, err := h.eng.CreateVault(ctx, "ops", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatalf("create after an unplug: %v", err)
+	}
+	if asked != before+1 {
+		t.Fatalf("after an unplug the PIN was asked %d times, want 1", asked-before)
+	}
+
+	// Changing who can open the vaults always asks, token or not.
+	sim.plug("b", true)
+	before = asked
+	ks := 0
+	st, _ := h.eng.UnlockSettings(ctx)
+	for _, m := range st.Methods {
+		if m.Kind == vaults.MethodFIDO2 {
+			ks++
+		}
+	}
+	if ks != 2 {
+		t.Fatalf("%d keys", ks)
+	}
+	var bID string
+	for _, m := range st.Methods {
+		if m.Kind == vaults.MethodFIDO2 && m.Label == "Security key 2" {
+			bID = m.ID
+		}
+	}
+	if err := h.eng.RemoveUnlockMethod(ctx, bID); err != nil {
+		t.Fatalf("remove a key: %v", err)
+	}
+	if asked <= before {
+		t.Fatal("removing a key did not ask for the PIN although a token was held")
+	}
+}

@@ -76,6 +76,7 @@ func TestControlledKey(t *testing.T) {
 	if _, err := tok.Enroll(bg, rp, pinOf("4321", &asks)); err != nil || asks == 0 {
 		t.Fatalf("enrol with a PIN: %v asks %d", err, asks)
 	}
+	tok.Clear() // the token the right PIN gave would stand in for the PIN
 	bad := 0
 	if _, err := tok.Enroll(bg, rp, pinOf("0000", &bad)); err == nil {
 		t.Fatal("enrolled with a wrong PIN")

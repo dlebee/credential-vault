@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"slices"
 
 	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
@@ -76,6 +77,9 @@ func (m *Manager) askFor(ctx context.Context, id *identityDisk) (ruleAsk, error)
 // but it is approved (by the rule, as asked today) and audited, so nothing
 // at an unlocked Mac changes it silently.
 func (m *Manager) SetPrimary(ctx context.Context, reason, id string) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
