@@ -205,3 +205,13 @@ func (k *Key) holdsAny(rp string, cs []port.Credential) bool {
 	}
 	return false
 }
+
+// PresentOther reports whether a plugged-in key holds none of the credentials.
+func (t *Token) PresentOther(ctx context.Context, rp string, exclude []port.Credential) bool {
+	for _, k := range t.plugged() {
+		if !k.holdsAny(rp, exclude) {
+			return true
+		}
+	}
+	return false
+}

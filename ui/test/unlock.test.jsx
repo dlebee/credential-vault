@@ -282,7 +282,7 @@ describe("unlock settings", () => {
       actions(added(root, "Security key"))[0].click();
       await waitFor(() => text(root).includes("Add your first security key"));
       expect(text(root)).toContain("Approve with your current method");
-      expect(text(root)).toContain("Enter the key's PIN (if it has one)");
+      expect(text(root)).toContain("Enter your key's PIN");
       expect(text(root)).toContain("Confirm with your security key to register it with Credential Vault");
       expect(text(root)).toContain("Confirm with your security key again to link it to your vault");
       expect(root.querySelectorAll(".um-step").length).toBe(4);
@@ -295,7 +295,7 @@ describe("unlock settings", () => {
       bridge.emit("unlock.step", { step: "pin", state: "active" });
       const states = () => [...root.querySelectorAll(".um-step")].map((e) => ["done", "active", "failed", "wait"].find((c) => e.classList.contains(c)) || "wait").join();
       await waitFor(() => states() === "done,active,wait,wait");
-      expect(root.querySelector(".um-step.active").textContent).toContain("Enter the key's PIN");
+      expect(root.querySelector(".um-step.active").textContent).toContain("Enter your key's PIN");
       bridge.emit("unlock.step", { step: "pin", state: "done" });
       bridge.emit("unlock.step", { step: "register", state: "active" });
       await waitFor(() => states() === "done,done,active,wait");
@@ -360,6 +360,36 @@ describe("unlock settings", () => {
       expect(root.querySelector(".lg-row.failed .lg-end").textContent).toContain("Try again");
     });
 
+    it("a backup waits for the other key: Continue is on the row, and a key with no PIN shows Not needed", async () => {
+      const named = withKeys(1);
+      const bridge = createFakeBridge({ unlock: named });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "unlock.add" ? gate.p.then(() => call(cmd, args)) : cmd === "unlock.go" ? Promise.resolve({ ok: true }) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      button(root, "Add another key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("unlock.add"));
+      bridge.emit("unlock.step", { step: "approve-pin", state: "active" });
+      bridge.emit("unlock.step", { step: "approve", state: "done" });
+      bridge.emit("unlock.step", { step: "swap", state: "wait" });
+      await waitFor(() => !!root.querySelector(".lg-row.active .lg-end button"));
+      // The approving key's PIN does not light the new key's PIN step.
+      expect(root.querySelectorAll(".lg-row")[2].classList.contains("active")).toBe(false);
+      expect(root.querySelector(".lg-row.active").textContent).toContain("Unplug your current key and plug in your backup key");
+      button(root.querySelector(".lg-row.active"), "Continue").click();
+      await waitFor(() => calls.includes("unlock.go"));
+      bridge.emit("unlock.step", { step: "swap", state: "done" });
+      bridge.emit("unlock.step", { step: "register", state: "active" });
+      await waitFor(() => text(root).includes("Not needed"));
+      expect(text(root)).not.toContain("if it has one");
+      expect(text(root)).not.toContain("FIDO2-compatible");
+      gate.reject(new Error("cancelled"));
+    });
+
     it("Back in the middle cancels in the core and leaves the list as it was", async () => {
       const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
       const calls = recording(bridge);
@@ -400,7 +430,8 @@ describe("unlock settings", () => {
       await waitFor(() => text(root).includes("Add a backup security key"));
       expect(text(root)).toContain("Use a different key from your first one.");
       // The same rows and wording as the first key.
-      expect(root.querySelectorAll(".lg-row").length).toBe(4);
+      expect(root.querySelectorAll(".lg-row").length).toBe(5);
+      expect(text(root)).toContain("Unplug your current key and plug in your backup key");
       expect(text(root)).toContain("Confirm with your security key to register it with Credential Vault");
       expect(calls).not.toContain("unlock.add");
     });

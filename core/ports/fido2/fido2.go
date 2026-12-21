@@ -74,4 +74,8 @@ type Token interface {
 // several keys plugged in it uses one that holds none of them.
 type Excluder interface {
 	EnrollExcluding(ctx context.Context, rpID string, ask PINFunc, exclude []Credential) (Credential, error)
+	// PresentOther reports, without a prompt or a confirmation, whether a
+	// plugged-in key holds none of the credentials: a key that could be
+	// registered now.
+	PresentOther(ctx context.Context, rpID string, exclude []Credential) bool
 }

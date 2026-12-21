@@ -1158,6 +1158,7 @@ func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), 
 		// ([Engine.ContinueUnlockFlow]); without one it goes on after a while.
 		gate := make(chan struct{}, 1)
 		e.flowGo = gate
+		ctx = vaults.WithGate(ctx, (<-chan struct{})(gate))
 		ctx = vaults.WithPacer(ctx, func(c context.Context, _ string) error {
 			select {
 			case <-gate:

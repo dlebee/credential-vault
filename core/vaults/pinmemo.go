@@ -81,9 +81,9 @@ func plainAsk(ask fido2.PINFunc) fido2.PINFunc {
 		return nil
 	}
 	return func(ctx context.Context, retries int) (string, error) {
-		report(ctx, StepPIN, StateActive, "")
+		report(ctx, StepApprovePIN, StateActive, "")
 		p, err := ask(ctx, retries)
-		report(ctx, StepPIN, StateDone, "")
+		report(ctx, StepApprovePIN, StateDone, "")
 		return p, err
 	}
 }

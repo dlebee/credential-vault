@@ -172,3 +172,70 @@ func TestPacedAddWaitsForTheGoAhead(t *testing.T) {
 		t.Fatalf("touches %d, want 2", key.Touches)
 	}
 }
+
+// A backup key, from a screen: after the current key approves, the flow waits
+// for a key that is not added yet to be plugged in (or Continue). Plugging the
+// other key in lets it go on; Continue with only the old key says it is
+// already added.
+func TestBackupWaitsForTheOtherKey(t *testing.T) {
+	a, b := keyfake.NewKey(), keyfake.NewKey()
+	a.SetPIN("4821")
+	b.SetPIN("4821")
+	b.Plugged = false
+	tok := keyfake.New(a, b)
+	h := newHarness(t, func(cfg *engine.Config) {
+		cfg.SecurityKeys = tok
+		cfg.SecurityKeyPIN = func(context.Context, int) (string, error) { return "4821", nil }
+	})
+	h.setup()
+	h.approve(1)
+	if err := h.eng.AddUnlockMethod(context.Background(), vaults.MethodFIDO2, "Key A"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := engine.WithPacing(context.Background())
+	waitFor := func(step, state string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case ev := <-h.eng.Events():
+				if ev.Kind == engine.EventUnlockStep && ev.Reason == step && ev.State == state {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("no %s/%s", step, state)
+			}
+		}
+	}
+
+	// Plug B in while the flow waits: it goes on and registers B.
+	h.approve(1)
+	res := make(chan error, 1)
+	go func() { res <- h.eng.AddUnlockMethod(ctx, vaults.MethodFIDO2, "Key B") }()
+	waitFor("swap", vaults.StateWait)
+	if b.Touches != 0 {
+		t.Fatal("key B was used before it was plugged in")
+	}
+	b.Plugged = true
+	waitFor("register", vaults.StatePace)
+	h.eng.ContinueUnlockFlow()
+	waitFor("seal", vaults.StatePace)
+	h.eng.ContinueUnlockFlow()
+	if err := <-res; err != nil {
+		t.Fatalf("backup with B: %v", err)
+	}
+	if b.Touches == 0 {
+		t.Fatal("key B was not the one registered")
+	}
+
+	// A third add with only the two known keys plugged in: Continue goes on and
+	// the add says the key is already added.
+	h.approve(1)
+	go func() { res <- h.eng.AddUnlockMethod(ctx, vaults.MethodFIDO2, "again") }()
+	waitFor("swap", vaults.StateWait)
+	h.eng.ContinueUnlockFlow()
+	err := <-res
+	if err == nil || !strings.Contains(err.Error(), "already added") {
+		t.Fatalf("continue with only known keys: %v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"slices"
 	"strings"
 	"time"
@@ -165,6 +166,15 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 	defer wipe(master)
 	m.keepMaster(master)
 
+	// A backup security key: the current key approved; now wait for the
+	// person to swap it for the backup (a screen only).
+	if ex, ok := m.secKeys.(fido2.Excluder); ok && kind == MethodFIDO2 {
+		if existing := registeredKeys(withRegisteredKeys(ctx, cur.Methods)); len(existing) > 0 {
+			if err := awaitOtherKey(ctx, ex, existing); err != nil {
+				return err
+			}
+		}
+	}
 	var rec MethodRecord
 	if err := stepped(ctx, StepRegister, func() error {
 		var err error

@@ -238,6 +238,31 @@ func heldBy(d *C.fido_dev_t, rp *C.char, exclude []port.Credential) bool {
 	return false
 }
 
+// PresentOther reports whether a plugged-in key holds none of the credentials.
+func (t *Token) PresentOther(ctx context.Context, rp string, exclude []port.Credential) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	srcs, err := t.list()
+	if err != nil || len(srcs) == 0 {
+		return false
+	}
+	crp := C.CString(rp)
+	defer C.free(unsafe.Pointer(crp))
+	for _, src := range srcs {
+		d, err := src.open()
+		if err != nil {
+			continue
+		}
+		held := heldBy(d, crp, exclude)
+		C.fido_dev_close(d)
+		C.fido_dev_free(&d)
+		if !held {
+			return true
+		}
+	}
+	return false
+}
+
 // EnrollExcluding registers a key that holds none of the excluded
 // credentials. If every plugged-in key holds one, it is port.ErrAlreadyRegistered.
 func (t *Token) EnrollExcluding(ctx context.Context, rp string, ask port.PINFunc, exclude []port.Credential) (port.Credential, error) {

@@ -34,7 +34,7 @@ function Countdown({ step, onGo }) {
 // never a raw error.
 export function plainStepError(text) {
   const t = String(text || "");
-  if (/already added/i.test(t)) return "This key is already added. Plug in a different key and try again.";
+  if (/already added/i.test(t)) return "This key is already added. Plug in your backup key and try again.";
   if (/cancel/i.test(t)) return "You cancelled it.";
   if (/pin/i.test(t) && /(wrong|invalid|incorrect|blocked)/i.test(t)) return "The key didn't accept that PIN.";
   if (/not approved|timeout|no key|not found|didn't respond|not touched/i.test(t)) return "Your security key didn't respond. Check it is plugged in and confirm with it when asked.";
@@ -47,7 +47,8 @@ export function plainStepError(text) {
 const WORDS = {
   fido2: {
     approve: ["Approve with your current method", "Confirm it's you with the way you unlock now."],
-    pin: ["Enter the key's PIN (if it has one)", "Type it in the window that opened. It is asked once for this whole step list.", "Any FIDO2-compatible security key, such as a YubiKey."],
+    swap: ["Unplug your current key and plug in your backup key", "Waiting for the backup key. Use a different key from your first one."],
+    pin: ["Enter your key's PIN", "Type it in the window that opened."],
     register: ["Confirm with your security key to register it with Credential Vault", "Follow your key: touch it, or hold it near the Mac."],
     seal: ["Confirm with your security key again to link it to your vault", "Follow your key: touch it, or hold it near the Mac.", "Your key makes a secret that only it can produce; Credential Vault uses it to lock this key's share of your unlock."],
   },
@@ -70,10 +71,11 @@ const MARK = { wait: "", active: "…", done: "✓", failed: "!" };
  * offers Back (pick another method) and Cancel. Nothing is stored until the
  * last step succeeds, so leaving at any point changes nothing.
  */
-export function StepFlow({ name, kind, steps, phase, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, onGo, note, withApprove = true }) {
+export function StepFlow({ name, kind, steps, phase, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, onGo, note, withApprove = true, backup = false, approveLabel = "" }) {
   const words = stepWords(kind);
   const base = kind === "fido2" ? ["pin", "register", "seal"] : ["register", "seal"];
-  const ids = withApprove ? ["approve", ...base] : base;
+  // A backup key: after the current key approves, swap it for the backup.
+  const ids = withApprove ? ["approve", ...(kind === "fido2" && backup ? ["swap"] : []), ...base] : base;
   const running = phase === "running";
   return (
     <section class="um-flow" aria-label={heading} data-phase={phase}>
@@ -84,20 +86,30 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
           let st = steps[id] || "wait";
           // The PIN is asked at most once, and only by a key that has one.
           if (id === "pin" && st === "wait" && (steps.register === "done" || steps.seal === "active" || steps.seal === "done")) st = "done";
-          const [label, hint, why] = words[id];
-          const cls = st === "pace" ? "active" : st;
+          let [label, hint, why] = words[id];
+          if (id === "approve" && approveLabel) label = approveLabel;
+          if (id === "pin" && backup) label = "Enter your backup key's PIN";
+          const notNeeded = id === "pin" && st === "done" && (steps.pin || "wait") === "wait";
+          const cls = st === "pace" || st === "holding" ? "active" : st;
           return (
-            <li key={id} class={"lg-row um-step " + cls} aria-current={st === "active" || st === "pace" ? "step" : undefined}>
+            <li key={id} class={"lg-row um-step " + cls} aria-current={st === "active" || st === "pace" || st === "holding" ? "step" : undefined}>
               <span class="lg-n" aria-hidden="true">{i + 1}</span>
               <span class="lg-body">
                 <span class="lg-label">{label}</span>
                 {st === "pace" && onGo ? <Countdown step={id} onGo={onGo} /> : null}
                 {why ? <span class="lg-sub">{why}</span> : null}
+                {notNeeded ? <span class="lg-sub">Not needed</span> : null}
+                {st === "holding" ? <span class="lg-sub" role="status">{hint}</span> : null}
                 {st === "active" ? <span class="lg-sub" role="status">{hint}</span> : null}
                 {st === "failed" ? <span class="lg-sub lg-err">{plainStepError(error)}</span> : null}
               </span>
               <span class="lg-end">
                 {st === "done" ? <span class="lg-check" aria-label="Done">✓</span> : null}
+                {st === "holding" && onGo ? (
+                  <button type="button" class="btn s" onClick={() => onGo(id)}>
+                    Continue
+                  </button>
+                ) : null}
                 {st === "failed" ? (
                   <button type="button" class="btn s" onClick={onStart}>
                     Try again
@@ -148,7 +160,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
   );
 }
 
-const FRESH = { approve: "wait", pin: "wait", register: "wait", seal: "wait" };
+const FRESH = { approve: "wait", swap: "wait", pin: "wait", register: "wait", seal: "wait" };
 
 /**
  * useStepFlow keeps the state of one add flow and follows the core's step
@@ -163,7 +175,10 @@ export function useStepFlow(bridge) {
     return bridge.on("unlock.step", (d) => {
       setFlow((f) => {
         if (!f || f.phase !== "running") return f;
-        return { ...f, steps: { ...f.steps, [d.step]: d.state }, error: d.state === "failed" ? d.error || "" : f.error };
+        if (d.step === "approve-pin") return f; // the approving key's PIN is part of the approve step
+        // The swap step holds until the other key is plugged in or Continue.
+        const state = d.step === "swap" && d.state === "wait" ? "holding" : d.state;
+        return { ...f, steps: { ...f.steps, [d.step]: state }, error: d.state === "failed" ? d.error || "" : f.error };
       });
     });
   }, [bridge]);
@@ -186,8 +201,8 @@ export function useStepFlow(bridge) {
           // Always say which step failed: the one in progress, else the first not done.
           let steps = f.steps;
           if (!Object.values(steps).includes("failed")) {
-            const order = ["approve", "pin", "register", "seal"].filter((k) => (k !== "pin" || f.kind === "fido2") && (k !== "approve" || !f.noApprove));
-            const at = order.find((k) => steps[k] === "active" || steps[k] === "pace") || order.find((k) => steps[k] === "wait");
+            const order = ["approve", "swap", "pin", "register", "seal"].filter((k) => k !== "swap" || f.backup).filter((k) => (k !== "pin" || f.kind === "fido2") && (k !== "approve" || !f.noApprove));
+            const at = order.find((k) => steps[k] === "active" || steps[k] === "pace" || steps[k] === "holding") || order.find((k) => steps[k] === "wait");
             if (at) steps = { ...steps, [at]: "failed" };
           }
           return { ...f, phase: "failed", steps, pinAsked: false, error: f.error || msg, message: msg };
