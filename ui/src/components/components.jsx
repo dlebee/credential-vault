@@ -577,11 +577,26 @@ const DEVICE_LIFE_MS = 15 * 60 * 1000;
 
 // BoxButton opens the sign-in page in the throwaway login box: a separate
 // VM with only a browser, the code pinned on top, erased when it closes.
-// It is an option next to the link, shown only when the box is installed.
+// It is an option next to the link. When the box's image is not installed
+// the button still shows, disabled, with the reason, so the option is never
+// silently missing; with no box state at all (a screen with no vault) it is
+// left out.
 function BoxButton({ box, url, code }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  if (!box || !box.available) return null;
+  if (!box) return null;
+  if (!box.available) {
+    return (
+      <>
+        <button type="button" class="btn q s" disabled aria-describedby="cv-box-missing">
+          Open in a throwaway browser
+        </button>
+        <div id="cv-box-missing" class="cv-text muted">
+          Throwaway browser not installed
+        </div>
+      </>
+    );
+  }
   const click = async () => {
     setBusy(true);
     setError("");
