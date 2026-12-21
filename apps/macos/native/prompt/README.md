@@ -43,11 +43,15 @@ err = p.ShowPairingCode(ctx, "Cursor", code)
   Touch ID naming the same fingerprint follows Continue.
 - **AskPIN** — a security key's PIN in a secure field (Secure Keyboard
   Entry on while the window is key), with the tries the key has left.
-  The PIN stays in this window; it never reaches the web view. The
-  window is drawn in the app's theme: the colour tokens of
-  `ui/src/tokens.css`, the app icon and the step view's buttons, light
-  or dark as the user picked in Credential Vault (the main window's
-  appearance), or following the Mac for "Match the Mac".
+  The PIN stays in this window; it never reaches the web view.
+
+Every window here is drawn in the app's theme from one place in
+`prompt.swift` (`Theme`, `ThemeSheet`, `ThemeButton`): the colour tokens
+of `ui/src/tokens.css`, the type scale's fonts, a header with the app
+icon, fields in the UI's input box, the step view's buttons, and a footer
+with the "Drawn by Credential Vault" line. Light or dark follows the theme
+picked in Credential Vault (the main window's appearance), or the Mac for
+"Match the Mac". A new window built with `ThemeSheet` gets all of it.
 
 Cancel is `prompt.ErrCancelled`. Context cancel closes the panel.
 
@@ -67,7 +71,7 @@ Without make, compile fails with:
 Automated tests fake the UI. They check zeroing, cancel, request
 validation, and recovery-word splitting. They do not open a window.
 
-The PIN window can be drawn to PNG files without showing it (the window
+Every window can be drawn to PNG files without showing it (each window
 is built but never put on screen), in light and dark:
 
 ```bash
