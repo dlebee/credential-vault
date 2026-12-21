@@ -35,6 +35,10 @@ for bin in "$@"; do
 		echo "check-nofakes: the virtual security key is linked into $bin" >&2
 		fail=1
 	fi
+	if strings "$bin" | grep -F 'FAKE FIDO2 KEY TEST BENCH' >/dev/null; then
+		echo "check-nofakes: the fake security-key test bench is in $bin" >&2
+		fail=1
+	fi
 	if strings "$bin" | grep -F '/__test/' >/dev/null; then
 		echo "check-nofakes: $bin contains /__test/ strings" >&2
 		fail=1

@@ -34,6 +34,18 @@ type Key struct {
 	Plugged, Touch bool
 	// Touches counts touches asked of this key.
 	Touches int
+	// Ask, when set, decides each touch instead of Touch: an interactive
+	// test bench asks the person. op is "register" or "unlock".
+	Ask func(ctx context.Context, op string) bool
+}
+
+// touched asks for one touch. The key's mutex is held.
+func (k *Key) touched(ctx context.Context, op string) bool {
+	k.Touches++
+	if k.Ask != nil {
+		return k.Ask(ctx, op)
+	}
+	return k.Touch
 }
 
 // NewKey returns a plugged-in key that gets touched.
@@ -109,8 +121,7 @@ func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.C
 	if err := k.checkPIN(ctx, ask); err != nil {
 		return port.Credential{}, err
 	}
-	k.Touches++
-	if !k.Touch {
+	if !k.touched(ctx, "register") {
 		return port.Credential{}, port.ErrNotTouched
 	}
 	c := cred{id: make([]byte, 48), rp: rp, noUV: make([]byte, 32), uv: make([]byte, 32)}
@@ -150,8 +161,7 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 				return nil, err
 			}
 		}
-		k.Touches++
-		if !k.Touch {
+		if !k.touched(ctx, "unlock") {
 			k.mu.Unlock()
 			return nil, port.ErrNotTouched
 		}
