@@ -2593,7 +2593,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                     <span class="um-slot">
                                       {isPreferred ? <span class="badge r um-pill">Preferred</span> : null}
                                       {several && !isPreferred && onPreferred ? (
-                                        <button type="button" class="btn p s" onClick={() => onPreferred(kid)} disabled={!!pending}>
+                                        <button type="button" class="btn q s" onClick={() => onPreferred(kid)} disabled={!!pending}>
                                           {pending === "preferred:" + kid ? waitingFor() : "Set as preferred"}
                                         </button>
                                       ) : null}
