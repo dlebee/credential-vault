@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"sort"
 	"time"
 	"unsafe"
 )
@@ -61,6 +63,43 @@ func (k *sockKey) Read(b []byte, ms int) int {
 
 func (k *sockKey) Close() { k.c.Close() }
 
+// socketSource is the key behind the socket at path, or nothing when no key
+// is plugged in there (nothing accepts connections).
+func socketSource(path string) *source {
+	if fi, err := os.Stat(path); err != nil || fi.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	probe, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		return nil
+	}
+	probe.Close()
+	name := "socket:" + path
+	vmu.Lock()
+	vdevs[name] = func() vio {
+		c, err := net.DialTimeout("unix", path, 2*time.Second)
+		if err != nil {
+			return nil
+		}
+		return &sockKey{c: c}
+	}
+	vmu.Unlock()
+	return &source{path: name, open: func() (*C.fido_dev_t, error) {
+		d := C.fido_dev_new()
+		if r := C.fido_dev_set_io_functions(d, &C.cv_virtual_io); r != C.FIDO_OK {
+			C.fido_dev_free(&d)
+			return nil, fmt.Errorf("fido2: io hooks: %s", C.GoString(C.fido_strerr(r)))
+		}
+		cs := C.CString(name)
+		defer C.free(unsafe.Pointer(cs))
+		if r := C.fido_dev_open(d, cs); r != C.FIDO_OK {
+			C.fido_dev_free(&d)
+			return nil, fmt.Errorf("fido2: opening the key on %s: %s", path, C.GoString(C.fido_strerr(r)))
+		}
+		return d, nil
+	}}
+}
+
 // NewSocket is a token over a key reached on a Unix socket. The key is
 // "plugged in" while something accepts connections there, so stopping the
 // simulator unplugs it.
@@ -68,38 +107,30 @@ func NewSocket(path string) *Token {
 	initOnceDo()
 	t := &Token{}
 	t.list = func() ([]source, error) {
-		if fi, err := os.Stat(path); err != nil || fi.Mode()&os.ModeSocket == 0 {
-			return nil, nil
+		if src := socketSource(path); src != nil {
+			return []source{*src}, nil
 		}
-		probe, err := net.DialTimeout("unix", path, time.Second)
-		if err != nil {
-			return nil, nil
+		return nil, nil
+	}
+	return t
+}
+
+// NewSocketDir is a token over every key plugged in a folder: each *.sock file
+// that accepts connections is one key, listed in name order. Plugging a key
+// in or out (a simulator creating or removing its socket) changes the list.
+func NewSocketDir(dir string) *Token {
+	initOnceDo()
+	t := &Token{}
+	t.list = func() ([]source, error) {
+		paths, _ := filepath.Glob(filepath.Join(dir, "*.sock"))
+		sort.Strings(paths)
+		var out []source
+		for _, p := range paths {
+			if src := socketSource(p); src != nil {
+				out = append(out, *src)
+			}
 		}
-		probe.Close()
-		name := "socket:" + path
-		vmu.Lock()
-		vdevs[name] = func() vio {
-			c, err := net.DialTimeout("unix", path, 2*time.Second)
-			if err != nil {
-				return nil
-			}
-			return &sockKey{c: c}
-		}
-		vmu.Unlock()
-		return []source{{path: name, open: func() (*C.fido_dev_t, error) {
-			d := C.fido_dev_new()
-			if r := C.fido_dev_set_io_functions(d, &C.cv_virtual_io); r != C.FIDO_OK {
-				C.fido_dev_free(&d)
-				return nil, fmt.Errorf("fido2: io hooks: %s", C.GoString(C.fido_strerr(r)))
-			}
-			cs := C.CString(name)
-			defer C.free(unsafe.Pointer(cs))
-			if r := C.fido_dev_open(d, cs); r != C.FIDO_OK {
-				C.fido_dev_free(&d)
-				return nil, fmt.Errorf("fido2: opening the key on %s: %s", path, C.GoString(C.fido_strerr(r)))
-			}
-			return d, nil
-		}}}, nil
+		return out, nil
 	}
 	return t
 }

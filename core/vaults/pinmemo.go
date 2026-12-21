@@ -72,3 +72,18 @@ func memoAsk(ctx context.Context, ask fido2.PINFunc, step string) fido2.PINFunc 
 		return p, pace(ctx, step)
 	}
 }
+
+// plainAsk is ask without the flow's memo: unlocking with a key (the approval
+// step) asks for that key's own PIN, which is not the PIN of the key being
+// registered next.
+func plainAsk(ask fido2.PINFunc) fido2.PINFunc {
+	if ask == nil {
+		return nil
+	}
+	return func(ctx context.Context, retries int) (string, error) {
+		report(ctx, StepPIN, StateActive, "")
+		p, err := ask(ctx, retries)
+		report(ctx, StepPIN, StateDone, "")
+		return p, err
+	}
+}

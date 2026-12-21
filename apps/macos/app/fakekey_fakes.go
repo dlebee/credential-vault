@@ -30,6 +30,12 @@ func init() {
 	// CV_FAKE_KEY_SOCKET=<path>: a software key reached over a Unix socket
 	// (the fido2-simulator, or anything carrying 64-byte CTAPHID reports).
 	// The key is plugged in while something listens there.
+	// CV_FAKE_KEY_DIR=<folder>: several keys, each a <key>.sock in the folder
+	// (the simulator run with -dir). Plugging a key in or out changes what is found.
+	if dir := os.Getenv("CV_FAKE_KEY_DIR"); filepath.IsAbs(dir) {
+		securityKeys = func(string) *fido2.Token { return fido2.NewSocketDir(dir) }
+		return
+	}
 	if sock := os.Getenv("CV_FAKE_KEY_SOCKET"); filepath.IsAbs(sock) {
 		securityKeys = func(string) *fido2.Token { return fido2.NewSocket(sock) }
 		return
