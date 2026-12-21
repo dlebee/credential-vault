@@ -474,7 +474,8 @@ main.page { padding: 14px 20px; gap: 10px; }
 .trust-act { display: flex; justify-content: flex-end; gap: 8px; }
 .move-banner { display: flex; align-items: center; gap: 16px; margin: 12px 24px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .unlock-graph { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1.4fr); align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 13px; }
-.catalog-card .card-top { display: flex; justify-content: space-between; gap: 8px; }
+.catalog-card .card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.catalog-card .card-top .badge { flex: 0 0 auto; white-space: nowrap; }
 .catalog-card .card-about { margin: 0; font-size: 13px; flex: 1; }
 .catalog-card .card-guards { margin: 0; }
 .unlock-recovery { border-style: dashed; border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }

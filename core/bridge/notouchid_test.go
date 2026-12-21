@@ -3,6 +3,7 @@ package bridge
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -46,5 +47,17 @@ func TestNoTouchIDIsNotRelabelled(t *testing.T) {
 	}
 	if got := userError(errors.New("vaults: something else")); got == NoTouchIDMessage {
 		t.Fatal("an unrelated error became no Touch ID")
+	}
+}
+
+// The page matches NoTouchIDMessage exactly before its fingerprint rule,
+// so the two copies must stay the same.
+func TestNoTouchIDMessageMatchesThePage(t *testing.T) {
+	js, err := os.ReadFile("../../ui/src/errors.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), "export const NO_TOUCH_ID_ERROR = \""+NoTouchIDMessage+"\";") {
+		t.Fatal("ui/src/errors.js NO_TOUCH_ID_ERROR differs from NoTouchIDMessage")
 	}
 }

@@ -29,7 +29,32 @@ func (h *harness) controlHandler() http.Handler {
 	mux.HandleFunc("/__test/github/approve", h.handleGitHubApprove)
 	mux.HandleFunc("/__test/entra/approve", h.handleEntraApprove)
 	mux.HandleFunc("/__test/approval", h.handleApproval)
+	mux.HandleFunc("/__test/nobiometry", h.handleNoBiometry)
 	return mux
+}
+
+// handleNoBiometry makes the fake enclave act like a Mac with no usable
+// Touch ID (no sensor, none paired, none enrolled): {"on":true|false}.
+// With "invalidate":true it also drops the existing key, as removing every
+// fingerprint does.
+func (h *harness) handleNoBiometry(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		On         bool `json:"on"`
+		Invalidate bool `json:"invalidate"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if body.Invalidate {
+		h.Sealer.SimulateEnrollmentChange()
+	}
+	h.Sealer.SimulateNoBiometry(body.On)
+	writeJSON(w, map[string]any{"ok": true, "on": body.On})
 }
 
 func (h *harness) handleHealth(w http.ResponseWriter, r *http.Request) {

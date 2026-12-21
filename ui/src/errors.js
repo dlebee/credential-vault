@@ -5,10 +5,17 @@ export const FINGERPRINT_ERROR =
 
 export const WRONG_CODE_ERROR = "That recovery code does not match this Mac.";
 
+/** The bridge's NoTouchIDMessage (core/bridge/decode.go): no sensor, none
+ * paired or no fingerprint enrolled. It mentions fingerprints, so it is
+ * matched first and never turned into FINGERPRINT_ERROR. */
+// prettier-ignore
+export const NO_TOUCH_ID_ERROR = "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. Touch ID is the only unlock method for now, so this can't finish on this Mac until Touch ID works. Your recovery code stays valid.";
+
 export function plainError(message) {
   const s = String(message || "");
   if (!s) return "failed";
-  if (s === FINGERPRINT_ERROR || s === WRONG_CODE_ERROR) return s;
+  if (s === FINGERPRINT_ERROR || s === WRONG_CODE_ERROR || s === NO_TOUCH_ID_ERROR) return s;
+  if (/touch id (isn't|is not) available/i.test(s)) return s;
   if (/fingerprint|key invalidated|enrolment changed|enrollment changed|ErrKeyInvalidated/i.test(s)) {
     return FINGERPRINT_ERROR;
   }

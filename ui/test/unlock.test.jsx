@@ -3,6 +3,7 @@ import { mount, text, waitFor } from "./helpers.jsx";
 import { createFakeBridge } from "./fake-bridge.js";
 import { resetEngineClock } from "../src/format.js";
 import { unlockRuleText } from "../src/screens.jsx";
+import { FINGERPRINT_ERROR, NO_TOUCH_ID_ERROR, plainError } from "../src/errors.js";
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -205,5 +206,12 @@ describe("unlock settings", () => {
     expect(unlockRuleText({ k: 1, slots: [["touchid"]], methods })).toBe("Touch ID alone");
     expect(unlockRuleText({ k: 2, slots: [["touchid"], ["keyA", "keyB"]], methods })).toBe("all of: Touch ID; keyA or keyB");
     expect(unlockRuleText({ k: 1, slots: [["touchid"], ["keyA"]], methods })).toBe("1 of: Touch ID; keyA");
+  });
+
+  it("keeps the no-Touch-ID message apart from the fingerprints-changed one", () => {
+    expect(plainError(NO_TOUCH_ID_ERROR)).toBe(NO_TOUCH_ID_ERROR);
+    expect(plainError(NO_TOUCH_ID_ERROR)).not.toBe(FINGERPRINT_ERROR);
+    expect(plainError("sealer: key invalidated because biometric enrolment changed")).toBe(FINGERPRINT_ERROR);
+    expect(plainError("Touch ID was not approved")).toBe("Touch ID was not approved");
   });
 });
