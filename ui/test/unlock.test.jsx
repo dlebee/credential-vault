@@ -530,7 +530,9 @@ describe("unlock settings", () => {
       expect(rows()[0].textContent).toContain("Preferred");
       expect(button(rows()[0], "Set as preferred")).toBeFalsy();
       expect(button(rows()[0], "Remove").disabled).toBe(true);
-      expect(rows()[0].textContent).toContain("Set another key as preferred first.");
+      // The reason is only in the tooltip, never as text on the row.
+      expect(rows()[0].textContent).not.toContain("preferred first");
+      expect(button(rows()[0], "Remove").title).toBe("To remove this key, make another key preferred first.");
       expect(button(rows()[1], "Remove").disabled).toBe(false);
       button(rows()[1], "Set as preferred").click();
       await waitFor(() => calls.includes("unlock.preferred"));
@@ -549,7 +551,8 @@ describe("unlock settings", () => {
       expect(row.querySelector(".um-pill")).toBeFalsy();
       expect(button(row, "Set as preferred")).toBeFalsy();
       expect(button(row, "Remove").disabled).toBe(true);
-      expect(row.textContent).toContain("Add another unlock method and make it the default first.");
+      expect(row.textContent).not.toContain("default first");
+      expect(button(row, "Remove").title).toBe("To remove this key, add another unlock method and make it the default first.");
     });
 
     it("disables Add another key at the ceiling, with the core's reason", async () => {

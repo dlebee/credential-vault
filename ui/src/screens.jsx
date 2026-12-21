@@ -2500,9 +2500,9 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                           const only = inRule.has(kid) && ruleCount <= 1;
                           // Removing is refused up front, with the reason, in two cases.
                           const removeWhy = isPreferred
-                            ? "Set another key as preferred first."
+                            ? "To remove this key, make another key preferred first."
                             : !several && groupDefault
-                              ? "Add another unlock method and make it the default first."
+                              ? "To remove this key, add another unlock method and make it the default first."
                               : "";
                           const editing = renaming === kid;
                           return (
@@ -2529,7 +2529,6 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                   {added ? <span class="small mut"> Added {String(added).slice(0, 10)}</span> : null}
                                   {!inRule.has(kid) ? <span class="small mut"> Not in use</span> : null}
                                   {isPreferred ? <span class="badge ok um-pill"> Preferred</span> : null}
-                                  {removeWhy ? <span class="small mut um-why"> {removeWhy}</span> : null}
                                 </span>
                               )}
                               <span class="um-actions">
