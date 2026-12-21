@@ -192,14 +192,78 @@ func TestPINSetLaterKeepsSecret(t *testing.T) {
 	}
 }
 
-func TestCancelledContext(t *testing.T) {
-	k, touch := newKey()
+// A context that is already over must not leave the key waiting for a touch
+// nobody will give (the cancel would reach the key before the operation does).
+func TestCancelledBeforeStart(t *testing.T) {
+	k, _ := newKey()
 	tok := NewVirtual(k)
-	c, _ := tok.Enroll(bg, rp, nil)
-	touch.Store(false)
+	c, err := tok.Enroll(bg, rp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	touches := k.Touches
 	ctx, cancel := context.WithCancel(bg)
 	cancel()
-	if _, err := tok.Secret(ctx, rp, c, nil, salt(1)); err == nil {
-		t.Fatal("cancelled context still answered")
+	if _, err := tok.Secret(ctx, rp, c, nil, salt(1)); !errors.Is(err, port.ErrNotTouched) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("secret: %v", err)
+	}
+	if _, err := tok.Enroll(ctx, rp, nil); !errors.Is(err, port.ErrNotTouched) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("enrol: %v", err)
+	}
+	if k.Touches != touches {
+		t.Fatal("a cancelled call still asked the key for a touch")
+	}
+}
+
+// A key that cannot give secrets is refused at enrolment, before any touch,
+// instead of enrolling and failing at the first unlock.
+func TestKeyWithoutHMACSecretIsRefused(t *testing.T) {
+	for name, set := range map[string]func(*virt.Device){
+		"no hmac-secret extension": func(k *virt.Device) { k.NoHMAC = true },
+		"u2f only":                 func(k *virt.Device) { k.U2FOnly = true },
+	} {
+		k, _ := newKey()
+		set(k)
+		if _, err := NewVirtual(k).Enroll(bg, rp, nil); !errors.Is(err, port.ErrNoHMACSecret) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if k.Touches != 0 {
+			t.Fatalf("%s: the key was touched", name)
+		}
+	}
+}
+
+// A factory reset kills non-resident credentials. The old id is refused as
+// "no credential" (so a spare can answer), and a new credential works.
+func TestResetKeyLosesItsCredential(t *testing.T) {
+	k, _ := newKey()
+	tok := NewVirtual(k)
+	old, _ := tok.Enroll(bg, rp, nil)
+	k.Reset()
+	if _, err := tok.Secret(bg, rp, old, nil, salt(1)); !errors.Is(err, port.ErrNoCredential) {
+		t.Fatalf("after reset: %v", err)
+	}
+	fresh, err := tok.Enroll(bg, rp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tok.Secret(bg, rp, fresh, nil, salt(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tok.Secret(bg, rp, old, nil, salt(1)); !errors.Is(err, port.ErrNoCredential) {
+		t.Fatal("the old credential came back")
+	}
+}
+
+// The credential belongs to the relying party it was made for.
+func TestCredentialIsBoundToItsRelyingParty(t *testing.T) {
+	k, _ := newKey()
+	tok := NewVirtual(k)
+	c, _ := tok.Enroll(bg, rp, nil)
+	if _, err := tok.Secret(bg, "other.example", c, nil, salt(1)); !errors.Is(err, port.ErrNoCredential) {
+		t.Fatalf("other rp: %v", err)
+	}
+	if _, err := tok.Secret(bg, rp, port.Credential{}, nil, salt(1)); err == nil {
+		t.Fatal("empty credential accepted")
 	}
 }

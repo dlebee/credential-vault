@@ -230,3 +230,108 @@ func TestSecurityKeyErrorsNeverCarrySecrets(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 }
+
+func TestSecurityKeyErrorMapping(t *testing.T) {
+	boom := errors.New("boom")
+	for _, c := range []struct {
+		in   error
+		want error // nil: passed through unchanged
+	}{
+		{fido2.ErrNoKey, sealer.ErrUnknownKey},
+		{fido2.ErrNoCredential, sealer.ErrUnknownKey},
+		{fido2.ErrNotTouched, sealer.ErrNotApproved},
+		{fido2.ErrPINInvalid, sealer.ErrNotApproved},
+		{fido2.ErrPINNeeded, sealer.ErrNotApproved},
+		{fido2.ErrPINAuthBlocked, sealer.ErrNotApproved},
+		{context.Canceled, sealer.ErrNotApproved},
+		{context.DeadlineExceeded, sealer.ErrNotApproved},
+		{fido2.ErrPINBlocked, sealer.ErrKeyInvalidated},
+		{boom, nil},
+	} {
+		got := mapSecurityKeyErr(c.in)
+		if !errors.Is(got, c.in) {
+			t.Errorf("%v: the original error is lost: %v", c.in, got)
+		}
+		if c.want != nil && !errors.Is(got, c.want) {
+			t.Errorf("%v: want %v, got %v", c.in, c.want, got)
+		}
+		if c.want == nil && got != c.in {
+			t.Errorf("%v: unknown errors must pass through, got %v", c.in, got)
+		}
+	}
+	if mapSecurityKeyErr(nil) != nil {
+		t.Fatal("nil became an error")
+	}
+	// A key without hmac-secret is not a "key gone": registration must show it.
+	if errors.Is(mapSecurityKeyErr(fido2.ErrNoHMACSecret), sealer.ErrUnknownKey) {
+		t.Fatal("ErrNoHMACSecret was mapped to a soft error")
+	}
+}
+
+func TestEnrollSecurityKeyRefusesNoID(t *testing.T) {
+	env := newKeyEnv(t)
+	if _, err := EnrollSecurityKey(bg, env.tok, nil, "", "x"); err == nil {
+		t.Fatal("empty id accepted")
+	}
+	if env.a.Touches != 0 {
+		t.Fatal("the key was touched for a bad request")
+	}
+}
+
+// A reset key loses its credential: the vault still opens by Touch ID, the
+// key option is skipped with "unknown key", and a new registration re-seals.
+func TestSecurityKeyResetLifecycle(t *testing.T) {
+	env := newKeyEnv(t)
+	env.b.Plugged = false
+	env.enrol(t, "keyA", env.a)
+	disk := randDisk(t)
+	chk := checkOf(disk, "dev")
+	both, err := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"touchid", "keyA"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyOnly, err := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"keyA"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.a.Reset()
+	if _, used, err := openRule(bg, env.impl, env.recs, both, "dev", chk, "x"); err != nil || used[0] != "touchid" {
+		t.Fatalf("Touch ID still opens: %v %v", used, err)
+	}
+	if _, _, err := openRule(bg, env.impl, env.recs, keyOnly, "dev", chk, "x"); !errors.Is(err, ErrRuleNotMet) || !errors.Is(err, sealer.ErrUnknownKey) {
+		t.Fatalf("reset key: %v", err)
+	}
+	// Register the same physical key again under a new id and re-seal.
+	env.enrol(t, "keyA2", env.a)
+	again, err := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"keyA2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, used, err := openRule(bg, env.impl, env.recs, again, "dev", chk, "x"); err != nil || !bytes.Equal(got, disk) || used[0] != "keyA2" {
+		t.Fatalf("new registration: %v %v", used, err)
+	}
+}
+
+func TestSecurityKeyCancelledContext(t *testing.T) {
+	env := newKeyEnv(t)
+	env.b.Plugged = false
+	env.enrol(t, "keyA", env.a)
+	rec := env.recs[len(env.recs)-1]
+	sk := env.impl[MethodFIDO2]
+	blob, err := sk.Wrap(bg, rec, randDisk(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	cancel()
+	touches := env.a.Touches
+	if _, err := sk.Unwrap(ctx, rec, blob, "x"); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("unwrap: %v", err)
+	}
+	if _, err := sk.Wrap(ctx, rec, randDisk(t)); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("wrap: %v", err)
+	}
+	if env.a.Touches != touches {
+		t.Fatal("a cancelled call touched the key")
+	}
+}

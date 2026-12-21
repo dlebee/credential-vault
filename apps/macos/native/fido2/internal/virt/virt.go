@@ -59,6 +59,11 @@ type Device struct {
 
 	Touch func() bool
 
+	// NoHMAC leaves hmac-secret out of getInfo (a key without the extension).
+	// U2FOnly answers INIT without CBOR support (a U2F-only key). Set them
+	// before the first use.
+	NoHMAC, U2FOnly bool
+
 	// Counters the tests read.
 	Touches, Assertions int
 
@@ -162,7 +167,11 @@ func (d *Device) handle(cid uint32, cmd byte, data []byte) {
 			return
 		}
 		newCID := uint32(0xC0DE0001)
-		resp := append(append([]byte{}, data...), 0, 0, 0, 0, 2, 1, 0, 0, 0x0c) // proto 2, v1.0.0, CBOR+NMSG
+		caps := byte(0x0c) // CBOR + NMSG
+		if d.U2FOnly {
+			caps = 0
+		}
+		resp := append(append([]byte{}, data...), 0, 0, 0, 0, 2, 1, 0, 0, caps) // proto 2, v1.0.0
 		binary.BigEndian.PutUint32(resp[8:12], newCID)
 		d.send(cid, 0x06, resp)
 	case 0x10: // CBOR
@@ -197,7 +206,7 @@ func (d *Device) ctap(cmd byte, body []byte) (byte, []byte) {
 	case 0x04: // getInfo
 		return 0, enc(map[int]any{
 			1: []string{"FIDO_2_0"},
-			2: []string{"hmac-secret"},
+			2: d.extensions(),
 			3: d.aaguid[:],
 			4: map[string]bool{"rk": false, "up": true, "plat": false, "clientPin": d.pinHash != nil},
 			5: 1200,
@@ -461,4 +470,19 @@ func (d *Device) getAssertion(body []byte) (byte, []byte) {
 	sig, _ := ecdsa.SignASN1(rand.Reader, c.key, digest[:])
 	out, _ := em.Marshal(map[int]any{1: map[string]any{"id": c.id, "type": "public-key"}, 2: ad, 3: sig})
 	return 0, out
+}
+
+func (d *Device) extensions() []string {
+	if d.NoHMAC {
+		return []string{}
+	}
+	return []string{"hmac-secret"}
+}
+
+// Reset erases every credential and the PIN, as a factory reset of a real key
+// does: non-resident credential ids stop working.
+func (d *Device) Reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.creds, d.pinHash, d.pinToken, d.retries = nil, nil, nil, 8
 }

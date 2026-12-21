@@ -11,6 +11,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"fmt"
 	"sync"
 
 	port "github.com/dlebee/credential-vault/core/ports/fido2"
@@ -40,6 +41,9 @@ func NewKey() *Key { return &Key{Plugged: true, Touch: true, retries: 8} }
 
 // SetPIN gives the key a PIN.
 func (k *Key) SetPIN(pin string) { k.mu.Lock(); k.pin, k.retries = pin, 8; k.mu.Unlock() }
+
+// Reset erases the key's credentials and PIN, like a factory reset.
+func (k *Key) Reset() { k.mu.Lock(); k.creds, k.pin, k.retries = nil, "", 8; k.mu.Unlock() }
 
 // Retries is the PIN retry counter.
 func (k *Key) Retries() int { k.mu.Lock(); defer k.mu.Unlock(); return k.retries }
@@ -91,6 +95,9 @@ func (k *Key) checkPIN(ctx context.Context, ask port.PINFunc) error {
 }
 
 func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.Credential, error) {
+	if err := ctx.Err(); err != nil {
+		return port.Credential{}, fmt.Errorf("%w: %w", port.ErrNotTouched, err)
+	}
 	ks := t.plugged()
 	if len(ks) == 0 {
 		return port.Credential{}, port.ErrNoKey
@@ -115,6 +122,9 @@ func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.C
 }
 
 func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask port.PINFunc, salt []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", port.ErrNotTouched, err)
+	}
 	if len(salt) != port.SaltLen {
 		return nil, port.ErrNoCredential
 	}

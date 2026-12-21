@@ -59,6 +59,9 @@ func parseSecurityKey(rec MethodRecord) (fido2.Credential, error) {
 // when it has one). The returned record goes into identity.json. The
 // credential id it holds is public; nothing secret is stored.
 func EnrollSecurityKey(ctx context.Context, tok fido2.Token, ask fido2.PINFunc, id, label string) (MethodRecord, error) {
+	if id == "" || strings.Contains(id, "\x00") {
+		return MethodRecord{}, errors.New("vaults: a security key needs a method id")
+	}
 	c, err := tok.Enroll(ctx, fido2RP, ask)
 	if err != nil {
 		return MethodRecord{}, mapSecurityKeyErr(err)

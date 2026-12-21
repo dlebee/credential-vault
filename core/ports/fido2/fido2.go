@@ -37,6 +37,9 @@ var (
 	// ErrNotTouched means the user did not touch the key in time, or
 	// cancelled.
 	ErrNotTouched = errors.New("fido2: the key was not touched")
+	// ErrNoHMACSecret means the key cannot do what the app needs: it is not
+	// a FIDO2 key (a U2F-only key), or it does not offer hmac-secret.
+	ErrNoHMACSecret = errors.New("fido2: this key does not support hmac-secret")
 	// ErrPINNeeded means the key needs a PIN and no PINFunc was given.
 	ErrPINNeeded = errors.New("fido2: the key needs a PIN")
 	// ErrPINInvalid means the PIN was wrong and the user gave up.

@@ -146,6 +146,45 @@ func retries(d *C.fido_dev_t) int {
 	return int(n)
 }
 
+// supportsHMACSecret says whether the key is a FIDO2 key that offers the
+// hmac-secret extension. Without it a credential would enrol and then never
+// give a secret.
+func supportsHMACSecret(d *C.fido_dev_t) bool {
+	if !bool(C.fido_dev_is_fido2(d)) {
+		return false
+	}
+	ci := C.fido_cbor_info_new()
+	defer C.fido_cbor_info_free(&ci)
+	if C.fido_dev_get_cbor_info(d, ci) != C.FIDO_OK {
+		return false
+	}
+	n := int(C.fido_cbor_info_extensions_len(ci))
+	if n == 0 {
+		return false
+	}
+	for _, e := range unsafe.Slice(C.fido_cbor_info_extensions_ptr(ci), n) {
+		if C.GoString(e) == "hmac-secret" {
+			return true
+		}
+	}
+	return false
+}
+
+// openFirst opens the first key that opens. A key that is plugged in but
+// cannot be opened (another program holds it) is reported with its reason, so
+// the person is not told "no key" while one is in the port.
+func openFirst(srcs []source) (*C.fido_dev_t, error) {
+	var last error
+	for _, s := range srcs {
+		d, err := s.open()
+		if err == nil {
+			return d, nil
+		}
+		last = err
+	}
+	return nil, fmt.Errorf("%w: %w", port.ErrNoKey, last)
+}
+
 // withPIN runs op, asking for the PIN when needed and again after a wrong
 // one, until ask gives up or the key blocks.
 func withPIN(ctx context.Context, d *C.fido_dev_t, need bool, ask port.PINFunc, op func(pin *C.char) C.int) error {
@@ -174,6 +213,9 @@ func withPIN(ctx context.Context, d *C.fido_dev_t, need bool, ask port.PINFunc, 
 func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.Credential, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return port.Credential{}, fmt.Errorf("%w: %w", port.ErrNotTouched, err)
+	}
 	srcs, err := t.list()
 	if err != nil {
 		return port.Credential{}, err
@@ -181,11 +223,14 @@ func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.C
 	if len(srcs) == 0 {
 		return port.Credential{}, port.ErrNoKey
 	}
-	d, err := srcs[0].open()
+	d, err := openFirst(srcs)
 	if err != nil {
 		return port.Credential{}, err
 	}
 	defer func() { C.fido_dev_close(d); C.fido_dev_free(&d) }()
+	if !supportsHMACSecret(d) {
+		return port.Credential{}, port.ErrNoHMACSecret
+	}
 	t.setTimeout(d)
 	stop := watch(ctx, d)
 	defer stop()
@@ -248,6 +293,9 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", port.ErrNotTouched, err)
+	}
 	srcs, err := t.list()
 	if err != nil {
 		return nil, err
@@ -258,9 +306,11 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 	crp := C.CString(rp)
 	defer C.free(unsafe.Pointer(crp))
 	var opened bool
+	var lastOpen error
 	for _, src := range srcs {
 		d, err := src.open()
 		if err != nil {
+			lastOpen = err
 			continue
 		}
 		opened = true
@@ -273,7 +323,7 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 		return out, err
 	}
 	if !opened {
-		return nil, port.ErrNoKey
+		return nil, fmt.Errorf("%w: %w", port.ErrNoKey, lastOpen)
 	}
 	return nil, port.ErrNoCredential
 }
