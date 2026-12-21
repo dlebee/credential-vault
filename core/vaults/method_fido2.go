@@ -179,6 +179,20 @@ func (s securityKey) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte
 	return share, nil
 }
 
+// Warm says whether the key of this record has a live token held, so asking it
+// is a touch only. Several keys in one slot: the warm one is asked first.
+func (s securityKey) Warm(ctx context.Context, rec MethodRecord) bool {
+	w, ok := s.tok.(fido2.Warmer)
+	if !ok {
+		return false
+	}
+	c, err := parseSecurityKey(rec)
+	if err != nil {
+		return false
+	}
+	return w.Warm(ctx, fido2RP, c)
+}
+
 // Usable says whether the record is well formed. Whether the key is plugged
 // in is not a property of the record, and asking the key needs a touch.
 func (securityKey) Usable(_ context.Context, rec MethodRecord) bool {

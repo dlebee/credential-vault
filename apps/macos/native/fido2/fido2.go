@@ -353,6 +353,74 @@ func (t *Token) PresentOther(ctx context.Context, rp string, exclude []port.Cred
 	return false
 }
 
+// Warm reports whether the plugged-in key that holds the credential has a held
+// token (so using it needs no PIN).
+func (t *Token) Warm(ctx context.Context, rp string, c port.Credential) bool {
+	if len(c.ID) == 0 {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.held) == 0 {
+		return false
+	}
+	srcs, err := t.list()
+	if err != nil {
+		return false
+	}
+	crp := C.CString(rp)
+	defer C.free(unsafe.Pointer(crp))
+	for _, src := range srcs {
+		if _, ok := t.held[src.path]; !ok {
+			continue
+		}
+		d, err := src.open()
+		if err != nil {
+			continue
+		}
+		ok := holds(d, crp, c.ID) && t.tokenLive(d, crp, c.ID, src.path)
+		C.fido_dev_close(d)
+		C.fido_dev_free(&d)
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+// tokenLive asks the key, silently (no touch), whether it still accepts the
+// token held for it. A token it refuses (expired, or the key was reset) is
+// forgotten. Called with t.mu held.
+func (t *Token) tokenLive(d *C.fido_dev_t, rp *C.char, id []byte, path string) bool {
+	h, ok := t.held[path]
+	if !ok {
+		return false
+	}
+	a := C.fido_assert_new()
+	defer C.fido_assert_free(&a)
+	hash := make([]byte, 32)
+	for _, r := range []C.int{
+		C.fido_assert_set_rp(a, rp),
+		C.fido_assert_set_clientdata_hash(a, (*C.uchar)(&hash[0]), 32),
+		C.fido_assert_allow_cred(a, (*C.uchar)(&id[0]), C.size_t(len(id))),
+		C.fido_assert_set_up(a, C.FIDO_OPT_FALSE),
+	} {
+		if r != C.FIDO_OK {
+			return false
+		}
+	}
+	if C.fido_dev_set_puat(d, (*C.uchar)(&h.b[0]), C.size_t(len(h.b))) != C.FIDO_OK {
+		return false
+	}
+	r := C.fido_dev_get_assert(d, a, nil)
+	C.fido_dev_set_puat(d, nil, 0)
+	if r == C.FIDO_ERR_PIN_AUTH_INVALID || r == C.FIDO_ERR_PIN_TOKEN_EXPIRED {
+		t.dropHeld(path)
+		return false
+	}
+	return r == C.FIDO_OK
+}
+
 // EnrollExcluding registers a key that holds none of the excluded
 // credentials. If every plugged-in key holds one, it is port.ErrAlreadyRegistered.
 func (t *Token) EnrollExcluding(ctx context.Context, rp string, ask port.PINFunc, exclude []port.Credential) (port.Credential, error) {

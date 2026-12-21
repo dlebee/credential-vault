@@ -154,6 +154,13 @@ type confirmFirst struct {
 	vault   string
 }
 
+// Warm passes the wrapped method's answer on, so approvals prefer a key that
+// holds a live token.
+func (c confirmFirst) Warm(ctx context.Context, rec MethodRecord) bool {
+	w, ok := c.Method.(warmer)
+	return ok && w.Warm(ctx, rec)
+}
+
 func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
 	// A security key with a PIN shows who asks and why in its PIN window (Cancel
 	// there is the way to say no), so there is no separate confirmation first:

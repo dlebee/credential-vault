@@ -392,3 +392,52 @@ func TestHeldTokenMakesApprovalsTouchOnly(t *testing.T) {
 		t.Fatal("removing a key did not ask for the PIN although a token was held")
 	}
 }
+
+// Two keys plugged in, each with its own token: an approval goes to the key
+// whose token is still good, so it is a touch only, even when the other key is
+// first in the list.
+func TestApprovalGoesToTheKeyWithALiveToken(t *testing.T) {
+	sim := startSim(t)
+	pins := map[string]string{"Security key": "1234", "Security key 2": "5678"}
+	var asked []string
+	h := newHarness(t, func(cfg *engine.Config) {
+		cfg.SecurityKeys = fido2.NewSocketDir(sim.dir)
+		cfg.SecurityKeyPIN = func(ctx context.Context, _ int) (string, error) {
+			asked = append(asked, portfido2.KeyName(ctx))
+			return pins[portfido2.KeyName(ctx)], nil
+		}
+	})
+	ctx := context.Background()
+	sim.auto("a", true)
+	sim.auto("b", true)
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.SetupFinish(vaults.WithDeferredSetup(ctx), vaults.MethodFIDO2); err != nil {
+		t.Fatal(err)
+	}
+	sim.plug("b", true)
+	if err := h.eng.AddUnlockMethod(vaults.WithAfterSetup(ctx), vaults.MethodFIDO2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.SetupCommit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	// Both keys hold a token from setup. Unplug A (a use without it drops its
+	// token), then plug it back: A is cold, B is warm, and A is first in the list.
+	sim.plug("a", false)
+	if _, err := h.eng.CreateVault(ctx, "dev", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatalf("create with B alone: %v", err)
+	}
+	sim.plug("a", true)
+	asked = nil
+	if _, err := h.eng.CreateVault(ctx, "ops", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatalf("create with both plugged in: %v", err)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("the PIN was asked (%v) although B holds a live token", asked)
+	}
+}

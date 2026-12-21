@@ -237,6 +237,7 @@ func openRuleWith(ctx context.Context, impl map[string]Method, recs []MethodReco
 				}
 			}
 		}
+		options = warmFirst(ctx, options, recs, impl)
 		answered := len(got)
 		for _, o := range options {
 			rec, ok := findMethod(recs, o.Method)
@@ -296,4 +297,46 @@ func openRuleWith(ctx context.Context, impl map[string]Method, recs []MethodReco
 		return nil, used, errCheck
 	}
 	return key, used, nil
+}
+
+// warmer is a method that can say whether asking it now is a touch only.
+type warmer interface {
+	Warm(ctx context.Context, rec MethodRecord) bool
+}
+
+// warmFirst reorders the options that can be warm (security keys) among their
+// own places: those whose key already holds a live token come first. Other
+// methods keep their place, so the default order is not changed. With several
+// keys plugged in, an approval then goes to one that needs only a touch, and
+// the PIN is asked only when none does.
+func warmFirst(ctx context.Context, options []optionDisk, recs []MethodRecord, impl map[string]Method) []optionDisk {
+	if len(options) < 2 {
+		return options
+	}
+	var at []int
+	var warm, cold []optionDisk
+	for i, o := range options {
+		rec, ok := findMethod(recs, o.Method)
+		if !ok {
+			continue
+		}
+		w, ok := impl[rec.Kind].(warmer)
+		if !ok {
+			continue
+		}
+		at = append(at, i)
+		if w.Warm(ctx, rec) {
+			warm = append(warm, o)
+		} else {
+			cold = append(cold, o)
+		}
+	}
+	if len(warm) == 0 || len(cold) == 0 {
+		return options
+	}
+	out := append([]optionDisk(nil), options...)
+	for n, o := range append(warm, cold...) {
+		out[at[n]] = o
+	}
+	return out
 }

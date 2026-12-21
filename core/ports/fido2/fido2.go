@@ -83,6 +83,14 @@ type Excluder interface {
 	PresentOther(ctx context.Context, rpID string, exclude []Credential) bool
 }
 
+// Warmer is a Token that can say, without a prompt, whether the plugged-in key
+// holding a credential has a PIN/UV token held now, so an approval with it is a
+// touch only. The key may still refuse the token (it expired); that falls back
+// to its PIN.
+type Warmer interface {
+	Warm(ctx context.Context, rpID string, c Credential) bool
+}
+
 type keyNameKey struct{}
 
 // WithKeyName tells a PIN function which key it is asking for (the name the
