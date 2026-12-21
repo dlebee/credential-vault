@@ -52,44 +52,46 @@ func (e *keyEnv) enrol(t *testing.T, id string, which *keyfake.Key) {
 func TestSecurityKeyAloneOpensAndCountsTouches(t *testing.T) {
 	env := newKeyEnv(t)
 	env.enrol(t, "keyA", env.a)
-	disk := randDisk(t)
+	master := randDisk(t)
 	before := env.a.Touches
-	r, err := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"keyA"}})
+	r, err := protect(bg, env.impl, env.recs, master, 1, [][]string{{"keyA"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if env.a.Touches-before != 1 {
 		t.Fatalf("sealing used %d touches, want 1", env.a.Touches-before)
 	}
-	got, used, err := openRule(bg, env.impl, env.recs, r, "dev", checkOf(disk, "dev"), "unlock dev")
-	if err != nil || !bytes.Equal(got, disk) || len(used) != 1 || used[0] != "keyA" {
+	got, used, err := openRule(bg, env.impl, env.recs, r, masterCheckLabel, checkOf(master, masterCheckLabel), "unlock vaults")
+	if err != nil || !bytes.Equal(got, master) || len(used) != 1 || used[0] != "keyA" {
 		t.Fatalf("open: %v %v", used, err)
 	}
 }
 
-// Every seal draws its own salt, so two sealed blobs from one key differ and
-// a blob cannot be swapped for another one.
+// Every seal draws its own salt, so two sealed blobs of one master key under
+// one key differ (changing the rule reseals), and a share cannot be swapped
+// in from another installation's rule.
 func TestSecurityKeyEachSealGetsItsOwnSalt(t *testing.T) {
 	env := newKeyEnv(t)
 	env.enrol(t, "keyA", env.a)
-	d1, d2 := randDisk(t), randDisk(t)
-	r1, err1 := protect(bg, env.impl, env.recs, d1, 1, [][]string{{"keyA"}})
-	r2, err2 := protect(bg, env.impl, env.recs, d2, 1, [][]string{{"keyA"}})
-	if err1 != nil || err2 != nil {
-		t.Fatal(err1, err2)
+	master, other := randDisk(t), randDisk(t)
+	r1, err1 := protect(bg, env.impl, env.recs, master, 1, [][]string{{"keyA"}})
+	r2, err2 := protect(bg, env.impl, env.recs, other, 1, [][]string{{"keyA"}})
+	r3, err3 := protect(bg, env.impl, env.recs, master, 1, [][]string{{"keyA"}})
+	if err1 != nil || err2 != nil || err3 != nil {
+		t.Fatal(err1, err2, err3)
 	}
-	s1, s2 := r1.Slots[0].Options[0].Sealed, r2.Slots[0].Options[0].Sealed
-	if bytes.Equal(s1[4:36], s2[4:36]) {
+	s1, s2, s3 := r1.Slots[0].Options[0].Sealed, r2.Slots[0].Options[0].Sealed, r3.Slots[0].Options[0].Sealed
+	if bytes.Equal(s1[4:36], s2[4:36]) || bytes.Equal(s1[4:36], s3[4:36]) {
 		t.Fatal("two seals got the same salt")
 	}
-	// A share from one vault does not open under the other vault's check.
-	if _, _, err := openRule(bg, env.impl, env.recs, r1, "prod", checkOf(d2, "prod"), "x"); err == nil {
-		t.Fatal("opened with another vault's check")
+	// Another installation's rule does not open under this master's check.
+	if _, _, err := openRule(bg, env.impl, env.recs, r2, masterCheckLabel, checkOf(master, masterCheckLabel), "x"); err == nil {
+		t.Fatal("opened with another installation's check")
 	}
-	// Swap the sealed shares between vaults: GCM opens (same key), the rule's
-	// check refuses.
+	// Swap the sealed share in from the other installation: the blob opens
+	// (same credential), the rule's check refuses.
 	r1.Slots[0].Options[0].Sealed = s2
-	if _, _, err := openRule(bg, env.impl, env.recs, r1, "dev", checkOf(d1, "dev"), "x"); !errors.Is(err, ErrSealed) {
+	if _, _, err := openRule(bg, env.impl, env.recs, r1, masterCheckLabel, checkOf(master, masterCheckLabel), "x"); !errors.Is(err, ErrSealed) {
 		t.Fatalf("swapped share: %v", err)
 	}
 }
@@ -98,15 +100,15 @@ func TestSecurityKeyTouchIDAndKeyWithSpare(t *testing.T) {
 	env := newKeyEnv(t)
 	env.enrol(t, "keyA", env.a)
 	env.enrol(t, "keyB", env.b)
-	disk := randDisk(t)
+	master := randDisk(t)
 	// Touch ID and (key A or its spare B): K=2 over two slots.
-	r, err := protect(bg, env.impl, env.recs, disk, 2, [][]string{{"touchid"}, {"keyA", "keyB"}})
+	r, err := protect(bg, env.impl, env.recs, master, 2, [][]string{{"touchid"}, {"keyA", "keyB"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chk := checkOf(disk, "prod")
+	chk := checkOf(master, masterCheckLabel)
 	open := func() ([]string, error) {
-		_, used, err := openRule(bg, env.impl, env.recs, r, "prod", chk, "unlock prod")
+		_, used, err := openRule(bg, env.impl, env.recs, r, masterCheckLabel, chk, "unlock vaults")
 		return used, err
 	}
 	if used, err := open(); err != nil || used[1] != "keyA" {
@@ -130,17 +132,17 @@ func TestSecurityKeyTouchIDAndKeyWithSpare(t *testing.T) {
 func TestSecurityKeyNotTouchedAndWrongKey(t *testing.T) {
 	env := newKeyEnv(t)
 	env.enrol(t, "keyA", env.a)
-	disk := randDisk(t)
-	r, _ := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"keyA"}})
-	chk := checkOf(disk, "dev")
+	master := randDisk(t)
+	r, _ := protect(bg, env.impl, env.recs, master, 1, [][]string{{"keyA"}})
+	chk := checkOf(master, masterCheckLabel)
 	env.a.Touch = false
-	if _, _, err := openRule(bg, env.impl, env.recs, r, "dev", chk, "x"); !errors.Is(err, ErrRuleNotMet) || !errors.Is(err, ErrNotApproved) {
+	if _, _, err := openRule(bg, env.impl, env.recs, r, masterCheckLabel, chk, "x"); !errors.Is(err, ErrRuleNotMet) || !errors.Is(err, ErrNotApproved) {
 		t.Fatalf("not touched: %v", err)
 	}
 	env.a.Touch = true
 	// Only the spare is plugged in and it never held the credential.
 	env.a.Plugged = false
-	if _, _, err := openRule(bg, env.impl, env.recs, r, "dev", chk, "x"); !errors.Is(err, ErrRuleNotMet) || !errors.Is(err, sealer.ErrUnknownKey) {
+	if _, _, err := openRule(bg, env.impl, env.recs, r, masterCheckLabel, chk, "x"); !errors.Is(err, ErrRuleNotMet) || !errors.Is(err, sealer.ErrUnknownKey) {
 		t.Fatalf("wrong key: %v", err)
 	}
 	// Enrolling with no key plugged in.
@@ -159,18 +161,18 @@ func TestSecurityKeyPIN(t *testing.T) {
 	if !strings.HasPrefix(env.recs[len(env.recs)-1].Key.ID, "fido2:v1:1:") {
 		t.Fatal("a key with a PIN must be enrolled with UV")
 	}
-	disk := randDisk(t)
-	r, err := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"keyA"}})
+	master := randDisk(t)
+	r, err := protect(bg, env.impl, env.recs, master, 1, [][]string{{"keyA"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	chk := checkOf(disk, "dev")
-	if got, _, err := openRule(bg, env.impl, env.recs, r, "dev", chk, "x"); err != nil || !bytes.Equal(got, disk) {
+	chk := checkOf(master, masterCheckLabel)
+	if got, _, err := openRule(bg, env.impl, env.recs, r, masterCheckLabel, chk, "x"); err != nil || !bytes.Equal(got, master) {
 		t.Fatalf("open with PIN: %v", err)
 	}
 	// Wrong PIN until the key blocks: a dead key, said as such.
 	env.pin = "nope"
-	_, _, err = openRule(bg, env.impl, env.recs, r, "dev", chk, "x")
+	_, _, err = openRule(bg, env.impl, env.recs, r, masterCheckLabel, chk, "x")
 	if !errors.Is(err, ErrRuleNotMet) || !errors.Is(err, sealer.ErrKeyInvalidated) || !errors.Is(err, fido2.ErrPINBlocked) {
 		t.Fatalf("blocked PIN: %v", err)
 	}
@@ -278,36 +280,36 @@ func TestEnrollSecurityKeyRefusesNoID(t *testing.T) {
 	}
 }
 
-// A reset key loses its credential: the vault still opens by Touch ID, the
+// A reset key loses its credential: the installation still opens by Touch ID, the
 // key option is skipped with "unknown key", and a new registration re-seals.
 func TestSecurityKeyResetLifecycle(t *testing.T) {
 	env := newKeyEnv(t)
 	env.b.Plugged = false
 	env.enrol(t, "keyA", env.a)
-	disk := randDisk(t)
-	chk := checkOf(disk, "dev")
-	both, err := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"touchid", "keyA"}})
+	master := randDisk(t)
+	chk := checkOf(master, masterCheckLabel)
+	both, err := protect(bg, env.impl, env.recs, master, 1, [][]string{{"touchid", "keyA"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyOnly, err := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"keyA"}})
+	keyOnly, err := protect(bg, env.impl, env.recs, master, 1, [][]string{{"keyA"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	env.a.Reset()
-	if _, used, err := openRule(bg, env.impl, env.recs, both, "dev", chk, "x"); err != nil || used[0] != "touchid" {
+	if _, used, err := openRule(bg, env.impl, env.recs, both, masterCheckLabel, chk, "x"); err != nil || used[0] != "touchid" {
 		t.Fatalf("Touch ID still opens: %v %v", used, err)
 	}
-	if _, _, err := openRule(bg, env.impl, env.recs, keyOnly, "dev", chk, "x"); !errors.Is(err, ErrRuleNotMet) || !errors.Is(err, sealer.ErrUnknownKey) {
+	if _, _, err := openRule(bg, env.impl, env.recs, keyOnly, masterCheckLabel, chk, "x"); !errors.Is(err, ErrRuleNotMet) || !errors.Is(err, sealer.ErrUnknownKey) {
 		t.Fatalf("reset key: %v", err)
 	}
 	// Register the same physical key again under a new id and re-seal.
 	env.enrol(t, "keyA2", env.a)
-	again, err := protect(bg, env.impl, env.recs, disk, 1, [][]string{{"keyA2"}})
+	again, err := protect(bg, env.impl, env.recs, master, 1, [][]string{{"keyA2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, used, err := openRule(bg, env.impl, env.recs, again, "dev", chk, "x"); err != nil || !bytes.Equal(got, disk) || used[0] != "keyA2" {
+	if got, used, err := openRule(bg, env.impl, env.recs, again, masterCheckLabel, chk, "x"); err != nil || !bytes.Equal(got, master) || used[0] != "keyA2" {
 		t.Fatalf("new registration: %v %v", used, err)
 	}
 }

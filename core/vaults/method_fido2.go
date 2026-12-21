@@ -181,3 +181,41 @@ func (securityKey) Usable(_ context.Context, rec MethodRecord) bool {
 // credential stays registered on the physical key, harmlessly, until the
 // key is reset.
 func (securityKey) Forget(context.Context, MethodRecord) error { return nil }
+
+// Available says, without a touch, whether a security key can be
+// registered now: this build talks to security keys and one is plugged in.
+// It makes securityKey an [Enroller], so registration goes through the
+// shared [Manager.EnrollMethod] flow like every other method.
+func (s securityKey) Available(ctx context.Context) error {
+	if s.tok == nil {
+		return errSecurityKeysUnavailable
+	}
+	if !s.tok.Present(ctx) {
+		return errors.New("vaults: security key: plug in the key to register it")
+	}
+	return nil
+}
+
+// Enroll registers the plugged-in key: one touch, and its PIN when it has
+// one. Called by [Manager.EnrollMethod].
+func (s securityKey) Enroll(ctx context.Context, id, label string) (MethodRecord, error) {
+	if s.tok == nil {
+		return MethodRecord{}, errSecurityKeysUnavailable
+	}
+	return EnrollSecurityKey(ctx, s.tok, s.ask, id, label)
+}
+
+var errSecurityKeysUnavailable = errors.New("vaults: security keys are not available on this Mac")
+
+// EnrollSecurityKey registers the plugged-in security key as an unlock
+// method of this installation, through the shared [Manager.EnrollMethod]
+// flow. The method is global: it is not tied to a vault and opens nothing by
+// itself. It only becomes part of how vaults open once [Manager.AddToRule]
+// or [Manager.SetUnlockRule] puts it in a slot, and that needs the current
+// rule. A spare key is registered the same way, under its own id.
+func (m *Manager) EnrollSecurityKey(ctx context.Context, id, label string) error {
+	if m.secKeys == nil {
+		return errSecurityKeysUnavailable
+	}
+	return m.EnrollMethod(ctx, MethodFIDO2, id, label)
+}
