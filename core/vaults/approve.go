@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"strings"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -154,6 +155,20 @@ type confirmFirst struct {
 }
 
 func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
+	// A security key with a PIN shows who asks and why in its PIN window (Cancel
+	// there is the way to say no), so there is no separate confirmation first:
+	// PIN, then touch. A key with no PIN has no window of its own: it keeps the
+	// confirmation.
+	if rec.Kind == MethodFIDO2 {
+		if cred, err := parseSecurityKey(rec); err == nil && cred.UV {
+			if e, ok := c.Method.(Enroller); ok {
+				if err := e.Available(ctx); err != nil {
+					return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
+				}
+			}
+			return c.Method.Unwrap(fido2.WithReason(ctx, reason), rec, sealed, reason)
+		}
+	}
 	if c.confirm == nil {
 		return nil, fmt.Errorf("%w: %s cannot show what it approves", sealer.ErrUnknownKey, rec.ID)
 	}

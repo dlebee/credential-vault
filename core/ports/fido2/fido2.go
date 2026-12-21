@@ -116,3 +116,17 @@ func KeyRole(ctx context.Context) string {
 	r, _ := ctx.Value(keyRoleKey{}).(string)
 	return r
 }
+
+type reasonKey struct{}
+
+// WithReason carries who is asking and why (the approval's reason), so a PIN
+// window can show it instead of a separate confirmation window.
+func WithReason(ctx context.Context, reason string) context.Context {
+	return context.WithValue(ctx, reasonKey{}, reason)
+}
+
+// Reason is the text given with [WithReason], or "".
+func Reason(ctx context.Context) string {
+	r, _ := ctx.Value(reasonKey{}).(string)
+	return r
+}

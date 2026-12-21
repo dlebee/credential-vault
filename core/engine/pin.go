@@ -28,6 +28,7 @@ func pinFromPrompt(a prompt.PINAsker) fido2.PINFunc {
 		if n != "" {
 			q = " “" + n + "”"
 		}
+		asked := fido2.Reason(ctx)
 		switch fido2.KeyRole(ctx) {
 		case fido2.RoleCurrent:
 			reason = "Enter the PIN of your current security key" + q + "."
@@ -37,6 +38,10 @@ func pinFromPrompt(a prompt.PINAsker) fido2.PINFunc {
 			if n != "" {
 				reason = "Credential Vault needs the PIN of your security key" + q + "."
 			}
+		}
+		if asked != "" {
+			// Who is asking and why, in the PIN window itself.
+			reason = asked + " — " + reason
 		}
 		b, err := a.AskPIN(ctx, prompt.PINRequest{Reason: reason, Retries: max(retries, 0)})
 		defer wipeBytes(b)

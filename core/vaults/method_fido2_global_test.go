@@ -520,3 +520,47 @@ func TestTheSameKeyIsNotAddedTwice(t *testing.T) {
 		t.Fatalf("a third add with both keys known: %v", err)
 	}
 }
+
+// A security key with a PIN shows who asks and why in its PIN window, with no
+// separate confirmation first (PIN, then touch). A key with no PIN has no
+// window of its own and keeps the confirmation.
+func TestKeyWithAPINHasNoSeparateConfirmation(t *testing.T) {
+	for _, withPIN := range []bool{true, false} {
+		k := newKeyRig(t)
+		if withPIN {
+			k.a.SetPIN("4821")
+		}
+		var reasons []string
+		m, err := Open(Config{Root: k.root, Sealer: k.enc, Approver: bioOK{}, SecurityKeys: k.tok,
+			SecurityKeyPIN: func(ctx context.Context, _ int) (string, error) {
+				reasons = append(reasons, portfido2.Reason(ctx))
+				return "4821", nil
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		k.m = m
+		k.b.Plugged = false
+		if err := m.BeginSetup(ctxb, func(string) error { return nil }, func(string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.FinishSetup(ctxb, MethodFIDO2); err != nil {
+			t.Fatal(err)
+		}
+		conf := &confirmLog{ok: true}
+		m.confirm = conf.fn
+		reasons = nil
+		k.create("dev")
+		shown := len(conf.shown())
+		if withPIN {
+			if shown != 0 {
+				t.Fatalf("a key with a PIN showed %d confirmation windows", shown)
+			}
+			if len(reasons) == 0 || !strings.Contains(reasons[0], "dev") {
+				t.Fatalf("the PIN window did not carry who asks and why: %q", reasons)
+			}
+		} else if shown == 0 {
+			t.Fatal("a key with no PIN showed no confirmation at all")
+		}
+	}
+}
