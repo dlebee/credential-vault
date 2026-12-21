@@ -224,7 +224,8 @@ export function createFakeBridge(overrides = {}) {
   // state.securityKey / state.passkey: undefined is a build without the
   // method; "available", or the reason it cannot be set up now.
   function extraMethod(kind, st) {
-    if (st === undefined) return { kind, built: false };
+    // As the engine: a kind this build has no port for is not listed.
+    if (st === undefined) return null;
     if (st === "available") return { kind, built: true, availability: "available" };
     // As the engine: a reason that says this build cannot offer the kind
     // makes it "not built" ("Coming soon"), with the reason as the detail.
@@ -249,7 +250,7 @@ export function createFakeBridge(overrides = {}) {
     const t = state.touchID || "available";
     const pw = state.macPassword ? { kind: "macpassword", built: true, availability: state.macPassword } : { kind: "macpassword", built: false };
     return {
-      methods: [{ kind: "touchid", built: true, availability: t }, pw, extraMethod("fido2", state.securityKey), extraMethod("passkey", state.passkey)].map((m) => ({ ...m, name: KIND_NAMES[m.kind] })),
+      methods: [{ kind: "touchid", built: true, availability: t }, pw, extraMethod("fido2", state.securityKey), extraMethod("passkey", state.passkey)].filter(Boolean).map((m) => ({ ...m, name: KIND_NAMES[m.kind] })),
       canFinish: t !== "not-available" || state.macPassword === "available" || state.securityKey === "available" || state.passkey === "available",
       pending: !!state.setupPending,
     };

@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	fido2port "github.com/dlebee/credential-vault/core/ports/fido2"
+	passkeyport "github.com/dlebee/credential-vault/core/ports/passkey"
 	"io"
 	"log"
 	"net"
@@ -137,12 +139,12 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Approver:  approver,
 		TouchID:   biometric.NewChecker(),
 		Sealer:    seal,
-		Passkey:   passkey.New(),
+		Passkey:   passkeyPort(),
 		PasskeyRP: passkeyRP,
 		// Security keys through libfido2. A key's PIN is asked in the
 		// native prompt's PIN window (Prompt below), with secure keyboard
 		// entry.
-		SecurityKeys: fido2.New(),
+		SecurityKeys: securityKeyPort(),
 		MacPassword:  macPw,
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),
@@ -299,4 +301,21 @@ func (a *App) Shutdown() error {
 		}
 	}
 	return first
+}
+
+// passkeyPort is the iPhone passkey port, or nil while moreMethods is off.
+// It returns the interface, so off is a true nil.
+func passkeyPort() passkeyport.Passkey {
+	if moreMethods != "1" {
+		return nil
+	}
+	return passkey.New()
+}
+
+// securityKeyPort is the security key port, or nil while moreMethods is off.
+func securityKeyPort() fido2port.Token {
+	if moreMethods != "1" {
+		return nil
+	}
+	return fido2.New()
 }

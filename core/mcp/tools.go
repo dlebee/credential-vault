@@ -61,7 +61,7 @@ var Tools = []Tool{
 		Schema: obj(map[string]any{"vault": pVault,
 			"reason":  map[string]any{"type": "string", "maxLength": 300, "description": "What you will do, in a few words, e.g. \"run kubectl get pods in prod-eu\". Shown to the user in quotes, cut to 100 characters."},
 			"minutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "A shorter window than the vault's own (optional). Never longer."},
-			"method":  map[string]any{"type": "string", "maxLength": 64, "description": "An unlock method id from whoami's unlockMethods to ask instead of the user's primary one (optional), e.g. when the user says to use their security key. It never lowers what the user's unlock rule requires."}},
+			"method":  map[string]any{"type": "string", "maxLength": 64, "description": "An unlock method id from whoami's unlockMethods to ask instead of the user's primary one (optional), e.g. when the user says to use another of their methods. It never lowers what the user's unlock rule requires."}},
 			"vault", "reason")},
 	{Name: "lock_vault",
 		Desc:   "Lock a vault now and power it off. No approval needed.",

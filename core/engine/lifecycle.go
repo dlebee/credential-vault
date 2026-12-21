@@ -904,6 +904,10 @@ func (e *Engine) SetupOptions(ctx context.Context) SetupOptions {
 	}
 	for _, k := range laterMethodKinds {
 		info, built := enrollable[k]
+		// A kind this build has no port for is not listed at all.
+		if !built {
+			continue
+		}
 		// A kind this build cannot offer at all (no passkey domain, no
 		// libfido2) is listed as not built: "Coming soon", never offered.
 		built = built && !info.NotBuilt

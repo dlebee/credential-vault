@@ -2295,7 +2295,9 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
   const enrollInfo = pick(unlock, "enrollInfo", "EnrollInfo") || {};
   const canEnrol = (kind) => Object.prototype.hasOwnProperty.call(enrollable, kind);
   const kindNames = pick(unlock, "kindNames", "KindNames") || {};
-  const toAdd = LATER_METHODS.filter((l) => !kinds.includes(l.kind)).map((l) => ({ kind: l.kind, name: title(kindNames[l.kind] || l.kind) }));
+  // Only kinds this build can register are listed: a kind the core reports
+  // nothing for (not released yet) is not shown at all.
+  const toAdd = LATER_METHODS.filter((l) => !kinds.includes(l.kind) && canEnrol(l.kind)).map((l) => ({ kind: l.kind, name: title(kindNames[l.kind] || l.kind) }));
   const inRule = new Set(slots.flatMap((sl) => asArray(sl)));
   const ruleCount = methods.filter((m) => inRule.has(pick(m, "id", "ID"))).length;
   const simple = slots.length === 1 && (pick(unlock, "k", "K") || 1) === 1;

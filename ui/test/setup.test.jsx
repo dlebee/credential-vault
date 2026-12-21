@@ -39,7 +39,8 @@ describe("first-run setup", () => {
     expect(text(root)).toContain("You can add more methods later");
     expect(text(root)).toContain("Your recovery code always works too");
     const items = [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")];
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password", "Security key", "iPhone passkey"]);
+    // Methods this build does not have (security key, passkey) are not shown.
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password"]);
     // Only Touch ID can be chosen; the others say Coming soon. Every row
     // has the same kind of button; only Touch ID carries "Recommended".
     const acts = (i) => [...i.querySelectorAll("button")].filter((b) => !b.classList.contains("info-btn"));
@@ -64,7 +65,7 @@ describe("first-run setup", () => {
     button(root, "Get started").click();
     await waitFor(() => text(root).includes("Choose how to unlock"));
     const items = [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")];
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password", "Security key", "iPhone passkey"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password"]);
     expect(items[0].getAttribute("aria-disabled")).toBe("true");
     expect(items[1].getAttribute("aria-disabled")).toBeNull();
     expect(items[0].textContent).toContain("No Touch ID on this Mac");

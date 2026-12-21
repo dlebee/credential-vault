@@ -3,6 +3,7 @@
 package bridge_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,9 +20,10 @@ func identityExists(t *testing.T, root string) bool {
 	return err == nil
 }
 
-// The first-run setup lists the methods honestly: Touch ID and the Mac
-// password with this Mac's real availability, the later methods as not
-// built.
+// The first-run setup lists what this build has: Touch ID and the Mac
+// password with this Mac's real availability. Methods without a port in
+// this build (security key, passkey: not released yet) are not listed, not
+// offered on the unlock settings, and can be neither set up nor added.
 func TestSetupMethodsListsWhatExists(t *testing.T) {
 	h := newHarness(t, noKeysOrPasskeys)
 	got := h.call("m1", "setup.methods", "{}")
@@ -33,7 +35,7 @@ func TestSetupMethodsListsWhatExists(t *testing.T) {
 		t.Fatalf("options: %v", res)
 	}
 	ms := res["methods"].([]any)
-	if len(ms) != 4 {
+	if len(ms) != 2 {
 		t.Fatalf("methods: %v", ms)
 	}
 	first := ms[0].(map[string]any)
@@ -44,14 +46,30 @@ func TestSetupMethodsListsWhatExists(t *testing.T) {
 	if pw["kind"] != "macpassword" || pw["built"] != true || pw["availability"] != "available" {
 		t.Fatalf("macpassword: %v", pw)
 	}
-	for _, m := range ms[2:] {
-		mm := m.(map[string]any)
-		if mm["built"] != false || mm["availability"] != nil {
-			t.Fatalf("a method that is not built looks usable: %v", mm)
-		}
-	}
 	if h.prompt.ShownCodes() != nil && len(h.prompt.ShownCodes()) != 0 {
 		t.Fatal("listing methods showed a code")
+	}
+	if got := h.call("m2", "setup.recovery", "{}"); got["ok"] != true {
+		t.Fatalf("setup.recovery: %v", got)
+	}
+	for i, kind := range []string{"fido2", "passkey"} {
+		if got := h.call(fmt.Sprintf("m3-%d", i), "setup.finish", `{"method":"`+kind+`"}`); got["ok"] != false {
+			t.Fatalf("set up with hidden %s: %v", kind, got)
+		}
+	}
+	h.approve(1)
+	if got := h.call("m4", "setup.finish", `{"method":"touchid"}`); got["ok"] != true {
+		t.Fatalf("setup.finish touchid: %v", got)
+	}
+	st := h.call("m5", "unlock.settings", "{}")["result"].(map[string]any)
+	en := st["enrollable"].(map[string]any)
+	for _, kind := range []string{"fido2", "passkey"} {
+		if _, ok := en[kind]; ok {
+			t.Fatalf("hidden %s offered: %v", kind, en)
+		}
+		if got := h.call("m6-"+kind, "unlock.add", `{"kind":"`+kind+`"}`); got["ok"] != false {
+			t.Fatalf("added hidden %s: %v", kind, got)
+		}
 	}
 }
 

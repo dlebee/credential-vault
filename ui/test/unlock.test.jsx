@@ -106,14 +106,12 @@ describe("unlock settings", () => {
     expect(cards(root).some((c) => c.getAttribute("aria-label") === "Recovery code")).toBe(false);
     expect(text(root)).toContain("Lost access? Use your recovery code in Settings › Recovery");
     expect(root.querySelector("main a[href='#/DSetRecovery']")).toBeTruthy();
-    // The rest are to add; this fake build offers none of them yet.
-    expect(toAdd(root).map((c) => c.getAttribute("aria-label"))).toEqual(["Mac password", "Security key", "iPhone passkey"]);
-    for (const c of toAdd(root)) {
-      const b = actions(c);
-      expect(b.length).toBe(1);
-      expect(b[0].textContent).toBe("Coming soon");
-      expect(b[0].disabled).toBe(true);
-    }
+    // This fake build can register nothing else: nothing to add, and the
+    // methods it does not have are not shown at all.
+    expect(toAdd(root)).toEqual([]);
+    expect(root.querySelector("[aria-label='Add a method']")).toBeNull();
+    expect(text(root)).not.toContain("Security key");
+    expect(text(root)).not.toContain("iPhone passkey");
     const note = root.querySelector("main [role='note']");
     expect(note && note.textContent).toContain("Only one method opens your vaults");
   });
