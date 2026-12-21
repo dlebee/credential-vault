@@ -126,6 +126,7 @@ type harness struct {
 	eng     *engine.Engine
 	bio     *biofake.Approver
 	touch   *biofake.Checker
+	enc     *sealfake.Enclave
 	pk      *pkfake.Authenticator
 	key     *keyfake.Key
 	hyper   *vmfake.Hypervisor
@@ -266,17 +267,19 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, pk: pk, key: key, root: root, bio: bio, touch: &biofake.Checker{}, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
+	h := &harness{t: t, pk: pk, key: key, root: root, bio: bio, touch: &biofake.Checker{}, enc: enc, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
 	eng, err := engine.New(engine.Config{
-		Root:      root,
-		Approver:  bio,
-		TouchID:   h.touch,
-		Sealer:    enc,
-		Passkey:   pk,
-		PasskeyRP: "keys.example.test",
+		Root:     root,
+		Approver: bio,
+		TouchID:  h.touch,
+		Sealer:   enc,
+		// The fake enclave makes Mac password keys too, as the app's does.
+		MacPassword: enc,
+		Passkey:     pk,
+		PasskeyRP:   "keys.example.test",
 		// No SecurityKeyPIN: the engine asks the fake prompt's PIN window,
 		// as the app asks the native one.
 		SecurityKeys: keyfake.New(key),

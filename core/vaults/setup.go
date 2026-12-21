@@ -136,19 +136,32 @@ func (m *Manager) claimSetup() (func(), error) {
 }
 
 // FinishSetup enrols the chosen unlock method for the begun setup: a new
-// Touch ID key, the unlock rule "Touch ID alone" over the master key, and
-// one Touch ID approval ([SetupFinishReason]) that proves the rule opens
-// it. Only then is identity.json written, once, and recovery.created
-// audited. Touch ID is the only method today; any other is
-// [ErrMethodNotAvailable]. A failure (no Touch ID on this Mac, a
-// cancelled prompt) writes nothing, removes any key it made, and keeps
-// the code waiting so the person can try again.
+// key, the unlock rule "this method alone" over the master key, and one
+// approval ([SetupFinishReason]) with that method that proves the rule
+// opens it. Only then is identity.json written, once, and recovery.created
+// audited. The methods setup can start with are Touch ID and, when this
+// build has it, the Mac password ([MethodMacPassword]), so a Mac without
+// Touch ID can finish setup; any other is [ErrMethodNotAvailable]. A
+// failure (the method is not usable on this Mac, a cancelled prompt)
+// writes nothing, removes any key it made, and keeps the code waiting so
+// the person can try again.
 func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	if method != MethodTouchID {
+	if method != MethodTouchID && method != MethodMacPassword {
 		return fmt.Errorf("%w (%q)", ErrMethodNotAvailable, method)
+	}
+	var pw Enroller
+	if method == MethodMacPassword {
+		e, ok := m.methods()[MethodMacPassword].(Enroller)
+		if !ok {
+			return fmt.Errorf("%w (%q)", ErrMethodNotAvailable, method)
+		}
+		if err := e.Available(ctx); err != nil {
+			return fmt.Errorf("vaults: setup: %w", err)
+		}
+		pw = e
 	}
 	release, err := m.claimSetup()
 	if err != nil {
@@ -169,16 +182,24 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	}
 	master := p.master
 
-	ref, err := m.sealer.CreateKey(ctx, SealerLabel)
-	if err != nil {
-		return fmt.Errorf("vaults: setup: create sign-in key: %w", err)
+	var rec MethodRecord
+	if pw != nil {
+		rec, err = pw.Enroll(ctx, MethodMacPassword, "")
+		if err != nil {
+			return fmt.Errorf("vaults: setup: %w", err)
+		}
+	} else {
+		ref, err := m.sealer.CreateKey(ctx, SealerLabel)
+		if err != nil {
+			return fmt.Errorf("vaults: setup: create sign-in key: %w", err)
+		}
+		rec = MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}
 	}
-	rollback := func() { m.abandonKey(ref) }
+	rollback := func() { m.abandonKey(rec.sealerRef()) }
 
-	// A new installation starts with the unlock rule "Touch ID alone".
+	// A new installation starts with the unlock rule "this method alone".
 	stored, err := m.ruleIdentity(ctx, identityDisk{Created: m.now(), Recovery: p.rec},
-		[]MethodRecord{{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}},
-		master, 1, touchIDOnly())
+		[]MethodRecord{rec}, master, 1, [][]string{{rec.ID}})
 	if err != nil {
 		rollback()
 		return fmt.Errorf("vaults: setup: %w", err)

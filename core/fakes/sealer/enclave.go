@@ -26,12 +26,16 @@ type Enclave struct {
 	gen      uint64
 	keys     map[string]*record
 	noBio    bool
+	noPass   bool
 }
 
 type record struct {
 	label string
 	gen   uint64
 	priv  *ecdh.PrivateKey
+	// password marks a key approved with the login password: Touch ID
+	// being unavailable or the fingerprints changing do not affect it.
+	password bool
 }
 
 // New returns a software enclave that asks approver before every successful
@@ -43,11 +47,38 @@ func New(approver port.Approver) *Enclave {
 	}
 }
 
-var _ port.Sealer = (*Enclave)(nil)
+var (
+	_ port.Sealer       = (*Enclave)(nil)
+	_ port.PasswordKeys = (*Enclave)(nil)
+)
 
 // CreateKey implements port.Sealer. label is stored on the reference and
 // sent as Request.Vault when the key is unwrapped.
 func (e *Enclave) CreateKey(ctx context.Context, label string) (port.KeyRef, error) {
+	return e.create(ctx, label, false)
+}
+
+// CreatePasswordKey implements port.PasswordKeys: a key approved through
+// the same approver, unaffected by SimulateNoBiometry and
+// SimulateEnrollmentChange.
+func (e *Enclave) CreatePasswordKey(ctx context.Context, label string) (port.KeyRef, error) {
+	return e.create(ctx, label, true)
+}
+
+// PasswordAvailable implements port.PasswordKeys.
+func (e *Enclave) PasswordAvailable(ctx context.Context) error {
+	if err := e.ready(ctx); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.noPass {
+		return port.ErrNoPassword
+	}
+	return nil
+}
+
+func (e *Enclave) create(ctx context.Context, label string, password bool) (port.KeyRef, error) {
 	if err := e.ready(ctx); err != nil {
 		return port.KeyRef{}, err
 	}
@@ -55,9 +86,12 @@ func (e *Enclave) CreateKey(ctx context.Context, label string) (port.KeyRef, err
 		return port.KeyRef{}, errors.New("sealer: empty key label")
 	}
 	e.mu.Lock()
-	noBio := e.noBio
+	noBio, noPass := e.noBio, e.noPass
 	e.mu.Unlock()
-	if noBio {
+	if password && noPass {
+		return port.KeyRef{}, port.ErrNoPassword
+	}
+	if !password && noBio {
 		return port.KeyRef{}, port.ErrNoBiometry
 	}
 	priv, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -85,7 +119,7 @@ func (e *Enclave) CreateKey(ctx context.Context, label string) (port.KeyRef, err
 			return port.KeyRef{}, err
 		}
 	}
-	e.keys[id] = &record{label: label, gen: e.gen, priv: priv}
+	e.keys[id] = &record{label: label, gen: e.gen, priv: priv, password: password}
 	return port.KeyRef{ID: id, Label: label}, nil
 }
 
@@ -145,9 +179,12 @@ func (e *Enclave) Unwrap(ctx context.Context, key port.KeyRef, wrapped []byte, r
 		return nil, err
 	}
 	label := rec.label
-	noBio := e.noBio
+	noBio, noPass := e.noBio, e.noPass
 	e.mu.Unlock()
-	if noBio {
+	if rec.password && noPass {
+		return nil, port.ErrNoPassword
+	}
+	if !rec.password && noBio {
 		return nil, port.ErrNoBiometry
 	}
 
@@ -207,8 +244,8 @@ func (e *Enclave) Keys() int {
 	return len(e.keys)
 }
 
-// SimulateEnrollmentChange invalidates every existing key, as a change to
-// the enrolled biometrics does. Keys created after the call are usable.
+// SimulateEnrollmentChange invalidates every existing Touch ID key, as a
+// change to the enrolled biometrics does; password keys keep working. Keys created after the call are usable.
 // Wrap and Unwrap of an invalidated key return ErrKeyInvalidated until Delete.
 func (e *Enclave) SimulateEnrollmentChange() {
 	e.simulateEnrollmentChange()
@@ -227,6 +264,21 @@ func (e *Enclave) SimulateNoBiometry(on bool) {
 	e.mu.Unlock()
 }
 
+// SimulateNoPassword makes the enclave behave like a Mac with no login
+// password: PasswordAvailable and CreatePasswordKey return ErrNoPassword,
+// and so does Unwrap of a password key. Off again with false.
+func (e *Enclave) SimulateNoPassword(on bool) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.noPass = on
+	e.mu.Unlock()
+}
+
+// simulateEnrollmentChange invalidates the Touch ID keys. Password keys
+// are not bound to the fingerprints: they keep working, and keys made
+// later belong to the new generation.
 func (e *Enclave) simulateEnrollmentChange() {
 	if e == nil {
 		return
@@ -235,6 +287,10 @@ func (e *Enclave) simulateEnrollmentChange() {
 	defer e.mu.Unlock()
 	e.gen++
 	for _, rec := range e.keys {
+		if rec.password {
+			rec.gen = e.gen
+			continue
+		}
 		rec.priv = nil
 	}
 }

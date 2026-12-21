@@ -75,6 +75,11 @@ type Config struct {
 	// (they are reported as not approved).
 	SecurityKeys   fido2.Token
 	SecurityKeyPIN fido2.PINFunc
+	// MacPassword makes the keys of the Mac password unlock method (the
+	// native sealer; they are used through Sealer). Nil keeps the method
+	// off. Anyone who knows the login password can then meet a rule it is
+	// in, for every vault.
+	MacPassword sealer.PasswordKeys
 	// Hypervisor creates vault VMs.
 	Hypervisor vm.Hypervisor
 	// Releases updates a plugin installed from a repository. Nil is allowed
@@ -133,6 +138,7 @@ type Engine struct {
 	// in memory (core/statemac).
 	baseApprover biometric.Approver
 	touchID      biometric.Checker
+	macPw        sealer.PasswordKeys
 	keys         *statemac.Keyring
 	bundled      string
 	hyper        vm.Hypervisor
@@ -253,6 +259,7 @@ func New(cfg Config) (*Engine, error) {
 		approver:     keys.Approver(cfg.Approver),
 		baseApprover: cfg.Approver,
 		touchID:      cfg.TouchID,
+		macPw:        cfg.MacPassword,
 		keys:         keys,
 		bundled:      cfg.BundledPlugins,
 		refresh:      map[string]bool{},
@@ -291,6 +298,7 @@ func New(cfg Config) (*Engine, error) {
 		PasskeyRP:      cfg.PasskeyRP,
 		SecurityKeys:   cfg.SecurityKeys,
 		SecurityKeyPIN: securityKeyPIN(cfg),
+		MacPassword:    cfg.MacPassword,
 		// Touch ID approves until the installation uses the unlock rule.
 		Approver:        e.approver,
 		ApprovalConfirm: approvalConfirm(cfg.Prompt),

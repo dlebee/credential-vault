@@ -219,11 +219,14 @@ export function createFakeBridge(overrides = {}) {
 
   const NO_TOUCH =
     "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. Touch ID is the only unlock method for now, so this can't finish on this Mac until Touch ID works. Your recovery code stays valid.";
+  // state.macPassword: undefined is a build without the Mac password
+  // method; "available" or "not-available" mirrors the core's check.
   function setupOptions() {
     const t = state.touchID || "available";
+    const pw = state.macPassword ? { kind: "macpassword", built: true, availability: state.macPassword } : { kind: "macpassword", built: false };
     return {
-      methods: [{ kind: "touchid", built: true, availability: t }, { kind: "macpassword", built: false }, { kind: "fido2", built: false }, { kind: "passkey", built: false }],
-      canFinish: t !== "not-available",
+      methods: [{ kind: "touchid", built: true, availability: t }, pw, { kind: "fido2", built: false }, { kind: "passkey", built: false }],
+      canFinish: t !== "not-available" || state.macPassword === "available",
       pending: !!state.setupPending,
     };
   }
@@ -241,13 +244,16 @@ export function createFakeBridge(overrides = {}) {
       case "setup.methods":
         return setupOptions();
       case "setup.recovery":
-        if (state.touchID === "not-available") throw new Error(NO_TOUCH);
+        if (!setupOptions().canFinish) throw new Error(NO_TOUCH);
         state.setupPending = true;
         return setupOptions();
       case "setup.finish":
-        if (args.method !== "touchid") throw new Error("That unlock method isn't available yet. Touch ID is the only one for now.");
+        if (args.method !== "touchid" && !(args.method === "macpassword" && state.macPassword))
+          throw new Error("That unlock method isn't available yet. Touch ID is the only one for now.");
         if (!state.setupPending) throw new Error("The recovery code waited too long or was not made. Start setup again; it shows a new code.");
-        if (state.touchID === "not-available") throw new Error(NO_TOUCH);
+        if (args.method === "touchid" && state.touchID === "not-available") throw new Error(NO_TOUCH);
+        if (args.method === "macpassword" && state.macPassword !== "available")
+          throw new Error("This Mac has no login password. Set one in System Settings to use the Mac password.");
         state.setupPending = false;
         state.setup = true;
         return { done: true };

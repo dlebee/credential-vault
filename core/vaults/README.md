@@ -92,7 +92,9 @@ Every rule change writes `identity.json` once; a failure leaves the previous rul
 
 A Mac with no usable Touch ID (no sensor, none paired, no fingerprint enrolled) gets `sealer.ErrNoBiometry`, never `ErrNotApproved` or an OS status: setup stops before anything is written or shown; unlock fails and nothing is recovered while the key itself is intact, so it works again once Touch ID is back.
 
-Limitation: with Touch ID the only built-in method, a Mac where the Touch ID key is gone and no new one can be made cannot finish recovery. The 12 words are still right, but `Recover` and `ResetUnlockRule` have no method to save a replacement to; they fail with nothing written, and the vaults stay closed on that Mac until Touch ID can be set up again. The next method (Mac password) is the way out.
+The Mac password (`macpassword`, when `Config.MacPassword` is set) is a second Secure Enclave method: its key is approved with the login password in the system sheet, which shows the reason, so it approves actions without a confirmation window. It is not bound to the fingerprints. Setup can start with it (`FinishSetup(ctx, MethodMacPassword)`), so a Mac without Touch ID can finish setup, and it can be added, stopped and used again like the other methods. Anyone who knows the login password can meet a rule it is in, for every vault.
+
+Limitation: `Recover` only replaces a dead Touch ID key. A Mac where the Touch ID key is gone and no new one can be made, or an installation whose only method is a Mac password key that stopped working, cannot finish recovery in the app: the 12 words are still right, but nothing makes a replacement key and puts it in the rule. `ResetUnlockRule` could, after `EnrollMethod` registers a new key, but the app does not offer that yet. While a Mac password is in the rule beside Touch ID, either one still opens the vaults.
 
 ## Recovery code
 

@@ -1,0 +1,87 @@
+package vaults
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+)
+
+// MethodMacPassword is the kind of the Mac password method: a Secure
+// Enclave key whose every use is approved with this Mac's login password
+// in the system sheet. Like every method it is global: anyone who knows
+// the login password can meet a rule it is in, for every vault.
+const MethodMacPassword = "macpassword"
+
+// macPassword is the Method for the Mac password. It makes its key through
+// the sealer's optional [sealer.PasswordKeys] part and then uses the same
+// sealer as Touch ID: Wrap with the public key and no prompt, Unwrap after
+// the system sheet, which shows the reason word for word.
+type macPassword struct {
+	s    sealer.Sealer
+	keys sealer.PasswordKeys
+}
+
+func (macPassword) Kind() string { return MethodMacPassword }
+
+// Prompt keeps the system's "Use Password…" and shows the reason.
+func (macPassword) Prompt() PromptOptions {
+	return PromptOptions{PasswordFallback: true, ShowsReason: true}
+}
+
+func (p macPassword) Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error) {
+	return p.s.Wrap(ctx, rec.sealerRef(), share)
+}
+
+func (p macPassword) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
+	return p.s.Unwrap(ctx, rec.sealerRef(), sealed, reason)
+}
+
+// Usable wraps a one-byte probe, as Touch ID does: only a key that is gone
+// or no longer valid fails it. The probe ciphertext is discarded.
+func (p macPassword) Usable(ctx context.Context, rec MethodRecord) bool {
+	_, err := p.s.Wrap(ctx, rec.sealerRef(), []byte{0})
+	return !errors.Is(err, sealer.ErrKeyInvalidated) && !errors.Is(err, sealer.ErrUnknownKey)
+}
+
+func (p macPassword) Forget(ctx context.Context, rec MethodRecord) error {
+	if rec.Key.ID == "" {
+		return nil
+	}
+	if err := p.s.Delete(ctx, rec.sealerRef()); err != nil && !errors.Is(err, sealer.ErrUnknownKey) {
+		return err
+	}
+	return nil
+}
+
+// Available says, without a prompt, whether a password key can be made on
+// this Mac now. It makes macPassword an [Enroller].
+func (p macPassword) Available(ctx context.Context) error {
+	if p.keys == nil {
+		return errMacPasswordUnavailable
+	}
+	if err := p.keys.PasswordAvailable(ctx); err != nil {
+		return fmt.Errorf("vaults: Mac password: %w", err)
+	}
+	return nil
+}
+
+// Enroll makes a new password key under id. It does not prompt: the key
+// is first used when [Manager.AddToRule] (or setup) checks the rule. label
+// is only a display name; the key itself carries [SealerLabel].
+func (p macPassword) Enroll(ctx context.Context, id, _ string) (MethodRecord, error) {
+	if err := p.Available(ctx); err != nil {
+		return MethodRecord{}, err
+	}
+	if id == "" {
+		return MethodRecord{}, errors.New("vaults: the Mac password needs a method id")
+	}
+	ref, err := p.keys.CreatePasswordKey(ctx, SealerLabel)
+	if err != nil {
+		return MethodRecord{}, fmt.Errorf("vaults: Mac password: create key: %w", err)
+	}
+	return MethodRecord{ID: id, Kind: MethodMacPassword, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}, nil
+}
+
+var errMacPasswordUnavailable = errors.New("vaults: the Mac password is not available in this build")

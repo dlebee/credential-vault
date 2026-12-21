@@ -104,6 +104,9 @@ func (m *Manager) methods() map[string]Method {
 	if m.secKeys != nil {
 		out[MethodFIDO2] = securityKey{tok: m.secKeys, ask: m.secKeyPIN}
 	}
+	if m.macPw != nil {
+		out[MethodMacPassword] = macPassword{s: m.sealer, keys: m.macPw}
+	}
 	for k, v := range m.testMethods {
 		out[k] = v
 	}

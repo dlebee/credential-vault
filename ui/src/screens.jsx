@@ -85,12 +85,31 @@ function touchIdNow(availability) {
 
 const SETUP_LATER = { macpassword: "Mac password", fido2: "Security key", passkey: "iPhone passkey" };
 
+/** What first-run setup says about the Mac password on this Mac. */
+function macPasswordNow(availability) {
+  return availability === "available"
+    ? { ok: true, text: "Your Mac's login password, in the system's password window. Works without Touch ID." }
+    : { ok: false, text: "Not available on this Mac: set a login password in System Settings first." };
+}
+
+/** The warning every Mac password choice carries: the method is global. */
+export const MAC_PASSWORD_WARNING =
+  "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as Touch ID would.";
+
 export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError }) {
   const current = step;
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
   const touch = methods.find((m) => pick(m, "kind", "Kind") === "touchid");
   const touchState = touchIdNow(touch ? pick(touch, "availability", "Availability") : "");
+  const pw = methods.find((m) => pick(m, "kind", "Kind") === "macpassword" && pick(m, "built", "Built"));
+  const pwState = pw ? macPasswordNow(pick(pw, "availability", "Availability")) : null;
+  const anyOk = touchState.ok || (pwState && pwState.ok);
+  const [chosen, setChosen] = useState("");
+  const choose = (kind) => {
+    setChosen(kind);
+    onChoose(kind);
+  };
   return (
     <main class="page setup-page">
       <div class="setup-card">
@@ -112,8 +131,9 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             </ul>
             {!canFinish ? (
               <p class="mut small" role="note">
-                This Mac has no unlock method Credential Vault can use yet: Touch ID isn't available here, and the other methods aren't built yet.
-                Setup can't finish on this Mac, so it won't show a recovery code it couldn't use. Nothing has been written.
+                This Mac has no unlock method Credential Vault can use yet: Touch ID isn't available here
+                {pw ? ", and this Mac has no login password" : ", and the other methods aren't built yet"}. Setup can't finish on this Mac, so it
+                won't show a recovery code it couldn't use. Nothing has been written.
               </p>
             ) : (
               <p class="mut small">Takes about two minutes</p>
@@ -140,10 +160,22 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
                   <div class="body-strong">Touch ID</div>
                   <div class="mut small">{touchState.text}</div>
                 </div>
-                <button type="button" class="btn p s" onClick={() => onChoose("touchid")} disabled={pending || !touchState.ok}>
-                  {pending ? "Waiting for Touch ID" : "Use Touch ID"}
+                <button type="button" class="btn p s" onClick={() => choose("touchid")} disabled={pending || !touchState.ok}>
+                  {pending && chosen !== "macpassword" ? "Waiting for Touch ID" : "Use Touch ID"}
                 </button>
               </li>
+              {pwState ? (
+                <li class={"setup-method" + (pwState.ok ? "" : " off")} role="listitem" aria-label="Mac password" aria-disabled={pwState.ok ? undefined : "true"}>
+                  <div class="copy">
+                    <div class="body-strong">Mac password</div>
+                    <div class="mut small">{pwState.text}</div>
+                    {pwState.ok ? <div class="mut small">{MAC_PASSWORD_WARNING}</div> : null}
+                  </div>
+                  <button type="button" class={"btn s " + (touchState.ok ? "q" : "p")} onClick={() => choose("macpassword")} disabled={pending || !pwState.ok}>
+                    {pending && chosen === "macpassword" ? "Waiting for your Mac password" : "Use Mac password"}
+                  </button>
+                </li>
+              ) : null}
               {methods
                 .filter((m) => !pick(m, "built", "Built"))
                 .map((m) => {
@@ -158,8 +190,10 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
                   );
                 })}
             </ul>
-            <p class="mut small">You can add more methods later. That comes in an update; today Touch ID is the only one.</p>
-            {!touchState.ok ? (
+            <p class="mut small">
+              {pw ? "You can add more methods later, in Settings." : "You can add more methods later. That comes in an update; today Touch ID is the only one."}
+            </p>
+            {!anyOk ? (
               <p class="mut small" role="note">
                 Nothing is saved until a method is set up. Your recovery code waits for 15 minutes; if Touch ID comes back (open the lid, connect the
                 keyboard), check again.
@@ -183,7 +217,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             </button>
           </div>
         ) : null}
-        {current === 2 && !touchState.ok ? (
+        {current === 2 && !anyOk ? (
           <div class="setup-actions">
             <button type="button" class="btn q" onClick={onCheckAgain} disabled={pending}>
               Check again
@@ -1945,7 +1979,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
   );
 }
 
-const METHOD_NAMES = { touchid: "Touch ID", passkey: "iPhone passkey", fido2: "Security key" };
+const METHOD_NAMES = { touchid: "Touch ID", macpassword: "Mac password", passkey: "iPhone passkey", fido2: "Security key" };
 
 /**
  * A method's name. Ids the app makes are named by their kind: "fido2" is
@@ -2015,9 +2049,10 @@ const METHOD_NOTES = {
     unknown: "",
   },
   macpassword: {
-    about: "The password you sign in to this Mac with.",
-    guards: "Works without Touch ID. It is only as strong as the password: someone who sees or guesses it can open the vaults on this Mac.",
-    unknown: "Not built yet, so nothing about it is checked here.",
+    about: "The password you sign in to this Mac with, typed in the system's password window.",
+    guards:
+      "Works without Touch ID. The key is made in the Secure Enclave and cannot be copied off this Mac, but it is only as strong as the password: someone who sees or guesses it can open every vault on this Mac.",
+    unknown: "Not checked here: whether changing your login password keeps this key working. If it stops working, use your recovery code.",
   },
   fido2: {
     about: "A FIDO2 key such as a YubiKey. A spare key counts as the same key.",
@@ -2149,6 +2184,11 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                   <span class="mut small">{st.config}</span>
                   <span class="mut small">{st.device}</span>
                   {kind === "touchid" && touchNow ? <span class="mut small">{touchNow}</span> : null}
+                  {kind === "macpassword" ? (
+                    <span class="small" role="note">
+                      {MAC_PASSWORD_WARNING}
+                    </span>
+                  ) : null}
                   {canEnrol(kind) && inRule.has(id) && ruleCount > 1 ? (
                     <button type="button" class="btn s" onClick={() => onStop && onStop(id)} disabled={!!pending}>
                       {pending === "stop:" + id ? "Waiting for approval" : "Stop using"}
@@ -2194,7 +2234,16 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                     <span class="mut small">Can't be added on this Mac now: {why}</span>
                   ) : (
                     <>
-                      <span class="mut small">One Touch ID for the current rule, then this method's own approval. Your recovery code stays.</span>
+                      {l.kind === "macpassword" ? (
+                        <>
+                          <span class="small" role="note">
+                            {MAC_PASSWORD_WARNING}
+                          </span>
+                          <span class="mut small">One approval with your current method, then your Mac password in the system window. Your recovery code stays.</span>
+                        </>
+                      ) : (
+                        <span class="mut small">One Touch ID for the current rule, then this method's own approval. Your recovery code stays.</span>
+                      )}
                       <button type="button" class="btn s" onClick={() => onAdd && onAdd(l.kind)} disabled={!!pending}>
                         {pending === "add:" + l.kind ? "Waiting for approval" : "Add…"}
                       </button>

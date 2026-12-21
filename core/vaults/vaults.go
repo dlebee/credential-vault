@@ -352,6 +352,10 @@ type Config struct {
 	SecurityKeys fido2.Token
 	// SecurityKeyPIN asks the user for a key's PIN, only when the key has one.
 	SecurityKeyPIN fido2.PINFunc
+	// MacPassword makes the keys of the Mac password unlock method; they are
+	// then used through Sealer. Nil means the "macpassword" method is not
+	// built in on this machine.
+	MacPassword sealer.PasswordKeys
 }
 
 // Manager is the vault lifecycle for one root directory.
@@ -378,6 +382,7 @@ type Manager struct {
 	passkeyRP string
 	secKeys   fido2.Token
 	secKeyPIN fido2.PINFunc
+	macPw     sealer.PasswordKeys
 
 	mu        sync.Mutex
 	windows   map[string]*window
@@ -449,6 +454,7 @@ func Open(cfg Config) (*Manager, error) {
 		keys:          cfg.Keys,
 		passkey:       cfg.Passkey,
 		passkeyRP:     cfg.PasskeyRP,
+		macPw:         cfg.MacPassword,
 	}
 	if m.keys == nil {
 		m.keys = statemac.New()

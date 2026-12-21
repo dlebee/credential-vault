@@ -67,3 +67,24 @@ var ErrNoBiometry = errors.New("sealer: Touch ID is not available on this Mac")
 // (no Secure Enclave, a key that could not be made or loaded). The wrapped
 // text carries the OS detail.
 var ErrEnclave = errors.New("sealer: the Secure Enclave reported an error")
+
+// PasswordKeys is the optional part of a Sealer that makes keys approved
+// with the Mac's login password instead of Touch ID (the "macpassword"
+// unlock method). The keys it makes are used through the same Sealer: Wrap
+// needs no approval, Unwrap shows the system sheet, which asks for the
+// login password and shows the reason, and Delete removes the key. They
+// are not bound to the fingerprints. A sealer without this part has
+// no Mac password method.
+type PasswordKeys interface {
+	// PasswordAvailable reports, without a prompt, whether a password key
+	// can be made and used now. A non-nil error is the reason to show;
+	// ErrNoPassword when this Mac has no login password.
+	PasswordAvailable(ctx context.Context) error
+	// CreatePasswordKey is CreateKey for a key approved with the login
+	// password. It does not prompt.
+	CreatePasswordKey(ctx context.Context, label string) (KeyRef, error)
+}
+
+// ErrNoPassword means this Mac has no login password, so a password key
+// can be neither made nor approved.
+var ErrNoPassword = errors.New("sealer: this Mac has no login password")

@@ -225,12 +225,15 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	if a.Method != vaults.MethodTouchID {
-		return nil, errf("That unlock method isn't available yet. Touch ID is the only one for now.")
+	if a.Method != vaults.MethodTouchID && a.Method != vaults.MethodMacPassword {
+		return nil, errf("That unlock method isn't available yet. Set up with Touch ID or your Mac password; add others later in Settings.")
 	}
 	if err := b.core.SetupFinish(ctx, a.Method); err != nil {
 		if errors.Is(err, vaults.ErrNoPendingSetup) {
 			return nil, errf("The recovery code waited too long or was not made. Start setup again; it shows a new code.")
+		}
+		if a.Method == vaults.MethodMacPassword && errors.Is(err, sealer.ErrNotApproved) {
+			return nil, errf("The Mac password was not entered. Try again.")
 		}
 		return nil, mapApprove(err)
 	}
@@ -1250,6 +1253,9 @@ func mapUserErr(err error) error {
 	}
 	if errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrEnclave) {
 		return err // userError words these; never relabel them "not approved"
+	}
+	if errors.Is(err, sealer.ErrNoPassword) {
+		return errf("This Mac has no login password. Set one in System Settings to use the Mac password.")
 	}
 	if errors.Is(err, vaults.ErrMethodSecretChanged) {
 		return errf("A method answered, but its secret is not the one saved, so it can't open your vaults. Use another method or your recovery code.")

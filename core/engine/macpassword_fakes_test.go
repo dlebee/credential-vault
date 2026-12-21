@@ -1,0 +1,139 @@
+//go:build fakes
+
+package engine_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/dlebee/credential-vault/core/engine"
+	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/vaults"
+)
+
+func checker(a biometric.Availability) *biofake.Checker {
+	c := &biofake.Checker{}
+	c.Set(a)
+	return c
+}
+
+// withMacPassword turns the Mac password method on, from the harness's own
+// fake enclave, and sets what Touch ID reports.
+func withMacPassword(touch biometric.Availability) func(*engine.Config) {
+	return func(cfg *engine.Config) {
+		cfg.MacPassword = cfg.Sealer.(sealer.PasswordKeys)
+		cfg.TouchID = checker(touch)
+	}
+}
+
+func newPwHarness(t *testing.T, touch biometric.Availability) *harness {
+	t.Helper()
+	return newHarness(t, withMacPassword(touch))
+}
+
+func setupMethod(o engine.SetupOptions, kind string) (engine.SetupMethod, bool) {
+	for _, m := range o.Methods {
+		if m.Kind == kind {
+			return m, true
+		}
+	}
+	return engine.SetupMethod{}, false
+}
+
+// Negative control: without MacPassword the method is listed as not built
+// and a Mac without Touch ID cannot finish.
+func TestSetupOptionsWithoutMacPassword(t *testing.T) {
+	h := newHarness(t, func(cfg *engine.Config) { cfg.TouchID = checker(biometric.NotAvailable) })
+	o := h.eng.SetupOptions(context.Background())
+	m, ok := setupMethod(o, vaults.MethodMacPassword)
+	if !ok || m.Built || o.CanFinish {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestSetupWithMacPasswordOnAMacWithoutTouchID(t *testing.T) {
+	h := newPwHarness(t, biometric.NotAvailable)
+	ctx := context.Background()
+	o := h.eng.SetupOptions(ctx)
+	m, ok := setupMethod(o, vaults.MethodMacPassword)
+	if !ok || !m.Built || m.Availability != string(biometric.Available) || !o.CanFinish {
+		t.Fatalf("%+v", o)
+	}
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.SetupFinish(ctx, vaults.MethodTouchID); !errors.Is(err, sealer.ErrNoBiometry) {
+		t.Fatalf("touch id: %v", err)
+	}
+	h.approve(1)
+	if err := h.eng.SetupFinish(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.eng.UnlockSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.RuleFormat || len(st.Methods) != 1 || st.Methods[0].Kind != vaults.MethodMacPassword || !st.Methods[0].InRule {
+		t.Fatalf("%+v", st)
+	}
+	if st.Methods[0].Usable == nil || !*st.Methods[0].Usable {
+		t.Fatalf("usable %v", st.Methods[0].Usable)
+	}
+}
+
+func TestSetupRefusedWithNoTouchIDAndNoLoginPassword(t *testing.T) {
+	h := newPwHarness(t, biometric.NotAvailable)
+	h.enc.SimulateNoPassword(true)
+	ctx := context.Background()
+	o := h.eng.SetupOptions(ctx)
+	if m, _ := setupMethod(o, vaults.MethodMacPassword); !m.Built || m.Availability != string(biometric.NotAvailable) || o.CanFinish {
+		t.Fatalf("%+v", o)
+	}
+	if err := h.eng.SetupRecovery(ctx); err == nil {
+		t.Fatal("recovery code shown for a setup that cannot finish")
+	}
+	if h.eng.SetupPending() {
+		t.Fatal("pending")
+	}
+}
+
+func TestAddStopAndUseTheMacPassword(t *testing.T) {
+	h := newPwHarness(t, biometric.Available)
+	h.setup()
+	ctx := context.Background()
+	st, err := h.eng.UnlockSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why, ok := st.Enrollable[vaults.MethodMacPassword]; !ok || why != "" {
+		t.Fatalf("enrollable %v", st.Enrollable)
+	}
+	h.approve(1) // the current rule (Touch ID) approves the change
+	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodMacPassword, ""); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = h.eng.UnlockSettings(ctx)
+	if len(st.Slots) != 1 || len(st.Slots[0]) != 2 || st.Slots[0][1] != vaults.MethodMacPassword || !st.OtherMethods {
+		t.Fatalf("%+v", st)
+	}
+	h.approve(1)
+	if err := h.eng.StopUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.UseUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	// Without a login password it is not offered again (as a second one).
+	h.enc.SimulateNoPassword(true)
+	st, _ = h.eng.UnlockSettings(ctx)
+	if st.Enrollable[vaults.MethodMacPassword] == "" {
+		t.Fatalf("offered without a login password: %v", st.Enrollable)
+	}
+	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodMacPassword, ""); err == nil {
+		t.Fatal("added without a login password")
+	}
+}

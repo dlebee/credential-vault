@@ -30,6 +30,7 @@ func (h *harness) controlHandler() http.Handler {
 	mux.HandleFunc("/__test/entra/approve", h.handleEntraApprove)
 	mux.HandleFunc("/__test/approval", h.handleApproval)
 	mux.HandleFunc("/__test/nobiometry", h.handleNoBiometry)
+	mux.HandleFunc("/__test/nopassword", h.handleNoPassword)
 	return mux
 }
 
@@ -59,6 +60,25 @@ func (h *harness) handleNoBiometry(w http.ResponseWriter, r *http.Request) {
 	} else {
 		h.Touch.Set(biometric.Available)
 	}
+	writeJSON(w, map[string]any{"ok": true, "on": body.On})
+}
+
+// handleNoPassword makes the fake enclave act like a Mac with no login
+// password, so the Mac password method cannot be set up or used:
+// {"on":true|false}.
+func (h *harness) handleNoPassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		On bool `json:"on"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	h.Sealer.SimulateNoPassword(body.On)
 	writeJSON(w, map[string]any{"ok": true, "on": body.On})
 }
 

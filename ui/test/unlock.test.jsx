@@ -150,7 +150,7 @@ describe("unlock settings", () => {
     expect(by("Touch ID")).toContain("Secure Enclave");
     expect(by("Touch ID")).toContain("Not checked here");
     expect(by("Recovery code")).toContain("keep them offline");
-    expect(by("Mac password")).toContain("Not built yet");
+    expect(by("Mac password")).toContain("Not checked here: whether changing your login password");
   });
 
   it("shows how methods open every vault, each with its own key and lock", async () => {
@@ -279,6 +279,47 @@ describe("unlock settings", () => {
       const { root } = await mount("#/DUnlock", bridge);
       await waitFor(() => cards(root).length > 0);
       expect(by(root, "iPhone passkey").querySelectorAll("button").length).toBe(0);
+    });
+
+    it("offers the Mac password with its every-vault warning, and adds it through unlock.add", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { macpassword: "" } } });
+      const calls = recording(bridge);
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      const c = by(root, "Mac password");
+      expect(c.textContent).toContain("Not added");
+      expect(c.textContent).toContain("Anyone who knows this Mac's login password can then unlock every vault");
+      expect(c.textContent).not.toContain("One Touch ID for the current rule");
+      button(c, "Add").click();
+      await waitFor(() => by(root, "Mac password").textContent.includes("Enabled"));
+      expect(calls).toContain("unlock.add");
+      // Enabled, it keeps the warning and can be stopped and used again.
+      expect(by(root, "Mac password").textContent).toContain("can then unlock every vault");
+      expect(root.querySelector("[aria-label='How vaults open']").textContent).toContain("Touch ID or Mac password alone");
+      button(by(root, "Mac password"), "Stop using").click();
+      await waitFor(() => by(root, "Mac password").textContent.includes("Not in the rule"));
+      button(by(root, "Mac password"), "Use again").click();
+      await waitFor(() => by(root, "Mac password").textContent.includes("Enabled"));
+      expect(calls).toContain("unlock.stop");
+      expect(calls).toContain("unlock.use");
+    });
+
+    it("negative control: without the Mac password in this build it is not offered", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { passkey: "" } } });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      const c = by(root, "Mac password");
+      expect(c.textContent).toContain("Not available yet");
+      expect(c.querySelectorAll("button").length).toBe(0);
+    });
+
+    it("says why the Mac password cannot be added on this Mac, with no button", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { macpassword: "vaults: Mac password: sealer: this Mac has no login password" } } });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => cards(root).length > 0);
+      const c = by(root, "Mac password");
+      expect(c.textContent).toContain("no login password");
+      expect(c.querySelectorAll("button").length).toBe(0);
     });
 
     it("shows a refused add as an error without touching the list", async () => {

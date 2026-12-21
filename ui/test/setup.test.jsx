@@ -52,6 +52,48 @@ describe("first-run setup", () => {
     expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "touchid" });
   });
 
+  it("sets up with the Mac password on a Mac without Touch ID, warning that it opens every vault", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", macPassword: "available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    expect(button(root, "Get started").disabled).toBe(false);
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    const items = [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")];
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password", "Security key", "iPhone passkey"]);
+    expect(items[0].getAttribute("aria-disabled")).toBe("true");
+    expect(items[1].getAttribute("aria-disabled")).toBeNull();
+    expect(items[1].textContent).toContain("can then unlock every vault");
+    expect(button(root, "Use Touch ID").disabled).toBe(true);
+    expect(text(root)).not.toContain("Nothing is saved until a method is set up");
+    button(root, "Use Mac password").click();
+    await waitFor(() => text(root).includes("You're set up"));
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "macpassword" });
+  });
+
+  it("offers both when both work, Touch ID first", async () => {
+    const { bridge, calls } = fresh({ macPassword: "available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    expect(button(root, "Use Touch ID").disabled).toBe(false);
+    expect(button(root, "Use Mac password").disabled).toBe(false);
+    expect(button(root, "Use Touch ID").className).toContain(" p");
+    button(root, "Use Touch ID").click();
+    await waitFor(() => text(root).includes("You're set up"));
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "touchid" });
+  });
+
+  it("negative control: no Touch ID and no login password still cannot start", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", macPassword: "not-available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!root.querySelector("[role='note']"));
+    expect(root.querySelector("[role='note']").textContent).toContain("no login password");
+    expect(button(root, "Get started").disabled).toBe(true);
+    expect(calls.map((c) => c[0])).not.toContain("setup.recovery");
+  });
+
   it("on a Mac with no usable method, says so and shows no code", async () => {
     const { bridge, calls } = fresh({ touchID: "not-available" });
     const { root } = await mount("#/DVaults", bridge);

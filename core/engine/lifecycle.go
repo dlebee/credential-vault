@@ -120,9 +120,10 @@ func (e *Engine) SetupRecovery(ctx context.Context) error {
 	})
 }
 
-// SetupFinish enrols the chosen unlock method (Touch ID is the only one
-// today) and writes the installation. On a Mac with no usable Touch ID it
-// stops before any key is made or prompt shown; the code stays waiting.
+// SetupFinish enrols the chosen unlock method (Touch ID, or the Mac
+// password when this build has it) and writes the installation. When the
+// chosen method cannot be used on this Mac it stops before any key is made
+// or prompt shown; the code stays waiting.
 func (e *Engine) SetupFinish(ctx context.Context, method string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
@@ -132,6 +133,11 @@ func (e *Engine) SetupFinish(ctx context.Context, method string) error {
 	}
 	if method == vaults.MethodTouchID && e.TouchIDAvailability(ctx) == biometric.NotAvailable {
 		return fmt.Errorf("engine: setup: %w", sealer.ErrNoBiometry)
+	}
+	if method == vaults.MethodMacPassword {
+		if err := e.macPasswordAvailable(ctx); err != nil {
+			return fmt.Errorf("engine: setup: %w", err)
+		}
 	}
 	if err := e.vaults.FinishSetup(ctx, method); err != nil {
 		return err
@@ -852,22 +858,45 @@ type SetupOptions struct {
 	Pending bool `json:"pending"`
 }
 
-// SetupMethodKinds still to come, listed by SetupOptions as not built.
-var laterMethodKinds = []string{"macpassword", "fido2", "passkey"}
+// SetupMethodKinds still to come in setup, listed by SetupOptions as not
+// built. They are added afterwards, from the unlock settings.
+var laterMethodKinds = []string{"fido2", "passkey"}
 
 // SetupOptions lists the unlock methods for first-run setup. It asks
 // nothing and shows no prompt.
 func (e *Engine) SetupOptions(ctx context.Context) SetupOptions {
 	touch := e.TouchIDAvailability(ctx)
+	pw := SetupMethod{Kind: vaults.MethodMacPassword}
+	pwOK := false
+	if e != nil && e.macPw != nil {
+		pw.Built = true
+		pw.Availability = string(biometric.NotAvailable)
+		if e.macPasswordAvailable(ctx) == nil {
+			pw.Availability = string(biometric.Available)
+			pwOK = true
+		}
+	}
 	out := SetupOptions{
-		Methods:   []SetupMethod{{Kind: vaults.MethodTouchID, Built: true, Availability: string(touch)}},
-		CanFinish: touch != biometric.NotAvailable,
+		Methods:   []SetupMethod{{Kind: vaults.MethodTouchID, Built: true, Availability: string(touch)}, pw},
+		CanFinish: touch != biometric.NotAvailable || pwOK,
 		Pending:   e.SetupPending(),
 	}
 	for _, k := range laterMethodKinds {
 		out.Methods = append(out.Methods, SetupMethod{Kind: k})
 	}
 	return out
+}
+
+// macPasswordAvailable reports, without a prompt, whether the Mac password
+// method can be used on this Mac now; nil when it can.
+func (e *Engine) macPasswordAvailable(ctx context.Context) error {
+	if e == nil || e.macPw == nil {
+		return vaults.ErrMethodNotAvailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.macPw.PasswordAvailable(ctx)
 }
 
 // UnlockMethod is a registered unlock method. Being registered, being in

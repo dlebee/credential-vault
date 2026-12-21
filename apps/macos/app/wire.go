@@ -24,6 +24,7 @@ import (
 	"github.com/dlebee/credential-vault/core/bridge"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
+	sealerport "github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 )
 
@@ -90,6 +91,9 @@ func Start(root string, lay BundleLayout) (*App, error) {
 
 	approver := biometric.New()
 	seal := sealer.New(approver)
+	// The native sealer also makes Mac password keys (a .devicePasscode
+	// Secure Enclave key); they are used through seal like Touch ID keys.
+	macPw, _ := seal.(sealerport.PasswordKeys)
 	pr := prompt.New()
 	hyper := vz.New(vz.Config{Images: lay.Images})
 	if hyper == nil {
@@ -139,6 +143,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		// native prompt's PIN window (Prompt below), with secure keyboard
 		// entry.
 		SecurityKeys: fido2.New(),
+		MacPassword:  macPw,
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),
 		Sources:      &toolsrc.Resolver{},
