@@ -604,6 +604,15 @@ describe("unlock settings", () => {
       expect(button(set(root, "Mac password"), "Rename")).toBeFalsy();
     });
 
+    it("the security key's info says what it needs, never that it is not built or checked", async () => {
+      const bridge = createFakeBridge({ unlock: withKeys(1) });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      const info = await openInfo(root.querySelector(".um-group"));
+      expect(info).toContain("Needs the physical key plugged in");
+      expect(info).not.toMatch(/not built|nothing about it is checked|coming soon/i);
+    });
+
     it("with no default set, asks the person to choose one and picks none itself", async () => {
       const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" }, needsDefault: true, primary: "" };
       u.methods = [

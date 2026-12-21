@@ -2200,8 +2200,8 @@ const METHOD_NOTES = {
   },
   fido2: {
     about: "Any FIDO2-compatible security key, such as a YubiKey. A spare key counts as the same key.",
-    guards: "Needs the physical key to be plugged in. Its secret stays on the key.",
-    unknown: "Not built yet, so nothing about it is checked here.",
+    guards: "Needs the physical key plugged in, and its PIN if it has one. Its secret stays on the key.",
+    unknown: "",
   },
   passkey: {
     about: "A passkey approved with Face ID on your iPhone, or on a Mac that has the passkey.",
