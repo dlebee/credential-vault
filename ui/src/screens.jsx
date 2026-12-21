@@ -2094,27 +2094,32 @@ export function unlockRuleText(unlock) {
   return k + " of: " + names.join("; ");
 }
 
-/** The offer to move to the unlock settings, shown once per start until moved. */
-export function UnlockMoveBanner({ pending, onMove, onLater, error, onDismissError }) {
+/** UnlockMoveHero fills the page until the installation moves to the
+ * unlock settings: like a locked vault's card, one large round button. The
+ * move is required; there is no "later". */
+export function UnlockMoveHero({ pending, onMove, error, onDismissError }) {
+  const label = withMethod("Move");
   return (
-    <section class="move-banner" role="region" aria-label="New unlock settings">
-      <div class="copy">
-        <div class="body-strong">Move to the new unlock settings</div>
-        <div class="mut small">
-          {"One approval with " + (authName() || "your unlock method") + "."} Every vault keeps its own key and its own lock, and your recovery code stays the same. A copy of the
-          earlier sign-in is kept so the move can be undone. <a href={href("DUnlock")}>How vaults open</a>
-        </div>
+    <main class="page move-page">
+      <div class={"unlock-card" + (pending ? " waiting" : "")} role="region" aria-label="New unlock settings">
+        <button type="button" class="unlock-big" onClick={onMove} disabled={pending} aria-label={label}>
+          <span class="unlock-ring">
+            <FingerprintIcon />
+          </span>
+          <span class="unlock-label">{label}</span>
+        </button>
+        <h2 class="h">Move to the new unlock settings</h2>
+        {pending ? (
+          <p role="status">{waitingFor()}</p>
+        ) : (
+          <p class="mut move-copy">
+            {"One approval with " + (authName() || "your unlock method") + "."} Every vault keeps its own key and its own lock, and your recovery
+            code stays the same. A copy of the earlier sign-in is kept so the move can be undone.
+          </p>
+        )}
         {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
       </div>
-      <div class="trust-act">
-        <button type="button" class="btn q s" onClick={onLater} disabled={pending}>
-          Not now
-        </button>
-        <button type="button" class="btn p s" onClick={onMove} disabled={pending}>
-          {pending ? waitingFor() : "Move now"}
-        </button>
-      </div>
-    </section>
+    </main>
   );
 }
 
