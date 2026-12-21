@@ -126,7 +126,7 @@ describe("first-run setup", () => {
     await waitFor(() => !!button(root, "Add a backup key"));
     button(root, "Add a backup key").click();
     await waitFor(() => root.querySelectorAll(".um-step").length === 3);
-    expect(text(root)).toContain("1. Approve with your current method");
+    expect(text(root)).toContain("Approve with your current method");
     button(root, "Start").click();
     await waitFor(() => !!button(root, "Finish"));
     expect(button(root, "Add a backup key")).toBeFalsy();

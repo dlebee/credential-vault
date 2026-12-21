@@ -281,9 +281,9 @@ describe("unlock settings", () => {
       await waitFor(() => toAdd(root).length > 0);
       actions(added(root, "Security key"))[0].click();
       await waitFor(() => text(root).includes("Add your first security key"));
-      expect(text(root)).toContain("1. Approve with your current method");
-      expect(text(root)).toContain("2. Touch your key to register it");
-      expect(text(root)).toContain("3. Touch your key again to finish");
+      expect(text(root)).toContain("Approve with your current method");
+      expect(text(root)).toContain("Touch your key to register it");
+      expect(text(root)).toContain("Touch your key again to finish");
       expect(root.querySelectorAll(".um-step").length).toBe(3);
       expect(calls).not.toContain("unlock.add");
       expect(root.querySelector(".um-list")).toBeFalsy();

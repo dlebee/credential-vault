@@ -44,7 +44,7 @@ export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, i
             <li key={id} class={"um-step " + st} aria-current={st === "active" ? "step" : undefined}>
               <span class="um-step-mark" aria-hidden="true">{MARK[st] || i + 1}</span>
               <span class="um-step-body">
-                <span class="body-strong">{i + 1}. {label}</span>
+                <span class="body-strong">{label}</span>
                 {st === "active" ? (
                   <span class="small" role="status">
                     {id === "register" && pinAsked ? "Enter the key's PIN in the window that opened, then touch the key." : hint}

@@ -550,3 +550,23 @@ main.page { padding: 14px 20px; gap: 10px; }
 .um-key-name { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
 .um-key-input { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: inherit; min-width: 200px; }
 .um-group-add { padding: 8px 12px 10px 28px; }
+
+/* ---- Setup and step views: the whole window ---------------------------
+   The wizard fills the window under the title bar. Content is centred with
+   a sensible width, reflows at any width (no horizontal scroll) and scrolls
+   vertically inside the window. */
+main.page.setup-page { position: fixed; inset: 0; box-sizing: border-box; display: block; flex: none; padding: 0; overflow-x: hidden; overflow-y: auto; }
+.mac-titlebar:not(.fullscreen) main.page.setup-page { top: 52px; }
+main.page.setup-page > .setup-card { box-sizing: border-box; width: 100%; max-width: 640px; min-width: 0; min-height: 100%; margin: 0 auto; padding: 40px 24px 32px; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+.setup-card, .setup-body { min-width: 0; }
+.setup-body p, .setup-body li, .setup-body h1, .um-flow p, .um-step-body { overflow-wrap: anywhere; }
+.um-flow { min-width: 0; }
+@media (max-width: 560px) {
+  main.page.setup-page > .setup-card { padding: 24px 16px 24px; }
+  .setup-methods .um-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; padding: 10px 12px; }
+  .setup-methods .um-actions { justify-content: flex-start; flex-wrap: wrap; }
+  .setup-methods .um-state { text-align: left; }
+  .um-flow { padding: 12px; }
+  .um-flow-actions, .setup-actions { flex-wrap: wrap; justify-content: flex-start; }
+  .um-key-input { min-width: 0; width: 100%; }
+}
