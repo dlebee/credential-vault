@@ -48,7 +48,7 @@ func (s *tinyCore) UnlockSettings(context.Context) (engine.UnlockSettings, error
 func (s *tinyCore) AdoptUnlockRule(context.Context) error                    { return nil }
 func (s *tinyCore) AddUnlockMethod(context.Context, string, string) error    { return nil }
 func (s *tinyCore) RemoveUnlockMethod(context.Context, string) error         { return nil }
-func (s *tinyCore) SetPreferredKey(context.Context, string) error { return nil }
+func (s *tinyCore) SetPreferredKey(context.Context, string) error            { return nil }
 func (s *tinyCore) RenameUnlockMethod(context.Context, string, string) error { return nil }
 func (s *tinyCore) ContinueUnlockFlow()                                      {}
 func (s *tinyCore) SetupCommit(context.Context) error                        { return nil }

@@ -111,7 +111,7 @@ func (s *stubCore) UnlockSettings(context.Context) (engine.UnlockSettings, error
 func (s *stubCore) AdoptUnlockRule(context.Context) error                    { return nil }
 func (s *stubCore) AddUnlockMethod(context.Context, string, string) error    { return nil }
 func (s *stubCore) RemoveUnlockMethod(context.Context, string) error         { return nil }
-func (s *stubCore) SetPreferredKey(context.Context, string) error { return nil }
+func (s *stubCore) SetPreferredKey(context.Context, string) error            { return nil }
 func (s *stubCore) RenameUnlockMethod(context.Context, string, string) error { return nil }
 func (s *stubCore) ContinueUnlockFlow()                                      {}
 func (s *stubCore) SetupCommit(context.Context) error                        { return nil }
