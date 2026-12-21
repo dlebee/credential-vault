@@ -111,7 +111,7 @@ const METHOD_SUMMARY = {
 export const MAC_PASSWORD_WARNING =
   "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
 
-export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother }) {
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo }) {
   const current = step;
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
@@ -206,8 +206,9 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
               pinAsked={flow.pinAsked}
               error={flow.error}
               note={flowKeys < 2 ? "With only one key, losing it means using another method or your recovery code." : "You can add more keys later, on Unlock methods."}
-              offer={flow.phase === "done" && flowKeys === 1 ? "Add a backup key? Any one of your keys opens your vaults." : ""}
+              offer={flow.phase === "done" && flowKeys === 1 ? "Do you want to set up a backup security key now? Any one of your keys opens your vaults." : ""}
               onAnother={flow.phase === "done" && flowKeys === 1 ? onFlowAnother : undefined}
+              onGo={onFlowGo}
               onStart={onFlowStart}
               onBack={onFlowBack}
               onCancel={onFlowCancel}
@@ -2308,7 +2309,7 @@ function addWarning(kind) {
  * A state shows only when something is wrong. Details sit behind each (i).
  * The recovery code is not a method here: it lives in Settings › Recovery.
  */
-export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother }) {
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo }) {
   const [confirm, setConfirm] = useState("");
   const [renaming, setRenaming] = useState("");
   const [renameTo, setRenameTo] = useState("");
@@ -2354,7 +2355,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
     let more = false;
     if (fk === "fido2" && flow.phase === "done") {
       more = !enrollable.fido2;
-      offer = keyCount === 1 ? "Add a backup key? Any one of your keys opens your vaults." : more ? "Add another key?" : "";
+      offer = keyCount === 1 ? "Do you want to set up a backup security key now? Any one of your keys opens your vaults." : more ? "Add another key?" : "";
     }
     const note = fk === "fido2" && keyCount === 1 ? "With only one key, losing it means using another method." : "";
     return (
@@ -2380,6 +2381,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
           onCancel={onFlowCancel}
           onFinish={onFlowFinish}
           onAnother={more ? onFlowAnother : undefined}
+          onGo={onFlowGo}
         />
       </main>
     );

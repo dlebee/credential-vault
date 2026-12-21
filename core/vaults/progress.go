@@ -1,6 +1,9 @@
 package vaults
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // Steps of adding an unlock method, as reported to a progress function.
 const (
@@ -15,6 +18,9 @@ const (
 	StateActive = "active"
 	StateDone   = "done"
 	StateFailed = "failed"
+	// StatePace means the flow is about to ask the key for a touch and waits
+	// for the screen's go-ahead (a short countdown that says why).
+	StatePace = "pace"
 )
 
 // Progress is one change in an add flow: which step, and its state. Err is a
@@ -48,4 +54,40 @@ func stepped(ctx context.Context, step string, fn func() error) error {
 	}
 	report(ctx, step, StateDone, "")
 	return nil
+}
+
+// A pacer lets a screen hold back each touch request until the person has
+// read why it is coming: the flow reports StatePace for the step and waits
+// for fn to return. Only flows run with [WithPacer] wait; headless callers
+// are never held.
+type pacer struct {
+	fn   func(ctx context.Context, step string) error
+	mu   sync.Mutex
+	done map[string]bool
+}
+
+type pacerKey struct{}
+
+// WithPacer returns a context under which the touch steps of an add or setup
+// wait for fn (once per step, so a retried PIN does not start another wait).
+func WithPacer(ctx context.Context, fn func(ctx context.Context, step string) error) context.Context {
+	return context.WithValue(ctx, pacerKey{}, &pacer{fn: fn, done: map[string]bool{}})
+}
+
+// pace holds before the touch of step, if the flow is paced and has not yet
+// waited for this step.
+func pace(ctx context.Context, step string) error {
+	p, _ := ctx.Value(pacerKey{}).(*pacer)
+	if p == nil || step == "" {
+		return nil
+	}
+	p.mu.Lock()
+	seen := p.done[step]
+	p.done[step] = true
+	p.mu.Unlock()
+	if seen {
+		return nil
+	}
+	report(ctx, step, StatePace, "")
+	return p.fn(ctx, step)
 }

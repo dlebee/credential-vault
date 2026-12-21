@@ -34,7 +34,9 @@ func WithKeyPINMemo(ctx context.Context) (context.Context, func()) {
 }
 
 // memoAsk wraps ask with the context's memo, if it has one.
-func memoAsk(ctx context.Context, ask fido2.PINFunc) fido2.PINFunc {
+// step names the touch that follows the PIN (StepRegister or StepSeal, or ""):
+// a paced flow waits there, after the PIN and before the key is asked.
+func memoAsk(ctx context.Context, ask fido2.PINFunc, step string) fido2.PINFunc {
 	if ask == nil {
 		return nil
 	}
@@ -44,7 +46,10 @@ func memoAsk(ctx context.Context, ask fido2.PINFunc) fido2.PINFunc {
 			report(ctx, StepPIN, StateActive, "")
 			p, err := ask(ctx, retries)
 			report(ctx, StepPIN, StateDone, "")
-			return p, err
+			if err != nil {
+				return p, err
+			}
+			return p, pace(ctx, step)
 		}
 	}
 	return func(ctx context.Context, retries int) (string, error) {
@@ -52,7 +57,7 @@ func memoAsk(ctx context.Context, ask fido2.PINFunc) fido2.PINFunc {
 		if m.ok && retries >= m.retries {
 			p := m.pin
 			m.mu.Unlock()
-			return p, nil
+			return p, pace(ctx, step)
 		}
 		m.mu.Unlock()
 		report(ctx, StepPIN, StateActive, "")
@@ -64,6 +69,6 @@ func memoAsk(ctx context.Context, ask fido2.PINFunc) fido2.PINFunc {
 		m.mu.Lock()
 		m.pin, m.retries, m.ok = p, retries, true
 		m.mu.Unlock()
-		return p, nil
+		return p, pace(ctx, step)
 	}
 }

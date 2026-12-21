@@ -66,6 +66,9 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockRemove(ctx, args)
 	case "unlock.rename":
 		return b.unlockRename(ctx, args)
+	case "unlock.go":
+		b.core.ContinueUnlockFlow()
+		return map[string]bool{"ok": true}, nil
 	case "unlock.cancel":
 		b.core.CancelUnlockFlow()
 		return map[string]bool{"ok": true}, nil
@@ -226,6 +229,7 @@ func (b *Bridge) setupRecovery(ctx context.Context, args json.RawMessage) (any, 
 
 type setupFinishArgs struct {
 	Method string `json:"method"`
+	Paced  bool   `json:"paced"`
 }
 
 func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, error) {
@@ -238,7 +242,7 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 	default:
 		return nil, errf("That unlock method isn't available. Set up with one the setup page offers; add others later in Settings.")
 	}
-	if err := b.core.SetupFinish(ctx, a.Method); err != nil {
+	if err := b.core.SetupFinish(pacing(ctx, a.Paced), a.Method); err != nil {
 		if errors.Is(err, vaults.ErrNoPendingSetup) {
 			return nil, errf("The recovery code waited too long or was not made. Start setup again; it shows a new code.")
 		}
@@ -422,6 +426,17 @@ func (b *Bridge) unlockAdopt(ctx context.Context, args json.RawMessage) (any, er
 type unlockAddArgs struct {
 	Kind  string `json:"kind"`
 	Label string `json:"label"`
+	// Paced: the screen counts down before each touch and sends unlock.go.
+	Paced bool `json:"paced"`
+}
+
+// pacing marks ctx so the flow waits for the screen's go-ahead, when the
+// screen asked for it (callers without a countdown are never held).
+func pacing(ctx context.Context, paced bool) context.Context {
+	if paced {
+		return engine.WithPacing(ctx)
+	}
+	return ctx
 }
 
 type unlockIDArgs struct {
@@ -438,7 +453,7 @@ func (b *Bridge) unlockAdd(ctx context.Context, args json.RawMessage) (any, erro
 	if a.Kind == "" || len(a.Kind) > 32 || len(a.Label) > 64 {
 		return nil, errf("Choose a method to add.")
 	}
-	if err := b.core.AddUnlockMethod(ctx, a.Kind, a.Label); err != nil {
+	if err := b.core.AddUnlockMethod(pacing(ctx, a.Paced), a.Kind, a.Label); err != nil {
 		return nil, mapMethodErr(err)
 	}
 	return b.core.UnlockSettings(ctx)

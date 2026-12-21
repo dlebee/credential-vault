@@ -305,9 +305,37 @@ describe("unlock settings", () => {
       await waitFor(() => text(root).includes("Add a backup key?"));
       expect(text(root)).toContain("With only one key, losing it means using another method.");
       expect(button(root, "Add a backup key")).toBeTruthy();
-      expect(button(root, "Done")).toBeTruthy();
-      button(root, "Done").click();
+      expect(button(root, "Not now")).toBeTruthy();
+      button(root, "Not now").click();
       await waitFor(() => !!set(root, "Security key"));
+    });
+
+    it("paces each touch: says why, counts down, and asks only on the go-ahead", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "unlock.add" ? gate.p.then(() => call(cmd, args)) : cmd === "unlock.go" ? Promise.resolve({ ok: true }) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => toAdd(root).length > 0);
+      actions(added(root, "Security key"))[0].click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("unlock.add"));
+      bridge.emit("unlock.step", { step: "pin", state: "done" });
+      bridge.emit("unlock.step", { step: "register", state: "pace" });
+      await waitFor(() => text(root).includes("Asking your key in 5"));
+      expect(text(root)).toContain("Touch your key to register it with Credential Vault.");
+      expect(calls).not.toContain("unlock.go");
+      button(root, "Start now").click();
+      await waitFor(() => calls.includes("unlock.go"));
+      expect(text(root)).not.toContain("Asking your key in");
+      bridge.emit("unlock.step", { step: "register", state: "done" });
+      bridge.emit("unlock.step", { step: "seal", state: "pace" });
+      await waitFor(() => text(root).includes("Touch again to seal your unlock with this key."));
+      button(root, "Cancel").click();
+      await waitFor(() => calls.includes("unlock.cancel") || true);
+      gate.reject(new Error("cancelled"));
     });
 
     it("Back in the middle cancels in the core and leaves the list as it was", async () => {

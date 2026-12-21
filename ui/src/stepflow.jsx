@@ -1,5 +1,44 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
+// Before each touch the screen says why it is coming and counts down, so the
+// prompts never arrive back to back.
+const PACE_SECONDS = 5;
+const PACE_TEXT = {
+  register: "Touch your key to register it with Credential Vault.",
+  seal: "Touch again to seal your unlock with this key.",
+};
+
+function Countdown({ step, onGo }) {
+  const [n, setN] = useState(PACE_SECONDS);
+  const fired = useRef(false);
+  useEffect(() => {
+    if (n <= 0) {
+      if (!fired.current) {
+        fired.current = true;
+        onGo(step);
+      }
+      return undefined;
+    }
+    const t = setTimeout(() => setN((x) => x - 1), 1000);
+    return () => clearTimeout(t);
+  }, [n]);
+  const now = () => {
+    if (!fired.current) {
+      fired.current = true;
+      onGo(step);
+    }
+  };
+  return (
+    <span class="um-pace" role="status">
+      <span class="small">{PACE_TEXT[step] || "Touch your key."}</span>
+      <span class="small">Asking your key in {Math.max(n, 0)}…</span>
+      <button type="button" class="btn q s" onClick={now}>
+        Start now
+      </button>
+    </span>
+  );
+}
+
 // The steps of adding an unlock method, listed up front. The core reports
 // each one (unlock.step); the screen only shows where things are. Labels are
 // per kind; a kind without its own uses the generic ones.
@@ -29,7 +68,7 @@ const MARK = { wait: "", active: "…", done: "✓", failed: "!" };
  * offers Back (pick another method) and Cancel. Nothing is stored until the
  * last step succeeds, so leaving at any point changes nothing.
  */
-export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, note, withApprove = true }) {
+export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, onGo, note, withApprove = true }) {
   const words = stepWords(kind);
   const base = kind === "fido2" ? ["pin", "register", "seal"] : ["register", "seal"];
   const ids = withApprove ? ["approve", ...base] : base;
@@ -45,10 +84,11 @@ export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, i
           if (id === "pin" && st === "wait" && (steps.register === "done" || steps.seal === "active" || steps.seal === "done")) st = "done";
           const [label, hint] = words[id];
           return (
-            <li key={id} class={"um-step " + st} aria-current={st === "active" ? "step" : undefined}>
+            <li key={id} class={"um-step " + (st === "pace" ? "active pace" : st)} aria-current={st === "active" || st === "pace" ? "step" : undefined}>
               <span class="um-step-mark" aria-hidden="true">{MARK[st] || i + 1}</span>
               <span class="um-step-body">
                 <span class="body-strong">{label}</span>
+                {st === "pace" && onGo ? <Countdown step={id} onGo={onGo} /> : null}
                 {st === "active" ? (
                   <span class="small" role="status">
                     {hint}
@@ -77,7 +117,7 @@ export function StepFlow({ name, kind, steps, phase, pinAsked, error, heading, i
               </button>
             ) : null}
             <button type="button" class={onAnother ? "btn q s" : "btn p s"} onClick={onFinish}>
-              {onAnother ? "Done" : "Finish"}
+              {onAnother ? "Not now" : "Finish"}
             </button>
           </>
         ) : (
@@ -136,6 +176,15 @@ export function useStepFlow(bridge) {
           const cancelled = f.phase !== "running";
           return { ...f, phase: cancelled ? f.phase : "failed", pinAsked: false, error: cancelled ? "" : f.error || msg, message: msg };
         });
+      }
+    },
+    async go(step) {
+      // The countdown ended (or Start now): the key is asked from here.
+      setFlow((f) => (f ? { ...f, steps: { ...f.steps, [step]: "active" } } : f));
+      try {
+        await bridge.call("unlock.go", {});
+      } catch {
+        /* the flow reports its own failure */
       }
     },
     async cancel() {

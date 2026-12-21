@@ -570,3 +570,5 @@ main.page.setup-page > .setup-card { box-sizing: border-box; width: 100%; max-wi
   .um-flow-actions, .setup-actions { flex-wrap: wrap; justify-content: flex-start; }
   .um-key-input { min-width: 0; width: 100%; }
 }
+
+.um-pace { display: grid; gap: 4px; justify-items: start; }

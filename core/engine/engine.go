@@ -132,6 +132,7 @@ type Engine struct {
 	// flowCancel cancels the add-method or setup flow in progress.
 	flowMu     sync.Mutex
 	flowCancel context.CancelFunc
+	flowGo     chan struct{}
 	root       string
 	arch       string
 	approver   biometric.Approver

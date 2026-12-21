@@ -113,3 +113,62 @@ func TestCancelUnlockFlowWhileTheKeyWaits(t *testing.T) {
 		t.Fatalf("add after cancel: %v", err)
 	}
 }
+
+// A paced flow (the screen's countdown) holds each touch until the go-ahead:
+// the PIN comes first, then the step says it is waiting, and the key is not
+// touched until ContinueUnlockFlow.
+func TestPacedAddWaitsForTheGoAhead(t *testing.T) {
+	key := keyfake.NewKey()
+	key.SetPIN("4821")
+	h := newHarness(t, func(cfg *engine.Config) {
+		cfg.SecurityKeys = keyfake.New(key)
+		cfg.SecurityKeyPIN = func(context.Context, int) (string, error) { return "4821", nil }
+	})
+	h.setup()
+	h.approve(1)
+	for drained := false; !drained; {
+		select {
+		case <-h.eng.Events():
+		default:
+			drained = true
+		}
+	}
+	res := make(chan error, 1)
+	go func() { res <- h.eng.AddUnlockMethod(engine.WithPacing(context.Background()), vaults.MethodFIDO2, "") }()
+	waitPace := func(step string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case ev := <-h.eng.Events():
+				if ev.Kind == engine.EventUnlockStep && ev.Reason == step && ev.State == vaults.StatePace {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("no pause before %s", step)
+			}
+		}
+	}
+	waitPace("register")
+	time.Sleep(100 * time.Millisecond)
+	if key.Touches != 0 {
+		t.Fatal("the key was touched before the go-ahead")
+	}
+	h.eng.ContinueUnlockFlow()
+	waitPace("seal")
+	if key.Touches != 1 {
+		t.Fatalf("touches before the second go-ahead: %d, want 1", key.Touches)
+	}
+	h.eng.ContinueUnlockFlow()
+	select {
+	case err := <-res:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the add did not finish")
+	}
+	if key.Touches != 2 {
+		t.Fatalf("touches %d, want 2", key.Touches)
+	}
+}

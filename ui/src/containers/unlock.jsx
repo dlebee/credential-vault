@@ -40,7 +40,7 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
       onAdd={(kind) => steps.open(kind)}
       onFlowStart={() =>
         steps.start(async () => {
-          const u = await bridge.call("unlock.add", { kind: steps.flow.kind, label: "Credential Vault" });
+          const u = await bridge.call("unlock.add", { kind: steps.flow.kind, label: "Credential Vault", paced: true });
           setUnlock(u);
           if (onMoved) onMoved(u);
         })
@@ -50,6 +50,7 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
         steps.close();
       }}
       onFlowCancel={() => steps.cancel()}
+      onFlowGo={(step) => steps.go(step)}
       onFlowFinish={() => steps.close()}
       onFlowAnother={() => steps.open(steps.flow.kind)}
       onStop={(id) =>

@@ -9,12 +9,17 @@ import { useStepFlow } from "../stepflow.jsx";
  * (shown and checked in native sheets), then the main unlock method. Nothing
  * is saved until the method is set up, so the method choice can be retried.
  */
-export function SetupContainer({ bridge, step, setStep, pending, setPending, pendingRef, onOpenVaults, onTouchId, refreshVaults }) {
+export function SetupContainer({ bridge, step, setStep, pending, setPending, pendingRef, onOpenVaults, onTouchId, refreshVaults, onHold }) {
   const screen = useScreenState();
   const [options, setOptions] = useState(null);
   const steps = useStepFlow(bridge);
   // Security keys added during this setup: the first, then one backup at most.
   const [keys, setKeys] = useState(0);
+
+  // Stay on this screen while a method's steps are open and on the last page.
+  useEffect(() => {
+    if (onHold) onHold(!!steps.flow || step === 3);
+  }, [steps.flow, step]);
 
   const loadOptions = async () => {
     try {
@@ -72,8 +77,8 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
         steps.start(async () => {
           // The first key finishes setup; the one backup offered here is an
           // ordinary add (it meets the rule, which is the first key).
-          if (steps.flow.backup) await bridge.call("unlock.add", { kind: "fido2", label: "" });
-          else await bridge.call("setup.finish", { method: steps.flow.kind });
+          if (steps.flow.backup) await bridge.call("unlock.add", { kind: "fido2", label: "", paced: true });
+          else await bridge.call("setup.finish", { method: steps.flow.kind, paced: true });
           setKeys((n) => n + 1);
         })
       }
@@ -83,6 +88,7 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
         steps.close();
       }}
       onFlowCancel={() => steps.cancel()}
+      onFlowGo={(step) => steps.go(step)}
       onFlowFinish={() => {
         steps.close();
         setStep(3);

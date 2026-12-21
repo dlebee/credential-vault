@@ -123,7 +123,7 @@ func (s securityKey) Wrap(ctx context.Context, rec MethodRecord, share []byte) (
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	secret, err := s.tok.Secret(ctx, fido2RP, c, memoAsk(ctx, s.ask), salt)
+	secret, err := s.tok.Secret(ctx, fido2RP, c, memoAsk(ctx, s.ask, StepSeal), salt)
 	if err != nil {
 		return nil, mapSecurityKeyErr(err)
 	}
@@ -153,7 +153,7 @@ func (s securityKey) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte
 	}
 	salt := sealed[len(fido2Magic) : len(fido2Magic)+fido2.SaltLen]
 	nonce := sealed[len(fido2Magic)+fido2.SaltLen : head]
-	secret, err := s.tok.Secret(ctx, fido2RP, c, memoAsk(ctx, s.ask), salt)
+	secret, err := s.tok.Secret(ctx, fido2RP, c, memoAsk(ctx, s.ask, ""), salt)
 	if err != nil {
 		return nil, mapSecurityKeyErr(err)
 	}
@@ -204,7 +204,7 @@ func (s securityKey) Enroll(ctx context.Context, id, label string) (MethodRecord
 	if s.tok == nil {
 		return MethodRecord{}, errSecurityKeysUnavailable
 	}
-	return EnrollSecurityKey(ctx, s.tok, memoAsk(ctx, s.ask), id, label)
+	return EnrollSecurityKey(ctx, s.tok, memoAsk(ctx, s.ask, StepRegister), id, label)
 }
 
 var errSecurityKeysUnavailable = errors.New("vaults: security keys are not available on this Mac")

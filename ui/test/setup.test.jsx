@@ -106,10 +106,31 @@ describe("first-run setup", () => {
     // The first key is in: one backup is offered, then setup finishes.
     await waitFor(() => !!button(root, "Add a backup key"));
     expect(text(root)).toContain("With only one key, losing it means using another method");
-    button(root, "Done").click();
+    button(root, "Not now").click();
     await waitFor(() => text(root).includes("You're set up"));
-    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2" });
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2", paced: true });
     expect(calls.some((c) => c[0] === "unlock.add")).toBe(false);
+  });
+
+  it("keeps the setup screen when the installation appears (a window regaining focus), so the backup offer is seen", async () => {
+    const { bridge } = fresh({ touchID: "not-available", securityKey: "available" });
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => (cmd === "setup.finish" ? call(cmd, args).then((r) => ((bridge.state.setup = true), r)) : call(cmd, args));
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => !!button(root, "Use security key"));
+    button(root, "Use security key").click();
+    await waitFor(() => !!button(root, "Start"));
+    button(root, "Start").click();
+    await waitFor(() => !!button(root, "Add a backup key"));
+    // The installation exists now, and the window regains focus.
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(text(root)).toContain("Do you want to set up a backup security key now?");
+    expect(button(root, "Not now")).toBeTruthy();
+    button(root, "Not now").click();
+    await waitFor(() => text(root).includes("You're set up"));
   });
 
   it("offers one backup key in setup, as an add that meets the first key, and no more", async () => {
@@ -130,7 +151,7 @@ describe("first-run setup", () => {
     button(root, "Start").click();
     await waitFor(() => !!button(root, "Finish"));
     expect(button(root, "Add a backup key")).toBeFalsy();
-    expect(calls.find((c) => c[0] === "unlock.add")[1]).toEqual({ kind: "fido2", label: "" });
+    expect(calls.find((c) => c[0] === "unlock.add")[1]).toEqual({ kind: "fido2", label: "", paced: true });
     button(root, "Finish").click();
     await waitFor(() => text(root).includes("You're set up"));
   });

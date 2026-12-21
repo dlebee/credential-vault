@@ -1153,13 +1153,55 @@ func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), 
 	ctx = vaults.WithProgress(ctx, func(p vaults.Progress) {
 		e.emit(Event{Kind: EventUnlockStep, Reason: p.Step, State: p.State, Error: p.Err})
 	})
+	if paced, _ := ctx.Value(pacingKey{}).(bool); paced {
+		// The screen counts down before each touch and sends the go-ahead
+		// ([Engine.ContinueUnlockFlow]); without one it goes on after a while.
+		gate := make(chan struct{}, 1)
+		e.flowGo = gate
+		ctx = vaults.WithPacer(ctx, func(c context.Context, _ string) error {
+			select {
+			case <-gate:
+				return nil
+			case <-c.Done():
+				return c.Err()
+			case <-time.After(30 * time.Second):
+				return nil
+			}
+		})
+	}
 	e.flowCancel = cancel
 	return ctx, func() {
 		e.flowMu.Lock()
-		e.flowCancel = nil
+		e.flowCancel, e.flowGo = nil, nil
 		e.flowMu.Unlock()
 		cancel()
 	}, nil
+}
+
+type pacingKey struct{}
+
+// WithPacing asks the add-method and setup flows run under ctx to wait for
+// the screen's go-ahead before each touch of a security key (a countdown that
+// says why). Callers without a screen do not use it and are never held.
+func WithPacing(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pacingKey{}, true)
+}
+
+// ContinueUnlockFlow is the screen's go-ahead for the touch a paced flow is
+// waiting to ask for.
+func (e *Engine) ContinueUnlockFlow() {
+	if e == nil {
+		return
+	}
+	e.flowMu.Lock()
+	g := e.flowGo
+	e.flowMu.Unlock()
+	if g != nil {
+		select {
+		case g <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // CancelUnlockFlow cancels the add-method or setup flow in progress: a
