@@ -876,6 +876,9 @@ type SetupOptions struct {
 	CanFinish bool `json:"canFinish"`
 	// Pending is true when a checked recovery code waits for a method.
 	Pending bool `json:"pending"`
+	// TestBuild is true only in test builds (tag fakes), which may skip
+	// showing the recovery code. Release builds never set it.
+	TestBuild bool `json:"testBuild,omitempty"`
 }
 
 // SetupMethodKinds still to come in setup, listed by SetupOptions as not
@@ -900,6 +903,7 @@ func (e *Engine) SetupOptions(ctx context.Context) SetupOptions {
 		Methods:   []SetupMethod{{Kind: vaults.MethodTouchID, Built: true, Availability: string(touch)}, pw},
 		CanFinish: touch != biometric.NotAvailable || pwOK,
 		Pending:   e.SetupPending(),
+		TestBuild: testBuild,
 	}
 	// A security key and a passkey register themselves the same way at
 	// setup as later; a kind this build lacks is listed as not built.

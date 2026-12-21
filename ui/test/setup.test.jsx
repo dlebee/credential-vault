@@ -133,6 +133,77 @@ describe("first-run setup", () => {
     await waitFor(() => text(root).includes("You're set up"));
   });
 
+  it("a cancelled touch keeps the step with a Try again, never restarts setup; Back goes to the method choice with the same code", async () => {
+    for (const failAt of ["register", "seal"]) {
+      document.body.innerHTML = "";
+      const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });
+      let first = true;
+      let finishes = 0;
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "setup.finish") finishes++;
+        if (cmd === "setup.finish" && first) {
+          first = false;
+          if (failAt === "seal") bridge.emit("unlock.step", { step: "register", state: "done" });
+          bridge.emit("unlock.step", { step: failAt, state: "failed", error: "sealer: touch was cancelled" });
+          return Promise.reject(new Error("cancelled"));
+        }
+        return call(cmd, args);
+      };
+      const { root } = await mount("#/DVaults", bridge);
+      await waitFor(() => !!button(root, "Get started"));
+      button(root, "Get started").click();
+      await waitFor(() => !!button(root, "Use security key"));
+      button(root, "Use security key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => !!root.querySelector(".lg-row.failed"));
+      expect(root.querySelector(".lg-row.failed").textContent).toContain("You cancelled it.");
+      // The window regains focus (the native prompt closed): still on the step.
+      window.dispatchEvent(new Event("focus"));
+      await new Promise((r) => setTimeout(r, 120));
+      expect(text(root)).not.toContain("Keep your CLI logins sealed");
+      expect(root.querySelector(".lg-row.failed")).toBeTruthy();
+      // Try again retries it.
+      button(root.querySelector(".lg-row.failed"), "Try again").click();
+      await waitFor(() => !!button(root, "Finish") || !!button(root, "Not now"));
+      expect(finishes).toBe(2);
+      // Back goes to the method choice, never to the start; the code is not asked again.
+      document.body.innerHTML = "";
+      const again = fresh({ touchID: "not-available", securityKey: "available" });
+      const m = await mount("#/DVaults", again.bridge);
+      await waitFor(() => !!button(m.root, "Get started"));
+      button(m.root, "Get started").click();
+      await waitFor(() => !!button(m.root, "Use security key"));
+      button(m.root, "Use security key").click();
+      await waitFor(() => !!button(m.root, "Back"));
+      button(m.root, "Back").click();
+      await waitFor(() => text(m.root).includes("Choose how to unlock"));
+      expect(text(m.root)).not.toContain("Keep your CLI logins sealed");
+      expect(again.calls.filter((c) => c[0] === "setup.recovery").length).toBe(1);
+    }
+  }, 20000);
+
+  it("shows Skip (test build) only when the core says it is a test build, and goes straight to the methods", async () => {
+    const plain = fresh();
+    const a = await mount("#/DVaults", plain.bridge);
+    await waitFor(() => !!button(a.root, "Get started"));
+    expect(button(a.root, "Skip (test build)")).toBeFalsy();
+    document.body.innerHTML = "";
+    const { bridge, calls } = fresh();
+    const call = bridge.call.bind(bridge);
+    bridge.call = async (cmd, args) => {
+      if (cmd === "setup.methods") return { ...(await call(cmd, args)), testBuild: true };
+      if (cmd === "setup.skipRecovery") return call("setup.recovery", args);
+      return call(cmd, args);
+    };
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Skip (test build)"));
+    button(root, "Skip (test build)").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    expect(calls.map((c) => c[0])).not.toContain("setup.start");
+  });
+
   it("offers one backup key in setup, as an add that meets the first key, and no more", async () => {
     const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });
     const call = bridge.call.bind(bridge);

@@ -26,6 +26,7 @@ export function App({ bridge }) {
   // page is dismissed, even once the installation exists (a window regaining
   // focus refreshes the vault list, which would otherwise swap the screen).
   const [setupHold, setSetupHold] = useState(false);
+  const setupHoldRef = useRef(false);
   const [setupPending, setSetupPending] = useState(false);
   const [pluginsByVault, setPluginsByVault] = useState({});
   const [rulesByVault, setRulesByVault] = useState({});
@@ -83,7 +84,7 @@ export function App({ bridge }) {
     setVaults(list);
     const setup = pick(res, "setup", "Setup");
     setSetupDone(setup !== false);
-    if (setup === false && !setupPendingRef.current) setSetupStep(0);
+    if (setup === false && !setupPendingRef.current && !setupHoldRef.current) setSetupStep(0);
     const plugs = {};
     const rules = {};
     for (const v of list) {
@@ -279,7 +280,10 @@ export function App({ bridge }) {
         setStep={setSetupStep}
         pending={setupPending}
         setPending={setSetupPending}
-        onHold={setSetupHold}
+        onHold={(v) => {
+          setupHoldRef.current = v;
+          setSetupHold(v);
+        }}
         pendingRef={setupPendingRef}
         onTouchId={onTouchId}
         refreshVaults={refreshVaults}

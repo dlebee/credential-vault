@@ -293,7 +293,7 @@ describe("unlock settings", () => {
       bridge.emit("unlock.step", { step: "approve", state: "active" });
       bridge.emit("unlock.step", { step: "approve", state: "done" });
       bridge.emit("unlock.step", { step: "pin", state: "active" });
-      const states = () => [...root.querySelectorAll(".um-step")].map((e) => e.className.replace("um-step ", "")).join();
+      const states = () => [...root.querySelectorAll(".um-step")].map((e) => ["done", "active", "failed", "wait"].find((c) => e.classList.contains(c)) || "wait").join();
       await waitFor(() => states() === "done,active,wait,wait");
       expect(root.querySelector(".um-step.active").textContent).toContain("Enter the key's PIN");
       bridge.emit("unlock.step", { step: "pin", state: "done" });
@@ -324,19 +324,20 @@ describe("unlock settings", () => {
       await waitFor(() => calls.includes("unlock.add"));
       bridge.emit("unlock.step", { step: "pin", state: "done" });
       bridge.emit("unlock.step", { step: "register", state: "pace" });
-      await waitFor(() => text(root).includes("Asking your key in 5"));
+      await waitFor(() => text(root).includes("About to ask you to touch your key in 3"));
       expect(text(root)).toContain("Touch your key to register it with Credential Vault.");
+      expect(button(root, "Start now")).toBeFalsy();
       expect(calls).not.toContain("unlock.go");
-      button(root, "Start now").click();
-      await waitFor(() => calls.includes("unlock.go"));
-      expect(text(root)).not.toContain("Asking your key in");
+      // The countdown runs 3, 2, 1, then asks.
+      await waitFor(() => calls.includes("unlock.go"), 5000);
+      expect(text(root)).not.toContain("About to ask you");
       bridge.emit("unlock.step", { step: "register", state: "done" });
       bridge.emit("unlock.step", { step: "seal", state: "pace" });
       await waitFor(() => text(root).includes("Touch again to seal your unlock with this key."));
       button(root, "Cancel").click();
       await waitFor(() => calls.includes("unlock.cancel") || true);
       gate.reject(new Error("cancelled"));
-    });
+    }, 15000);
 
     it("Back in the middle cancels in the core and leaves the list as it was", async () => {
       const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
@@ -558,9 +559,9 @@ describe("unlock settings", () => {
       await waitFor(() => toAdd(root).length > 0);
       actions(added(root, "Security key"))[0].click();
       await start(root);
-      await waitFor(() => text(root).includes("Not approved. Nothing was changed."));
-      // Failed: Retry and Back are offered, and going back changes nothing.
-      expect(!!button(root, "Retry")).toBe(true);
+      await waitFor(() => text(root).includes("Your security key didn't respond"));
+      // Failed: Try again and Back are offered, and going back changes nothing.
+      expect(!!button(root, "Try again")).toBe(true);
       button(root, "Back").click();
       await waitFor(() => toAdd(root).length > 0);
       expect(added(root, "Security key")).toBeTruthy();

@@ -16,9 +16,11 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
   // Security keys added during this setup: the first, then one backup at most.
   const [keys, setKeys] = useState(0);
 
-  // Stay on this screen while a method's steps are open and on the last page.
+  // Stay on this screen from the recovery code on: a window regaining focus
+  // (after a native prompt closes) refreshes the vault list, which must never
+  // send a cancelled or failed step back to the start (and a new code).
   useEffect(() => {
-    if (onHold) onHold(!!steps.flow || step === 3);
+    if (onHold) onHold(!!steps.flow || step >= 1);
   }, [steps.flow, step]);
 
   const loadOptions = async () => {
@@ -114,6 +116,21 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
           }
         });
       }}
+      onSkip={() =>
+        busy(async () => {
+          // Test builds only: the recovery code is made and sealed as usual,
+          // just not shown or checked.
+          setStep(1);
+          try {
+            setOptions(await bridge.call("setup.skipRecovery", {}));
+            setStep(2);
+          } catch (err) {
+            setStep(0);
+            screen.fail(err);
+            loadOptions();
+          }
+        })
+      }
       onCheckAgain={loadOptions}
       onOpenVaults={onOpenVaults}
       onRecover={() =>

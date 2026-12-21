@@ -111,7 +111,7 @@ const METHOD_SUMMARY = {
 export const MAC_PASSWORD_WARNING =
   "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
 
-export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo }) {
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, onSkip }) {
   const current = step;
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
@@ -158,7 +158,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
   };
   return (
     <main class="page setup-page">
-      <div class="setup-card">
+      <div class={"setup-card" + (current === 2 && flow ? " wide" : "")}>
         <div class="setup-progress" role="progressbar" aria-valuemin="1" aria-valuemax="4" aria-valuenow={current + 1} aria-label="Setup progress">
           {[0, 1, 2, 3].map((i) => (
             <span key={i} class={"setup-seg" + (i < current ? " done" : i === current ? " on" : "")} />
@@ -203,7 +203,6 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
               intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : ""}
               steps={flow.steps}
               phase={flow.phase}
-              pinAsked={flow.pinAsked}
               error={flow.error}
               note={flowKeys < 2 ? "With only one key, losing it means using another method or your recovery code." : "You can add more keys later, on Unlock methods."}
               offer={flow.phase === "done" && flowKeys === 1 ? "Do you want to set up a backup security key now? Any one of your keys opens your vaults." : ""}
@@ -295,6 +294,11 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             <button type="button" class="btn q" onClick={onRecover}>
               Recover vaults…
             </button>
+            {options && pick(options, "testBuild", "TestBuild") && onSkip ? (
+              <button type="button" class="btn q" onClick={onSkip} disabled={pending || !canFinish}>
+                Skip (test build)
+              </button>
+            ) : null}
           </div>
         ) : null}
         {current === 2 && !anyOk ? (
@@ -2359,12 +2363,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
     }
     const note = fk === "fido2" && keyCount === 1 ? "With only one key, losing it means using another method." : "";
     return (
-      <main class="page unlock-page">
-        <div class="page-head">
-          <div>
-            <h1 class="h">Unlock methods</h1>
-          </div>
-        </div>
+      <main class="page unlock-page flow-page">
         <StepFlow
           name={nm}
           kind={fk}
@@ -2372,7 +2371,6 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
           intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : ""}
           steps={flow.steps}
           phase={flow.phase}
-          pinAsked={flow.pinAsked}
           error={flow.error}
           offer={offer}
           note={note}

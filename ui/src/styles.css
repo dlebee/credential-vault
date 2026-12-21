@@ -572,3 +572,33 @@ main.page.setup-page > .setup-card { box-sizing: border-box; width: 100%; max-wi
 }
 
 .um-pace { display: grid; gap: 4px; justify-items: start; }
+
+/* Steps as a list group: stacked rows in one bordered block, a number badge
+   on the left, the status at the end of the row. Sizes grow with the window. */
+.um-flow { --lg-pad-y: clamp(10px, 1.8vh, 20px); --lg-pad-x: clamp(12px, 2vw, 22px); --lg-badge: clamp(26px, 3.2vw, 38px); --lg-text: clamp(14px, 0.5vw + 11px, 19px); }
+.lg { list-style: none; margin: 14px 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.lg-row { display: grid; grid-template-columns: var(--lg-badge) minmax(0, 1fr) auto; align-items: center; column-gap: var(--lg-pad-x); padding: var(--lg-pad-y) var(--lg-pad-x); border-top: 1px solid var(--line); font-size: var(--lg-text); line-height: 1.35; }
+.lg-row:first-child { border-top: 0; }
+.lg-n { display: inline-flex; align-items: center; justify-content: center; width: var(--lg-badge); height: var(--lg-badge); border-radius: 50%; border: 2px solid var(--line-strong); color: var(--ink-muted); font-weight: 600; font-size: 0.9em; }
+.lg-body { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.lg-label { font-weight: 600; }
+.lg-sub, .lg-pace { color: var(--ink-muted); font-size: 0.85em; }
+.lg-pace { display: grid; gap: 2px; }
+.lg-count { font-weight: 600; color: var(--accent); }
+.lg-end { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 1.4em; }
+.lg-row.active { background: var(--accent-soft); }
+.lg-row.active .lg-n { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.lg-row.done { background: var(--accent); color: var(--on-accent); }
+.lg-row.done .lg-n { background: var(--on-accent); border-color: var(--on-accent); color: var(--accent); }
+.lg-row.done .lg-sub { color: inherit; }
+.lg-check { font-size: 1.3em; font-weight: 700; }
+.lg-row.failed { background: var(--danger-soft); }
+.lg-row.failed .lg-n { background: var(--danger); border-color: var(--danger); color: var(--surface); }
+.lg-err { color: var(--danger); }
+.um-flow-actions { flex-wrap: wrap; }
+@media (max-width: 560px) { .lg-row.failed { grid-template-columns: var(--lg-badge) minmax(0, 1fr); } .lg-row.failed .lg-end { grid-column: 2; justify-content: flex-start; margin-top: 6px; } }
+.um-flow .um-h { font-size: clamp(16px, 1.2vw + 10px, 24px); }
+/* A step view grows with the window and sits in the middle when there is room. */
+main.page.setup-page > .setup-card.wide { max-width: 880px; display: flex; flex-direction: column; justify-content: center; }
+main.page.flow-page { align-items: center; justify-content: center; }
+main.page.flow-page > .um-flow { width: 100%; max-width: 880px; }
