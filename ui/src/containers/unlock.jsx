@@ -70,13 +70,7 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
       onFlowCancel={() => steps.cancel()}
       onFlowGo={(step) => steps.go(step)}
       onFlowFinish={() => steps.close()}
-            onStop={(id) =>
-        screen.run("stop:" + id, async () => setUnlock(await bridge.call("unlock.stop", { id })), { touchId: true, onTouchId })
-      }
-      onUse={(id) =>
-        screen.run("use:" + id, async () => setUnlock(await bridge.call("unlock.use", { id })), { touchId: true, onTouchId })
-      }
-      onRemove={(id) =>
+            onRemove={(id) =>
         screen.run("remove:" + id, async () => setUnlock(await bridge.call("unlock.remove", { id })), { touchId: true, onTouchId })
       }
       onPreferred={(id) => screen.run("preferred:" + id, async () => setUnlock(await bridge.call("unlock.preferred", { id })), { touchId: false })}

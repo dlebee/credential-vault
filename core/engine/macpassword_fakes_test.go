@@ -227,9 +227,9 @@ func TestTouchIDNotOfferedWithoutASensor(t *testing.T) {
 	}
 }
 
-// A state with several methods and no default is repaired (the first method
-// becomes the default, once); the default method cannot be removed or stopped;
-// after another becomes the default, the old one can go.
+// Several methods and no default: the app does not pick one, it says a default
+// is needed. The default method cannot be removed or stopped; after another
+// becomes the default, the old one can go.
 func TestTheDefaultMethodCannotBeRemoved(t *testing.T) {
 	h := newPwHarness(t, biometric.Available)
 	ctx := context.Background()
@@ -244,16 +244,16 @@ func TestTheDefaultMethodCannotBeRemoved(t *testing.T) {
 	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodTouchID, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Two methods and no default was ever set: the first, the Mac password, is picked, and said once.
 	st, _ := h.eng.UnlockSettings(ctx)
-	if st.Primary != vaults.MethodMacPassword {
-		t.Fatalf("default after the repair %q, want the first method", st.Primary)
+	if st.Primary != "" || !st.NeedsDefault {
+		t.Fatalf("primary %q needsDefault %v: nothing may be picked for the person, and a default is needed", st.Primary, st.NeedsDefault)
 	}
-	if st.DefaultPicked == "" {
-		t.Fatal("the repair was not reported")
+	h.approve(1)
+	if err := h.eng.SetPrimaryMethod(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
 	}
-	if st, _ = h.eng.UnlockSettings(ctx); st.DefaultPicked != "" {
-		t.Fatalf("the repair was reported again: %q", st.DefaultPicked)
+	if st, _ = h.eng.UnlockSettings(ctx); st.NeedsDefault || st.Primary != vaults.MethodMacPassword {
+		t.Fatalf("after choosing: primary %q needsDefault %v", st.Primary, st.NeedsDefault)
 	}
 	// The default can be neither removed nor stopped.
 	if err := h.eng.RemoveUnlockMethod(ctx, vaults.MethodMacPassword); !errors.Is(err, vaults.ErrDefaultMethod) {
@@ -262,7 +262,7 @@ func TestTheDefaultMethodCannotBeRemoved(t *testing.T) {
 	if err := h.eng.StopUnlockMethod(ctx, vaults.MethodMacPassword); !errors.Is(err, vaults.ErrDefaultMethod) {
 		t.Fatalf("stopping the default: %v, want ErrDefaultMethod", err)
 	}
-	// Another becomes the default; the old one can go, and a default stays.
+	// Another becomes the default; the old one can go.
 	h.approve(1)
 	if err := h.eng.SetPrimaryMethod(ctx, vaults.MethodTouchID); err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestTheDefaultMethodCannotBeRemoved(t *testing.T) {
 		t.Fatalf("removing a method that is not the default: %v", err)
 	}
 	st, _ = h.eng.UnlockSettings(ctx)
-	if st.Primary != vaults.MethodTouchID || len(st.Methods) != 1 {
+	if st.Primary != vaults.MethodTouchID || len(st.Methods) != 1 || st.NeedsDefault {
 		t.Fatalf("after: primary %q, %d methods", st.Primary, len(st.Methods))
 	}
 }

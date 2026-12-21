@@ -366,6 +366,13 @@ export function createFakeBridge(overrides = {}) {
       case "unlock.preferred":
         state.unlock = { ...state.unlock, preferredKey: args.id };
         return withNames(state.unlock);
+      case "unlock.remove":
+        state.unlock = {
+          ...state.unlock,
+          methods: state.unlock.methods.filter((m) => m.id !== args.id),
+          slots: state.unlock.slots.map((sl) => sl.filter((x) => x !== args.id)),
+        };
+        return withNames(state.unlock);
       case "unlock.stop":
         state.unlock = {
           ...state.unlock,

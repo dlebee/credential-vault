@@ -168,7 +168,6 @@ describe("unlock settings", () => {
       [{ slots: [["touchid"]], methods: [touch({ usable: false })] }, "broken", "Needs recovery", "Use the recovery code"],
       [{ slots: [["touchid"]], methods: [touch({})] }, "enabled", "", "Not checked on this Mac"],
       [{ slots: [["touchid"]], methods: [touch({ usable: true })], touchID: "not-available" }, "enabled", "Touch ID unavailable right now", "Its key is intact on this Mac"],
-      [{ k: 1, slots: [["keyA"]], methods: [touch({ usable: true }), { id: "keyA", kind: "fido2", usable: true }], otherMethods: true }, "registered", "Not in use", "Its key is intact on this Mac"],
     ];
     for (const [over, key, state, device] of cases) {
       document.body.innerHTML = "";
@@ -571,7 +570,7 @@ describe("unlock settings", () => {
       await tipOf(row, "To remove this key, add another unlock method and make it the default first.");
     });
 
-    it("the default method cannot be removed (tooltip), and a default the app picked is said once", async () => {
+    it("the default method cannot be removed (tooltip), and a state with no default asks for one", async () => {
       const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" } };
       u.methods = [
         { id: "touchid", kind: "touchid", inRule: true, usable: true },
@@ -579,17 +578,32 @@ describe("unlock settings", () => {
       ];
       u.slots = [["touchid", "macpassword"]];
       u.primary = "touchid";
-      u.defaultPicked = "Touch ID";
       const bridge = createFakeBridge({ unlock: u });
       const { root } = await mount("#/DUnlock", bridge);
       await waitFor(() => !!set(root, "Touch ID") && !!set(root, "Mac password"));
-      expect(text(root)).toContain("No default was set, so Touch ID is now the default.");
+      expect(text(root)).not.toContain("Choose your default unlock method");
       expect(button(set(root, "Touch ID"), "Remove").disabled).toBe(true);
       expect(button(set(root, "Mac password"), "Remove").disabled).toBe(false);
       const tip = set(root, "Touch ID").querySelector(".info.tip");
       tip.dispatchEvent(new Event("mouseenter"));
       await waitFor(() => !!set(root, "Touch ID").querySelector(".tip-pop"));
       expect(set(root, "Touch ID").querySelector(".tip-pop").textContent).toBe("Make another method the default first.");
+    });
+
+    it("with no default set, asks the person to choose one and picks none itself", async () => {
+      const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" }, needsDefault: true, primary: "" };
+      u.methods = [
+        { id: "touchid", kind: "touchid", inRule: true, usable: true },
+        { id: "macpassword", kind: "macpassword", inRule: true, usable: true },
+      ];
+      u.slots = [["touchid", "macpassword"]];
+      const bridge = createFakeBridge({ unlock: u });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!set(root, "Touch ID") && !!set(root, "Mac password"));
+      expect(text(root)).toContain("Choose your default unlock method");
+      expect(root.querySelectorAll(".um-pill").length).toBe(0);
+      expect(button(set(root, "Touch ID"), "Set as default")).toBeTruthy();
+      expect(button(set(root, "Mac password"), "Set as default")).toBeTruthy();
     });
 
     it("disables Add another key at the ceiling, with the core's reason", async () => {
@@ -680,11 +694,13 @@ describe("unlock settings", () => {
       expect(button(set(root, "iPhone passkey"), "Set as default").classList.contains("q")).toBe(true);
       expect(root.querySelector("main [role='note']")).toBeNull();
       button(set(root, "iPhone passkey"), "Remove").click();
-      await waitFor(() => set(root, "iPhone passkey").textContent.includes("Not in use"));
-      expect(calls).toContain("unlock.stop");
-      button(set(root, "iPhone passkey"), "Use again").click();
-      await waitFor(() => !set(root, "iPhone passkey").textContent.includes("Not in use"));
-      expect(calls).toContain("unlock.use");
+      // Removed means not set up: gone from your methods, back in Add a method, no "Use again".
+      await waitFor(() => !set(root, "iPhone passkey"));
+      expect(calls).toContain("unlock.remove");
+      expect(text(root)).not.toContain("Use again");
+      expect(text(root)).not.toContain("Not in use");
+      await waitFor(() => !!added(root, "iPhone passkey"));
+      expect(actions(added(root, "iPhone passkey"))[0].textContent).toBe("Add");
     });
 
     it("keeps Remove disabled on the only method in use, and says why", async () => {

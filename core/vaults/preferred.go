@@ -19,7 +19,7 @@ var (
 )
 
 // defaultMethodID is the method set as the default: the primary while it is in
-// the rule, else "" (no default is set; [Manager.EnsureDefault] repairs that).
+// the rule, else "" (none is set in old data; the app never picks one itself).
 func defaultMethodID(id *identityDisk) string {
 	if id == nil || id.Rule == nil || !inSlots(id.Rule.methodIDs(), id.Primary) {
 		return ""
@@ -38,36 +38,6 @@ func checkDefaultRemoval(id *identityDisk, remove string) error {
 		return ErrDefaultMethod
 	}
 	return nil
-}
-
-// EnsureDefault repairs an installation with several methods and no default
-// (the primary is empty or no longer in the rule): the first method of the rule
-// becomes the default, a security key standing for its preferred key. It returns
-// the method id it picked, or "" when nothing was needed. A default only says
-// which method is asked first; it changes no one's access, so nothing is asked.
-func (m *Manager) EnsureDefault(ctx context.Context) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	cur, err := loadIdentity(m.root)
-	if err != nil || cur == nil || !cur.ruled() || cur.Rule.K != 1 || len(cur.Rule.Slots) != 1 || len(cur.Rule.Slots[0].Options) < 2 {
-		return "", err
-	}
-	if inSlots(cur.Rule.methodIDs(), cur.Primary) {
-		return "", nil
-	}
-	pick := cur.Rule.Slots[0].Options[0].Method
-	if r, ok := findMethod(cur.Methods, pick); ok && r.Kind == MethodFIDO2 {
-		pick = preferredKeyID(cur)
-		if !inSlots(cur.Rule.methodIDs(), pick) {
-			return "", nil
-		}
-	}
-	next := *cur
-	next.Primary = pick
-	if err := m.writeIdentity(&next); err != nil {
-		return "", err
-	}
-	return pick, nil
 }
 
 // preferredKeyID is the security key asked first: the stored one while it

@@ -2369,22 +2369,20 @@ function addWarning(kind) {
  * A state shows only when something is wrong. Details sit behind each (i).
  * The recovery code is not a method here: it lives in Settings › Recovery.
  */
-export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, keyFlow, onPreferred }) {
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, keyFlow, onPreferred }) {
   const [confirm, setConfirm] = useState("");
-  const [pickedNote, setPickedNote] = useState("");
   const [renaming, setRenaming] = useState("");
   const [renameTo, setRenameTo] = useState("");
-  // The app made a default because none was set: said once, kept on screen until the page is left.
-  const pickedNow = pick(unlock, "defaultPicked", "DefaultPicked") || "";
-  useEffect(() => {
-    if (pickedNow) setPickedNote(pickedNow);
-  }, [pickedNow]);
+  // Old data can have several methods and no default. The app never picks one: it asks.
+  const needsDefault = !!pick(unlock, "needsDefault", "NeedsDefault");
   const slots = asArray(pick(unlock, "slots", "Slots"));
-  const primary = pick(unlock, "primary", "Primary") || (asArray(slots[0])[0] || "");
+  const primary = needsDefault ? "" : pick(unlock, "primary", "Primary") || (asArray(slots[0])[0] || "");
   const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
   const offered = !!pick(unlock, "moveOffered", "MoveOffered");
   const methods = asArray(pick(unlock, "methods", "Methods"));
-  const kinds = methods.map((m) => pick(m, "kind", "Kind"));
+  const inRuleIds = new Set(slots.flatMap((sl) => asArray(sl)));
+  // A method that is not set up (never added, or removed) is not in the list of yours; it is in Add a method.
+  const kinds = methods.filter((m) => !ruleFormat || inRuleIds.has(pick(m, "id", "ID"))).map((m) => pick(m, "kind", "Kind"));
   // A kind the core can register reports "" (ready) or a plain reason in
   // `enrollable`, with details in `enrollInfo`; a kind missing there is not
   // in this build at all.
@@ -2495,6 +2493,11 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
 
           <section class="um-section" aria-label="Your methods">
             <h2 class="um-h">Your methods</h2>
+            {needsDefault ? (
+              <p class="um-warn small" role="alert">
+                Choose your default unlock method. It is the one every request asks first; you can still pick another for one unlock.
+              </p>
+            ) : null}
             <ul class="um-list" aria-label="Unlock methods" role="list">
               {methods.map((m) => {
                 const id = pick(m, "id", "ID");
@@ -2635,6 +2638,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                     </li>
                   );
                 }
+                if (ruleFormat && !inRule.has(id)) return null;
                 const st = methodState(m, inRule);
                 const name = title(methodName(id, methods));
                 const bad = problem(m, st);
@@ -2661,15 +2665,10 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                           {pending === "primary:" + id ? waitingFor() : "Set as default"}
                         </button>
                       ) : null}
-                      {canEnrol(kind) && !inRule.has(id) ? (
-                        <button type="button" class="btn q s" onClick={() => onUse && onUse(id)} disabled={!!pending}>
-                          {pending === "use:" + id ? waitingFor() : "Use again"}
-                        </button>
-                      ) : null}
                       {inRule.has(id) && canEnrol(kind) ? (
                         <HoverTip text={last ? "Your only method can't be removed. Add another first." : isDefault ? "Make another method the default first." : ""}>
-                          <button type="button" class="btn q s" onClick={() => onStop && onStop(id)} disabled={!!pending || last || isDefault}>
-                            {pending === "stop:" + id ? waitingFor() : "Remove"}
+                          <button type="button" class="btn q s" onClick={() => onRemove && onRemove(id)} disabled={!!pending || last || isDefault}>
+                            {pending === "remove:" + id ? waitingFor() : "Remove"}
                           </button>
                         </HoverTip>
                       ) : null}
@@ -2678,11 +2677,6 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                 );
               })}
             </ul>
-            {pickedNote ? (
-              <p class="small mut" role="status">
-                No default was set, so {pickedNote} is now the default.
-              </p>
-            ) : null}
             {ruleFormat && ruleCount === 1 ? (
               <p class="um-warn small" role="note">
                 Only one method opens your vaults. Add another so losing it never leaves you with only the recovery code.

@@ -1037,9 +1037,10 @@ type UnlockSettings struct {
 	Primary string `json:"primary"`
 	// PreferredKey is the security key asked first ("" when there are none).
 	PreferredKey string `json:"preferredKey"`
-	// DefaultPicked names the method the app made the default in this call,
-	// because none was set (shown once).
-	DefaultPicked string `json:"defaultPicked,omitempty"`
+	// NeedsDefault is true when several kinds of method can answer and none is
+	// set as the default (old data): the page asks the person to choose one.
+	// The app never picks one itself.
+	NeedsDefault bool `json:"needsDefault"`
 	// Asks names the method a request asks by default ("Touch ID", "Mac
 	// password"): the primary, else the rule's first. Empty when the rule
 	// needs several methods, so no single one answers: say "authentication".
@@ -1067,15 +1068,6 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 	out := UnlockSettings{MoveDisabled: moveDisabled(), TouchID: string(e.TouchIDAvailability(ctx)), KindNames: map[string]string{}}
 	for _, k := range []string{vaults.MethodTouchID, vaults.MethodMacPassword, vaults.MethodFIDO2, vaults.MethodPasskey} {
 		out.KindNames[k] = e.vaults.MethodName(k)
-	}
-	picked := ""
-	if inst.UnlockRule {
-		if id, err := e.vaults.EnsureDefault(ctx); err == nil && id != "" {
-			picked = id
-			if again, ok, err := e.vaults.Installation(); err == nil && ok {
-				inst = again
-			}
-		}
 	}
 	if !inst.UnlockRule {
 		out.MoveOffered = !out.MoveDisabled
@@ -1106,15 +1098,20 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 			}
 		}
 	}
-	if picked != "" {
-		for _, m := range out.Methods {
-			if m.ID == picked {
-				out.DefaultPicked = e.vaults.MethodName(m.Kind)
-				if m.Label != "" {
-					out.DefaultPicked = m.Label
+	if out.RuleFormat && out.K == 1 && len(out.Slots) == 1 {
+		kinds := map[string]bool{}
+		def := false
+		for _, id := range out.Slots[0] {
+			if id == out.Primary {
+				def = true
+			}
+			for _, m := range out.Methods {
+				if m.ID == id {
+					kinds[m.Kind] = true
 				}
 			}
 		}
+		out.NeedsDefault = len(kinds) >= 2 && !def
 	}
 	// The usability check never fails the settings: without it the page
 	// says the state is unknown rather than guessing.
