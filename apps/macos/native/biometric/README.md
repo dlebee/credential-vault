@@ -65,4 +65,4 @@ already done never shows a dialog. One prompt is shown at a time.
 `Approve` is biometry only. `ApproveOrPassword` (not in the port) accepts
 Touch ID or the Mac login password, shows "Use Mac password", and appends
 "Touch ID or your Mac password." to the reason. Callers pick it from the
-vault's unlock methods.
+installation's unlock methods (they are global, not per vault).

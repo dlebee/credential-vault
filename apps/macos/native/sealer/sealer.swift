@@ -81,13 +81,11 @@ private func noBiometry(_ error: Error?) -> Bool {
 
 // Key policies, same numbers as policy.go:
 //   0 touchid: biometryCurrentSet (today)
-//   1 touchid-or-password: biometryCurrentSet OR devicePasscode
-//   2 password: devicePasscode only
+//   1 password: devicePasscode only (the Mac login password)
 private func accessFlags(_ policy: Int32) -> SecAccessControlCreateFlags? {
     switch policy {
     case 0: return [.privateKeyUsage, .biometryCurrentSet]
-    case 1: return [.privateKeyUsage, .biometryCurrentSet, .or, .devicePasscode]
-    case 2: return [.privateKeyUsage, .devicePasscode]
+    case 1: return [.privateKeyUsage, .devicePasscode]
     default: return nil
     }
 }

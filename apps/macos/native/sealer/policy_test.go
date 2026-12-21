@@ -11,7 +11,7 @@ import (
 )
 
 func TestPolicyNumbersMatchSwift(t *testing.T) {
-	for p, want := range map[Policy]int32{"": 0, PolicyTouchID: 0, PolicyTouchIDOrPassword: 1, PolicyPassword: 2} {
+	for p, want := range map[Policy]int32{"": 0, PolicyTouchID: 0, PolicyPassword: 1} {
 		got, err := p.native()
 		if err != nil || got != want {
 			t.Fatalf("%q -> %d, %v; want %d", p, got, err, want)
@@ -26,7 +26,7 @@ func TestOnlyPasswordPoliciesAllowThePassword(t *testing.T) {
 	if PolicyTouchID.AllowsPassword() || Policy("").AllowsPassword() {
 		t.Fatal("touch id key shows the password button")
 	}
-	if !PolicyTouchIDOrPassword.AllowsPassword() || !PolicyPassword.AllowsPassword() {
+	if !PolicyPassword.AllowsPassword() {
 		t.Fatal("password key hides the password button")
 	}
 }
@@ -36,7 +36,7 @@ func TestCreateKeyWithPolicyReachesNative(t *testing.T) {
 	n := &policyRecorder{fakeNative: newFake(), got: &got}
 	s := newWith(nopApprover{}, n)
 	ctx := context.Background()
-	for _, p := range []Policy{PolicyTouchID, PolicyTouchIDOrPassword, PolicyPassword} {
+	for _, p := range []Policy{PolicyTouchID, PolicyPassword} {
 		if _, err := s.CreateKeyWithPolicy(ctx, "prod", p); err != nil {
 			t.Fatal(err)
 		}
@@ -44,11 +44,11 @@ func TestCreateKeyWithPolicyReachesNative(t *testing.T) {
 	if _, err := s.CreateKey(ctx, "prod"); err != nil {
 		t.Fatal(err)
 	}
-	want := []Policy{PolicyTouchID, PolicyTouchIDOrPassword, PolicyPassword, PolicyTouchID}
-	if len(got) != 4 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] || got[3] != want[3] {
+	want := []Policy{PolicyTouchID, PolicyPassword, PolicyTouchID}
+	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Fatalf("native saw %v, want %v", got, want)
 	}
-	if _, err := s.CreateKeyWithPolicy(ctx, "prod", "bogus"); err == nil || len(got) != 4 {
+	if _, err := s.CreateKeyWithPolicy(ctx, "prod", "bogus"); err == nil || len(got) != 3 {
 		t.Fatalf("bogus policy reached native: %v %v", err, got)
 	}
 }
@@ -66,8 +66,8 @@ func (r *policyRecorder) create(id, label string, p Policy) error {
 func TestKeyFilePolicyRoundTripAndOldFiles(t *testing.T) {
 	t.Setenv("CV_HOME", t.TempDir())
 	pub := make([]byte, wrapPubLen)
-	for _, p := range []Policy{PolicyTouchID, PolicyTouchIDOrPassword, PolicyPassword} {
-		id := map[Policy]string{PolicyTouchID: "aa01", PolicyTouchIDOrPassword: "aa02", PolicyPassword: "aa03"}[p]
+	for _, p := range []Policy{PolicyTouchID, PolicyPassword} {
+		id := map[Policy]string{PolicyTouchID: "aa01", PolicyPassword: "aa03"}[p]
 		if err := writeKeyFile(id, "prod", p, []byte("h"), pub); err != nil {
 			t.Fatal(err)
 		}

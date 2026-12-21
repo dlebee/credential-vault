@@ -36,7 +36,7 @@ No keychain access group is required. Ad hoc signing is enough.
 
 `CreateKey` makes a Touch ID key. `CreateKeyWithPolicy(ctx, label, policy)`
 on the concrete `*Sealer` also offers the Mac login password
-(`PolicyTouchIDOrPassword`, `PolicyPassword`). The policy is stored in the
+(`PolicyPassword`, its own key, one per unlock method). The policy is stored in the
 key file (`policy`, absent for Touch ID keys, so older builds still read
 them) and decides whether the unlock sheet shows "Use Password…". Creating
 and wrapping never prompt.

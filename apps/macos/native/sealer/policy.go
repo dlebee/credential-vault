@@ -10,13 +10,12 @@ const (
 	// It is the zero value's meaning too: a key file without a policy is
 	// a Touch ID key.
 	PolicyTouchID Policy = "touchid"
-	// PolicyTouchIDOrPassword is a fresh enrolled fingerprint, or the Mac
-	// login password when the person clicks "Use Password…". The password
-	// path works on a Mac without Touch ID. A fingerprint change still
-	// invalidates the biometric half only through the enclave's rules, so
-	// recovery stays the repair path.
-	PolicyTouchIDOrPassword Policy = "touchid-or-password"
-	// PolicyPassword is the Mac login password only.
+	// PolicyPassword is the Mac login password only. It is its own key,
+	// separate from the Touch ID key: each unlock method wraps the global
+	// master key with its own enclave key, so removing a method removes its
+	// key. There is deliberately no "Touch ID or password" key: it cannot
+	// drop one way in without being replaced, and what a fingerprint change
+	// does to it is untested.
 	PolicyPassword Policy = "password"
 )
 
@@ -25,17 +24,15 @@ func (p Policy) native() (int32, error) {
 	switch p {
 	case "", PolicyTouchID:
 		return 0, nil
-	case PolicyTouchIDOrPassword:
-		return 1, nil
 	case PolicyPassword:
-		return 2, nil
+		return 1, nil
 	}
 	return 0, fmt.Errorf("sealer: unknown key policy %q", string(p))
 }
 
 // AllowsPassword reports whether the prompt must offer the Mac password.
 func (p Policy) AllowsPassword() bool {
-	return p == PolicyTouchIDOrPassword || p == PolicyPassword
+	return p == PolicyPassword
 }
 
 func (p Policy) valid() bool { _, err := p.native(); return err == nil }

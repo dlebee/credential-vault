@@ -20,7 +20,7 @@ func TestRealKeysOfEveryPolicyCreateAndWrapWithoutPrompt(t *testing.T) {
 	t.Setenv("CV_HOME", t.TempDir())
 	s := New(natbio.New()).(*Sealer)
 	ctx := context.Background()
-	for _, p := range []Policy{PolicyTouchID, PolicyTouchIDOrPassword, PolicyPassword} {
+	for _, p := range []Policy{PolicyTouchID, PolicyPassword} {
 		ref, err := s.CreateKeyWithPolicy(ctx, "lab-policy-test", p)
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)

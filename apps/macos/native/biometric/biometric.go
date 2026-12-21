@@ -46,7 +46,7 @@ func (a *Approver) Approve(ctx context.Context, req port.Request) (port.Result, 
 }
 
 // ApproveOrPassword is Approve for a vault whose rule allows the Mac
-// password: the dialog accepts Touch ID or the login password and shows a
+// password (the global setting): the dialog accepts Touch ID or the login password and shows a
 // "Use Mac password" button. The reason gains a sentence saying so
 // (see PasswordReason). It is not part of the port; the caller picks it
 // from the vault's methods.

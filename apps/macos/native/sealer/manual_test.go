@@ -69,16 +69,15 @@ func TestManualCreateWrapUnwrapDelete(t *testing.T) {
 	}
 }
 
-// TestManualPasswordPolicies shows one system sheet per policy. The owner
-// runs it and answers each "LAB TEST" sheet. For the two password keys the
-// sheet must offer "Use Password…" and accept the Mac password:
+// TestManualPasswordPolicies shows one system sheet for a password-only key.
+// The owner runs it and answers the "LAB TEST" sheet. The sheet must offer "Use Password…" and accept the Mac password:
 //
 //	go test -tags manual -count=1 -timeout 5m ./apps/macos/native/sealer -run ManualPasswordPolicies
 func TestManualPasswordPolicies(t *testing.T) {
 	t.Setenv("CV_HOME", t.TempDir())
 	s := New(natbio.New()).(*Sealer)
 	ctx := context.Background()
-	for _, p := range []Policy{PolicyTouchIDOrPassword, PolicyPassword} {
+	for _, p := range []Policy{PolicyPassword} {
 		ref, err := s.CreateKeyWithPolicy(ctx, "lab-test-"+string(p), p)
 		if err != nil {
 			t.Fatal(err)
