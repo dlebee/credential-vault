@@ -33,13 +33,14 @@ func (d dirSource) Open(_ context.Context, a releases.Asset) (io.ReadCloser, err
 }
 
 // Opt-in: BOXIMAGE_RELEASE_DIR=<package.sh output> checks a real package
-// end to end (the release workflow runs it before publishing).
+// end to end, for BOXIMAGE_ARCH (default: this binary's architecture). The
+// release workflow runs it for every architecture before publishing.
 func TestFetchARealPackage(t *testing.T) {
 	dir := os.Getenv("BOXIMAGE_RELEASE_DIR")
 	if dir == "" {
 		t.Skip("set BOXIMAGE_RELEASE_DIR to a package.sh output")
 	}
-	f := &Fetcher{Dir: filepath.Join(t.TempDir(), "loginbox"), Source: dirSource{dir}, Repo: releases.Repo{Owner: "dlebee", Name: "credential-vault"}}
+	f := &Fetcher{Dir: filepath.Join(t.TempDir(), "loginbox"), Source: dirSource{dir}, Repo: releases.Repo{Owner: "dlebee", Name: "credential-vault"}, Arch: os.Getenv("BOXIMAGE_ARCH")}
 	if err := f.Fetch(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}

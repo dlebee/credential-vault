@@ -1,12 +1,22 @@
 # Throwaway login box image
 
-The image the login box (apps/macos/loginbox) boots: the vault kernel, an
+The image the login box (apps/macos/loginbox) boots, for arm64 (Apple
+silicon) and amd64 (Intel): the kernel (linux-virt 7.3.10, the vault's), an
 initramfs that mounts the disk read-only under a RAM overlay, and an ext4
 disk with Chromium in the cage kiosk compositor. Nothing the box writes
 survives it.
 
-- `packages.lock` pins every Alpine package by SHA-256. `resolve.py`
-  regenerates it (review the diff before committing).
+- `packages.in` names the packages; `packages-aarch64.lock` and
+  `packages-x86_64.lock` pin them and their dependencies by SHA-256.
+  `python3 -I resolve.py` regenerates both locks from Alpine's index
+  (review the diff before committing).
+- Alpine v3.25 keeps only the newest version of each package, so a lock
+  stops resolving against Alpine once one of its packages moves on. The
+  release workflow keeps a copy of every locked package in the release
+  `loginbox-deps-<hash>` (the first 16 hex digits of the SHA-256 of both
+  locks; each file named `<sha256>.apk`), and `build.sh` fetches from it
+  first, then from Alpine, checking every file either way. A new lock
+  gets its copy on its first release run.
 - `guest/login-init` is the box's PID 1: network (NAT), the sign-in bar
   extension (`guest/cvbanner`), the display at the Mac's scale, Chromium.
   The URL and the code arrive on the kernel command line and are filtered
@@ -16,17 +26,19 @@ survives it.
   shows a token field; cvsend seals the token to the vault agent's
   one-use key (`cvkey`, spec/sealbox) and sends only the sealed message.
 
-Build (needs apps/macos/images built first, mke2fs with -d, Go):
+Build (needs mke2fs 1.47.1+ with -d, zstd for packaging, Go):
 
-    make -C apps/macos/images/loginbox
+    make -C apps/macos/images/loginbox                # this Mac's arch, into out/<arch>/
+    make -C apps/macos/images/loginbox ARCH=amd64     # or ARCH=arm64
     make -C apps/macos/images/loginbox install ROOT=<app data root>
 
 A dev build uses the image installed this way. A release build gets it on
 first use (core/boximage): the "Open in a throwaway browser" button
-downloads release `loginbox/v<VERSION>` from the official repository (its
-id pinned, the release immutable), shows the progress, checks every asset
-against `SHA256SUMS` and the joined, decompressed files against
-`loginbox.SHA256SUMS`, installs them into `<root>/loginbox` in one swap,
+downloads the assets of its own architecture (`arm64-*` on Apple silicon,
+`amd64-*` on Intel) from release `loginbox/v<VERSION>` of the official
+repository (its id pinned, the release immutable), shows the progress,
+checks every asset against `SHA256SUMS` and the joined, decompressed files
+against `<arch>-loginbox.SHA256SUMS`, installs them into `<root>/loginbox` in one swap,
 and then opens the box. A failed download installs nothing and can be
 retried. The app names the image version it uses (`VERSION` here equals
 `core/boximage.Version`, checked by a test), so an app update can move to
@@ -34,20 +46,26 @@ a new image.
 
 ## Reproducible build and release
 
-- `build.sh` gives the same bytes for the same `packages.lock` on one
+- `ARCH=arm64|amd64 build.sh` gives the same bytes for the same lock on one
   host: one time for every file (`SOURCE_DATE_EPOCH` for mke2fs, which
   needs e2fsprogs 1.47.1 or newer), a fixed filesystem UUID and hash seed,
   and an initramfs written by `mkinitramfs` (sorted, root-owned, numbered
   inodes, no gzip time). Checked on a Mac: two builds, identical
-  `SHA256SUMS`. A Mac build and the release runner's are not compared.
-- `package.sh <dest>` makes the release assets: `Image`, `initramfs.gz`,
-  `loginbox.SHA256SUMS`, the disk as `disk.img.zst.00`, `.01`, … (zstd
-  -19, 200 MiB parts, under the 256 MiB asset cap) and `SHA256SUMS` over
-  them. About 340 MB to download, 1.1 GB installed.
-- `.github/workflows/release-loginbox.yml` runs on a `loginbox/v*` tag
-  (macOS runner, Homebrew e2fsprogs): it builds twice and fails unless the
-  bytes match, packages twice and compares, checks the package with the
-  app's own fetcher, then publishes.
+  `SHA256SUMS`. A Mac build and the release runner's are not compared
+  (file owners and the disk size differ by host).
+- `ARCH=arm64|amd64 package.sh <dest>` makes that architecture's release
+  assets: `<arch>-Image`, `<arch>-initramfs.gz`,
+  `<arch>-loginbox.SHA256SUMS`, the disk as `<arch>-disk.img.zst.00`,
+  `.01`, … (zstd -19, 200 MiB parts, under the 256 MiB asset cap), and
+  rewrites `SHA256SUMS` over every asset in `<dest>`: packaging both
+  architectures into one folder gives the release. About 340 MB to
+  download per architecture, 1.1 GB installed.
+- `.github/workflows/release-loginbox.yml` runs on a `loginbox/v*` tag, on
+  one Linux runner (e2fsprogs built from a pinned source release): it
+  mirrors the locked packages if needed, builds each architecture twice
+  and fails unless the bytes match, packages twice and compares, checks
+  the package with the app's own fetcher for each architecture, then
+  publishes both in one release.
 
 ## Release blockers
 

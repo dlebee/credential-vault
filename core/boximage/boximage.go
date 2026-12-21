@@ -4,13 +4,17 @@
 // Once it is there it stays; a new app version that names a new image
 // version fetches that one.
 //
+// One release holds the image for every architecture, each asset named
+// <arch>-<file> (arm64 for Apple silicon, amd64 for Intel); the app
+// downloads only its own architecture's.
+//
 // The checks are those of plugin releases: the repository id is pinned by
 // the release source, the release must be immutable, and every asset must
 // match the release's SHA256SUMS, which lists exactly the assets. The disk
 // is published zstd-compressed in parts (each under the per-asset cap);
 // after joining and decompressing them, the installed files (Image,
-// initramfs.gz, disk.img) must match loginbox.SHA256SUMS, itself one of
-// the checked assets. Nothing is installed unless every check passes, and
+// initramfs.gz, disk.img) must match <arch>-loginbox.SHA256SUMS, itself
+// one of the checked assets. Nothing is installed unless every check passes, and
 // the folder is swapped in whole, so a half-written image never counts.
 package boximage
 
@@ -27,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -57,7 +62,9 @@ const (
 	maxDisk = 8 << 30
 )
 
-var partRE = regexp.MustCompile(`^disk\.img\.zst\.[0-9]{2}$`)
+// assetRE is an image asset: <arch>-<file>. Assets of other architectures
+// are checked against SHA256SUMS too, never downloaded.
+var assetRE = regexp.MustCompile(`^([a-z0-9]+)-(Image|initramfs\.gz|loginbox\.SHA256SUMS|disk\.img\.zst\.[0-9]{2})$`)
 
 var (
 	// ErrMutable means the release is not marked immutable.
@@ -86,6 +93,9 @@ type Fetcher struct {
 	Repo releases.Repo
 	// Version is the image version; "" means [Version].
 	Version string
+	// Arch is the image architecture, as Go names it: arm64 or amd64; ""
+	// means this binary's (runtime.GOARCH).
+	Arch string
 	// AllowMutable accepts a release that is not immutable (tests and local
 	// folders only).
 	AllowMutable bool
@@ -104,6 +114,13 @@ func (f *Fetcher) Installed() bool {
 		}
 	}
 	return true
+}
+
+func (f *Fetcher) arch() string {
+	if f.Arch != "" {
+		return f.Arch
+	}
+	return runtime.GOARCH
 }
 
 func (f *Fetcher) version() string {
@@ -140,6 +157,8 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 	if !rel.Immutable && !f.AllowMutable {
 		return ErrMutable
 	}
+	arch := f.arch()
+	pre := arch + "-"
 	assets := map[string]releases.Asset{}
 	var total int64
 	for _, a := range rel.Assets {
@@ -147,7 +166,7 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 			return fmt.Errorf("%w: %s twice", ErrAssets, a.Name)
 		}
 		assets[a.Name] = a
-		if a.Name != sumsFile {
+		if strings.HasPrefix(a.Name, pre) {
 			total += a.Size
 		}
 	}
@@ -163,7 +182,7 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 	if err != nil {
 		return fmt.Errorf("boximage: %s: %w", sumsFile, err)
 	}
-	parts, err := checkAssetSet(assets, want)
+	parts, err := checkAssetSet(assets, want, arch)
 	if err != nil {
 		return err
 	}
@@ -189,8 +208,11 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 		progress(Progress{Total: total})
 	}
 	// Every asset, hashed as it arrives.
+	// This architecture's assets, hashed as they arrive, saved without the
+	// prefix.
 	for _, name := range append([]string{kernelFile, initrdFile, installedSums}, parts...) {
-		if err := f.download(ctx, assets[name], want[name], filepath.Join(tmp, name), report); err != nil {
+		a := pre + name
+		if err := f.download(ctx, assets[a], want[a], filepath.Join(tmp, name), report); err != nil {
 			return err
 		}
 	}
@@ -231,9 +253,11 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 }
 
 // checkAssetSet requires SHA256SUMS to list exactly the release's other
-// assets: Image, initramfs.gz, loginbox.SHA256SUMS and the disk parts
-// numbered from 00 with no gap. It returns the parts in order.
-func checkAssetSet(assets map[string]releases.Asset, want map[string]string) ([]string, error) {
+// assets, every one an <arch>-<file> image asset, and arch to have
+// Image, initramfs.gz, loginbox.SHA256SUMS and the disk parts numbered
+// from 00 with no gap. It returns arch's parts in order, without the
+// prefix.
+func checkAssetSet(assets map[string]releases.Asset, want map[string]string, arch string) ([]string, error) {
 	var parts []string
 	for name := range assets {
 		if name == sumsFile {
@@ -242,12 +266,12 @@ func checkAssetSet(assets map[string]releases.Asset, want map[string]string) ([]
 		if _, ok := want[name]; !ok {
 			return nil, fmt.Errorf("%w: %s is not in %s", ErrAssets, name, sumsFile)
 		}
-		switch {
-		case name == kernelFile, name == initrdFile, name == installedSums:
-		case partRE.MatchString(name):
-			parts = append(parts, name)
-		default:
+		m := assetRE.FindStringSubmatch(name)
+		if m == nil {
 			return nil, fmt.Errorf("%w: unexpected %s", ErrAssets, name)
+		}
+		if m[1] == arch && strings.HasPrefix(m[2], partPrefix) {
+			parts = append(parts, m[2])
 		}
 	}
 	for name := range want {
@@ -256,13 +280,13 @@ func checkAssetSet(assets map[string]releases.Asset, want map[string]string) ([]
 		}
 	}
 	for _, n := range []string{kernelFile, initrdFile, installedSums} {
-		if _, ok := assets[n]; !ok {
-			return nil, fmt.Errorf("%w: no %s", ErrAssets, n)
+		if _, ok := assets[arch+"-"+n]; !ok {
+			return nil, fmt.Errorf("%w: no %s-%s: no image for %s", ErrAssets, arch, n, arch)
 		}
 	}
 	sort.Strings(parts)
 	if len(parts) == 0 {
-		return nil, fmt.Errorf("%w: no disk parts", ErrAssets)
+		return nil, fmt.Errorf("%w: no %s disk parts", ErrAssets, arch)
 	}
 	for i, p := range parts {
 		if p != fmt.Sprintf("%s%02d", partPrefix, i) {

@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/dlebee/credential-vault/apps/macos/loginbox"
@@ -327,7 +328,8 @@ func securityKeyPort(root string) fido2port.Token {
 
 // boxImage gets the login box's image on first use: release builds download
 // loginbox/v<boximage.Version> from the official repository (its id
-// pinned, the release immutable, every file checked). A dev build uses a
+// pinned, the release immutable, every file checked), the image for this
+// Mac's architecture: arm64 on Apple silicon, amd64 on Intel. A dev build uses a
 // locally built image (make -C apps/macos/images/loginbox install) and
 // downloads nothing.
 func boxImage(root string) bridge.BoxImage {
@@ -338,5 +340,6 @@ func boxImage(root string) bridge.BoxImage {
 		Dir:    filepath.Join(root, "loginbox"),
 		Source: officialGitHub(),
 		Repo:   releases.Repo{Owner: officialOwner, Name: officialName},
+		Arch:   runtime.GOARCH,
 	}
 }

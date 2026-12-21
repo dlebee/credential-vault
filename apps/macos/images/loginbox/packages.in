@@ -1,0 +1,12 @@
+# The login box's packages; resolve.py adds their dependencies and writes
+# packages-<arch>.lock. =name: the package alone, without its dependencies.
+=linux-virt
+busybox-static
+eudev
+kmod
+seatd
+libinput
+cage
+wlr-randr
+chromium
+font-dejavu
