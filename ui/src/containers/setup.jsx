@@ -86,7 +86,7 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
       }
       onFlowAnother={() => steps.open("fido2", { backup: true })}
       onFlowBack={async () => {
-        if (steps.flow && (steps.flow.phase === "running" || steps.flow.phase === "failed")) await steps.cancel();
+        if (steps.flow && steps.flow.phase === "running") await steps.cancel();
         steps.close();
       }}
       onFlowCancel={() => steps.cancel()}

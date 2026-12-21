@@ -20,38 +20,17 @@ type pinMemo struct {
 
 type pinMemoKey struct{}
 
-// KeyPINMemo holds a security key's PIN, in memory only, for one flow of
-// touches and its retries. Whoever creates it forgets it when the flow ends
-// (done, backed out of, or too old); it is never written anywhere.
-type KeyPINMemo = pinMemo
-
-// NewKeyPINMemo returns an empty memo.
-func NewKeyPINMemo() *KeyPINMemo { return &pinMemo{} }
-
-// Forget wipes the remembered PIN.
-func (m *pinMemo) Forget() {
-	m.mu.Lock()
-	m.pin, m.ok = "", false
-	m.mu.Unlock()
-}
-
-// Attach returns a context under which the PIN is asked once and reused,
-// including by later calls that attach the same memo (a retry of a touch step).
-func (m *pinMemo) Attach(ctx context.Context) context.Context {
-	return context.WithValue(ctx, pinMemoKey{}, m)
-}
-
 // WithKeyPINMemo returns a context under which a security key's PIN is asked
 // once for the whole flow. Call done when the flow ends: it forgets the PIN.
-// If ctx already carries a memo (a flow that outlives one call, with retries)
-// that one is kept and done leaves it to its owner. A wrong PIN is never
-// reused: the key's tries drop, and the next ask goes to the person.
+// A wrong PIN is never reused: the key's tries drop, and the next ask goes
+// to the person.
 func WithKeyPINMemo(ctx context.Context) (context.Context, func()) {
-	if _, ok := ctx.Value(pinMemoKey{}).(*pinMemo); ok {
-		return ctx, func() {}
+	m := &pinMemo{}
+	return context.WithValue(ctx, pinMemoKey{}, m), func() {
+		m.mu.Lock()
+		m.pin, m.ok = "", false
+		m.mu.Unlock()
 	}
-	m := NewKeyPINMemo()
-	return m.Attach(ctx), m.Forget
 }
 
 // memoAsk wraps ask with the context's memo, if it has one.
