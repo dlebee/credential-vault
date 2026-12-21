@@ -2,6 +2,8 @@ manifest: 1
 id: kubernetes
 name: Kubernetes
 version: "0.3.0"
+# button approval (the app names the unlock method) is new in 0.9.0.
+minApp: "0.9.0"
 protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault

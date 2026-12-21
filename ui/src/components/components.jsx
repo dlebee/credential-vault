@@ -1,3 +1,4 @@
+import { withMethod } from "../authname.js";
 import { Fragment } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 
@@ -462,7 +463,7 @@ export function FilePick({ id, label, accept, host }) {
   );
 }
 
-export function Button({ id, label, needs, host }) {
+export function Button({ id, label, needs, approval, host }) {
   const blocked = needs ? !(host.selections[needs] && host.selections[needs].length) : false;
   return (
     <button
@@ -475,7 +476,7 @@ export function Button({ id, label, needs, host }) {
         host.emit({ kind: "click", id });
       }}
     >
-      {label}
+      {approval ? withMethod(label) : label}
     </button>
   );
 }

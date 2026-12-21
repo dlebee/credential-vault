@@ -618,7 +618,7 @@ func hostsTab() []any {
 			"cancel":      map[string]any{"id": "cancel-add", "label": "Cancel"},
 			"children": []any{
 				map[string]any{"pick": map[string]any{"id": "add-source", "label": "Source", "mode": "single", "value": firstSource(), "options": sourceOptions()}},
-				map[string]any{"text": map[string]any{"value": "A plugin source adds every host that plugin signs in to, with its sign-in. Touch ID is asked for any address the vault can't reach yet. Your own host: type it below, then paste a token for it.", "tone": "muted"}},
+				map[string]any{"text": map[string]any{"value": "A plugin source adds every host that plugin signs in to, with its sign-in. Your unlock method is asked for any address the vault can't reach yet. Your own host: type it below, then paste a token for it.", "tone": "muted"}},
 				map[string]any{"field": map[string]any{"id": "custom-pattern", "kind": "text", "label": "Your own host", "placeholder": "git.example.com"}},
 				map[string]any{"select": map[string]any{
 					"id": "add-push", "label": "Push", "value": "denied",

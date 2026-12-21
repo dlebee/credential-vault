@@ -3,10 +3,30 @@ import { render } from "preact";
 import { validateTree } from "../src/validate.js";
 import { PluginScreen, keepSelections, keepTabs } from "../src/components/render.jsx";
 import { KUBERNETES_VIEW } from "./fake-bridge.js";
+import { setAuthName } from "../src/authname.js";
 
 describe("component validator", () => {
   it("accepts a plugin tree", () => {
     expect(validateTree(KUBERNETES_VIEW).ok).toBe(true);
+  });
+
+  it("names the unlock method on an approval button; the plugin never does", () => {
+    const tree = { stack: [{ button: { id: "a", label: "Add selected", approval: true } }, { button: { id: "b", label: "Refresh" } }] };
+    expect(validateTree(tree).ok).toBe(true);
+    expect(validateTree({ button: { id: "a", label: "Add", approval: "yes" } }).error).toMatch(/expected boolean/);
+    const labels = () => {
+      const root = document.createElement("div");
+      render(<PluginScreen tree={tree} />, root);
+      return [...root.querySelectorAll("button")].map((b) => b.textContent);
+    };
+    try {
+      setAuthName("Mac password");
+      expect(labels()).toEqual(["Add selected with Mac password", "Refresh"]);
+      setAuthName("");
+      expect(labels()).toEqual(["Add selected with authentication", "Refresh"]);
+    } finally {
+      setAuthName("");
+    }
   });
 
   it("refuses unknown components and props", () => {

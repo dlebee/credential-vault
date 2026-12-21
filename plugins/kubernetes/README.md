@@ -62,7 +62,7 @@ The kubectl channel is `CV_CHANNEL_KUBECTL_SOCKET`. State lives in `CV_DATA_DIR`
 ## Screen states
 
 - Home: status, cluster table, Add clusters, Import kubeconfig, Remove, KUBECONFIG copy line (matches `DVault` and `kubernetes.json`)
-- Add: grouped picker, select all / clear / per-group select, submit with Touch ID (matches `DK8sAdd`)
+- Add: grouped picker, select all / clear / per-group select, submit with one approval by the person's unlock method; the button sets `approval` and the app names the method (matches `DK8sAdd`)
 - Busy: progress while discover, add, or import runs. The `ui` call returns this tree immediately; a later notify (or `jobStatus` on open) moves to the result.
 - Warning / error: kubectl missing, or kubelogin missing when an AKS cluster needs it
 
@@ -70,7 +70,7 @@ The kubectl channel is `CV_CHANNEL_KUBECTL_SOCKET`. State lives in `CV_DATA_DIR`
 
 Copied from `docs/rewrite/samples/manifests/kubernetes.cvplugin.yaml` with author `credential-vault`, both linux daemon assets, description, and license. No secret channel: this plugin does not take a typed token. Imported kubeconfig bytes travel in the `filePick` event because that is how the component set delivers a file; they are forwarded to `kubed` and never shown in a view or log.
 
-Network rules: each cluster's address is dynamic (Touch ID per cluster). To find
+Network rules: each cluster's address is dynamic (approved per cluster). To find
 clusters, kubed runs `az`, `doctl` and `linode-cli` itself, so the plugin also lists
 their API hosts as static rules: `login.microsoftonline.com`, `management.azure.com`,
 `api.digitalocean.com` and `api.linode.com` (port 443). The owner chose this over

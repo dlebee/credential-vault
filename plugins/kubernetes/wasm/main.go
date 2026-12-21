@@ -857,7 +857,7 @@ func addView() map[string]any {
 	stack := []any{
 		map[string]any{"heading": map[string]any{"value": "Add clusters to " + vault, "level": 2}},
 		map[string]any{"text": map[string]any{
-			"value": "Clusters come from the plugins in " + vault + " that list them. Picked clusters go into this vault's kubeconfig, and their addresses are allowed with one Touch ID.",
+			"value": "Clusters come from the plugins in " + vault + " that list them. Picked clusters go into this vault's kubeconfig, and their addresses are allowed with one approval.",
 			"tone":  "muted",
 		}},
 	}
@@ -931,7 +931,7 @@ func addView() map[string]any {
 		}})
 	}
 	stack = append(stack, map[string]any{"row": []any{
-		map[string]any{"button": map[string]any{"id": "add-picked", "label": "Add selected with Touch ID", "needs": "add-table"}},
+		map[string]any{"button": map[string]any{"id": "add-picked", "label": "Add selected", "needs": "add-table", "approval": true}},
 		map[string]any{"button": map[string]any{"id": "refresh-discover", "label": "Refresh"}},
 		map[string]any{"button": map[string]any{"id": "cancel-add", "label": "Cancel"}},
 	}})

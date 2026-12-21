@@ -437,7 +437,7 @@ const VALIDATORS = {
   },
   button(value, path, ctx) {
     if (!isPlainObject(value)) fail(path, "expected props object");
-    unknownProps(path, value, ["id", "label", "needs"]);
+    unknownProps(path, value, ["id", "label", "needs", "approval"]);
     requireProps(path, value, ["id", "label"]);
     checkId(path + ".id", value.id);
     rememberId(ctx, path + ".id", value.id);
@@ -446,6 +446,8 @@ const VALIDATORS = {
       checkId(path + ".needs", value.needs);
       ctx.needs.push({ path: path + ".needs", tableId: value.needs });
     }
+    // The app adds "with <method>" to an approval button's label.
+    if (value.approval !== undefined) checkBool(path + ".approval", value.approval);
   },
   // An on/off switch. Flipping it sends a toggle event at once, so it is
   // never inside a form.
