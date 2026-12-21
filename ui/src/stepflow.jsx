@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 // prompts never arrive back to back.
 const PACE_SECONDS = 3;
 const PACE_TEXT = {
+  approve: "Confirm with your current security key.",
   register: "Confirm with your security key to register it with Credential Vault.",
   seal: "Confirm with your security key again to link it to your vault.",
 };
@@ -46,14 +47,14 @@ export function plainStepError(text) {
 // per kind; a kind without its own uses the generic ones.
 const WORDS = {
   fido2: {
-    approve: ["Approve with your current method", "Confirm it's you with the way you unlock now."],
+    approve: ["Confirm it's you with your current method", "Follow the prompt that opens.", "Adding a key changes who can open your vaults, so Credential Vault checks it's you first."],
     swap: ["Unplug your current key and plug in your backup key", "Waiting for the backup key. Use a different key from your first one."],
     pin: ["Enter your key's PIN", "Type it in the window that opened."],
     register: ["Confirm with your security key to register it with Credential Vault", "Follow your key: touch it, or hold it near the Mac."],
     seal: ["Confirm with your security key again to link it to your vault", "Follow your key: touch it, or hold it near the Mac.", "Your key makes a secret that only it can produce; Credential Vault uses it to lock this key's share of your unlock."],
   },
   generic: {
-    approve: ["Approve with your current method", "Confirm it's you with the way you unlock now."],
+    approve: ["Confirm it's you with your current method", "Follow the prompt that opens.", "Adding a method changes who can open your vaults, so Credential Vault checks it's you first."],
     register: ["Set it up", "Follow the prompt that opens."],
     seal: ["Confirm it", "One more approval to finish."],
   },
@@ -88,6 +89,8 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
           if (id === "pin" && st === "wait" && (steps.register === "done" || steps.seal === "active" || steps.seal === "done")) st = "done";
           let [label, hint, why] = words[id];
           if (id === "approve" && approveLabel) label = approveLabel;
+          // The approving key's PIN, then its confirmation.
+          const approvePin = id === "approve" ? steps["approve-pin"] : "";
           if (id === "pin" && backup) label = "Enter your backup key's PIN";
           const notNeeded = id === "pin" && st === "done" && (steps.pin || "wait") === "wait";
           const cls = st === "pace" || st === "holding" ? "active" : st;
@@ -98,6 +101,8 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
                 <span class="lg-label">{label}</span>
                 {st === "pace" && onGo ? <Countdown step={id} onGo={onGo} /> : null}
                 {why ? <span class="lg-sub">{why}</span> : null}
+                {approvePin === "done" ? <span class="lg-sub">PIN accepted ✓</span> : null}
+                {approvePin === "active" ? <span class="lg-sub" role="status">Enter your current key's PIN in the window that opened.</span> : null}
                 {notNeeded ? <span class="lg-sub">Not needed</span> : null}
                 {st === "holding" ? <span class="lg-sub" role="status">{hint}</span> : null}
                 {st === "active" ? <span class="lg-sub" role="status">{hint}</span> : null}
@@ -160,7 +165,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
   );
 }
 
-const FRESH = { approve: "wait", swap: "wait", pin: "wait", register: "wait", seal: "wait" };
+const FRESH = { approve: "wait", "approve-pin": "wait", swap: "wait", pin: "wait", register: "wait", seal: "wait" };
 
 /**
  * useStepFlow keeps the state of one add flow and follows the core's step
@@ -175,7 +180,7 @@ export function useStepFlow(bridge) {
     return bridge.on("unlock.step", (d) => {
       setFlow((f) => {
         if (!f || f.phase !== "running") return f;
-        if (d.step === "approve-pin") return f; // the approving key's PIN is part of the approve step
+        if (d.step === "approve-pin") return { ...f, steps: { ...f.steps, "approve-pin": d.state } }; // shown inside the approve row
         // The swap step holds until the other key is plugged in or Continue.
         const state = d.step === "swap" && d.state === "wait" ? "holding" : d.state;
         return { ...f, steps: { ...f.steps, [d.step]: state }, error: d.state === "failed" ? d.error || "" : f.error };
@@ -228,4 +233,14 @@ export function useStepFlow(bridge) {
       }
     },
   };
+}
+
+/** approveWords: "Confirm it's you with Touch ID" / "...with your Mac password" /
+ * "...with your current security key", from the name of the method that answers. */
+export function approveTitle(name) {
+  const n = String(name || "").toLowerCase();
+  if (!n) return "Confirm it's you with your current method";
+  if (n.includes("security key")) return "Confirm it's you with your current security key";
+  if (n.includes("password")) return "Confirm it's you with your Mac password";
+  return "Confirm it's you with " + name;
 }

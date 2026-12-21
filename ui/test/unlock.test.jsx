@@ -281,7 +281,8 @@ describe("unlock settings", () => {
       await waitFor(() => toAdd(root).length > 0);
       actions(added(root, "Security key"))[0].click();
       await waitFor(() => text(root).includes("Add your first security key"));
-      expect(text(root)).toContain("Approve with your current method");
+      expect(text(root)).toContain("Confirm it's you with");
+      expect(text(root)).not.toContain("Approve with");
       expect(text(root)).toContain("Enter your key's PIN");
       expect(text(root)).toContain("Confirm with your security key to register it with Credential Vault");
       expect(text(root)).toContain("Confirm with your security key again to link it to your vault");
@@ -359,6 +360,27 @@ describe("unlock settings", () => {
       expect(root.querySelector(".lg-row.failed").textContent).toContain("This key is already added.");
       expect(root.querySelector(".lg-row.failed .lg-end").textContent).toContain("Try again");
     });
+
+    it("the approving key reads as PIN then Confirm, with the countdown", async () => {
+      const bridge = createFakeBridge({ unlock: withKeys(1) });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "unlock.add" ? gate.p.then(() => call(cmd, args)) : cmd === "unlock.go" ? Promise.resolve({ ok: true }) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      button(root, "Add another key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("unlock.add"));
+      bridge.emit("unlock.step", { step: "approve", state: "active" });
+      bridge.emit("unlock.step", { step: "approve-pin", state: "done" });
+      bridge.emit("unlock.step", { step: "approve", state: "pace" });
+      await waitFor(() => text(root).includes("About to ask your security key in 3"));
+      expect(text(root)).toContain("PIN accepted ✓");
+      expect(text(root)).toContain("Confirm with your current security key.");
+      gate.reject(new Error("cancelled"));
+    }, 8000);
 
     it("a backup waits for the other key: Continue is on the row, and a key with no PIN shows Not needed", async () => {
       const named = withKeys(1);

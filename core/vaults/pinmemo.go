@@ -75,7 +75,8 @@ func memoAsk(ctx context.Context, ask fido2.PINFunc, step string) fido2.PINFunc 
 
 // plainAsk is ask without the flow's memo: unlocking with a key (the approval
 // step) asks for that key's own PIN, which is not the PIN of the key being
-// registered next.
+// registered next. A paced flow then waits for the screen's countdown before
+// the key is asked to confirm.
 func plainAsk(ask fido2.PINFunc) fido2.PINFunc {
 	if ask == nil {
 		return nil
@@ -84,6 +85,9 @@ func plainAsk(ask fido2.PINFunc) fido2.PINFunc {
 		report(ctx, StepApprovePIN, StateActive, "")
 		p, err := ask(ctx, retries)
 		report(ctx, StepApprovePIN, StateDone, "")
-		return p, err
+		if err != nil {
+			return p, err
+		}
+		return p, pace(ctx, StepApprove)
 	}
 }

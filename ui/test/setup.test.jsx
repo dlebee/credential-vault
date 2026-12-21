@@ -201,7 +201,8 @@ describe("first-run setup", () => {
     await waitFor(() => !!button(root, "Add a backup key"));
     button(root, "Add a backup key").click();
     await waitFor(() => root.querySelectorAll(".um-step").length === 5);
-    expect(text(root)).toContain("Approve with your current security key");
+    expect(text(root)).toContain("Confirm it's you with your current security key")
+    expect(text(root)).toContain("Adding a key changes who can open your vaults, so Credential Vault checks it's you first.");
     expect(text(root)).toContain("Unplug your current key and plug in your backup key");
     expect(text(root)).toContain("Enter your backup key's PIN");
     expect(text(root)).toContain("Add a backup security key");
