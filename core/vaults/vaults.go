@@ -22,6 +22,7 @@ import (
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"github.com/dlebee/credential-vault/core/ports/passkey"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/statemac"
@@ -341,6 +342,11 @@ type Config struct {
 	// domain every passkey is registered for; empty keeps registration off.
 	Passkey   passkey.Passkey
 	PasskeyRP string
+	// SecurityKeys talks to FIDO2 security keys. Nil means the "fido2"
+	// unlock method is not built in on this machine.
+	SecurityKeys fido2.Token
+	// SecurityKeyPIN asks the user for a key's PIN, only when the key has one.
+	SecurityKeyPIN fido2.PINFunc
 }
 
 // Manager is the vault lifecycle for one root directory.
@@ -356,6 +362,8 @@ type Manager struct {
 	lead      time.Duration
 	passkey   passkey.Passkey
 	passkeyRP string
+	secKeys   fido2.Token
+	secKeyPIN fido2.PINFunc
 
 	mu        sync.Mutex
 	windows   map[string]*window
@@ -415,6 +423,8 @@ func Open(cfg Config) (*Manager, error) {
 		root:      root,
 		sealer:    cfg.Sealer,
 		approver:  cfg.Approver,
+		secKeys:   cfg.SecurityKeys,
+		secKeyPIN: cfg.SecurityKeyPIN,
 		clock:     clock,
 		max:       max,
 		lead:      lead,

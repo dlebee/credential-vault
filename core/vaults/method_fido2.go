@@ -1,0 +1,180 @@
+package vaults
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/dlebee/credential-vault/core/ports/fido2"
+	"github.com/dlebee/credential-vault/core/ports/sealer"
+)
+
+// MethodFIDO2 is the kind of a security key (YubiKey and other FIDO2 keys)
+// used through the hmac-secret extension.
+const MethodFIDO2 = "fido2"
+
+// fido2RP is the relying party id of every credential this app registers.
+// It is a name, never contacted.
+const fido2RP = "credential-vault.local"
+
+const (
+	fido2Magic   = "CVF1"
+	fido2KDFInfo = "credential-vault/v1/fido2/share"
+)
+
+// securityKey is the Method for a FIDO2 key. A key is registered once for
+// the installation (see [EnrollSecurityKey]); the record goes into
+// identity.json and the key is not tied to any vault. Whatever the app seals
+// with it gets its own random salt, stored in front of the sealed bytes. The
+// key turns that salt into a secret only while the user touches it.
+type securityKey struct {
+	tok fido2.Token
+	ask fido2.PINFunc
+}
+
+func (securityKey) Kind() string          { return MethodFIDO2 }
+func (securityKey) Prompt() PromptOptions { return PromptOptions{PasswordFallback: false} }
+
+// parseSecurityKey reads the credential out of a record.
+func parseSecurityKey(rec MethodRecord) (fido2.Credential, error) {
+	p := strings.Split(rec.Key.ID, ":")
+	if len(p) != 4 || p[0] != "fido2" || p[1] != "v1" || (p[2] != "0" && p[2] != "1") {
+		return fido2.Credential{}, fmt.Errorf("vaults: %q is not a security key record", rec.ID)
+	}
+	id, err := base64.RawURLEncoding.DecodeString(p[3])
+	if err != nil || len(id) == 0 {
+		return fido2.Credential{}, fmt.Errorf("vaults: %q has a bad credential id", rec.ID)
+	}
+	return fido2.Credential{ID: id, UV: p[2] == "1"}, nil
+}
+
+// EnrollSecurityKey registers a plugged-in key: one touch (and the key's PIN
+// when it has one). The returned record goes into identity.json. The
+// credential id it holds is public; nothing secret is stored.
+func EnrollSecurityKey(ctx context.Context, tok fido2.Token, ask fido2.PINFunc, id, label string) (MethodRecord, error) {
+	c, err := tok.Enroll(ctx, fido2RP, ask)
+	if err != nil {
+		return MethodRecord{}, mapSecurityKeyErr(err)
+	}
+	uv := "0"
+	if c.UV {
+		uv = "1"
+	}
+	return MethodRecord{ID: id, Kind: MethodFIDO2, Key: keyRefDisk{
+		ID:    "fido2:v1:" + uv + ":" + base64.RawURLEncoding.EncodeToString(c.ID),
+		Label: label,
+	}}, nil
+}
+
+// mapSecurityKeyErr translates the port's errors to the ones the rule code
+// understands: a gone key or a wrong key moves on to the next option; a
+// missing touch is "not approved"; a blocked PIN is a dead key.
+func mapSecurityKeyErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fido2.ErrNoKey), errors.Is(err, fido2.ErrNoCredential):
+		return fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
+	case errors.Is(err, fido2.ErrNotTouched), errors.Is(err, fido2.ErrPINInvalid), errors.Is(err, fido2.ErrPINNeeded), errors.Is(err, fido2.ErrPINAuthBlocked),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%w: %w", sealer.ErrNotApproved, err)
+	case errors.Is(err, fido2.ErrPINBlocked):
+		return fmt.Errorf("%w: %w", sealer.ErrKeyInvalidated, err)
+	}
+	return err
+}
+
+func shareKey(secret []byte) (cipher.AEAD, error) {
+	k, err := hkdf.Key(sha256.New, secret, nil, fido2KDFInfo, keyLen)
+	if err != nil {
+		return nil, err
+	}
+	defer wipe(k)
+	b, err := aes.NewCipher(k)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(b)
+}
+
+// Wrap seals share (a share of a rule, or the master key itself). It needs
+// the key: one touch.
+//
+// Layout: "CVF1" | salt (32) | nonce (12) | AES-GCM(share), with the record
+// id as associated data so a blob cannot be moved to another method.
+func (s securityKey) Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error) {
+	c, err := parseSecurityKey(rec)
+	if err != nil {
+		return nil, err
+	}
+	salt := make([]byte, fido2.SaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, err
+	}
+	secret, err := s.tok.Secret(ctx, fido2RP, c, s.ask, salt)
+	if err != nil {
+		return nil, mapSecurityKeyErr(err)
+	}
+	defer wipe(secret)
+	g, err := shareKey(secret)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, g.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	blob := append(append([]byte(fido2Magic), salt...), nonce...)
+	return g.Seal(blob, nonce, share, []byte(rec.ID)), nil
+}
+
+// Unwrap opens a sealed share. It needs the key: one touch, and the PIN when
+// the credential was enrolled with one.
+func (s securityKey) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
+	c, err := parseSecurityKey(rec)
+	if err != nil {
+		return nil, err
+	}
+	const head = len(fido2Magic) + fido2.SaltLen + 12
+	if len(sealed) <= head || string(sealed[:len(fido2Magic)]) != fido2Magic {
+		return nil, fmt.Errorf("vaults: %q holds a bad sealed share", rec.ID)
+	}
+	salt := sealed[len(fido2Magic) : len(fido2Magic)+fido2.SaltLen]
+	nonce := sealed[len(fido2Magic)+fido2.SaltLen : head]
+	secret, err := s.tok.Secret(ctx, fido2RP, c, s.ask, salt)
+	if err != nil {
+		return nil, mapSecurityKeyErr(err)
+	}
+	defer wipe(secret)
+	g, err := shareKey(secret)
+	if err != nil {
+		return nil, err
+	}
+	share, err := g.Open(nil, nonce, sealed[head:], []byte(rec.ID))
+	if err != nil {
+		// A key that holds the credential but gives another secret: the
+		// salt or the blob was changed. Say so; never retry with others.
+		return nil, fmt.Errorf("vaults: %q: %w", rec.ID, ErrSealed)
+	}
+	return share, nil
+}
+
+// Usable says whether the record is well formed. Whether the key is plugged
+// in is not a property of the record, and asking the key needs a touch.
+func (securityKey) Usable(_ context.Context, rec MethodRecord) bool {
+	_, err := parseSecurityKey(rec)
+	return err == nil
+}
+
+// Forget has nothing to remove: the credential is not stored on the key (it
+// is non-resident) and nothing else lives outside identity.json. The
+// credential stays registered on the physical key, harmlessly, until the
+// key is reset.
+func (securityKey) Forget(context.Context, MethodRecord) error { return nil }

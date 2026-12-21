@@ -31,6 +31,10 @@ for bin in "$@"; do
 		printf '%s\n' "$nm" | grep -F 'github.com/dlebee/credential-vault/core/fakes/' >&2
 		fail=1
 	fi
+	if printf '%s\n' "$nm" | grep -F 'github.com/dlebee/credential-vault/apps/macos/native/fido2/internal/virt.' >/dev/null; then
+		echo "check-nofakes: the virtual security key is linked into $bin" >&2
+		fail=1
+	fi
 	if strings "$bin" | grep -F '/__test/' >/dev/null; then
 		echo "check-nofakes: $bin contains /__test/ strings" >&2
 		fail=1

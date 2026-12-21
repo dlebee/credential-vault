@@ -94,6 +94,9 @@ func (m *Manager) methods() map[string]Method {
 	if m.passkey != nil {
 		out[MethodPasskey] = passkeyMethod{p: m.passkey, rp: m.passkeyRP}
 	}
+	if m.secKeys != nil {
+		out[MethodFIDO2] = securityKey{tok: m.secKeys, ask: m.secKeyPIN}
+	}
 	for k, v := range m.testMethods {
 		out[k] = v
 	}
