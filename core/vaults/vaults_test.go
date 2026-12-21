@@ -1286,6 +1286,34 @@ func TestRestartLocks(t *testing.T) {
 	}
 }
 
+// A second vault, created and unlocked after the first, opens with the
+// same disk key after a restart as before it: the key is sealed under the
+// master key at create, not tied to the process that made it.
+func TestRestartKeepsEachVaultsDiskKey(t *testing.T) {
+	t.Parallel()
+	f := newFix(t)
+	f.create("first", vaults.Options{})
+	f.script(biometric.Approved)
+	first := f.unlock("first", "unlock first", 0)
+	f.create("second", vaults.Options{})
+	f.script(biometric.Approved)
+	second := f.unlock("second", "unlock second", 0)
+	if bytes.Equal(first, second) {
+		t.Fatal("two vaults share a disk key")
+	}
+	m, err := vaults.Open(vaults.Config{Root: f.root, Sealer: f.enc, Approver: f.bio, Clock: f.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.script(biometric.Approved, biometric.Approved)
+	if !bytes.Equal(second, f.unlockOn(m, "second")) {
+		t.Fatal("second vault's disk key changed across restart")
+	}
+	if !bytes.Equal(first, f.unlockOn(m, "first")) {
+		t.Fatal("first vault's disk key changed across restart")
+	}
+}
+
 func (f *fix) unlockOn(m *vaults.Manager, name string) []byte {
 	f.t.Helper()
 	key, err := m.Unlock(context.Background(), name, "unlock "+name, 0)
