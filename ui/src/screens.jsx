@@ -111,7 +111,7 @@ const METHOD_SUMMARY = {
 export const MAC_PASSWORD_WARNING =
   "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
 
-export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish }) {
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother }) {
   const current = step;
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
@@ -198,14 +198,16 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             <StepFlow
               name="security key"
               kind={flow.kind}
-              withApprove={false}
-              heading={flow.phase === "done" ? "Security key added" : "Set up your first security key"}
+              withApprove={!!flow.backup}
+              heading={flow.phase === "done" ? "Security key added" : flow.backup ? "Add a backup key" : "Set up your first security key"}
               intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : ""}
               steps={flow.steps}
               phase={flow.phase}
               pinAsked={flow.pinAsked}
               error={flow.error}
-              note="With only one key, losing it means using another method or your recovery code. You can add a backup key later, on Unlock methods."
+              note={flowKeys < 2 ? "With only one key, losing it means using another method or your recovery code." : "You can add more keys later, on Unlock methods."}
+              offer={flow.phase === "done" && flowKeys === 1 ? "Add a backup key? Any one of your keys opens your vaults." : ""}
+              onAnother={flow.phase === "done" && flowKeys === 1 ? onFlowAnother : undefined}
               onStart={onFlowStart}
               onBack={onFlowBack}
               onCancel={onFlowCancel}
@@ -2306,8 +2308,10 @@ function addWarning(kind) {
  * A state shows only when something is wrong. Details sit behind each (i).
  * The recovery code is not a method here: it lives in Settings › Recovery.
  */
-export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother }) {
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother }) {
   const [confirm, setConfirm] = useState("");
+  const [renaming, setRenaming] = useState("");
+  const [renameTo, setRenameTo] = useState("");
   const slots = asArray(pick(unlock, "slots", "Slots"));
   const primary = pick(unlock, "primary", "Primary") || (asArray(slots[0])[0] || "");
   const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
@@ -2323,7 +2327,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
   const kindNames = pick(unlock, "kindNames", "KindNames") || {};
   // Only kinds this build can register are listed: a kind the core reports
   // nothing for (not released yet) is not shown at all.
-  const toAdd = LATER_METHODS.filter((l) => (!kinds.includes(l.kind) || l.kind === "fido2") && canEnrol(l.kind)).map((l) => ({ kind: l.kind, name: title(kindNames[l.kind] || l.kind) }));
+  const toAdd = LATER_METHODS.filter((l) => !kinds.includes(l.kind) && canEnrol(l.kind)).map((l) => ({ kind: l.kind, name: title(kindNames[l.kind] || l.kind) }));
   const inRule = new Set(slots.flatMap((sl) => asArray(sl)));
   const ruleCount = methods.filter((m) => inRule.has(pick(m, "id", "ID"))).length;
   const simple = slots.length === 1 && (pick(unlock, "k", "K") || 1) === 1;
@@ -2349,8 +2353,8 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
     let offer = "";
     let more = false;
     if (fk === "fido2" && flow.phase === "done") {
-      more = keyCount < 3;
-      offer = keyCount === 1 ? "Add a backup key? Any one of your keys opens your vaults." : keyCount === 2 ? "Add a second backup key?" : "";
+      more = !enrollable.fido2;
+      offer = keyCount === 1 ? "Add a backup key? Any one of your keys opens your vaults." : more ? "Add another key?" : "";
     }
     const note = fk === "fido2" && keyCount === 1 ? "With only one key, losing it means using another method." : "";
     return (
@@ -2424,6 +2428,122 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
               {methods.map((m) => {
                 const id = pick(m, "id", "ID");
                 const kind = pick(m, "kind", "Kind");
+                if (kind === "fido2") {
+                  // Security keys are one method with a row per key.
+                  if (id !== pick(methods.find((x) => pick(x, "kind", "Kind") === "fido2"), "id", "ID")) return null;
+                  const keyRows = methods.filter((x) => pick(x, "kind", "Kind") === "fido2");
+                  const ids = keyRows.map((x) => pick(x, "id", "ID"));
+                  const inUse = ids.filter((x) => inRule.has(x));
+                  const groupDefault = ruleFormat && inUse.length > 0 && inUse.includes(primary) && ruleCount > 0;
+                  const why = enrollable.fido2;
+                  return (
+                    <li class="um-group" key="fido2-group" role="listitem" aria-label="Security key" data-state={inUse.length ? "ready" : "idle"}>
+                      <div class="um-row um-group-head">
+                        <span class="um-name">
+                          <span class="body-strong">Security key</span>
+                          <InfoToggle label="About Security key">
+                            <MethodNotes kind="fido2" />
+                            <span class="info-line">Any one of your keys opens your vaults. Each key has its own touch and PIN.</span>
+                          </InfoToggle>
+                        </span>
+                        <span class="um-state small mut">{keyRows.length === 1 ? "1 key" : keyRows.length + " keys"}</span>
+                        <span class="um-actions">
+                          {groupDefault ? <span class="badge ok um-pill">Default</span> : null}
+                          {ruleFormat && inUse.length > 0 && !groupDefault && onPrimary ? (
+                            <button type="button" class="btn q s" onClick={() => onPrimary(inUse[0])} disabled={!!pending}>
+                              {pending === "primary:" + inUse[0] ? waitingFor() : "Set as default"}
+                            </button>
+                          ) : null}
+                        </span>
+                      </div>
+                      <ul class="um-keys" role="list" aria-label="Security keys">
+                        {keyRows.map((k) => {
+                          const kid = pick(k, "id", "ID");
+                          const label = pick(k, "label", "Label") || "Security key";
+                          const added = pick(k, "added", "Added");
+                          const only = inRule.has(kid) && ruleCount <= 1;
+                          const editing = renaming === kid;
+                          return (
+                            <li class="um-key" key={kid} role="listitem" aria-label={label}>
+                              {editing ? (
+                                <span class="um-key-name">
+                                  <input
+                                    class="um-key-input"
+                                    aria-label="Key name"
+                                    value={renameTo}
+                                    maxLength={64}
+                                    onInput={(e) => setRenameTo(e.currentTarget.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && renameTo.trim()) {
+                                        onRename && onRename(kid, renameTo.trim());
+                                        setRenaming("");
+                                      } else if (e.key === "Escape") setRenaming("");
+                                    }}
+                                  />
+                                </span>
+                              ) : (
+                                <span class="um-key-name">
+                                  <span class="body-strong">{label}</span>
+                                  {added ? <span class="small mut"> Added {String(added).slice(0, 10)}</span> : null}
+                                  {!inRule.has(kid) ? <span class="small mut"> Not in use</span> : null}
+                                </span>
+                              )}
+                              <span class="um-actions">
+                                {editing ? (
+                                  <>
+                                    <button type="button" class="btn q s" onClick={() => setRenaming("")}>
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="btn p s"
+                                      disabled={!renameTo.trim() || !!pending}
+                                      onClick={() => {
+                                        onRename && onRename(kid, renameTo.trim());
+                                        setRenaming("");
+                                      }}
+                                    >
+                                      Save
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      class="btn q s"
+                                      onClick={() => {
+                                        setRenaming(kid);
+                                        setRenameTo(label);
+                                      }}
+                                      disabled={!!pending}
+                                    >
+                                      Rename
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="btn q s"
+                                      onClick={() => onRemove && onRemove(kid)}
+                                      disabled={!!pending || only}
+                                      title={only ? "Your only method can't be removed. Add another first." : undefined}
+                                    >
+                                      {pending === "remove:" + kid ? waitingFor() : "Remove"}
+                                    </button>
+                                  </>
+                                )}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <div class="um-group-add">
+                        <button type="button" class="btn q s" disabled={!!why || !!pending || !canEnrol("fido2")} onClick={() => onAdd && onAdd("fido2")}>
+                          Add another key
+                        </button>
+                        {why ? <span class="small mut"> {why}</span> : null}
+                      </div>
+                    </li>
+                  );
+                }
                 const st = methodState(m, inRule);
                 const name = title(methodName(id, methods));
                 const bad = problem(m, st);

@@ -328,26 +328,66 @@ describe("unlock settings", () => {
       expect(text(root)).not.toContain("cancelled");
     });
 
-    it("offers a second backup after two keys, and none after three", async () => {
-      const two = createFakeBridge({ unlock: withKeys(2) });
-      const r2 = await mount("#/DUnlock", two);
-      await waitFor(() => toAdd(r2.root).length > 0);
-      actions(added(r2.root, "Security key"))[0].click();
-      await waitFor(() => !!button(r2.root, "Start"));
-      button(r2.root, "Start").click();
-      await waitFor(() => text(r2.root).includes("Add a second backup key?") || text(r2.root).includes("Security key added"));
-      // The fake adds a third key: the limit is reached, so no further offer.
-      await waitFor(() => !!button(r2.root, "Finish"));
-      expect(text(r2.root)).not.toContain("backup key?");
+    it("shows security keys as one group with a row per key, and adds another from it", async () => {
+      const named = withKeys(2);
+      named.methods = named.methods.map((m) => (m.kind === "fido2" ? { ...m, label: m.id === "fido2" ? "Blue YubiKey" : "Spare", added: "2026-12-21T10:00:00Z" } : m));
+      const bridge = createFakeBridge({ unlock: named });
+      const calls = recording(bridge);
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      // Touch ID stays one row; the keys are one group with a row each.
+      expect(mine(root).filter((c) => c.getAttribute("aria-label") === "Touch ID").length).toBe(1);
+      const rows = [...root.querySelectorAll(".um-key")];
+      expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual(["Blue YubiKey", "Spare"]);
+      expect(rows[0].textContent).toContain("Added 2026-12-21");
+      // No default inside the group: only the group header can be the default.
+      expect(root.querySelectorAll(".um-key .um-pill").length).toBe(0);
+      expect(button(root.querySelector(".um-group-head"), "Set as default") || root.querySelector(".um-group-head .um-pill")).toBeTruthy();
+      button(root, "Add another key").click();
+      await waitFor(() => text(root).includes("Add a backup security key"));
+      expect(calls).not.toContain("unlock.add");
     });
 
-    it("disables Add at three keys, with the reason from the core", async () => {
-      const bridge = createFakeBridge({ unlock: withKeys(3, { fido2: "Up to 3 security keys" }) });
+    it("renames and removes a key from its row", async () => {
+      const named = withKeys(2);
+      const bridge = createFakeBridge({ unlock: named });
+      const sent = [];
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "unlock.rename") {
+          sent.push([cmd, args]);
+          return Promise.resolve({ ...named, methods: named.methods.map((m) => (m.id === args.id ? { ...m, label: args.name } : m)) });
+        }
+        if (cmd === "unlock.remove") {
+          sent.push([cmd, args]);
+          return Promise.resolve({ ...named, slots: [["touchid", "fido2"]], methods: named.methods.filter((m) => m.id !== args.id) });
+        }
+        return call(cmd, args);
+      };
       const { root } = await mount("#/DUnlock", bridge);
-      await waitFor(() => toAdd(root).length > 0);
-      const c = added(root, "Security key");
-      expect(actions(c)[0].disabled).toBe(true);
-      expect(c.querySelector(".um-state").textContent).toBe("Up to 3 security keys");
+      await waitFor(() => root.querySelectorAll(".um-key").length === 2);
+      button(root.querySelectorAll(".um-key")[1], "Rename").click();
+      await waitFor(() => !!root.querySelector(".um-key-input"));
+      const input = root.querySelector(".um-key-input");
+      input.value = "Green key";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(() => !button(root, "Save").disabled);
+      button(root, "Save").click();
+      await waitFor(() => sent.length === 1);
+      expect(sent[0]).toEqual(["unlock.rename", { id: "fido2-2", name: "Green key" }]);
+      await waitFor(() => root.querySelectorAll(".um-key")[1].getAttribute("aria-label") === "Green key");
+      button(root.querySelectorAll(".um-key")[1], "Remove").click();
+      await waitFor(() => sent.length === 2);
+      expect(sent[1]).toEqual(["unlock.remove", { id: "fido2-2" }]);
+      await waitFor(() => root.querySelectorAll(".um-key").length === 1);
+    });
+
+    it("disables Add another key at the ceiling, with the core's reason", async () => {
+      const bridge = createFakeBridge({ unlock: withKeys(3, { fido2: "Up to 32 security keys" }) });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      expect(button(root, "Add another key").disabled).toBe(true);
+      expect(text(root)).toContain("Up to 32 security keys");
     });
   });
 

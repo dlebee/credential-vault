@@ -58,6 +58,10 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
       onUse={(id) =>
         screen.run("use:" + id, async () => setUnlock(await bridge.call("unlock.use", { id })), { touchId: true, onTouchId })
       }
+      onRemove={(id) =>
+        screen.run("remove:" + id, async () => setUnlock(await bridge.call("unlock.remove", { id })), { touchId: true, onTouchId })
+      }
+      onRename={(id, name) => screen.run("rename:" + id, async () => setUnlock(await bridge.call("unlock.rename", { id, name })), { touchId: false })}
       onPrimary={(id) =>
         screen.run("primary:" + id, async () => setUnlock(await bridge.call("unlock.primary", { id })), { touchId: true, onTouchId })
       }

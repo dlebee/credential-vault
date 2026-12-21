@@ -13,6 +13,8 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
   const screen = useScreenState();
   const [options, setOptions] = useState(null);
   const steps = useStepFlow(bridge);
+  // Security keys added during this setup: the first, then one backup at most.
+  const [keys, setKeys] = useState(0);
 
   const loadOptions = async () => {
     try {
@@ -65,11 +67,17 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
         })
       }
       flow={steps.flow}
+      flowKeys={keys}
       onFlowStart={() =>
         steps.start(async () => {
-          await bridge.call("setup.finish", { method: steps.flow.kind });
+          // The first key finishes setup; the one backup offered here is an
+          // ordinary add (it meets the rule, which is the first key).
+          if (steps.flow.backup) await bridge.call("unlock.add", { kind: "fido2", label: "" });
+          else await bridge.call("setup.finish", { method: steps.flow.kind });
+          setKeys((n) => n + 1);
         })
       }
+      onFlowAnother={() => steps.open("fido2", { backup: true })}
       onFlowBack={async () => {
         if (steps.flow && steps.flow.phase === "running") await steps.cancel();
         steps.close();

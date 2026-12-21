@@ -63,6 +63,8 @@ type MethodRecord struct {
 	ID   string     `json:"id"`
 	Kind string     `json:"kind"`
 	Key  keyRefDisk `json:"key"`
+	// Added is when the method was registered (empty for older records).
+	Added string `json:"added,omitempty"`
 }
 
 func (r MethodRecord) sealerRef() sealer.KeyRef { return r.Key.ref() }

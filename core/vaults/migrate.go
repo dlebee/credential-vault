@@ -39,12 +39,16 @@ type RuleInfo struct {
 type MethodInfo struct {
 	ID   string
 	Kind string
+	// Name is the person's name for it (a security key: "Blue YubiKey");
+	// Added is when it was registered, RFC 3339, or "".
+	Name  string
+	Added string
 }
 
 func ruleInfo(id *identityDisk) RuleInfo {
 	info := RuleInfo{K: id.Rule.K, Slots: id.Rule.methodIDs(), Primary: id.Primary}
 	for _, r := range id.Methods {
-		info.Methods = append(info.Methods, MethodInfo{ID: r.ID, Kind: r.Kind})
+		info.Methods = append(info.Methods, MethodInfo{ID: r.ID, Kind: r.Kind, Name: r.Key.Label, Added: r.Added})
 	}
 	return info
 }

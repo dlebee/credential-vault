@@ -45,6 +45,10 @@ type Core interface {
 	AddUnlockMethod(ctx context.Context, kind, label string) error
 	// CancelUnlockFlow cancels the add-method or setup flow in progress.
 	CancelUnlockFlow()
+	// RemoveUnlockMethod unregisters a method and takes it out of the rule;
+	// RenameUnlockMethod changes a security key's name.
+	RemoveUnlockMethod(ctx context.Context, id string) error
+	RenameUnlockMethod(ctx context.Context, id, name string) error
 	StopUnlockMethod(ctx context.Context, id string) error
 	UseUnlockMethod(ctx context.Context, id string) error
 	// SetPrimaryMethod makes a method of the rule the one asked by default

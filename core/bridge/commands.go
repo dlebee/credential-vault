@@ -62,6 +62,10 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockAdopt(ctx, args)
 	case "unlock.add":
 		return b.unlockAdd(ctx, args)
+	case "unlock.remove":
+		return b.unlockRemove(ctx, args)
+	case "unlock.rename":
+		return b.unlockRename(ctx, args)
 	case "unlock.cancel":
 		b.core.CancelUnlockFlow()
 		return map[string]bool{"ok": true}, nil
@@ -435,6 +439,34 @@ func (b *Bridge) unlockAdd(ctx context.Context, args json.RawMessage) (any, erro
 		return nil, errf("Choose a method to add.")
 	}
 	if err := b.core.AddUnlockMethod(ctx, a.Kind, a.Label); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockRemove(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := b.core.RemoveUnlockMethod(ctx, a.ID); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockRename(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if len(a.Name) > 64 {
+		return nil, errf("A name is up to 64 characters.")
+	}
+	if err := b.core.RenameUnlockMethod(ctx, a.ID, a.Name); err != nil {
 		return nil, mapMethodErr(err)
 	}
 	return b.core.UnlockSettings(ctx)

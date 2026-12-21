@@ -958,6 +958,10 @@ type UnlockMethod struct {
 	// InRule is true when some slot of the rule names this method, so it
 	// takes part in opening the vaults.
 	InRule bool `json:"inRule"`
+	// Label is the person's name for a security key ("Blue YubiKey");
+	// Added is when it was registered (RFC 3339). Empty for other methods.
+	Label string `json:"label,omitempty"`
+	Added string `json:"added,omitempty"`
 	// Usable is the method's own prompt-free check (vaults.Method.Usable):
 	// false once its key no longer works on this Mac (a Touch ID key after
 	// the fingerprints changed, or a key that is gone). A method only out
@@ -1046,7 +1050,11 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 			}
 		}
 		for _, m := range inst.Rule.Methods {
-			out.Methods = append(out.Methods, UnlockMethod{ID: m.ID, Kind: m.Kind, Name: e.vaults.MethodName(m.Kind), InRule: inRule[m.ID]})
+			um := UnlockMethod{ID: m.ID, Kind: m.Kind, Name: e.vaults.MethodName(m.Kind), InRule: inRule[m.ID]}
+			if m.Kind == vaults.MethodFIDO2 {
+				um.Label, um.Added = m.Name, m.Added
+			}
+			out.Methods = append(out.Methods, um)
 			if m.Kind != vaults.MethodTouchID {
 				out.OtherMethods = true
 			}
@@ -1103,6 +1111,18 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 	if !simpleRule(st) {
 		return fmt.Errorf("engine: %s can only be added while any one method unlocks; change the rule with the full rule editor", kind)
 	}
+	if kind == vaults.MethodFIDO2 && (label == "" || label == "Credential Vault") {
+		n := 0
+		for _, m := range st.Methods {
+			if m.Kind == kind {
+				n++
+			}
+		}
+		label = "Security key"
+		if n > 0 {
+			label = fmt.Sprintf("Security key %d", n+1)
+		}
+	}
 	id := kind
 	for n := 2; ; n++ {
 		if !hasMethod(st.Methods, id) {
@@ -1154,6 +1174,27 @@ func (e *Engine) CancelUnlockFlow() {
 	if c != nil {
 		c()
 	}
+}
+
+// RemoveUnlockMethod unregisters a method (a security key) and takes it out
+// of the rule in one change, after the current rule approves it. The rule
+// keeps at least one method; the recovery code is not part of it.
+func (e *Engine) RemoveUnlockMethod(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.RemoveMethod(ctx, "Remove "+id+" from how Credential Vault unlocks", id)
+}
+
+// RenameUnlockMethod changes a security key's name in the list.
+func (e *Engine) RenameUnlockMethod(ctx context.Context, id, name string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	return e.vaults.RenameMethod(ctx, id, name)
 }
 
 // StopUnlockMethod takes a registered method out of the rule. It stays

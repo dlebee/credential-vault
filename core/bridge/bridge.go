@@ -398,7 +398,7 @@ func waitsOnUser(cmd string) bool {
 		"vault.create", "vault.unlock", "vault.keepOpen",
 		"vault.destroy", "vault.destroyAll",
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
-		"unlock.adopt", "unlock.add", "unlock.stop", "unlock.use", "unlock.primary",
+		"unlock.adopt", "unlock.add", "unlock.remove", "unlock.stop", "unlock.use", "unlock.primary",
 		"plugin.install", "plugin.remove", "plugin.update",
 		"rules.unblock", "settings.catalog", "state.trust",
 		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop",

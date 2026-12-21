@@ -103,10 +103,36 @@ describe("first-run setup", () => {
     expect(root.querySelectorAll(".um-step").length).toBe(2);
     expect(calls.find((c) => c[0] === "setup.finish")).toBeUndefined();
     button(root, "Start").click();
-    await waitFor(() => !!button(root, "Finish"));
-    button(root, "Finish").click();
+    // The first key is in: one backup is offered, then setup finishes.
+    await waitFor(() => !!button(root, "Add a backup key"));
+    expect(text(root)).toContain("With only one key, losing it means using another method");
+    button(root, "Done").click();
     await waitFor(() => text(root).includes("You're set up"));
     expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2" });
+    expect(calls.some((c) => c[0] === "unlock.add")).toBe(false);
+  });
+
+  it("offers one backup key in setup, as an add that meets the first key, and no more", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => (cmd === "unlock.add" ? (calls.push([cmd, args]), Promise.resolve({})) : call(cmd, args));
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => !!button(root, "Use security key"));
+    button(root, "Use security key").click();
+    await waitFor(() => !!button(root, "Start"));
+    button(root, "Start").click();
+    await waitFor(() => !!button(root, "Add a backup key"));
+    button(root, "Add a backup key").click();
+    await waitFor(() => root.querySelectorAll(".um-step").length === 3);
+    expect(text(root)).toContain("1. Approve with your current method");
+    button(root, "Start").click();
+    await waitFor(() => !!button(root, "Finish"));
+    expect(button(root, "Add a backup key")).toBeFalsy();
+    expect(calls.find((c) => c[0] === "unlock.add")[1]).toEqual({ kind: "fido2", label: "" });
+    button(root, "Finish").click();
+    await waitFor(() => text(root).includes("You're set up"));
   });
 
   it("offers both when both work, Touch ID first", async () => {
