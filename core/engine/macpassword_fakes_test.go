@@ -5,6 +5,8 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"github.com/dlebee/credential-vault/core/audit"
+	"strings"
 	"testing"
 
 	"github.com/dlebee/credential-vault/core/engine"
@@ -135,5 +137,92 @@ func TestAddStopAndUseTheMacPassword(t *testing.T) {
 	}
 	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodMacPassword, ""); err == nil {
 		t.Fatal("added without a login password")
+	}
+}
+
+// Set up with the Mac password, then add Touch ID, make it the default and
+// use it: someone who started without Touch ID can still pick it later.
+func TestAddTouchIDAfterMacPasswordSetup(t *testing.T) {
+	h := newPwHarness(t, biometric.Available)
+	ctx := context.Background()
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.SetupFinish(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.eng.UnlockSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why, ok := st.Enrollable[vaults.MethodTouchID]; !ok || why != "" {
+		t.Fatalf("Touch ID not offered after a Mac password setup: %v", st.Enrollable)
+	}
+	h.approve(1) // the Mac password approves widening the rule
+	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodTouchID, ""); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = h.eng.UnlockSettings(ctx)
+	if len(st.Slots) != 1 || len(st.Slots[0]) != 2 || st.Slots[0][1] != vaults.MethodTouchID {
+		t.Fatalf("rule after adding Touch ID: %+v", st.Slots)
+	}
+	h.approve(1)
+	if err := h.eng.SetPrimaryMethod(ctx, vaults.MethodTouchID); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = h.eng.UnlockSettings(ctx)
+	if st.Primary != vaults.MethodTouchID || st.Asks != "Touch ID" {
+		t.Fatalf("primary %q asks %q", st.Primary, st.Asks)
+	}
+	h.approve(1)
+	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.Unlock(ctx, "prod", "unlock prod", 0); err != nil {
+		t.Fatal(err)
+	}
+	// Keeping it open is an approval: the default method answers it.
+	h.approve(1)
+	if err := h.eng.KeepOpen(ctx, "prod", 0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.eng.Audit("_install", audit.Filter{Kind: vaults.AuditApproved})
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("approvals %v %v", rows, err)
+	}
+	// Newest first: the keep-open approval.
+	if got := rows[0].Fields["methods"]; got != vaults.MethodTouchID {
+		t.Fatalf("last approval answered by %q, want touchid", got)
+	}
+	if q := h.bio.Queued(); q != 0 {
+		t.Fatalf("%d approvals left unused", q)
+	}
+	_ = h.eng.Lock("prod")
+}
+
+// On a Mac without a usable sensor Touch ID is not offered, with a plain
+// reason and the detail kept apart.
+func TestTouchIDNotOfferedWithoutASensor(t *testing.T) {
+	h := newPwHarness(t, biometric.NotAvailable)
+	ctx := context.Background()
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.SetupFinish(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := h.eng.UnlockSettings(ctx)
+	if st.Enrollable[vaults.MethodTouchID] != "No Touch ID on this Mac" {
+		t.Fatalf("reason %q", st.Enrollable[vaults.MethodTouchID])
+	}
+	info := st.EnrollInfo[vaults.MethodTouchID]
+	if info.NotBuilt || !strings.Contains(info.Detail, "vaults: Touch ID") {
+		t.Fatalf("info %+v", info)
+	}
+	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodTouchID, ""); err == nil {
+		t.Fatal("added Touch ID on a Mac without it")
 	}
 }

@@ -59,10 +59,14 @@ func (p macPassword) Forget(ctx context.Context, rec MethodRecord) error {
 // this Mac now. It makes macPassword an [Enroller].
 func (p macPassword) Available(ctx context.Context) error {
 	if p.keys == nil {
-		return errMacPasswordUnavailable
+		return notAddable("", true, errMacPasswordUnavailable)
 	}
 	if err := p.keys.PasswordAvailable(ctx); err != nil {
-		return fmt.Errorf("vaults: Mac password: %w", err)
+		reason := "Can't be added right now"
+		if errors.Is(err, sealer.ErrNoPassword) {
+			reason = "This Mac has no login password"
+		}
+		return notAddable(reason, false, fmt.Errorf("vaults: Mac password: %w", err))
 	}
 	return nil
 }

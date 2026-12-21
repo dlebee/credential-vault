@@ -46,7 +46,7 @@ type ruleEnv struct {
 // multi routes each MethodRecord to its own enclave by key label.
 type multi struct{ e map[string]*sealfake.Enclave }
 
-func (m multi) pick(rec MethodRecord) touchID { return touchID{m.e[rec.Key.Label]} }
+func (m multi) pick(rec MethodRecord) touchID { return touchID{s: m.e[rec.Key.Label]} }
 func (m multi) Kind() string                  { return MethodTouchID }
 func (m multi) Prompt() PromptOptions         { return PromptOptions{} }
 func (m multi) Wrap(ctx context.Context, rec MethodRecord, s []byte) ([]byte, error) {

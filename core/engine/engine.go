@@ -299,6 +299,7 @@ func New(cfg Config) (*Engine, error) {
 		SecurityKeys:   cfg.SecurityKeys,
 		SecurityKeyPIN: securityKeyPIN(cfg),
 		MacPassword:    cfg.MacPassword,
+		TouchID:        cfg.TouchID,
 		// Touch ID approves until the installation uses the unlock rule.
 		Approver:        e.approver,
 		ApprovalConfirm: approvalConfirm(cfg.Prompt),

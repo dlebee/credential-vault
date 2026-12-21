@@ -80,12 +80,17 @@ func (passkeyMethod) Forget(context.Context, MethodRecord) error { return nil }
 // Available says whether a passkey can be registered here now.
 func (m passkeyMethod) Available(ctx context.Context) error {
 	if m.p == nil {
-		return passkey.ErrUnavailable
+		return notAddable("", true, passkey.ErrUnavailable)
 	}
 	if m.rp == "" {
-		return errors.New("vaults: passkey: no relying party domain is configured in this build")
+		return notAddable("", true, errors.New("vaults: passkey: no relying party domain is configured in this build"))
 	}
-	return m.p.Available(ctx)
+	if err := m.p.Available(ctx); err != nil {
+		// Passkeys need a signed build with the domain's entitlement; a
+		// build without it can never offer them.
+		return notAddable("", errors.Is(err, passkey.ErrUnavailable), err)
+	}
+	return nil
 }
 
 func (passkeyMethod) aead(prf, salt []byte) (cipher.AEAD, error) {

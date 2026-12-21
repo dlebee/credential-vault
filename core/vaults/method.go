@@ -3,6 +3,8 @@ package vaults
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 
 	"github.com/dlebee/credential-vault/core/ports/sealer"
 )
@@ -67,7 +69,44 @@ func (r MethodRecord) sealerRef() sealer.KeyRef { return r.Key.ref() }
 
 // touchID adapts the existing sealer port: the Secure Enclave key wraps
 // with its public key and unwraps after a fresh Touch ID approval.
-type touchID struct{ s sealer.Sealer }
+type touchID struct {
+	s sealer.Sealer
+	// check reports the sensor without a prompt; nil when this build has
+	// no checker (then adding is offered and the system says if it can't).
+	check biometric.Checker
+}
+
+// Available says, without a prompt, whether a Touch ID key can be made and
+// used on this Mac now. It makes touchID an [Enroller], so someone who set
+// up with the Mac password (or a key) can add Touch ID later.
+func (t touchID) Available(ctx context.Context) error {
+	if t.check == nil {
+		return nil
+	}
+	switch t.check.Availability(ctx) {
+	case biometric.NotAvailable:
+		return notAddable("No Touch ID on this Mac", false, errors.New("vaults: Touch ID: no sensor, or no fingerprint enrolled"))
+	case biometric.LockedOut:
+		return notAddable("Touch ID is locked; unlock your Mac with its password", false, errors.New("vaults: Touch ID: locked after too many tries"))
+	}
+	return nil
+}
+
+// Enroll makes a new Touch ID enclave key under id, as setup does. It does
+// not prompt: the key is first used when [Manager.AddToRule] checks the rule.
+func (t touchID) Enroll(ctx context.Context, id, _ string) (MethodRecord, error) {
+	if err := t.Available(ctx); err != nil {
+		return MethodRecord{}, err
+	}
+	if id == "" {
+		return MethodRecord{}, errors.New("vaults: Touch ID needs a method id")
+	}
+	ref, err := t.s.CreateKey(ctx, SealerLabel)
+	if err != nil {
+		return MethodRecord{}, fmt.Errorf("vaults: Touch ID: create key: %w", err)
+	}
+	return MethodRecord{ID: id, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}, nil
+}
 
 func (touchID) Kind() string { return MethodTouchID }
 func (touchID) Prompt() PromptOptions {
@@ -101,7 +140,7 @@ func (t touchID) Forget(ctx context.Context, rec MethodRecord) error {
 
 // methods returns the built-in methods for this manager, by kind.
 func (m *Manager) methods() map[string]Method {
-	out := map[string]Method{MethodTouchID: touchID{m.sealer}}
+	out := map[string]Method{MethodTouchID: touchID{s: m.sealer, check: m.touchCheck}}
 	if m.passkey != nil {
 		out[MethodPasskey] = passkeyMethod{p: m.passkey, rp: m.passkeyRP}
 	}

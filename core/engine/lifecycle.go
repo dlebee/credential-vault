@@ -980,6 +980,9 @@ type UnlockSettings struct {
 	// can be registered now, or why not. A kind missing here cannot be
 	// registered from the app at all.
 	Enrollable map[string]string `json:"enrollable"`
+	// EnrollInfo is Enrollable with the full reason (for the details) and
+	// whether this build cannot offer the kind at all ("Coming soon").
+	EnrollInfo map[string]vaults.EnrollInfo `json:"enrollInfo"`
 	// Primary is the method asked by default ("" means the rule's order);
 	// another can be chosen for one request.
 	Primary string `json:"primary"`
@@ -1045,7 +1048,11 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 			}
 		}
 	}
-	out.Enrollable = e.vaults.EnrollableKinds(ctx)
+	out.EnrollInfo = e.vaults.EnrollableInfo(ctx)
+	out.Enrollable = map[string]string{}
+	for k, info := range out.EnrollInfo {
+		out.Enrollable[k] = info.Reason
+	}
 	return out, nil
 }
 
@@ -1138,7 +1145,15 @@ func (e *Engine) SetPrimaryMethod(ctx context.Context, id string) error {
 	}
 	reason := "Ask the rule's methods in order"
 	if id != "" {
-		reason = "Make " + id + " the unlock method Credential Vault asks first"
+		name := id
+		if st, err := e.UnlockSettings(ctx); err == nil {
+			for _, m := range st.Methods {
+				if m.ID == id && m.Name != "" {
+					name = m.Name
+				}
+			}
+		}
+		reason = "Make " + name + " the unlock method Credential Vault asks first"
 	}
 	return e.vaults.SetPrimary(ctx, reason, id)
 }

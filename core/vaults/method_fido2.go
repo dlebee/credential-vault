@@ -190,10 +190,10 @@ func (securityKey) Forget(context.Context, MethodRecord) error { return nil }
 // shared [Manager.EnrollMethod] flow like every other method.
 func (s securityKey) Available(ctx context.Context) error {
 	if s.tok == nil {
-		return errSecurityKeysUnavailable
+		return notAddable("", true, errSecurityKeysUnavailable)
 	}
 	if !s.tok.Present(ctx) {
-		return errors.New("vaults: security key: plug in the key to register it")
+		return notAddable("Plug in a security key", false, errors.New("vaults: security key: plug in the key to register it"))
 	}
 	return nil
 }

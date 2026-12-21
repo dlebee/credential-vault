@@ -926,7 +926,7 @@ func TestEngineAddSecurityKeyMethod(t *testing.T) {
 		return en
 	}
 	h.key.Plugged = false
-	if why, _ := enrollable("u1")["fido2"].(string); !strings.Contains(why, "plug in") {
+	if why, _ := enrollable("u1")["fido2"].(string); why != "Plug in a security key" {
 		t.Fatalf("no key plugged in: enrollable fido2 = %q", why)
 	}
 	h.approve(1)

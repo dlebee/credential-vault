@@ -36,16 +36,65 @@ const AuditMethodAdded = "unlock.method-added"
 // prompt. Kinds this app has no registration for are left out.
 func (m *Manager) EnrollableKinds(ctx context.Context) map[string]string {
 	out := map[string]string{}
+	for k, info := range m.EnrollableInfo(ctx) {
+		out[k] = info.Reason
+	}
+	return out
+}
+
+// Unavailable is why a method cannot be added now, in plain words for the
+// screen (Reason), with the underlying error kept for the details.
+// NotBuilt means this build cannot offer the method at all, as opposed to
+// "not right now" (plug in the key, no sensor on this Mac).
+type Unavailable struct {
+	Reason   string
+	NotBuilt bool
+	Err      error
+}
+
+func (u *Unavailable) Error() string {
+	if u.Err != nil {
+		return u.Err.Error()
+	}
+	return u.Reason
+}
+
+func (u *Unavailable) Unwrap() error { return u.Err }
+
+func notAddable(reason string, notBuilt bool, err error) error {
+	return &Unavailable{Reason: reason, NotBuilt: notBuilt, Err: err}
+}
+
+// EnrollInfo is whether a method kind can be added now. Reason is ""
+// when it can; otherwise a short plain reason, with Detail the full one.
+type EnrollInfo struct {
+	Reason   string `json:"reason"`
+	Detail   string `json:"detail,omitempty"`
+	NotBuilt bool   `json:"notBuilt,omitempty"`
+}
+
+// EnrollableInfo is EnrollableKinds with plain reasons and details.
+func (m *Manager) EnrollableInfo(ctx context.Context) map[string]EnrollInfo {
+	out := map[string]EnrollInfo{}
 	for k, impl := range m.methods() {
 		e, ok := impl.(Enroller)
 		if !ok {
 			continue
 		}
-		if err := e.Available(ctx); err != nil {
-			out[k] = err.Error()
-		} else {
-			out[k] = ""
+		err := e.Available(ctx)
+		if err == nil {
+			out[k] = EnrollInfo{}
+			continue
 		}
+		info := EnrollInfo{Reason: "Can't be added right now", Detail: err.Error()}
+		var u *Unavailable
+		if errors.As(err, &u) {
+			info.Reason, info.NotBuilt = u.Reason, u.NotBuilt
+		}
+		if info.NotBuilt {
+			info.Reason = "Not available in this build"
+		}
+		out[k] = info
 	}
 	return out
 }

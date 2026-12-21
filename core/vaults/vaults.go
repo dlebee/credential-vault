@@ -362,6 +362,9 @@ type Config struct {
 	// then used through Sealer. Nil means the "macpassword" method is not
 	// built in on this machine.
 	MacPassword sealer.PasswordKeys
+	// TouchID reports the Touch ID sensor without a prompt, so Touch ID can
+	// be offered as a method to add (or not, with the reason). Optional.
+	TouchID biometric.Checker
 }
 
 // Manager is the vault lifecycle for one root directory.
@@ -389,6 +392,8 @@ type Manager struct {
 	secKeys   fido2.Token
 	secKeyPIN fido2.PINFunc
 	macPw     sealer.PasswordKeys
+	// touchCheck reports the Touch ID sensor without a prompt (optional).
+	touchCheck biometric.Checker
 
 	mu        sync.Mutex
 	windows   map[string]*window
@@ -461,6 +466,7 @@ func Open(cfg Config) (*Manager, error) {
 		passkey:       cfg.Passkey,
 		passkeyRP:     cfg.PasskeyRP,
 		macPw:         cfg.MacPassword,
+		touchCheck:    cfg.TouchID,
 	}
 	if m.keys == nil {
 		m.keys = statemac.New()
