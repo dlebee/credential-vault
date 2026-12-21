@@ -1,3 +1,4 @@
+import { StepFlow } from "./stepflow.jsx";
 import { SecretWait } from "./components/components.jsx";
 import { createContext } from "preact";
 import { authName, waitingFor, withMethod } from "./authname.js";
@@ -110,7 +111,7 @@ const METHOD_SUMMARY = {
 export const MAC_PASSWORD_WARNING =
   "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
 
-export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError }) {
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish }) {
   const current = step;
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
@@ -192,7 +193,27 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             <p class="mut">The recovery code is shown and typed only in that native window, never on this page. It takes effect when you finish the next step.</p>
           </div>
         ) : null}
-        {current === 2 ? (
+        {current === 2 && flow ? (
+          <div class="setup-body">
+            <StepFlow
+              name="security key"
+              kind={flow.kind}
+              withApprove={false}
+              heading={flow.phase === "done" ? "Security key added" : "Set up your first security key"}
+              intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : ""}
+              steps={flow.steps}
+              phase={flow.phase}
+              pinAsked={flow.pinAsked}
+              error={flow.error}
+              note="With only one key, losing it means using another method or your recovery code. You can add a backup key later, on Unlock methods."
+              onStart={onFlowStart}
+              onBack={onFlowBack}
+              onCancel={onFlowCancel}
+              onFinish={onFlowFinish}
+            />
+          </div>
+        ) : null}
+        {current === 2 && !flow ? (
           <div class="setup-body">
             <h1 class="h">Choose how to unlock</h1>
             <p class="mut">
@@ -2285,7 +2306,7 @@ function addWarning(kind) {
  * A state shows only when something is wrong. Details sit behind each (i).
  * The recovery code is not a method here: it lives in Settings › Recovery.
  */
-export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, error, onDismissError }) {
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother }) {
   const [confirm, setConfirm] = useState("");
   const slots = asArray(pick(unlock, "slots", "Slots"));
   const primary = pick(unlock, "primary", "Primary") || (asArray(slots[0])[0] || "");
@@ -2302,7 +2323,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
   const kindNames = pick(unlock, "kindNames", "KindNames") || {};
   // Only kinds this build can register are listed: a kind the core reports
   // nothing for (not released yet) is not shown at all.
-  const toAdd = LATER_METHODS.filter((l) => !kinds.includes(l.kind) && canEnrol(l.kind)).map((l) => ({ kind: l.kind, name: title(kindNames[l.kind] || l.kind) }));
+  const toAdd = LATER_METHODS.filter((l) => (!kinds.includes(l.kind) || l.kind === "fido2") && canEnrol(l.kind)).map((l) => ({ kind: l.kind, name: title(kindNames[l.kind] || l.kind) }));
   const inRule = new Set(slots.flatMap((sl) => asArray(sl)));
   const ruleCount = methods.filter((m) => inRule.has(pick(m, "id", "ID"))).length;
   const simple = slots.length === 1 && (pick(unlock, "k", "K") || 1) === 1;
@@ -2320,6 +2341,45 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
     if (pick(m, "kind", "Kind") === "touchid" && (touch === "not-available" || touch === "locked-out")) return "Touch ID unavailable right now";
     return "";
   };
+  const keyCount = methods.filter((m) => pick(m, "kind", "Kind") === "fido2").length;
+  if (flow) {
+    const fk = flow.kind;
+    const nm = title(kindNames[fk] || (fk === "fido2" ? "security key" : fk));
+    const heading = fk === "fido2" ? (flow.phase === "done" ? "Security key added" : keyCount === 0 ? "Add your first security key" : "Add a backup security key") : "Add " + nm;
+    let offer = "";
+    let more = false;
+    if (fk === "fido2" && flow.phase === "done") {
+      more = keyCount < 3;
+      offer = keyCount === 1 ? "Add a backup key? Any one of your keys opens your vaults." : keyCount === 2 ? "Add a second backup key?" : "";
+    }
+    const note = fk === "fido2" && keyCount === 1 ? "With only one key, losing it means using another method." : "";
+    return (
+      <main class="page unlock-page">
+        <div class="page-head">
+          <div>
+            <h1 class="h">Unlock methods</h1>
+          </div>
+        </div>
+        <StepFlow
+          name={nm}
+          kind={fk}
+          heading={heading}
+          intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : ""}
+          steps={flow.steps}
+          phase={flow.phase}
+          pinAsked={flow.pinAsked}
+          error={flow.error}
+          offer={offer}
+          note={note}
+          onStart={onFlowStart}
+          onBack={onFlowBack}
+          onCancel={onFlowCancel}
+          onFinish={onFlowFinish}
+          onAnother={more ? onFlowAnother : undefined}
+        />
+      </main>
+    );
+  }
   return (
     <main class="page unlock-page">
       <div class="page-head">

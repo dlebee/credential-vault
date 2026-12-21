@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { pick } from "../format.js";
 import { SetupScreen } from "../screens.jsx";
 import { useScreenState } from "./state.js";
+import { useStepFlow } from "../stepflow.jsx";
 
 /**
  * SetupContainer runs first-run setup in two steps: the recovery code
@@ -11,6 +12,7 @@ import { useScreenState } from "./state.js";
 export function SetupContainer({ bridge, step, setStep, pending, setPending, pendingRef, onOpenVaults, onTouchId, refreshVaults }) {
   const screen = useScreenState();
   const [options, setOptions] = useState(null);
+  const steps = useStepFlow(bridge);
 
   const loadOptions = async () => {
     try {
@@ -62,8 +64,29 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
           }
         })
       }
-      onChoose={(method) =>
-        busy(async () => {
+      flow={steps.flow}
+      onFlowStart={() =>
+        steps.start(async () => {
+          await bridge.call("setup.finish", { method: steps.flow.kind });
+        })
+      }
+      onFlowBack={async () => {
+        if (steps.flow && steps.flow.phase === "running") await steps.cancel();
+        steps.close();
+      }}
+      onFlowCancel={() => steps.cancel()}
+      onFlowFinish={() => {
+        steps.close();
+        setStep(3);
+      }}
+      onChoose={(method) => {
+        // A security key is several steps: show them, and let the person go
+        // back to the list or cancel at any point.
+        if (method === "fido2") {
+          steps.open("fido2");
+          return;
+        }
+        return busy(async () => {
           try {
             await bridge.call("setup.finish", { method });
             setStep(3);
@@ -75,8 +98,8 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
             // If setup finished anyway, the vault list says so.
             refreshVaults().catch(() => {});
           }
-        })
-      }
+        });
+      }}
       onCheckAgain={loadOptions}
       onOpenVaults={onOpenVaults}
       onRecover={() =>

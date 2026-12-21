@@ -23,6 +23,12 @@ function recording(bridge) {
   return calls;
 }
 
+// Adding a method is a step view: Add opens it, Start runs it.
+async function start(root) {
+  await waitFor(() => !!button(root, "Start"));
+  button(root, "Start").click();
+}
+
 function button(root, label) {
   return [...root.querySelectorAll("button")].find((b) => b.textContent.includes(label));
 }
@@ -248,6 +254,103 @@ describe("unlock settings", () => {
     expect(plainError("Touch ID was not approved")).toBe("Touch ID was not approved");
   });
 
+  describe("adding a security key is a step view", () => {
+    const base = { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }], otherMethods: false };
+    const added = (root, n) => toAdd(root).find((c) => c.getAttribute("aria-label") === n);
+    const set = (root, n) => mine(root).find((c) => c.getAttribute("aria-label") === n);
+    const keys = (n) => Array.from({ length: n }, (_, i) => ({ id: i ? "fido2-" + (i + 1) : "fido2", kind: "fido2", inRule: true, usable: true }));
+    const withKeys = (n, enrollable = { fido2: "" }) => ({
+      ...base,
+      enrollable,
+      slots: [["touchid", ...keys(n).map((k) => k.id)]],
+      methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }, ...keys(n)],
+    });
+    const deferred = () => {
+      let resolve, reject;
+      const p = new Promise((a, b) => ((resolve = a), (reject = b)));
+      return { p, resolve, reject };
+    };
+
+    it("lists every step up front, follows the core's steps, and offers a backup key", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "unlock.add" ? gate.p.then(() => call(cmd, args)) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => toAdd(root).length > 0);
+      actions(added(root, "Security key"))[0].click();
+      await waitFor(() => text(root).includes("Add your first security key"));
+      expect(text(root)).toContain("1. Approve with your current method");
+      expect(text(root)).toContain("2. Touch your key to register it");
+      expect(text(root)).toContain("3. Touch your key again to finish");
+      expect(root.querySelectorAll(".um-step").length).toBe(3);
+      expect(calls).not.toContain("unlock.add");
+      expect(root.querySelector(".um-list")).toBeFalsy();
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("unlock.add"));
+      bridge.emit("unlock.step", { step: "approve", state: "active" });
+      bridge.emit("unlock.step", { step: "approve", state: "done" });
+      bridge.emit("unlock.step", { step: "register", state: "active" });
+      bridge.emit("unlock.step", { step: "pin", state: "active" });
+      await waitFor(() => text(root).includes("Enter the key's PIN"));
+      expect([...root.querySelectorAll(".um-step")].map((e) => e.className.replace("um-step ", ""))).toEqual(["done", "active", "wait"]);
+      bridge.emit("unlock.step", { step: "pin", state: "done" });
+      bridge.emit("unlock.step", { step: "register", state: "done" });
+      bridge.emit("unlock.step", { step: "seal", state: "active" });
+      gate.resolve();
+      await waitFor(() => text(root).includes("Add a backup key?"));
+      expect(text(root)).toContain("With only one key, losing it means using another method.");
+      expect(button(root, "Add a backup key")).toBeTruthy();
+      expect(button(root, "Done")).toBeTruthy();
+      button(root, "Done").click();
+      await waitFor(() => !!set(root, "Security key"));
+    });
+
+    it("Back in the middle cancels in the core and leaves the list as it was", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "unlock.add" ? gate.p : cmd === "unlock.cancel" ? Promise.resolve({ ok: true }) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => toAdd(root).length > 0);
+      actions(added(root, "Security key"))[0].click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("unlock.add"));
+      bridge.emit("unlock.step", { step: "approve", state: "active" });
+      button(root, "Back").click();
+      await waitFor(() => calls.includes("unlock.cancel"));
+      gate.reject(new Error("cancelled"));
+      await waitFor(() => toAdd(root).length > 0);
+      expect(set(root, "Security key")).toBeUndefined();
+      expect(text(root)).not.toContain("cancelled");
+    });
+
+    it("offers a second backup after two keys, and none after three", async () => {
+      const two = createFakeBridge({ unlock: withKeys(2) });
+      const r2 = await mount("#/DUnlock", two);
+      await waitFor(() => toAdd(r2.root).length > 0);
+      actions(added(r2.root, "Security key"))[0].click();
+      await waitFor(() => !!button(r2.root, "Start"));
+      button(r2.root, "Start").click();
+      await waitFor(() => text(r2.root).includes("Add a second backup key?") || text(r2.root).includes("Security key added"));
+      // The fake adds a third key: the limit is reached, so no further offer.
+      await waitFor(() => !!button(r2.root, "Finish"));
+      expect(text(r2.root)).not.toContain("backup key?");
+    });
+
+    it("disables Add at three keys, with the reason from the core", async () => {
+      const bridge = createFakeBridge({ unlock: withKeys(3, { fido2: "Up to 3 security keys" }) });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => toAdd(root).length > 0);
+      const c = added(root, "Security key");
+      expect(actions(c)[0].disabled).toBe(true);
+      expect(c.querySelector(".um-state").textContent).toBe("Up to 3 security keys");
+    });
+  });
+
   describe("adding a method", () => {
     const base = { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }], otherMethods: false };
     const added = (root, n) => toAdd(root).find((c) => c.getAttribute("aria-label") === n);
@@ -315,6 +418,9 @@ describe("unlock settings", () => {
       actions(added(root, "iPhone passkey"))[0].click();
       await waitFor(() => !!button(added(root, "iPhone passkey"), "Add with"));
       button(added(root, "iPhone passkey"), "Add with").click();
+      await start(root);
+      await waitFor(() => button(root, "Finish"));
+      button(root, "Finish").click();
       await waitFor(() => !!set(root, "iPhone passkey"));
       expect(calls).toContain("unlock.add");
       expect(await openInfo(root.querySelector(".unlock-sub"))).toContain("Now: Touch ID or iPhone passkey alone");
@@ -351,6 +457,9 @@ describe("unlock settings", () => {
       await waitFor(() => !!added(root, "Mac password").querySelector(".um-confirm"));
       expect(added(root, "Mac password").querySelector(".um-confirm").textContent).toContain("Anyone who knows this Mac's login password can then unlock every vault");
       button(added(root, "Mac password"), "Add with").click();
+      await start(root);
+      await waitFor(() => button(root, "Finish"));
+      button(root, "Finish").click();
       await waitFor(() => !!set(root, "Mac password"));
       expect(calls).toContain("unlock.add");
       expect(await openInfo(set(root, "Mac password"))).toContain("can then unlock every vault");
@@ -366,6 +475,7 @@ describe("unlock settings", () => {
       const c = added(root, "Touch ID");
       expect(actions(c).map((b) => b.textContent)).toEqual(["Add"]);
       actions(c)[0].click();
+      await start(root);
       await waitFor(() => calls.includes("unlock.add"));
     });
 
@@ -376,7 +486,12 @@ describe("unlock settings", () => {
       const { root } = await mount("#/DUnlock", bridge);
       await waitFor(() => toAdd(root).length > 0);
       actions(added(root, "Security key"))[0].click();
+      await start(root);
       await waitFor(() => text(root).includes("Not approved. Nothing was changed."));
+      // Failed: Retry and Back are offered, and going back changes nothing.
+      expect(!!button(root, "Retry")).toBe(true);
+      button(root, "Back").click();
+      await waitFor(() => toAdd(root).length > 0);
       expect(added(root, "Security key")).toBeTruthy();
       expect(set(root, "Security key")).toBeUndefined();
     });
@@ -508,5 +623,6 @@ describe("labels name the method that will be asked", () => {
     const has = () => [...root.querySelectorAll("li.vrow button")].some((b) => b.textContent.trim() === "Unlock with authentication");
     await waitFor(has);
     expect(has()).toBe(true);
+
   });
 });

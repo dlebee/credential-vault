@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { UnlockScreen } from "../screens.jsx";
 import { useScreenState } from "./state.js";
+import { useStepFlow } from "../stepflow.jsx";
 
 /**
  * UnlockContainer loads the global unlock settings for the Unlock screen and
@@ -11,6 +12,7 @@ import { useScreenState } from "./state.js";
 export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
   const screen = useScreenState();
   const [unlock, setUnlock] = useState(null);
+  const steps = useStepFlow(bridge);
 
   useEffect(() => {
     let live = true;
@@ -34,17 +36,22 @@ export function UnlockContainer({ bridge, vaults, now, onTouchId, onMoved }) {
       pending={screen.busy}
       error={screen.error}
       onDismissError={screen.dismiss}
-      onAdd={(kind) =>
-        screen.run(
-          "add:" + kind,
-          async () => {
-            const u = await bridge.call("unlock.add", { kind, label: "Credential Vault" });
-            setUnlock(u);
-            if (onMoved) onMoved(u);
-          },
-          { touchId: true, onTouchId }
-        )
+      flow={steps.flow}
+      onAdd={(kind) => steps.open(kind)}
+      onFlowStart={() =>
+        steps.start(async () => {
+          const u = await bridge.call("unlock.add", { kind: steps.flow.kind, label: "Credential Vault" });
+          setUnlock(u);
+          if (onMoved) onMoved(u);
+        })
       }
+      onFlowBack={async () => {
+        if (steps.flow && steps.flow.phase === "running") await steps.cancel();
+        steps.close();
+      }}
+      onFlowCancel={() => steps.cancel()}
+      onFlowFinish={() => steps.close()}
+      onFlowAnother={() => steps.open(steps.flow.kind)}
       onStop={(id) =>
         screen.run("stop:" + id, async () => setUnlock(await bridge.call("unlock.stop", { id })), { touchId: true, onTouchId })
       }

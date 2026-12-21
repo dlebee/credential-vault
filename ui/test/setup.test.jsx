@@ -98,6 +98,13 @@ describe("first-run setup", () => {
     item("iPhone passkey").querySelector("button.info-btn").dispatchEvent(new Event("focus"));
     await waitFor(() => item("iPhone passkey").textContent.includes("no relying party domain"));
     button(item("Security key"), "Use security key").click();
+    // A key is a step view: the steps first (no approval step in setup), then Start.
+    await waitFor(() => text(root).includes("Set up your first security key"));
+    expect(root.querySelectorAll(".um-step").length).toBe(2);
+    expect(calls.find((c) => c[0] === "setup.finish")).toBeUndefined();
+    button(root, "Start").click();
+    await waitFor(() => !!button(root, "Finish"));
+    button(root, "Finish").click();
     await waitFor(() => text(root).includes("You're set up"));
     expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2" });
   });
