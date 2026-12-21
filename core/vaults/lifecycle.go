@@ -45,7 +45,7 @@ func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created
 	saved := *id
 	m.mu.Unlock()
 
-	master, err := m.unwrapMaster(ctx, saved.Sealer, saved.Master, createReason(name))
+	master, err := m.unwrapMaster(ctx, &saved, createReason(name))
 	if err != nil {
 		m.noteApproval(installLog, name, "create", err)
 		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
@@ -64,7 +64,7 @@ func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created
 	if err != nil {
 		return Created{}, err
 	}
-	if cur == nil || cur.Sealer.ID != saved.Sealer.ID {
+	if !sameInstallation(cur, &saved) {
 		return Created{}, fmt.Errorf("vaults: create %s: installation changed during approval", name)
 	}
 	if _, err := loadVault(m.root, name); err == nil {
@@ -207,6 +207,17 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 			return fmt.Errorf("vaults: destroy all: delete sign-in key: %w", err)
 		}
 	}
+	if id != nil {
+		impl := m.methods()
+		for _, r := range id.Methods {
+			if meth, ok := impl[r.Kind]; ok {
+				if err := meth.Forget(ctx, r); err != nil {
+					return fmt.Errorf("vaults: destroy all: delete %s key: %w", r.ID, err)
+				}
+			}
+		}
+	}
+	m.dropBackup()
 	var joined error
 	for _, name := range names {
 		if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy-all"}); err != nil {

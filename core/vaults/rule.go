@@ -11,13 +11,15 @@ import (
 	"github.com/dlebee/credential-vault/core/vaults/internal/shamir"
 )
 
-// A vault's rule says which methods open it. The disk key is split with
-// Shamir into one share per slot; any K slots rebuild it. A slot counts as
-// one method toward K, and holds one or more options: each option seals the
-// same share for one method. A spare security key is a second option in the
-// key's slot, so "Touch ID and (key A or key B)" is K=2 over two slots, the
-// second with two options. The recovery code is not part of the rule: it
-// opens every vault on its own (see recovery.go).
+// The unlock rule says which methods open the installation. It is global:
+// one rule for every vault. The master key, which seals every vault's disk
+// key, is split with Shamir into one share per slot; any K slots rebuild
+// it. A slot counts as one method toward K and holds one or more options:
+// each option seals the same share for one method. A spare security key is
+// a second option in the key's slot, so "Touch ID and (key A or key B)" is
+// K=2 over two slots, the second with two options. The recovery code is
+// not part of the rule: it wraps the master key whole and always opens
+// every vault on its own.
 type ruleDisk struct {
 	K     int        `json:"k"`
 	Slots []slotDisk `json:"slots"`
@@ -33,7 +35,7 @@ type optionDisk struct {
 	Method string `json:"method"`
 	// Sealed is the slot's share, sealed by that method.
 	Sealed []byte `json:"sealed"`
-	// Salt is method data stored per vault (a security key's salt).
+	// Salt is method data kept with the option (a security key's salt).
 	Salt []byte `json:"salt,omitempty"`
 }
 
@@ -41,17 +43,19 @@ type optionDisk struct {
 // or a method is gone (a changed fingerprint, a missing key).
 var ErrRuleNotMet = errors.New("not enough unlock methods answered")
 
-// errCheck means the rebuilt key is not this vault's disk key.
-var errCheck = fmt.Errorf("vaults: rebuilt key does not belong to this vault: %w", ErrSealed)
+// errCheck means the rebuilt key is not this installation's master key.
+var errCheck = fmt.Errorf("vaults: rebuilt key does not match: %w", ErrSealed)
+
+// masterCheckLabel binds the rule's check to the master key.
+const masterCheckLabel = "#master"
 
 const maxSlots = 16
 
-// checkOf authenticates a rebuilt disk key for name. Shamir cannot tell a
-// wrong combination from a right one, and shares moved between vaults would
-// otherwise open the wrong disk.
-func checkOf(disk []byte, name string) []byte {
-	h := hmac.New(sha256.New, disk)
-	h.Write([]byte("credential-vault/v2/disk-check/" + name))
+// checkOf authenticates a rebuilt key for label. Shamir cannot tell a wrong
+// combination of shares from a right one.
+func checkOf(key []byte, label string) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte("credential-vault/v2/key-check/" + label))
 	return h.Sum(nil)[:16]
 }
 
@@ -100,10 +104,10 @@ func findMethod(recs []MethodRecord, id string) (MethodRecord, bool) {
 	return MethodRecord{}, false
 }
 
-// protect splits disk over slots (each a list of method ids) and seals each
+// protect splits a key over slots (each a list of method ids) and seals each
 // share for every option of its slot.
-func protect(ctx context.Context, impl map[string]Method, recs []MethodRecord, disk []byte, k int, slots [][]string) (*ruleDisk, error) {
-	shares, err := shamir.Split(disk, len(slots), k)
+func protect(ctx context.Context, impl map[string]Method, recs []MethodRecord, key []byte, k int, slots [][]string) (*ruleDisk, error) {
+	shares, err := shamir.Split(key, len(slots), k)
 	if err != nil {
 		return nil, fmt.Errorf("vaults: unlock rule: %w", err)
 	}
@@ -139,10 +143,10 @@ func protect(ctx context.Context, impl map[string]Method, recs []MethodRecord, d
 }
 
 // openRule asks the rule's methods, slot by slot and option by option, until
-// K slots answered, then rebuilds and checks the disk key. used lists the
+// K slots answered, then rebuilds and checks the key. used lists the
 // method ids that answered, for the audit. A cancelled prompt or a gone
 // method moves on to the next option; any other error stops.
-func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, r *ruleDisk, name string, check []byte, reason string) (disk []byte, used []string, err error) {
+func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, r *ruleDisk, label string, check []byte, reason string) (key []byte, used []string, err error) {
 	if err := r.validate(); err != nil {
 		return nil, nil, err
 	}
@@ -193,13 +197,13 @@ func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, 
 		}
 		return nil, used, ErrRuleNotMet
 	}
-	disk, err = shamir.Combine(got)
+	key, err = shamir.Combine(got)
 	if err != nil {
 		return nil, used, fmt.Errorf("vaults: unlock rule: %w", err)
 	}
-	if len(check) == 0 || !hmac.Equal(checkOf(disk, name), check) {
-		wipe(disk)
+	if len(check) == 0 || !hmac.Equal(checkOf(key, label), check) {
+		wipe(key)
 		return nil, used, errCheck
 	}
-	return disk, used, nil
+	return key, used, nil
 }

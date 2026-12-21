@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
@@ -39,6 +40,10 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.vaultRecover(ctx, args)
 	case "vault.newRecoveryCode":
 		return b.vaultNewCode(ctx, args)
+	case "unlock.settings":
+		return b.unlockSettings(args)
+	case "unlock.adopt":
+		return b.unlockAdopt(ctx, args)
 	case "vault.configure":
 		return b.vaultConfigure(ctx, args)
 	case "vault.setShells":
@@ -309,6 +314,26 @@ func (b *Bridge) vaultRecover(ctx context.Context, args json.RawMessage) (any, e
 		return nil, mapUserErr(err)
 	}
 	return map[string]any{"recovered": true, "vaults": n}, nil
+}
+
+func (b *Bridge) unlockSettings(args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	return b.core.UnlockSettings()
+}
+
+func (b *Bridge) unlockAdopt(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	if err := b.core.AdoptUnlockRule(ctx); err != nil {
+		if errors.Is(err, engine.ErrMoveDisabled) {
+			return nil, errf("The move to the new unlock settings is turned off on this Mac.")
+		}
+		return nil, mapApprove(err)
+	}
+	return b.core.UnlockSettings()
 }
 
 func (b *Bridge) vaultNewCode(ctx context.Context, args json.RawMessage) (any, error) {

@@ -8,13 +8,13 @@ import (
 	"os"
 )
 
-// Setup creates the shared sign-in without creating a vault: a sealer key,
-// a random master key wrapped by that key, and a recovery wrap. show is
-// called with the grouped recovery code, then check. After both succeed,
-// Setup unwraps the in-memory wrapped master with the new key ref and the
-// reason [SetupFinishReason] so Touch ID is proven to work. The identity
-// is written and recovery.created is audited only after that unwrap
-// succeeds. Any error removes the sealer key and leaves no identity file
+// Setup creates the shared sign-in without creating a vault: a Touch ID
+// key, a random master key, the unlock rule "Touch ID alone" over it, and
+// a recovery wrap. show is called with the grouped recovery code, then
+// check. After both succeed, Setup opens the master key through the new
+// rule with the reason [SetupFinishReason] so Touch ID is proven to work.
+// The identity is written and recovery.created is audited only after that
+// unwrap succeeds. Any error removes the sealer key and leaves no identity file
 // and no recovery.created audit entry.
 //
 // Setup when an identity already exists returns [ErrExists].
@@ -58,11 +58,6 @@ func (m *Manager) Setup(ctx context.Context, show func(code string) error, check
 	if err != nil {
 		return fmt.Errorf("vaults: setup: create sign-in key: %w", err)
 	}
-	wrapped, err := m.sealer.Wrap(ctx, ref, master)
-	if err != nil {
-		m.abandonKey(ref)
-		return fmt.Errorf("vaults: setup: wrap master key: %w", err)
-	}
 	code, rec, err := sealRecovery(m.now(), master)
 	if err != nil {
 		m.abandonKey(ref)
@@ -87,16 +82,16 @@ func (m *Manager) Setup(ctx context.Context, show func(code string) error, check
 		return fmt.Errorf("vaults: setup: %w", err)
 	}
 
-	now := m.now()
-	stored := &identityDisk{
-		Version:  fileVersion,
-		Created:  now,
-		Sealer:   keyRefDisk{ID: ref.ID, Label: ref.Label},
-		Master:   wrapped,
-		Recovery: rec,
+	// A new installation starts with the unlock rule "Touch ID alone".
+	stored, err := m.ruleIdentity(ctx, identityDisk{Created: m.now(), Recovery: rec},
+		[]MethodRecord{{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}},
+		master, 1, touchIDOnly())
+	if err != nil {
+		rollback()
+		return fmt.Errorf("vaults: setup: %w", err)
 	}
 
-	plain, err := m.unwrapMaster(ctx, stored.Sealer, stored.Master, SetupFinishReason)
+	plain, err := m.unwrapMaster(ctx, stored, SetupFinishReason)
 	if err != nil {
 		m.noteApproval(installLog, "", "setup", err)
 		rollback()

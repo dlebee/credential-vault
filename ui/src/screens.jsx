@@ -1840,7 +1840,102 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
   );
 }
 
-export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onConfirmTrust, onCancelTrust, refused, onDestroyAll, error, onDismissError, recovered, trusted }) {
+const METHOD_NAMES = { touchid: "Touch ID" };
+
+function methodName(id, methods) {
+  const m = asArray(methods).find((x) => pick(x, "id", "ID") === id);
+  const kind = m ? pick(m, "kind", "Kind") : id;
+  return METHOD_NAMES[kind] || id;
+}
+
+/** The global unlock rule in words: "Touch ID alone", "2 of: Touch ID; key A or key B". */
+export function unlockRuleText(unlock) {
+  const k = pick(unlock, "k", "K") || 1;
+  const slots = asArray(pick(unlock, "slots", "Slots"));
+  const methods = pick(unlock, "methods", "Methods");
+  const names = slots.map((s) => asArray(s).map((id) => methodName(id, methods)).join(" or "));
+  if (slots.length === 1 && k === 1) return names[0] + " alone";
+  if (k === slots.length) return "all of: " + names.join("; ");
+  return k + " of: " + names.join("; ");
+}
+
+/** The offer to move to the unlock settings, shown once per start until moved. */
+export function UnlockMoveBanner({ pending, onMove, onLater, error, onDismissError }) {
+  return (
+    <section class="move-banner" role="region" aria-label="New unlock settings">
+      <div class="copy">
+        <div class="body-strong">Move to the new unlock settings</div>
+        <div class="mut small">
+          One Touch ID. Every vault keeps its own key and its own lock, and your recovery code stays the same. A copy of the
+          earlier sign-in is kept so the move can be undone.
+        </div>
+        {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+      </div>
+      <div class="trust-act">
+        <button type="button" class="btn q s" onClick={onLater} disabled={pending}>
+          Not now
+        </button>
+        <button type="button" class="btn p s" onClick={onMove} disabled={pending}>
+          {pending ? "Waiting for Touch ID" : "Move now"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function UnlockSection({ unlock, pending, onMove }) {
+  if (!unlock) return null;
+  const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
+  const offered = !!pick(unlock, "moveOffered", "MoveOffered");
+  const other = !!pick(unlock, "otherMethods", "OtherMethods");
+  const methods = asArray(pick(unlock, "methods", "Methods"));
+  return (
+    <section>
+      <h2 class="h" style={{ fontSize: "16px" }}>
+        Unlock
+      </h2>
+      <div class="setting-row">
+        <div class="copy">
+          <div class="body-strong">Opens every vault</div>
+          <div class="mut small">
+            {unlockRuleText(unlock)}. One setting for the whole app: each vault still has its own key and its own lock.
+          </div>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="copy">
+          <div class="body-strong">Unlock methods on this Mac</div>
+          <div class="mut small">{methods.map((m) => methodName(pick(m, "id", "ID"), methods)).join(", ")}. The recovery code always opens every vault on its own.</div>
+          {!other ? (
+            <div class="mut small" role="note">
+              Touch ID is the only unlock method for now. The recovery code can set Touch ID up again after your fingerprints change, but on a Mac where
+              Touch ID cannot be set up there is no other method to switch to yet.
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {!ruleFormat ? (
+        <div class="setting-row">
+          <div class="copy">
+            <div class="body-strong">New unlock settings</div>
+            <div class="mut small">
+              {offered
+                ? "Moves to the new unlock settings with one Touch ID. Vaults and the recovery code stay as they are."
+                : "Turned off on this Mac (CV_NO_MIGRATE). Vaults open with Touch ID as before."}
+            </div>
+          </div>
+          {offered ? (
+            <button type="button" class="btn s" onClick={onMove} disabled={pending === "move"}>
+              {pending === "move" ? "Waiting for Touch ID" : "Move now…"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onConfirmTrust, onCancelTrust, refused, onDestroyAll, error, onDismissError, recovered, trusted, unlock, onMove }) {
   return (
     <main class="page">
       <div class="page-head">
@@ -1851,7 +1946,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
       </div>
       <SettingsTabs screen="DSetRecovery" />
       <TabPanel labelledBy={settingsTabId("DSetRecovery")}>
-      <p>Every vault shares one sign-in. Touch ID on this Mac, backed by one recovery code.</p>
+      <p>Every vault shares one sign-in, backed by one recovery code.</p>
       {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
       {shown ? (
         <p role="status">The recovery code is shown in a native sheet.</p>
@@ -1862,6 +1957,8 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
       {trusted != null ? (
         <p role="status">Trusted {trusted} files as they are now</p>
       ) : null}
+
+      <UnlockSection unlock={unlock} pending={pending} onMove={onMove} />
 
       <section>
         <h2 class="h" style={{ fontSize: "16px" }}>

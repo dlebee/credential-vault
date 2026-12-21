@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { asArray, engineNow, formatMSS, noteEngineTime, pick, remainingMs, vaultLabel, vaultName } from "./format.js";
 import { applyAppearance } from "./errors.js";
 import { href, parseRoute } from "./routes.js";
-import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog } from "./screens.jsx";
+import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog, UnlockMoveBanner } from "./screens.jsx";
 import { ErrorBox, Loading, setShellVaults, Shell, titlebarMouseDown } from "./ui.jsx";
 import { BuddyContainer } from "./containers/buddy.jsx";
 import { CatalogContainer } from "./containers/catalog.jsx";
@@ -33,6 +33,11 @@ export function App({ bridge }) {
   const [newName, setNewName] = useState("");
   const [newLabel, setNewLabel] = useState("");
   const [reminder, setReminder] = useState(null);
+  // The offer to move to the unlock settings: shown on each start until the
+  // move is made; "Not now" hides it until the next start.
+  const [moveOffered, setMoveOffered] = useState(false);
+  const [moveLater, setMoveLater] = useState(false);
+  const moveScreen = useScreenState();
 
   const routeRef = useRef(route);
   const vaultsRef = useRef(vaults);
@@ -89,6 +94,12 @@ export function App({ bridge }) {
       const s = await bridge.call("settings.get", {});
       setSettings(s);
       applyAppearance(pick(pick(s, "general", "General") || {}, "appearance", "Appearance") || "dark");
+      try {
+        const u = await bridge.call("unlock.settings", {});
+        setMoveOffered(!!pick(u, "moveOffered", "MoveOffered"));
+      } catch {
+        setMoveOffered(false); // before setup there is nothing to move
+      }
     } catch (err) {
       setLoadError(err.message || "Could not load");
       if (bridge.gone) setBridgeGone(true);
@@ -353,6 +364,24 @@ export function App({ bridge }) {
       </div>
       {setupDone === true || route.screen === "buddy" ? (
         <Shell route={route} vaults={vaults} now={now} buddy={buddy} touchIdWaiting={touchIdWaiting} onNewVault={() => setNewOpen(true)}>
+          {moveOffered && !moveLater && route.screen !== "buddy" ? (
+            <UnlockMoveBanner
+              pending={moveScreen.busy === "move"}
+              error={moveScreen.error}
+              onDismissError={moveScreen.dismiss}
+              onLater={() => setMoveLater(true)}
+              onMove={() =>
+                moveScreen.run(
+                  "move",
+                  async () => {
+                    const u = await bridge.call("unlock.adopt", {});
+                    setMoveOffered(!!pick(u, "moveOffered", "MoveOffered"));
+                  },
+                  { touchId: true, onTouchId }
+                )
+              }
+            />
+          ) : null}
           {page}
         </Shell>
       ) : (

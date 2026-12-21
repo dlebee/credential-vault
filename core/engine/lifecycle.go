@@ -770,3 +770,87 @@ func (e *Engine) stopChannels(vault string) {
 		_ = e.channels.Stop(vault, r.ID)
 	}
 }
+
+// NoMigrateEnv turns off the move to the unlock rule format: the app keeps
+// the earlier format (Touch ID alone wraps the master key), offers no move
+// and refuses one. For one release, in case the move misbehaves somewhere.
+const NoMigrateEnv = "CV_NO_MIGRATE"
+
+func moveDisabled() bool { return os.Getenv(NoMigrateEnv) != "" }
+
+// UnlockMethod is a registered unlock method.
+type UnlockMethod struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+}
+
+// UnlockSettings describes how every vault is opened. The rule is global:
+// one rule for the installation, not per vault.
+type UnlockSettings struct {
+	// RuleFormat is true once the installation uses the unlock rule.
+	RuleFormat bool `json:"ruleFormat"`
+	// MoveOffered is true when the app should offer the move (earlier
+	// format, and NoMigrateEnv not set).
+	MoveOffered bool `json:"moveOffered"`
+	// MoveDisabled is true when NoMigrateEnv is set.
+	MoveDisabled bool `json:"moveDisabled"`
+	// K of Slots must answer; each slot lists method ids that can answer
+	// for it (a spare key is a second id in a slot). Earlier format: k=1
+	// and Touch ID alone.
+	K       int            `json:"k"`
+	Slots   [][]string     `json:"slots"`
+	Methods []UnlockMethod `json:"methods"`
+	// OtherMethods is false while Touch ID is the only built-in method:
+	// then recovery can bring back Touch ID, but a Mac where no Touch ID
+	// key can be made has no method to recover to yet.
+	OtherMethods bool `json:"otherMethods"`
+}
+
+// UnlockSettings reports the installation's unlock rule. It asks nothing.
+func (e *Engine) UnlockSettings() (UnlockSettings, error) {
+	if e == nil {
+		return UnlockSettings{}, errors.New("engine: nil engine")
+	}
+	inst, ok, err := e.vaults.Installation()
+	if err != nil {
+		return UnlockSettings{}, err
+	}
+	if !ok {
+		return UnlockSettings{}, vaults.ErrNoInstallation
+	}
+	out := UnlockSettings{MoveDisabled: moveDisabled()}
+	if !inst.UnlockRule {
+		out.MoveOffered = !out.MoveDisabled
+		out.K = 1
+		out.Slots = [][]string{{vaults.MethodTouchID}}
+		out.Methods = []UnlockMethod{{ID: vaults.MethodTouchID, Kind: vaults.MethodTouchID}}
+		return out, nil
+	}
+	out.RuleFormat = true
+	out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
+	for _, m := range inst.Rule.Methods {
+		out.Methods = append(out.Methods, UnlockMethod{ID: m.ID, Kind: m.Kind})
+		if m.Kind != vaults.MethodTouchID {
+			out.OtherMethods = true
+		}
+	}
+	return out, nil
+}
+
+// ErrMoveDisabled is returned by AdoptUnlockRule when NoMigrateEnv is set.
+var ErrMoveDisabled = errors.New("engine: the move to the unlock settings is turned off (" + NoMigrateEnv + ")")
+
+// AdoptUnlockRule moves the installation to the unlock rule format with
+// one Touch ID prompt. Vault files and the recovery code do not change.
+func (e *Engine) AdoptUnlockRule(ctx context.Context) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if moveDisabled() {
+		return ErrMoveDisabled
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.AdoptUnlockRule(ctx)
+}

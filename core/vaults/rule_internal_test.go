@@ -58,6 +58,9 @@ func (m multi) Unwrap(ctx context.Context, rec MethodRecord, b []byte, r string)
 func (m multi) Usable(ctx context.Context, rec MethodRecord) bool {
 	return m.pick(rec).Usable(ctx, rec)
 }
+func (m multi) Forget(ctx context.Context, rec MethodRecord) error {
+	return m.pick(rec).Forget(ctx, rec)
+}
 
 func newRuleEnv(t *testing.T, ids ...string) *ruleEnv {
 	t.Helper()
@@ -223,48 +226,4 @@ func TestPromptOptionsPerMethod(t *testing.T) {
 	if (touchID{}).Prompt().PasswordFallback {
 		t.Fatal("Touch ID must not offer the password fallback (native sheets set it off)")
 	}
-}
-
-func TestRecoveryCopy(t *testing.T) {
-	rm, other := randDisk(t), randDisk(t)
-	pub, err := recoveryPublic(rm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	disk := randDisk(t)
-	blob, err := sealRecoveryCopy(pub, disk, "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
-	priv, _ := recoveryPrivate(rm)
-	if got, err := openRecoveryCopy(priv, blob, "dev"); err != nil || !bytes.Equal(got, disk) {
-		t.Fatalf("open: %v", err)
-	}
-	if _, err := openRecoveryCopy(priv, blob, "prod"); !errors.Is(err, ErrSealed) {
-		t.Fatalf("copy opened under another vault's name: %v", err)
-	}
-	wrong, _ := recoveryPrivate(other)
-	if _, err := openRecoveryCopy(wrong, blob, "dev"); !errors.Is(err, ErrSealed) {
-		t.Fatalf("another recovery master opened it: %v", err)
-	}
-	bad := append([]byte{}, blob...)
-	bad[len(bad)-1] ^= 1
-	if _, err := openRecoveryCopy(priv, bad, "dev"); !errors.Is(err, ErrSealed) {
-		t.Fatal("tampered copy opened")
-	}
-	if _, err := openRecoveryCopy(priv, blob[:10], "dev"); !errors.Is(err, ErrSealed) {
-		t.Fatal("short copy opened")
-	}
-	pub2, _ := recoveryPublic(rm)
-	if recoveryEpoch(pub) != recoveryEpoch(pub2) || recoveryEpoch(pub) == recoveryEpoch(mustPub(t, other)) {
-		t.Fatal("epoch is not stable per recovery master")
-	}
-}
-
-func mustPub(t *testing.T, rm []byte) []byte {
-	p, err := recoveryPublic(rm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
 }

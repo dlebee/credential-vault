@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -319,9 +320,31 @@ func flipJSONBytes(t *testing.T, path, field string) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	s, ok := m[field].(string)
+	// field is a dotted path: "diskKey", "rule.slots.0.options.0.sealed".
+	parts := strings.Split(field, ".")
+	var parent any = m
+	for _, p := range parts[:len(parts)-1] {
+		switch c := parent.(type) {
+		case map[string]any:
+			parent = c[p]
+		case []any:
+			i, err := strconv.Atoi(p)
+			if err != nil || i >= len(c) {
+				t.Fatalf("%s: bad index %s", field, p)
+			}
+			parent = c[i]
+		default:
+			t.Fatalf("%s: %s is %T", field, p, parent)
+		}
+	}
+	obj, ok := parent.(map[string]any)
 	if !ok {
-		t.Fatalf("%s is %T", field, m[field])
+		t.Fatalf("%s: parent is %T", field, parent)
+	}
+	last := parts[len(parts)-1]
+	s, ok := obj[last].(string)
+	if !ok {
+		t.Fatalf("%s is %T", field, obj[last])
 	}
 	raw, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
@@ -331,7 +354,7 @@ func flipJSONBytes(t *testing.T, path, field string) {
 		t.Fatal("empty field")
 	}
 	raw[len(raw)-1] ^= 0xff
-	m[field] = base64.StdEncoding.EncodeToString(raw)
+	obj[last] = base64.StdEncoding.EncodeToString(raw)
 	out, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -1039,24 +1062,28 @@ func TestTamperedWrappedKey(t *testing.T) {
 			t.Fatal("tampered key opened the window")
 		}
 	})
-	t.Run("master key", func(t *testing.T) {
-		t.Parallel()
-		f := newFix(t)
-		f.create("prod", vaults.Options{})
-		f.script(biometric.Approved)
-		flipJSONBytes(t, filepath.Join(f.root, "identity.json"), "master")
-		_, err := f.m.Unlock(context.Background(), "prod", "unlock prod", 0)
-		if err == nil || errors.Is(err, vaults.ErrNotApproved) {
-			t.Fatalf("error %v", err)
-		}
-		list, err := f.m.List()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if list[0].State != vaults.StateLocked {
-			t.Fatal("tampered master key opened the window")
-		}
-	})
+	// The master key is split by the installation's unlock rule in
+	// identity.json; the check binds the rebuilt key.
+	for _, field := range []string{"rule.slots.0.options.0.sealed", "check"} {
+		t.Run("master key "+field, func(t *testing.T) {
+			t.Parallel()
+			f := newFix(t)
+			f.create("prod", vaults.Options{})
+			f.script(biometric.Approved)
+			flipJSONBytes(t, filepath.Join(f.root, "identity.json"), field)
+			_, err := f.m.Unlock(context.Background(), "prod", "unlock prod", 0)
+			if err == nil || errors.Is(err, vaults.ErrNotApproved) {
+				t.Fatalf("error %v", err)
+			}
+			list, err := f.m.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if list[0].State != vaults.StateLocked {
+				t.Fatal("tampered master key opened the window")
+			}
+		})
+	}
 }
 
 func TestNames(t *testing.T) {

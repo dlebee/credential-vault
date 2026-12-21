@@ -830,3 +830,40 @@ func TestEngineShells(t *testing.T) {
 		t.Fatalf("input to an ended shell: %v", got)
 	}
 }
+
+func TestEngineUnlockSettings(t *testing.T) {
+	h := newHarness(t)
+	if got := h.call("u0", "unlock.settings", "{}"); got["ok"] != false {
+		t.Fatalf("settings before setup: %v", got)
+	}
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	got := h.call("u1", "unlock.settings", "{}")
+	if got["ok"] != true {
+		t.Fatalf("settings: %v", got)
+	}
+	res := got["result"].(map[string]any)
+	// A new installation starts on the global rule "Touch ID alone".
+	if res["ruleFormat"] != true || res["moveOffered"] != false || res["k"] != float64(1) || res["otherMethods"] != false {
+		t.Fatalf("settings after setup: %v", res)
+	}
+	slots := res["slots"].([]any)
+	if len(slots) != 1 || slots[0].([]any)[0] != "touchid" {
+		t.Fatalf("slots: %v", slots)
+	}
+	// Moving an installation already on the rule format asks nothing.
+	if got := h.call("u2", "unlock.adopt", "{}"); got["ok"] != true {
+		t.Fatalf("adopt on a new installation: %v", got)
+	}
+	t.Setenv("CV_NO_MIGRATE", "1")
+	got = h.call("u3", "unlock.settings", "{}")
+	if res := got["result"].(map[string]any); res["moveDisabled"] != true || res["moveOffered"] != false {
+		t.Fatalf("settings with CV_NO_MIGRATE: %v", got)
+	}
+	got = h.call("u4", "unlock.adopt", "{}")
+	if got["ok"] != false || !strings.Contains(fmt.Sprint(got["error"]), "turned off") {
+		t.Fatalf("adopt with CV_NO_MIGRATE: %v", got)
+	}
+}

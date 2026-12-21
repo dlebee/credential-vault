@@ -202,6 +202,7 @@ function defaultState() {
       ],
     },
     updateAsks: { newHosts: [], newTools: [] },
+    unlock: { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid" }], otherMethods: false },
     fail: {},
     delay: 0,
   };
@@ -273,6 +274,11 @@ export function createFakeBridge(overrides = {}) {
         return { recovered: true, vaults: state.vaults.length };
       case "vault.newRecoveryCode":
         return { shown: true };
+      case "unlock.settings":
+        return state.unlock;
+      case "unlock.adopt":
+        state.unlock = { ...state.unlock, ruleFormat: true, moveOffered: false };
+        return state.unlock;
       case "state.refused":
         return { files: state.refused || ["rules/prod.json"] };
       case "state.trust":

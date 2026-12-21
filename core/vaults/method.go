@@ -26,8 +26,13 @@ type Method interface {
 	// Unwrap opens a sealed share. It shows the method's prompt with reason.
 	Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error)
 	// Usable reports, without a prompt, whether rec can still work at all.
-	// A Touch ID key is not usable after the fingerprints changed.
+	// A Touch ID key is not usable after the fingerprints changed. A method
+	// that is only out of reach for now (a security key not plugged in)
+	// is usable: recovery must not run just because it is unplugged.
 	Usable(ctx context.Context, rec MethodRecord) bool
+	// Forget removes what the method keeps outside the data folder (the
+	// Secure Enclave key). A key that is already gone is not an error.
+	Forget(ctx context.Context, rec MethodRecord) error
 }
 
 // PromptOptions are per method, so a method that changes how the system
@@ -49,9 +54,7 @@ type MethodRecord struct {
 	Key  keyRefDisk `json:"key"`
 }
 
-func (r MethodRecord) sealerRef() sealer.KeyRef {
-	return sealer.KeyRef{ID: r.Key.ID, Label: r.Key.Label}
-}
+func (r MethodRecord) sealerRef() sealer.KeyRef { return r.Key.ref() }
 
 // touchID adapts the existing sealer port: the Secure Enclave key wraps
 // with its public key and unwraps after a fresh Touch ID approval.
@@ -75,7 +78,21 @@ func (t touchID) Usable(ctx context.Context, rec MethodRecord) bool {
 	return !errors.Is(err, sealer.ErrKeyInvalidated) && !errors.Is(err, sealer.ErrUnknownKey)
 }
 
+func (t touchID) Forget(ctx context.Context, rec MethodRecord) error {
+	if rec.Key.ID == "" {
+		return nil
+	}
+	if err := t.s.Delete(ctx, rec.sealerRef()); err != nil && !errors.Is(err, sealer.ErrUnknownKey) {
+		return err
+	}
+	return nil
+}
+
 // methods returns the built-in methods for this manager, by kind.
 func (m *Manager) methods() map[string]Method {
-	return map[string]Method{MethodTouchID: touchID{m.sealer}}
+	out := map[string]Method{MethodTouchID: touchID{m.sealer}}
+	for k, v := range m.testMethods {
+		out[k] = v
+	}
+	return out
 }

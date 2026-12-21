@@ -1,10 +1,13 @@
 // Package vaults is the Mac-side lifecycle of credential vaults.
 //
-// One Secure Enclave key wraps one master key. Each vault has its own
-// random disk key, wrapped by that master key, so replacing the enclave
-// key brings every vault back at once. A recovery code wraps the master
-// key a second time and is shown only when it is created. Unlock returns
-// a vault's disk key only after a fresh biometric approval.
+// One master key opens every vault: each vault has its own random disk
+// key, sealed by that master key, and its own lock window. The global
+// unlock rule (rule.go) says which methods open the master key: any K of
+// its slots, Touch ID alone at first. Earlier installations had one Secure
+// Enclave key wrap the master key directly; AdoptUnlockRule moves them
+// (migrate.go). A recovery code wraps the master key a second time and is
+// shown only when it is created. Unlock returns a vault's disk key only
+// after a fresh approval.
 package vaults
 
 import (
@@ -106,6 +109,12 @@ const (
 	AuditConfigured       = "vault.configured"
 	// AuditShells records the Allow shells switch: fields allow=true|false.
 	AuditShells = "vault.shells"
+	// AuditUnlockRuleAdopted records the move to the unlock rule format.
+	AuditUnlockRuleAdopted = "unlock.rule-adopted"
+	// AuditUnlockRuleRestored records the return to the Touch ID format.
+	AuditUnlockRuleRestored = "unlock.rule-restored"
+	// AuditUnlockRuleSet records a new unlock rule: fields from, to.
+	AuditUnlockRuleSet = "unlock.rule-set"
 )
 
 var (
@@ -271,6 +280,12 @@ type Installation struct {
 	RecoveryCreated time.Time
 	// Vaults is how many vault folders are on disk.
 	Vaults int
+	// UnlockRule is true once the installation uses the unlock rule
+	// format; false means Touch ID alone wraps the master key (version 1)
+	// and [Manager.AdoptUnlockRule] can move it.
+	UnlockRule bool
+	// Rule describes the unlock rule when UnlockRule is true.
+	Rule RuleInfo
 }
 
 // Clock is the time source. AfterFunc must not call f before AfterFunc
@@ -341,6 +356,12 @@ type Manager struct {
 	events    chan Event
 	settingUp bool
 	keys      *statemac.Keyring
+
+	// testMethods adds method kinds in this package's tests only.
+	testMethods map[string]Method
+	// testWriteIdentity, when set (tests only), runs instead of each write
+	// of identity.json by writeIdentity and can make it fail.
+	testWriteIdentity func(*identityDisk) error
 }
 
 type window struct {
@@ -435,11 +456,16 @@ func (m *Manager) Installation() (Installation, bool, error) {
 	if err != nil {
 		return Installation{}, false, err
 	}
-	return Installation{
+	inst := Installation{
 		Created:         id.Created,
 		RecoveryCreated: id.Recovery.Created,
 		Vaults:          len(names),
-	}, true, nil
+		UnlockRule:      id.ruled(),
+	}
+	if id.ruled() {
+		inst.Rule = ruleInfo(id)
+	}
+	return inst, true, nil
 }
 
 // List returns every vault, sorted by name. An empty root is an empty slice.
@@ -524,12 +550,11 @@ func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Durati
 		m.mu.Unlock()
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
-	ref := id.Sealer
-	masterBlob := bytes.Clone(id.Master)
+	saved := *id
 	diskBlob := bytes.Clone(v.DiskKey)
 	m.mu.Unlock()
 
-	master, err := m.unwrapMaster(ctx, ref, masterBlob, reason)
+	master, err := m.unwrapMaster(ctx, &saved, reason)
 	if err != nil {
 		m.noteApproval(name, name, "unlock", err)
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
@@ -805,19 +830,6 @@ func (m *Manager) ready(ctx context.Context) error {
 		return fmt.Errorf("vaults: %w", err)
 	}
 	return nil
-}
-
-func (m *Manager) unwrapMaster(ctx context.Context, ref keyRefDisk, wrapped []byte, reason string) ([]byte, error) {
-	key := sealer.KeyRef{ID: ref.ID, Label: ref.Label}
-	plain, err := m.sealer.Unwrap(ctx, key, wrapped, reason)
-	if err != nil {
-		return nil, err
-	}
-	if len(plain) != keyLen {
-		wipe(plain)
-		return nil, fmt.Errorf("vaults: master key is %d bytes", len(plain))
-	}
-	return plain, nil
 }
 
 func (m *Manager) approve(ctx context.Context, vault, reason string) error {

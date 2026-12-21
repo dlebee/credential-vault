@@ -29,6 +29,10 @@ type Core interface {
 	DestroyAll(ctx context.Context, reason string) error
 	Recover(ctx context.Context) (int, error)
 	NewRecoveryCode(ctx context.Context, reason string) error
+	// UnlockSettings reports the global unlock rule; AdoptUnlockRule moves
+	// an installation from the earlier Touch ID format to it.
+	UnlockSettings() (engine.UnlockSettings, error)
+	AdoptUnlockRule(ctx context.Context) error
 	Configure(ctx context.Context, vault string, opt vaults.ConfigureOpts) error
 	SetUnlockLimits(maxUnlock, reminderLead time.Duration) error
 	Approve(ctx context.Context, vault, reason string) error

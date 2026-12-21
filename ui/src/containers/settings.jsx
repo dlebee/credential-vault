@@ -268,9 +268,32 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
   // The files Trust changed files would trust, shown before Touch ID. Null
   // until the person asks.
   const [refused, setRefused] = useState(null);
+  const [unlock, setUnlock] = useState(null);
+
+  useEffect(() => {
+    if (setupDone !== true) return;
+    let live = true;
+    bridge.call("unlock.settings", {}).then(
+      (res) => live && setUnlock(res),
+      () => {}
+    );
+    return () => {
+      live = false;
+    };
+  }, [bridge, setupDone]);
 
   return (
     <SettingsRecovery
+      unlock={unlock}
+      onMove={() =>
+        screen.run(
+          "move",
+          async () => {
+            setUnlock(await bridge.call("unlock.adopt", {}));
+          },
+          { touchId: true, onTouchId }
+        )
+      }
       pending={screen.busy}
       shown={shown}
       setup={setupDone}

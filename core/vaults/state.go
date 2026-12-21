@@ -101,7 +101,7 @@ func (m *Manager) unlockState(ctx context.Context, reason string) error {
 	if id == nil {
 		return statemac.ErrNoInstallation
 	}
-	master, err := m.unwrapMaster(ctx, id.Sealer, id.Master, reason)
+	master, err := m.unwrapMaster(ctx, id, reason)
 	if err != nil {
 		m.noteApproval(installLog, "", "approve", err)
 		return err
