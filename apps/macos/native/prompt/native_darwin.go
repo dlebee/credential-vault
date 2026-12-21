@@ -12,6 +12,7 @@ int cv_prompt_ask_recovery(int64_t token, uint8_t **out, long *outLen, char **er
 int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
 int cv_prompt_show_pairing(const char *name, const char *code, int64_t token, char **err);
 int cv_prompt_review_hosts(const char *vault, const char *plugin, const char *hosts, const char *reason, const char *fingerprint, int64_t token, char **err);
+int cv_prompt_ask_pin(const char *reason, int32_t retries, int64_t token, uint8_t **out, long *outLen, char **err);
 void cv_prompt_cancel(int64_t token);
 void cv_prompt_main_init(void);
 void cv_prompt_main_run(void);
@@ -49,6 +50,20 @@ func (nativeUI) askSecret(ctx context.Context, req port.Request) ([]byte, error)
 	var outLen C.long
 	var cerr *C.char
 	rc := C.cv_prompt_ask_secret(cvault, cplugin, creason, clabel, C.int64_t(token), &out, &outLen, &cerr)
+	stop()
+	detail := takeErr(cerr)
+	return finishBytes(ctx, rc, out, outLen, detail)
+}
+
+func (nativeUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	creason := C.CString(req.Reason)
+	defer C.free(unsafe.Pointer(creason))
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var out *C.uint8_t
+	var outLen C.long
+	var cerr *C.char
+	rc := C.cv_prompt_ask_pin(creason, C.int32_t(req.Retries), C.int64_t(token), &out, &outLen, &cerr)
 	stop()
 	detail := takeErr(cerr)
 	return finishBytes(ctx, rc, out, outLen, detail)

@@ -22,6 +22,7 @@ type ui interface {
 	checkRecovery(ctx context.Context, groupA, groupB int) (typedA, typedB []byte, err error)
 	showPairing(ctx context.Context, name string, code []byte) error
 	reviewHosts(ctx context.Context, r port.HostReview) error
+	askPIN(ctx context.Context, req port.PINRequest) ([]byte, error)
 }
 
 // Prompter draws the native windows. Construct with New.
@@ -72,6 +73,30 @@ func (p *Prompter) AskSecret(ctx context.Context, req port.Request) ([]byte, err
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	got, err := p.ui.askSecret(ctx, req)
+	if err != nil {
+		wipe(got)
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		wipe(got)
+		return nil, err
+	}
+	return cloneAndWipe(got), nil
+}
+
+// AskPIN implements core/ports/prompt.PINAsker: a security key's PIN in a
+// native window with secure keyboard entry. Internal copies are zeroed. The
+// value is never logged.
+func (p *Prompter) AskPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	if err := p.ready(ctx); err != nil {
+		return nil, err
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	got, err := p.ui.askPIN(ctx, req)
 	if err != nil {
 		wipe(got)
 		return nil, err

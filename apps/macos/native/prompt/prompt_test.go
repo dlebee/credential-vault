@@ -27,6 +27,9 @@ type fakeUI struct {
 	pairErr    error
 	review     port.HostReview
 	reviewErr  error
+	pin        []byte
+	pinErr     error
+	lastPIN    port.PINRequest
 }
 
 func (f *fakeUI) reviewHosts(ctx context.Context, r port.HostReview) error {
@@ -66,6 +69,14 @@ func (f *fakeUI) showPairing(ctx context.Context, name string, code []byte) erro
 	f.pairName = name
 	f.pairCode = append([]byte(nil), code...)
 	return f.pairErr
+}
+
+func (f *fakeUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	f.lastPIN = req
+	if f.pinErr != nil {
+		return nil, f.pinErr
+	}
+	return append([]byte(nil), f.pin...), nil
 }
 
 func sampleReq() port.Request {
@@ -202,6 +213,10 @@ type checkUI struct {
 	groups [][]byte
 }
 
+func (c *checkUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
+	return nil, errors.New("unused")
+}
+
 func (c *checkUI) askSecret(ctx context.Context, req port.Request) ([]byte, error) {
 	return c.inner.askSecret(ctx, req)
 }
@@ -310,5 +325,38 @@ func TestReviewHostsValidatesAndPasses(t *testing.T) {
 	bad.Hosts = nil
 	if err := p.ReviewHosts(context.Background(), bad); err == nil {
 		t.Fatal("an empty list was shown")
+	}
+}
+
+func TestAskPINPassesTheRequestAndReturnsACopy(t *testing.T) {
+	ui := &fakeUI{pin: []byte("4821")}
+	p := newWith(ui)
+	got, err := p.AskPIN(context.Background(), port.PINRequest{Reason: "Unlock Credential Vault", Retries: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "4821" {
+		t.Fatalf("got %q", got)
+	}
+	if ui.lastPIN.Reason != "Unlock Credential Vault" || ui.lastPIN.Retries != 3 {
+		t.Fatalf("request %+v", ui.lastPIN)
+	}
+	wipe(got)
+}
+
+func TestAskPINCancelAndValidation(t *testing.T) {
+	p := newWith(&fakeUI{pinErr: port.ErrCancelled})
+	if _, err := p.AskPIN(context.Background(), port.PINRequest{Reason: "x"}); !errors.Is(err, port.ErrCancelled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	ui := &fakeUI{pin: []byte("1234")}
+	p = newWith(ui)
+	for _, req := range []port.PINRequest{{Reason: ""}, {Reason: "x", Retries: -1}, {Reason: "line\nbreak"}} {
+		if _, err := p.AskPIN(context.Background(), req); err == nil {
+			t.Fatalf("%+v was shown", req)
+		}
+	}
+	if ui.lastPIN != (port.PINRequest{}) {
+		t.Fatalf("an invalid request reached the window: %+v", ui.lastPIN)
 	}
 }

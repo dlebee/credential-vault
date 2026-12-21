@@ -70,8 +70,9 @@ type Config struct {
 	PasskeyRP string
 	// SecurityKeys talks to FIDO2 security keys (YubiKey and others) for the
 	// security-key unlock method. Nil keeps the method off. SecurityKeyPIN
-	// asks for a key's PIN, only for a key that has one; nil refuses such
-	// keys (they are reported as not approved).
+	// asks for a key's PIN, only for a key that has one; nil uses the Prompt's
+	// native PIN window when it has one, and otherwise refuses such keys
+	// (they are reported as not approved).
 	SecurityKeys   fido2.Token
 	SecurityKeyPIN fido2.PINFunc
 	// Hypervisor creates vault VMs.
@@ -288,7 +289,7 @@ func New(cfg Config) (*Engine, error) {
 		Passkey:        cfg.Passkey,
 		PasskeyRP:      cfg.PasskeyRP,
 		SecurityKeys:   cfg.SecurityKeys,
-		SecurityKeyPIN: cfg.SecurityKeyPIN,
+		SecurityKeyPIN: securityKeyPIN(cfg),
 		Approver:       e.approver,
 		Keys:           keys,
 		Clock:          clock,
@@ -431,4 +432,16 @@ func (e *Engine) loadManifest(vault, id, version string) (*manifest.Manifest, er
 		return nil, err
 	}
 	return manifest.Parse(raw)
+}
+
+// securityKeyPIN is the PIN function security keys use: the one given, or
+// else the native secure prompt's PIN window when the prompt has one.
+func securityKeyPIN(cfg Config) fido2.PINFunc {
+	if cfg.SecurityKeyPIN != nil || cfg.SecurityKeys == nil {
+		return cfg.SecurityKeyPIN
+	}
+	if a, ok := cfg.Prompt.(prompt.PINAsker); ok {
+		return pinFromPrompt(a)
+	}
+	return nil
 }

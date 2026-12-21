@@ -34,3 +34,7 @@ func (nativeUI) showPairing(context.Context, string, []byte) error {
 func (nativeUI) reviewHosts(context.Context, port.HostReview) error {
 	return port.ErrUnavailable
 }
+
+func (nativeUI) askPIN(context.Context, port.PINRequest) ([]byte, error) {
+	return nil, errors.New("prompt: native windows require darwin with cgo")
+}

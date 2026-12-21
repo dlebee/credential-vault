@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"net"
@@ -272,20 +271,19 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	eng, err := engine.New(engine.Config{
-		Root:         root,
-		Approver:     bio,
-		TouchID:      h.touch,
-		Sealer:       enc,
-		Passkey:      pk,
-		PasskeyRP:    "keys.example.test",
+		Root:      root,
+		Approver:  bio,
+		TouchID:   h.touch,
+		Sealer:    enc,
+		Passkey:   pk,
+		PasskeyRP: "keys.example.test",
+		// No SecurityKeyPIN: the engine asks the fake prompt's PIN window,
+		// as the app asks the native one.
 		SecurityKeys: keyfake.New(key),
-		SecurityKeyPIN: func(context.Context, int) (string, error) {
-			return "", errors.New("no PIN expected in these tests")
-		},
-		Hypervisor:  hyper,
-		Prompt:      pr,
-		DialContext: h.dial,
-		Resolver:    pubDNS{},
+		Hypervisor:   hyper,
+		Prompt:       pr,
+		DialContext:  h.dial,
+		Resolver:     pubDNS{},
 		// Not the public sites: nothing here may download a runtime.
 		Sources: &toolsrc.Resolver{KubeBase: "http://127.0.0.1:1"},
 		Clock:   clock,
@@ -960,6 +958,53 @@ func TestEngineAddSecurityKeyMethod(t *testing.T) {
 	res = h.call("u6", "unlock.settings", "{}")["result"].(map[string]any)
 	if ms := res["methods"].([]any); len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
 		t.Fatalf("after stop: %v", ms)
+	}
+}
+
+// A security key with a PIN asks for it in the prompt's PIN window (never
+// the web view). Cancelling leaves nothing registered; a wrong PIN costs
+// one of the key's tries and the window shows how many are left.
+func TestEngineSecurityKeyPIN(t *testing.T) {
+	h := newHarness(t)
+	h.approve(1)
+	if got := h.call("s1", "setup.start", "{}"); got["ok"] != true {
+		t.Fatalf("setup.start %v", got)
+	}
+	h.key.SetPIN("4821")
+	// Cancelled PIN window: refused, nothing registered.
+	h.approve(1)
+	if got := h.call("u1", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`); got["ok"] != false {
+		t.Fatalf("added with the PIN window cancelled: %v", got)
+	}
+	res := h.call("u2", "unlock.settings", "{}")["result"].(map[string]any)
+	if len(res["methods"].([]any)) != 1 {
+		t.Fatalf("a cancelled PIN registered a method: %v", res["methods"])
+	}
+	// Wrong PIN, then the right one; registering and sealing each ask.
+	if err := h.prompt.ScriptPIN(
+		promptfake.Answer{Value: []byte("0000")},
+		promptfake.Answer{Value: []byte("4821")},
+		promptfake.Answer{Value: []byte("4821")},
+	); err != nil {
+		t.Fatal(err)
+	}
+	asked := len(h.prompt.PINRequests())
+	h.approve(1)
+	got := h.call("u3", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`)
+	if got["ok"] != true {
+		t.Fatalf("add with the PIN: %v", got)
+	}
+	reqs := h.prompt.PINRequests()[asked:]
+	if len(reqs) != 3 || reqs[0].Retries != 8 || reqs[1].Retries != 7 {
+		t.Fatalf("PIN windows: %+v", reqs)
+	}
+	if h.key.Retries() != 8 {
+		t.Fatalf("the key's tries were not reset by the right PIN: %d", h.key.Retries())
+	}
+	for _, r := range reqs {
+		if r.Reason == "" {
+			t.Fatalf("a PIN window without a reason: %+v", r)
+		}
 	}
 }
 

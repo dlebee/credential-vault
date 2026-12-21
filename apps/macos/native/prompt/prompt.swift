@@ -197,6 +197,124 @@ private final class SecretPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// PinPanel asks for a security key's PIN. Like SecretPanel it uses an
+// NSSecureTextField and turns Secure Keyboard Entry on while it is key.
+private final class PinPanel: NSPanel, NSWindowDelegate {
+    let field = NSSecureTextField(frame: .zero)
+    var accepted = false
+    private var secureOn = false
+
+    init(reason: String, retries: Int32) {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 250),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        title = "Security key PIN"
+        isFloatingPanel = true
+        isReleasedWhenClosed = false
+        backgroundColor = bg
+        appearance = NSAppearance(named: .darkAqua)
+        delegate = self
+        center()
+
+        let root = NSView(frame: contentView!.bounds)
+        root.wantsLayer = true
+        root.layer?.backgroundColor = bg.cgColor
+        contentView = root
+
+        let heading = labelView("Enter your security key's PIN", size: 15, weight: .semibold, color: ink)
+        heading.frame = NSRect(x: 22, y: 200, width: 416, height: 22)
+        root.addSubview(heading)
+
+        let reasonView = labelView(reason, size: 13, weight: .regular, color: NSColor(calibratedWhite: 0.79, alpha: 1))
+        reasonView.frame = NSRect(x: 22, y: 160, width: 416, height: 36)
+        root.addSubview(reasonView)
+
+        var left = "The key checks the PIN; Credential Vault does not keep it."
+        if retries > 0 {
+            left = retries == 1
+                ? "1 try left before the key locks its PIN."
+                : "\(retries) tries left before the key locks its PIN."
+        }
+        let retriesView = labelView(left, size: 12, weight: retries > 0 && retries <= 3 ? .semibold : .regular, color: muted)
+        retriesView.frame = NSRect(x: 22, y: 136, width: 416, height: 18)
+        root.addSubview(retriesView)
+
+        field.frame = NSRect(x: 22, y: 88, width: 416, height: 34)
+        field.font = NSFont.systemFont(ofSize: 15)
+        field.textColor = ink
+        field.backgroundColor = fieldBg
+        field.isBezeled = true
+        field.focusRingType = .exterior
+        field.placeholderString = ""
+        root.addSubview(field)
+
+        let note = labelView("Drawn by Credential Vault", size: 11.5, weight: .regular, color: muted)
+        note.frame = NSRect(x: 22, y: 28, width: 220, height: 16)
+        root.addSubview(note)
+
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
+        cancel.bezelStyle = .rounded
+        cancel.frame = NSRect(x: 250, y: 22, width: 80, height: 28)
+        root.addSubview(cancel)
+
+        let ok = NSButton(title: "Continue", target: self, action: #selector(onContinue))
+        ok.bezelStyle = .rounded
+        ok.keyEquivalent = "\r"
+        ok.frame = NSRect(x: 336, y: 22, width: 102, height: 28)
+        root.addSubview(ok)
+
+        initialFirstResponder = field
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        enableSecure()
+        makeFirstResponder(field)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        disableSecure()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        disableSecure()
+    }
+
+    private func enableSecure() {
+        if !secureOn {
+            EnableSecureEventInput()
+            secureOn = true
+        }
+    }
+
+    private func disableSecure() {
+        if secureOn {
+            DisableSecureEventInput()
+            secureOn = false
+        }
+    }
+
+    @objc func onCancel() {
+        accepted = false
+        NSApp.stopModal(withCode: .cancel)
+        close()
+    }
+
+    @objc func onContinue() {
+        accepted = true
+        NSApp.stopModal(withCode: .OK)
+        close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        accepted = false
+        NSApp.stopModal(withCode: .cancel)
+        return true
+    }
+}
+
 private final class RecoveryShowPanel: NSPanel, NSWindowDelegate {
     var confirmed = false
     private let code: String
@@ -744,6 +862,47 @@ public func cv_prompt_ask_secret(
     var rc: Int32 = 1
     onMain {
         let panel = SecretPanel(vault: vaultS, plugin: pluginS, reason: reasonS, fieldLabel: labelS)
+        guard register(token, panel) else {
+            rc = 3
+            err.pointee = cstr("withdrawn")
+            return
+        }
+        runModal(panel)
+        let withdrawnNow = finish(token)
+        if withdrawnNow {
+            panel.field.stringValue = ""
+            rc = 3
+            err.pointee = cstr("withdrawn")
+            return
+        }
+        if !panel.accepted {
+            panel.field.stringValue = ""
+            rc = 2
+            err.pointee = cstr("cancelled")
+            return
+        }
+        var data = Data(panel.field.stringValue.utf8)
+        panel.field.stringValue = ""
+        copyOut(data, out, outLen)
+        data.resetBytes(in: 0..<data.count)
+        rc = 0
+    }
+    return rc
+}
+
+@_cdecl("cv_prompt_ask_pin")
+public func cv_prompt_ask_pin(
+    _ reason: UnsafePointer<CChar>,
+    _ retries: Int32,
+    _ token: Int64,
+    _ out: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>,
+    _ outLen: UnsafeMutablePointer<Int>,
+    _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32 {
+    let reasonS = String(cString: reason)
+    var rc: Int32 = 1
+    onMain {
+        let panel = PinPanel(reason: reasonS, retries: retries)
         guard register(token, panel) else {
             rc = 3
             err.pointee = cstr("withdrawn")

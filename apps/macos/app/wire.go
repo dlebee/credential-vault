@@ -135,8 +135,9 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Sealer:    seal,
 		Passkey:   passkey.New(),
 		PasskeyRP: passkeyRP,
-		// Security keys through libfido2. No PIN prompt yet: a key with a
-		// FIDO2 PIN is refused with a clear error until there is one.
+		// Security keys through libfido2. A key's PIN is asked in the
+		// native prompt's PIN window (Prompt below), with secure keyboard
+		// entry.
 		SecurityKeys: fido2.New(),
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),
