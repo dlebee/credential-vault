@@ -2528,7 +2528,6 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                   <span class="body-strong">{label}</span>
                                   {added ? <span class="small mut"> Added {String(added).slice(0, 10)}</span> : null}
                                   {!inRule.has(kid) ? <span class="small mut"> Not in use</span> : null}
-                                  {isPreferred ? <span class="badge ok um-pill"> Preferred</span> : null}
                                 </span>
                               )}
                               <span class="um-actions">
@@ -2551,9 +2550,17 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                   </>
                                 ) : (
                                   <>
+                                    <span class="um-slot">
+                                      {isPreferred ? <span class="badge ok um-pill">Preferred</span> : null}
+                                      {several && !isPreferred && onPreferred ? (
+                                        <button type="button" class="btn q s" onClick={() => onPreferred(kid)} disabled={!!pending}>
+                                          {pending === "preferred:" + kid ? waitingFor() : "Set as preferred"}
+                                        </button>
+                                      ) : null}
+                                    </span>
                                     <button
                                       type="button"
-                                      class="btn q s"
+                                      class="btn q s um-fixed"
                                       onClick={() => {
                                         setRenaming(kid);
                                         setRenameTo(label);
@@ -2562,14 +2569,9 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                     >
                                       Rename
                                     </button>
-                                    {several && !isPreferred && onPreferred ? (
-                                      <button type="button" class="btn q s" onClick={() => onPreferred(kid)} disabled={!!pending}>
-                                        {pending === "preferred:" + kid ? waitingFor() : "Set as preferred"}
-                                      </button>
-                                    ) : null}
                                     <button
                                       type="button"
-                                      class="btn q s"
+                                      class="btn q s um-fixed"
                                       onClick={() => onRemove && onRemove(kid)}
                                       disabled={!!pending || only || !!removeWhy}
                                       title={removeWhy || (only ? "Your only method can't be removed. Add another first." : undefined)}

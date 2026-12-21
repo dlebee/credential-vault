@@ -473,6 +473,13 @@ describe("unlock settings", () => {
       // No default inside the group (only the header can be the default); the first key is the preferred one.
       expect(root.querySelectorAll(".um-key .um-pill").length).toBe(1);
       expect(rows[0].querySelector(".um-pill").textContent).toContain("Preferred");
+      // Right side: [pill or Set as preferred] [Rename] [Remove], in that order on every row.
+      for (const r of rows) {
+        const labels = [...r.querySelectorAll(".um-actions > *")].map((e) => e.textContent.trim()).filter(Boolean);
+        expect(labels[labels.length - 2]).toBe("Rename");
+        expect(labels[labels.length - 1]).toBe("Remove");
+      }
+      expect(rows[1].querySelector(".um-slot").textContent).toContain("Set as preferred");
       expect(button(root.querySelector(".um-group-head"), "Set as default") || root.querySelector(".um-group-head .um-pill")).toBeTruthy();
       button(root, "Add another key").click();
       await waitFor(() => text(root).includes("Add a security key"));
