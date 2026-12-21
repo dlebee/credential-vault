@@ -53,6 +53,14 @@ mkdir -p "$R/proc" "$R/sys" "$R/dev" "$R/tmp" "$R/run" "$R/root"
 printf 'root:x:0:0:root:/root:/bin/sh\n' > "$R/etc/passwd"
 printf 'root:x:0:\nvideo:x:27:root\ninput:x:28:root\nseat:x:29:root\n' > "$R/etc/group"
 
+# Reproducible: every file gets the same time, archive entries are sorted
+# and root-owned, gzip stores no time, and the disk gets a fixed UUID, hash
+# seed and creation time. Two builds on one host give the same bytes; the
+# release workflow checks that by building twice.
+EPOCH_TOUCH=202601010000.00
+EPOCH_SECONDS=1767225600
+FS_UUID=6c6f6769-6e62-4f78-8000-000000000001
+
 # initramfs: static busybox and the modules to mount the disk.
 I="$WORK/initramfs"
 mkdir -p "$I/bin" "$I/mod" "$I/dev" "$I/proc" "$I/sys" "$I/ro" "$I/rw" "$I/newroot"
@@ -74,11 +82,13 @@ i=0; while [ ! -b /dev/vda ] && [ $i -lt 50 ]; do /bin/busybox sleep 0.1; i=$((i
 exec /bin/busybox switch_root /newroot /sbin/login-init
 INIT
 chmod 0755 "$I/init"
-(cd "$I" && find . | cpio -o -H newc 2>/dev/null | gzip -9) > "$OUT/initramfs.gz"
+find "$I" "$R" -exec touch -h -t "$EPOCH_TOUCH" {} +
+(cd "$ROOT" && go run ./apps/macos/images/loginbox/mkinitramfs "$I" "$EPOCH_SECONDS") > "$OUT/initramfs.gz"
 
 SIZE=$(du -sm "$R" | cut -f1)
 rm -f "$OUT/disk.img"
-"$MKE2FS" -q -t ext4 -L loginbox -N 80000 -d "$R" "$OUT/disk.img" $((SIZE + SIZE / 5 + 64))M
+SOURCE_DATE_EPOCH=$EPOCH_SECONDS E2FSPROGS_FAKE_TIME=$EPOCH_SECONDS "$MKE2FS" -q -t ext4 -L loginbox -N 80000 -U "$FS_UUID" \
+  -E "hash_seed=$FS_UUID,root_owner=0:0" -d "$R" "$OUT/disk.img" $((SIZE + SIZE / 5 + 64))M
 cp "$KERNEL" "$OUT/Image"
 (cd "$OUT" && shasum -a 256 Image initramfs.gz disk.img > SHA256SUMS)
 rm -rf "$WORK"

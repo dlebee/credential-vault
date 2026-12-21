@@ -21,7 +21,39 @@ Build (needs apps/macos/images built first, mke2fs with -d, Go):
     make -C apps/macos/images/loginbox
     make -C apps/macos/images/loginbox install ROOT=<app data root>
 
-Without an installed image the app shows no box button.
+A dev build uses the image installed this way. A release build gets it on
+first use (core/boximage): the "Open in a throwaway browser" button
+downloads release `loginbox/v<VERSION>` from the official repository (its
+id pinned, the release immutable), shows the progress, checks every asset
+against `SHA256SUMS` and the joined, decompressed files against
+`loginbox.SHA256SUMS`, installs them into `<root>/loginbox` in one swap,
+and then opens the box. A failed download installs nothing and can be
+retried. The app names the image version it uses (`VERSION` here equals
+`core/boximage.Version`, checked by a test), so an app update can move to
+a new image.
 
-Not yet: Chromium runs as root with --no-sandbox, and the image is about
-1.1 GB. Both are on the list before this ships.
+## Reproducible build and release
+
+- `build.sh` gives the same bytes for the same `packages.lock` on one
+  host: one time for every file (`SOURCE_DATE_EPOCH` for mke2fs, which
+  needs e2fsprogs 1.47.1 or newer), a fixed filesystem UUID and hash seed,
+  and an initramfs written by `mkinitramfs` (sorted, root-owned, numbered
+  inodes, no gzip time). Checked on a Mac: two builds, identical
+  `SHA256SUMS`. A Mac build and the release runner's are not compared.
+- `package.sh <dest>` makes the release assets: `Image`, `initramfs.gz`,
+  `loginbox.SHA256SUMS`, the disk as `disk.img.zst.00`, `.01`, … (zstd
+  -19, 200 MiB parts, under the 256 MiB asset cap) and `SHA256SUMS` over
+  them. About 340 MB to download, 1.1 GB installed.
+- `.github/workflows/release-loginbox.yml` runs on a `loginbox/v*` tag
+  (macOS runner, Homebrew e2fsprogs): it builds twice and fails unless the
+  bytes match, packages twice and compares, checks the package with the
+  app's own fetcher, then publishes.
+
+## Release blockers
+
+- Chromium runs as root with `--no-sandbox`. The box is a throwaway VM
+  with nothing of a vault in it, but a browser exploit there runs as root
+  in that VM. Running Chromium as an unprivileged user with its sandbox is
+  still to do.
+- Size: 1.1 GB on disk (340 MB to download). Acceptable for a one-time
+  download, but worth trimming (fonts, locales) before it ships.

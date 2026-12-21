@@ -146,6 +146,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.loginBoxState(args)
 	case "loginbox.open":
 		return b.loginBoxOpen(args)
+	case "loginbox.get":
+		return b.loginBoxGet(args)
 	case "loginbox.close":
 		return b.loginBoxClose(args)
 	default:
