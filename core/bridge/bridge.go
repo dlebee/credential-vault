@@ -51,6 +51,9 @@ type Config struct {
 	// LoginBox is the throwaway login box. Nil makes loginbox.open fail
 	// and loginbox.state report it unavailable.
 	LoginBox loginbox.Box
+	// BoxImage downloads the login box's image on first use. Nil means the
+	// image comes from elsewhere (a dev build's local image).
+	BoxImage BoxImage
 	// ClaudeCode adds a pairing to Claude Code. Nil makes
 	// mcp.addClaudeCode fail; mcp.state still lists the command.
 	ClaudeCode ClaudeCodeAdder
@@ -118,6 +121,7 @@ type Bridge struct {
 	prompt    prompt.Prompter
 	wait      time.Duration
 	box       loginbox.Box
+	boxImage  BoxImage
 	claude    ClaudeCodeAdder
 	claudeCmd func(string) string
 	desktop   ClaudeDesktopInstaller
@@ -132,6 +136,7 @@ type Bridge struct {
 	// boxOpen is what the open login box is for; boxGen counts boxes.
 	boxOpen *boxState
 	boxGen  uint64
+	boxGet  boxGet
 	jobs    chan []byte
 
 	// inflight is every command being run, by request id, with the timer
@@ -186,6 +191,7 @@ func New(cfg Config) (*Bridge, error) {
 		prompt:    cfg.Prompt,
 		wait:      wait,
 		box:       cfg.LoginBox,
+		boxImage:  cfg.BoxImage,
 		plans:     map[string]installer.InstallPlan{},
 		jobs:      make(chan []byte, MaxQueued),
 	}
@@ -398,7 +404,7 @@ func waitsOnUser(cmd string) bool {
 		"vault.create", "vault.unlock", "vault.keepOpen",
 		"vault.destroy", "vault.destroyAll",
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
-		"unlock.adopt", "unlock.add", "unlock.stop", "unlock.use", "unlock.primary",
+		"unlock.adopt", "unlock.add", "securitykey.add", "unlock.remove", "unlock.primary",
 		"plugin.install", "plugin.remove", "plugin.update",
 		"rules.unblock", "settings.catalog", "state.trust",
 		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop",
@@ -502,6 +508,18 @@ func (b *Bridge) pushEngine(ev engine.Event) {
 			"vault":  ev.Vault,
 			"app":    ev.App,
 			"reason": ev.Reason,
+		}})
+	case engine.EventSecurityKeyStep:
+		b.send(Event{Event: "securitykey.step", Data: map[string]any{
+			"step":  ev.Reason,
+			"state": ev.State,
+			"error": ev.Error,
+		}})
+	case engine.EventUnlockStep:
+		b.send(Event{Event: "unlock.step", Data: map[string]any{
+			"step":  ev.Reason,
+			"state": ev.State,
+			"error": ev.Error,
 		}})
 	case engine.EventApprovalDone:
 		b.send(Event{Event: "approval.done", Data: map[string]any{

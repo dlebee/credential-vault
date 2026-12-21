@@ -576,29 +576,23 @@ export function WaitCountdown({ expiresAt, nextCheckAt, every, label, now: fixed
 const DEVICE_EVERY = 5;
 const DEVICE_LIFE_MS = 15 * 60 * 1000;
 
+// bytesText shows a size the way the download button counts it.
+function bytesText(n) {
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
+  return Math.round(n / 1e6) + " MB";
+}
+
 // BoxButton opens the sign-in page in the throwaway login box: a separate
 // VM with only a browser, the code pinned on top, erased when it closes.
-// It is an option next to the link. When the box's image is not installed
-// the button still shows, disabled, with the reason, so the option is never
-// silently missing; with no box state at all (a screen with no vault) it is
-// left out.
+// It is an option next to the link. The first time, the app gets the
+// box's image (progress in the button, a retry on failure) and then opens
+// it; after that it is there. With no box state at all (a screen with no
+// vault) it is left out.
 function BoxButton({ box, url, code }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  if (!box) return null;
-  if (!box.available) {
-    return (
-      <>
-        <button type="button" class="btn q s" disabled aria-describedby="cv-box-missing">
-          Open in a throwaway browser
-        </button>
-        <div id="cv-box-missing" class="cv-text muted">
-          Throwaway browser not installed
-        </div>
-      </>
-    );
-  }
-  const click = async () => {
+  const [openWhenReady, setOpenWhenReady] = useState(false);
+  const open = async () => {
     setBusy(true);
     setError("");
     try {
@@ -610,12 +604,70 @@ function BoxButton({ box, url, code }) {
       setBusy(false);
     }
   };
+  // Once the image arrives, open the box the person asked for.
+  useEffect(() => {
+    if (box && box.available && openWhenReady) {
+      setOpenWhenReady(false);
+      open();
+    }
+  }, [box && box.available, openWhenReady]);
+  if (!box) return null;
+  if (!box.available) {
+    if (!box.canGet) {
+      // A dev build: its image is built locally.
+      return (
+        <>
+          <button type="button" class="btn q s" disabled aria-describedby="cv-box-missing">
+            Open in a throwaway browser
+          </button>
+          <div id="cv-box-missing" class="cv-text muted">
+            This development build uses a locally built throwaway browser (make -C apps/macos/images/loginbox install).
+          </div>
+        </>
+      );
+    }
+    const get = async () => {
+      setError("");
+      setOpenWhenReady(true);
+      try {
+        await box.get();
+      } catch (err) {
+        setOpenWhenReady(false);
+        setError((err && err.message) || String(err));
+      }
+    };
+    if (box.getting) {
+      return (
+        <button type="button" class="btn q s" disabled aria-live="polite">
+          {box.total ? "Getting the throwaway browser… " + bytesText(box.done) + " of " + bytesText(box.total) : "Getting the throwaway browser…"}
+        </button>
+      );
+    }
+    const failed = box.getError || error;
+    return (
+      <>
+        <button
+          type="button"
+          class="btn q s"
+          onClick={get}
+          title="Sign in from a separate browser box that keeps nothing and is erased when it closes. The first time, the app gets it (about 1 GB, checked before use)."
+        >
+          {failed ? "Try again: get the throwaway browser" : "Open in a throwaway browser"}
+        </button>
+        {failed ? (
+          <div class="cv-text error" role="alert">
+            {failed}
+          </div>
+        ) : null}
+      </>
+    );
+  }
   return (
     <>
       <button
         type="button"
         class="btn q s"
-        onClick={click}
+        onClick={open}
         disabled={busy}
         title="Sign in from a separate browser box that keeps nothing and is erased when it closes"
       >

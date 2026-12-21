@@ -62,10 +62,34 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockAdopt(ctx, args)
 	case "unlock.add":
 		return b.unlockAdd(ctx, args)
-	case "unlock.stop":
-		return b.unlockStop(ctx, args)
-	case "unlock.use":
-		return b.unlockUse(ctx, args)
+	case "unlock.remove":
+		return b.unlockRemove(ctx, args)
+	case "unlock.preferred":
+		return b.unlockPreferred(ctx, args)
+	case "unlock.rename":
+		return b.unlockRename(ctx, args)
+	case "setup.commit":
+		if err := b.core.SetupCommit(ctx); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	case "setup.abort":
+		b.core.SetupAbort()
+		return map[string]bool{"ok": true}, nil
+	case "unlock.go":
+		b.core.ContinueUnlockFlow()
+		return map[string]bool{"ok": true}, nil
+	case "securitykey.add":
+		return b.securityKeyAdd(ctx, args)
+	case "securitykey.go":
+		b.core.ContinueUnlockFlow()
+		return map[string]bool{"ok": true}, nil
+	case "securitykey.cancel":
+		b.core.CancelUnlockFlow()
+		return map[string]bool{"ok": true}, nil
+	case "unlock.cancel":
+		b.core.CancelUnlockFlow()
+		return map[string]bool{"ok": true}, nil
 	case "unlock.primary":
 		return b.unlockPrimary(ctx, args)
 	case "vault.configure":
@@ -146,6 +170,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.loginBoxState(args)
 	case "loginbox.open":
 		return b.loginBoxOpen(args)
+	case "loginbox.get":
+		return b.loginBoxGet(args)
 	case "loginbox.close":
 		return b.loginBoxClose(args)
 	default:
@@ -219,6 +245,10 @@ func (b *Bridge) setupRecovery(ctx context.Context, args json.RawMessage) (any, 
 
 type setupFinishArgs struct {
 	Method string `json:"method"`
+	Paced  bool   `json:"paced"`
+	// Deferred: the wizard may still add a backup key; nothing is written
+	// until setup.commit.
+	Deferred bool `json:"deferred"`
 }
 
 func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, error) {
@@ -231,7 +261,7 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 	default:
 		return nil, errf("That unlock method isn't available. Set up with one the setup page offers; add others later in Settings.")
 	}
-	if err := b.core.SetupFinish(ctx, a.Method); err != nil {
+	if err := b.core.SetupFinish(deferSetup(pacing(ctx, a.Paced), a.Deferred && a.Method == vaults.MethodFIDO2), a.Method); err != nil {
 		if errors.Is(err, vaults.ErrNoPendingSetup) {
 			return nil, errf("The recovery code waited too long or was not made. Start setup again; it shows a new code.")
 		}
@@ -242,7 +272,7 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 			return nil, errf("The Mac password was not entered. Try again.")
 		}
 		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrNotApproved) {
-			return nil, errf("The security key was not touched. Plug it in, then try again and touch it when it blinks.")
+			return nil, errf("The security key was not confirmed. Plug it in, then try again and confirm with it when asked.")
 		}
 		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrUnknownKey) {
 			return nil, errf("No security key was found. Plug it in and try again.")
@@ -415,6 +445,19 @@ func (b *Bridge) unlockAdopt(ctx context.Context, args json.RawMessage) (any, er
 type unlockAddArgs struct {
 	Kind  string `json:"kind"`
 	Label string `json:"label"`
+	// Paced: the screen counts down before each touch and sends unlock.go.
+	Paced bool `json:"paced"`
+	// AfterSetup: this add is the setup wizard's backup key.
+	AfterSetup bool `json:"afterSetup"`
+}
+
+// pacing marks ctx so the flow waits for the screen's go-ahead, when the
+// screen asked for it (callers without a countdown are never held).
+func pacing(ctx context.Context, paced bool) context.Context {
+	if paced {
+		return engine.WithPacing(ctx)
+	}
+	return ctx
 }
 
 type unlockIDArgs struct {
@@ -431,29 +474,40 @@ func (b *Bridge) unlockAdd(ctx context.Context, args json.RawMessage) (any, erro
 	if a.Kind == "" || len(a.Kind) > 32 || len(a.Label) > 64 {
 		return nil, errf("Choose a method to add.")
 	}
-	if err := b.core.AddUnlockMethod(ctx, a.Kind, a.Label); err != nil {
+	if err := b.core.AddUnlockMethod(afterSetup(pacing(ctx, a.Paced), a.AfterSetup), a.Kind, a.Label); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	if a.AfterSetup {
+		// The wizard's backup joined what setup holds in memory; there is no
+		// installation on disk to describe yet.
+		return map[string]bool{"ok": true}, nil
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockRemove(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := b.core.RemoveUnlockMethod(ctx, a.ID); err != nil {
 		return nil, mapMethodErr(err)
 	}
 	return b.core.UnlockSettings(ctx)
 }
 
-func (b *Bridge) unlockStop(ctx context.Context, args json.RawMessage) (any, error) {
-	var a unlockIDArgs
+func (b *Bridge) unlockRename(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	if err := b.core.StopUnlockMethod(ctx, a.ID); err != nil {
-		return nil, mapMethodErr(err)
+	if len(a.Name) > 64 {
+		return nil, errf("A name is up to 64 characters.")
 	}
-	return b.core.UnlockSettings(ctx)
-}
-
-func (b *Bridge) unlockUse(ctx context.Context, args json.RawMessage) (any, error) {
-	var a unlockIDArgs
-	if err := decodeArgs(args, &a); err != nil {
-		return nil, err
-	}
-	if err := b.core.UseUnlockMethod(ctx, a.ID); err != nil {
+	if err := b.core.RenameUnlockMethod(ctx, a.ID, a.Name); err != nil {
 		return nil, mapMethodErr(err)
 	}
 	return b.core.UnlockSettings(ctx)
@@ -1280,6 +1334,15 @@ func mapUserErr(err error) error {
 	if errors.Is(err, sealer.ErrKeyInvalidated) {
 		return errf("Your fingerprints changed, so Touch ID can no longer open your vaults. Use Recover vaults with your recovery code (Settings, Recovery).")
 	}
+	if errors.Is(err, vaults.ErrPreferredKey) {
+		return errf("Set another key as preferred first.")
+	}
+	if errors.Is(err, vaults.ErrDefaultMethod) {
+		return errf("Make another method the default first.")
+	}
+	if errors.Is(err, vaults.ErrLastKeyDefault) {
+		return errf("Add another unlock method and make it the default first.")
+	}
 	if errors.Is(err, vaults.ErrWrongCode) {
 		return errf("That recovery code does not match this Mac.")
 	}
@@ -1353,4 +1416,51 @@ func chosenOptional(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func afterSetup(ctx context.Context, on bool) context.Context {
+	if on {
+		return vaults.WithAfterSetup(ctx)
+	}
+	return ctx
+}
+
+func deferSetup(ctx context.Context, on bool) context.Context {
+	if on {
+		return vaults.WithDeferredSetup(ctx)
+	}
+	return ctx
+}
+
+type securityKeyAddArgs struct {
+	Label string `json:"label"`
+	// Paced: the screen counts down before each confirmation and sends
+	// securitykey.go.
+	Paced bool `json:"paced"`
+}
+
+// securityKeyAdd is the add-a-security-key flow, apart from setup.
+func (b *Bridge) securityKeyAdd(ctx context.Context, args json.RawMessage) (any, error) {
+	var a securityKeyAddArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if len(a.Label) > 64 {
+		return nil, errf("A name is up to 64 characters.")
+	}
+	if err := b.core.AddSecurityKey(pacing(ctx, a.Paced), a.Label); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
+}
+
+func (b *Bridge) unlockPreferred(ctx context.Context, args json.RawMessage) (any, error) {
+	var a unlockIDArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := b.core.SetPreferredKey(ctx, a.ID); err != nil {
+		return nil, mapMethodErr(err)
+	}
+	return b.core.UnlockSettings(ctx)
 }

@@ -21,6 +21,14 @@ const (
 	EventApprovalPending EventKind = "approval.pending"
 	// EventApprovalDone means that MCP Touch ID prompt has ended.
 	EventApprovalDone EventKind = "approval.done"
+	// EventUnlockStep is one step of adding an unlock method or of setup:
+	// Reason is the step ("approve", "register", "seal", "pin"), State is
+	// active, done or failed, Error is a plain reason when it failed.
+	EventUnlockStep EventKind = "unlock.step"
+	// EventSecurityKeyStep is one step of adding a security key to an
+	// installation that is set up (its own flow, apart from setup): Reason is
+	// the step (approve, approve-pin, plug, pin, register, seal).
+	EventSecurityKeyStep EventKind = "securitykey.step"
 )
 
 // Event is one UI notification.
@@ -33,6 +41,8 @@ type Event struct {
 	Time   time.Time `json:"time"`
 	App    string    `json:"app,omitempty"`
 	Reason string    `json:"reason,omitempty"`
+	// Error is a plain reason for a failed unlock step.
+	Error string `json:"error,omitempty"`
 	// Done and Total carry install progress (bytes or items).
 	Done  int64 `json:"done,omitempty"`
 	Total int64 `json:"total,omitempty"`
@@ -83,11 +93,13 @@ func (e *Engine) watchVaults(ctx context.Context) {
 			case vaults.EventReminder:
 				e.emit(Event{Kind: EventReminder, Vault: ev.Name, Until: ev.Until, Time: ev.Time, State: "open"})
 			case vaults.EventLocked:
+				e.clearKeyTokens()
 				_ = e.teardown(ev.Name, false)
 				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "locked", Time: ev.Time, Until: ev.Until})
 			case vaults.EventUnlocked:
 				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "open", Time: ev.Time, Until: ev.Until})
 			case vaults.EventDestroyed:
+				e.clearKeyTokens()
 				_ = e.teardown(ev.Name, false)
 				e.stopChannels(ev.Name)
 				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "destroyed", Time: ev.Time})
@@ -118,4 +130,12 @@ func (e *Engine) Logs() []LogLine {
 	out := make([]LogLine, len(e.logs))
 	copy(out, e.logs)
 	return out
+}
+
+// clearKeyTokens wipes the security keys' held PIN/UV auth tokens: after a lock
+// the next approval asks for the PIN again.
+func (e *Engine) clearKeyTokens() {
+	if e != nil && e.keyTokens != nil {
+		e.keyTokens.Clear()
+	}
 }

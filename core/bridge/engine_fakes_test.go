@@ -129,6 +129,7 @@ type harness struct {
 	enc     *sealfake.Enclave
 	pk      *pkfake.Authenticator
 	key     *keyfake.Key
+	key2    *keyfake.Key // a second key, unplugged
 	hyper   *vmfake.Hypervisor
 	inet    *inetfake.Internet
 	clock   *fakeClock
@@ -261,6 +262,8 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	pk := pkfake.New()
 	// One fake security key, plugged in. Nothing here talks to real keys.
 	key := keyfake.NewKey()
+	key2 := keyfake.NewKey()
+	key2.Plugged = false
 	hyper := vmfake.New()
 	inet, err := inetfake.Start(inetfake.Config{})
 	if err != nil {
@@ -273,7 +276,7 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, pk: pk, key: key, root: root, bio: bio, touch: &biofake.Checker{}, enc: enc, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
+	h := &harness{t: t, pk: pk, key: key, key2: key2, root: root, bio: bio, touch: &biofake.Checker{}, enc: enc, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +291,7 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 		PasskeyRP:   "keys.example.test",
 		// No SecurityKeyPIN: the engine asks the fake prompt's PIN window,
 		// as the app asks the native one.
-		SecurityKeys: keyfake.New(key),
+		SecurityKeys: keyfake.New(key, key2),
 		Hypervisor:   hyper,
 		Prompt:       pr,
 		DialContext:  h.dial,
@@ -905,7 +908,7 @@ func TestEngineUnlockSettings(t *testing.T) {
 }
 
 // A method that registers itself goes through the same commands as every
-// other: unlock.add, unlock.stop and unlock.use, whatever the kind.
+// other: unlock.add and unlock.remove, whatever the kind.
 // The security key goes through the same app flow as the passkey: the
 // settings say whether one can be added (a key must be plugged in), adding
 // registers it with one touch and puts it in the rule after the current
@@ -961,16 +964,16 @@ func TestEngineAddSecurityKeyMethod(t *testing.T) {
 	// registered.
 	touches = h.key.Touches
 	h.approve(1)
-	got = h.call("u5", "unlock.stop", `{"id":"fido2"}`)
+	got = h.call("u5", "unlock.remove", `{"id":"fido2"}`)
 	if got["ok"] != true {
-		t.Fatalf("stop: %v", got)
+		t.Fatalf("remove: %v", got)
 	}
 	if h.key.Touches != touches {
 		t.Fatal("stopping the key touched it")
 	}
 	res = h.call("u6", "unlock.settings", "{}")["result"].(map[string]any)
-	if ms := res["methods"].([]any); len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
-		t.Fatalf("after stop: %v", ms)
+	if ms := res["methods"].([]any); len(ms) != 1 {
+		t.Fatalf("after remove: %v", ms)
 	}
 }
 
@@ -993,10 +996,10 @@ func TestEngineSecurityKeyPIN(t *testing.T) {
 	if len(res["methods"].([]any)) != 1 {
 		t.Fatalf("a cancelled PIN registered a method: %v", res["methods"])
 	}
-	// Wrong PIN, then the right one; registering and sealing each ask.
+	// Wrong PIN, then the right one; the PIN is asked once for the whole add
+	// (registering and sealing share it).
 	if err := h.prompt.ScriptPIN(
 		promptfake.Answer{Value: []byte("0000")},
-		promptfake.Answer{Value: []byte("4821")},
 		promptfake.Answer{Value: []byte("4821")},
 	); err != nil {
 		t.Fatal(err)
@@ -1008,7 +1011,7 @@ func TestEngineSecurityKeyPIN(t *testing.T) {
 		t.Fatalf("add with the PIN: %v", got)
 	}
 	reqs := h.prompt.PINRequests()[asked:]
-	if len(reqs) != 3 || reqs[0].Retries != 8 || reqs[1].Retries != 7 {
+	if len(reqs) != 2 || reqs[0].Retries != 8 || reqs[1].Retries != 7 {
 		t.Fatalf("PIN windows: %+v", reqs)
 	}
 	if h.key.Retries() != 8 {
@@ -1133,22 +1136,49 @@ func TestEngineAddPasskeyMethod(t *testing.T) {
 	if slots := res["slots"].([]any); len(slots[0].([]any)) != 2 {
 		t.Fatalf("slots: %v", slots)
 	}
-	// Stop using it: still registered, not in the rule.
+	// Remove it: forgotten, not just out of the rule.
 	h.approve(1)
-	got = h.call("u5", "unlock.stop", `{"id":"passkey"}`)
+	got = h.call("u5", "unlock.remove", `{"id":"passkey"}`)
 	if got["ok"] != true {
-		t.Fatalf("stop: %v", got)
+		t.Fatalf("remove: %v", got)
 	}
 	ms = got["result"].(map[string]any)["methods"].([]any)
-	if len(ms) != 2 || ms[1].(map[string]any)["inRule"] != false {
-		t.Fatalf("after stop: %v", ms)
-	}
-	h.approve(1)
-	if got = h.call("u6", "unlock.use", `{"id":"passkey"}`); got["ok"] != true {
-		t.Fatalf("use: %v", got)
+	if len(ms) != 1 {
+		t.Fatalf("after remove: %v", ms)
 	}
 	// Unknown kinds are refused without touching anything.
 	if got = h.call("u7", "unlock.add", `{"kind":"nope"}`); got["ok"] != false {
 		t.Fatalf("unknown kind: %v", got)
+	}
+}
+
+// The wizard's backup key through the bridge: setup.finish keeps the
+// installation in memory, unlock.add with afterSetup succeeds without
+// describing a missing installation (the step view must reach Finish), and
+// setup.commit writes it once.
+func TestWizardBackupThroughTheBridge(t *testing.T) {
+	h := newHarness(t)
+	if got := h.call("w1", "setup.recovery", "{}"); got["ok"] != true {
+		t.Fatalf("setup.recovery %v", got)
+	}
+	if got := h.call("w2", "setup.finish", `{"method":"fido2","deferred":true}`); got["ok"] != true {
+		t.Fatalf("setup.finish %v", got)
+	}
+	if st := h.call("w3", "unlock.settings", "{}"); st["ok"] == true {
+		if r, _ := st["result"].(map[string]any); r != nil && r["ruleFormat"] == true {
+			t.Fatal("the installation was written before the wizard ended")
+		}
+	}
+	h.key2.Plugged = true
+	got := h.call("w4", "unlock.add", `{"kind":"fido2","label":"","afterSetup":true}`)
+	if got["ok"] != true {
+		t.Fatalf("the wizard's backup add failed after it succeeded: %v", got)
+	}
+	if got := h.call("w5", "setup.commit", "{}"); got["ok"] != true {
+		t.Fatalf("setup.commit %v", got)
+	}
+	res := h.call("w6", "unlock.settings", "{}")["result"].(map[string]any)
+	if res["ruleFormat"] != true {
+		t.Fatalf("after commit: %v", res)
 	}
 }

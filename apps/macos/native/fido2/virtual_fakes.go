@@ -21,26 +21,58 @@ import (
 // libfido2 itself does the CTAPHID framing, CBOR, ECDH and PIN protocol; only
 // the key on the other end is software. Test builds only (tag fakes).
 
+// vio is the other end of a fake key: 65-byte reports in (a leading report
+// id, 0, then 64 bytes), 64-byte reports out, Read waiting up to ms
+// milliseconds (negative: forever) and returning 0 on a timeout.
+type vio interface {
+	Write(p []byte) int
+	Read(b []byte, ms int) int
+	Close()
+}
+
+// inProcess is a virt.Device behind vio.
+type inProcess struct{ d *virt.Device }
+
+func (k inProcess) Write(p []byte) int       { return k.d.Write(p) }
+func (k inProcess) Read(b []byte, _ int) int { return k.d.Read(b) }
+func (k inProcess) Close()                   {}
+
 var (
 	vmu     sync.Mutex
-	vdevs   = map[string]*virt.Device{}
-	handles = map[unsafe.Pointer]*virt.Device{}
+	vdevs   = map[string]func() vio{} // path -> opens a connection to the key
+	handles = map[unsafe.Pointer]vio{}
 )
 
 // NewVirtual returns a token over software keys, in order. A key whose
 // pointer is not in the list is "unplugged".
 func NewVirtual(keys ...*virt.Device) *Token {
+	return newVirtualList(func() []*virt.Device { return keys })
+}
+
+// newVirtualFrom is a token over whichever key current returns at each
+// call; nil means none is plugged in.
+func newVirtualFrom(current func() *virt.Device) *Token {
+	return newVirtualList(func() []*virt.Device {
+		if d := current(); d != nil {
+			return []*virt.Device{d}
+		}
+		return nil
+	})
+}
+
+func newVirtualList(keysNow func() []*virt.Device) *Token {
 	initOnceDo()
 	t := &Token{}
 	t.list = func() ([]source, error) {
 		var out []source
+		keys := keysNow()
 		for i, k := range keys {
 			if k == nil {
 				continue
 			}
 			name := fmt.Sprintf("virtual:%p:%d", k, i)
 			vmu.Lock()
-			vdevs[name] = k
+			vdevs[name] = func() vio { return inProcess{k} }
 			vmu.Unlock()
 			out = append(out, source{path: name, open: func() (*C.fido_dev_t, error) {
 				d := C.fido_dev_new()
@@ -68,7 +100,11 @@ func initOnceDo() { initOnce.Do(func() { C.fido_init(0) }) }
 func goVOpen(p *C.char) unsafe.Pointer {
 	vmu.Lock()
 	defer vmu.Unlock()
-	d := vdevs[C.GoString(p)]
+	open := vdevs[C.GoString(p)]
+	if open == nil {
+		return nil
+	}
+	d := open()
 	if d == nil {
 		return nil
 	}
@@ -78,9 +114,18 @@ func goVOpen(p *C.char) unsafe.Pointer {
 }
 
 //export goVClose
-func goVClose(h unsafe.Pointer) { vmu.Lock(); delete(handles, h); vmu.Unlock(); C.free(h) }
+func goVClose(h unsafe.Pointer) {
+	vmu.Lock()
+	d := handles[h]
+	delete(handles, h)
+	vmu.Unlock()
+	if d != nil {
+		d.Close()
+	}
+	C.free(h)
+}
 
-func vdev(h unsafe.Pointer) *virt.Device { vmu.Lock(); defer vmu.Unlock(); return handles[h] }
+func vdev(h unsafe.Pointer) vio { vmu.Lock(); defer vmu.Unlock(); return handles[h] }
 
 //export goVRead
 func goVRead(h unsafe.Pointer, b *C.uchar, n C.size_t, ms C.int) C.int {
@@ -89,7 +134,7 @@ func goVRead(h unsafe.Pointer, b *C.uchar, n C.size_t, ms C.int) C.int {
 		return -1
 	}
 	buf := make([]byte, int(n))
-	r := d.Read(buf)
+	r := d.Read(buf, int(ms))
 	if r > 0 {
 		copy(unsafe.Slice((*byte)(unsafe.Pointer(b)), r), buf[:r])
 	}

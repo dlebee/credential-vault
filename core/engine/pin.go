@@ -20,7 +20,32 @@ const pinReason = "Credential Vault needs it to use your security key."
 // reported as the key needing a PIN, so the method counts as not approved.
 func pinFromPrompt(a prompt.PINAsker) fido2.PINFunc {
 	return func(ctx context.Context, retries int) (string, error) {
-		b, err := a.AskPIN(ctx, prompt.PINRequest{Reason: pinReason, Retries: max(retries, 0)})
+		reason := pinReason
+		// Several keys can be plugged in, and adding a backup asks two PINs:
+		// say whose PIN this is.
+		n := fido2.KeyName(ctx)
+		q := ""
+		if n != "" {
+			q = " “" + n + "”"
+		}
+		asked := fido2.Reason(ctx)
+		switch fido2.KeyRole(ctx) {
+		case fido2.RoleCurrent:
+			reason = "Enter the PIN of your current security key" + q + "."
+		case fido2.RoleNew:
+			reason = "Enter the PIN of your new security key" + q + "."
+		case fido2.RoleBackup:
+			reason = "Enter the PIN of your new backup key" + q + "."
+		default:
+			if n != "" {
+				reason = "Credential Vault needs the PIN of your security key" + q + "."
+			}
+		}
+		if asked != "" {
+			// Who is asking and why, in the PIN window itself.
+			reason = asked + " — " + reason
+		}
+		b, err := a.AskPIN(ctx, prompt.PINRequest{Reason: reason, Retries: max(retries, 0)})
 		defer wipeBytes(b)
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", fido2.ErrPINNeeded, err)

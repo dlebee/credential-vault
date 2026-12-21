@@ -64,7 +64,15 @@ func EnrollSecurityKey(ctx context.Context, tok fido2.Token, ask fido2.PINFunc, 
 	if id == "" || strings.Contains(id, "\x00") {
 		return MethodRecord{}, errors.New("vaults: a security key needs a method id")
 	}
-	c, err := tok.Enroll(ctx, fido2RP, ask)
+	var c fido2.Credential
+	var err error
+	ctx = newKeyCtx(ctx, label)
+	if ex, ok := tok.(fido2.Excluder); ok && len(registeredKeys(ctx)) > 0 {
+		// A key already added is not registered a second time.
+		c, err = ex.EnrollExcluding(ctx, fido2RP, ask, registeredKeys(ctx))
+	} else {
+		c, err = tok.Enroll(ctx, fido2RP, ask)
+	}
 	if err != nil {
 		return MethodRecord{}, mapSecurityKeyErr(err)
 	}
@@ -123,7 +131,7 @@ func (s securityKey) Wrap(ctx context.Context, rec MethodRecord, share []byte) (
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	secret, err := s.tok.Secret(ctx, fido2RP, c, s.ask, salt)
+	secret, err := s.tok.Secret(newKeyCtx(ctx, rec.Key.Label), fido2RP, c, memoAsk(ctx, s.ask, StepSeal), salt)
 	if err != nil {
 		return nil, mapSecurityKeyErr(err)
 	}
@@ -153,7 +161,7 @@ func (s securityKey) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte
 	}
 	salt := sealed[len(fido2Magic) : len(fido2Magic)+fido2.SaltLen]
 	nonce := sealed[len(fido2Magic)+fido2.SaltLen : head]
-	secret, err := s.tok.Secret(ctx, fido2RP, c, s.ask, salt)
+	secret, err := s.tok.Secret(fido2.WithKeyRole(fido2.WithKeyName(ctx, rec.Key.Label), fido2.RoleCurrent), fido2RP, c, plainAsk(s.ask), salt)
 	if err != nil {
 		return nil, mapSecurityKeyErr(err)
 	}
@@ -169,6 +177,20 @@ func (s securityKey) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte
 		return nil, fmt.Errorf("vaults: %q: %w", rec.ID, ErrSealed)
 	}
 	return share, nil
+}
+
+// Warm says whether the key of this record has a live token held, so asking it
+// is a touch only. Several keys in one slot: the warm one is asked first.
+func (s securityKey) Warm(ctx context.Context, rec MethodRecord) bool {
+	w, ok := s.tok.(fido2.Warmer)
+	if !ok {
+		return false
+	}
+	c, err := parseSecurityKey(rec)
+	if err != nil {
+		return false
+	}
+	return w.Warm(ctx, fido2RP, c)
 }
 
 // Usable says whether the record is well formed. Whether the key is plugged
@@ -204,7 +226,7 @@ func (s securityKey) Enroll(ctx context.Context, id, label string) (MethodRecord
 	if s.tok == nil {
 		return MethodRecord{}, errSecurityKeysUnavailable
 	}
-	return EnrollSecurityKey(ctx, s.tok, s.ask, id, label)
+	return EnrollSecurityKey(ctx, s.tok, memoAsk(ctx, s.ask, StepRegister), id, label)
 }
 
 var errSecurityKeysUnavailable = errors.New("vaults: security keys are not available on this Mac")
@@ -220,4 +242,45 @@ func (m *Manager) EnrollSecurityKey(ctx context.Context, id, label string) error
 		return errSecurityKeysUnavailable
 	}
 	return m.EnrollMethod(ctx, MethodFIDO2, id, label)
+}
+
+// provenByWrap says that sealing with this method already needed the live
+// key, so setup need not ask the key a second time to prove the rule opens
+// (a security key costs a touch, and a PIN, each time).
+func (securityKey) provenByWrap() bool { return true }
+
+type registeredKeysKey struct{}
+
+// withRegisteredKeys tells a registration which security keys are already
+// added (the records of this kind), so it can leave those keys out.
+func withRegisteredKeys(ctx context.Context, recs []MethodRecord) context.Context {
+	var cs []fido2.Credential
+	for _, r := range recs {
+		if r.Kind != MethodFIDO2 {
+			continue
+		}
+		if c, err := parseSecurityKey(r); err == nil {
+			cs = append(cs, c)
+		}
+	}
+	return context.WithValue(ctx, registeredKeysKey{}, cs)
+}
+
+func registeredKeys(ctx context.Context) []fido2.Credential {
+	cs, _ := ctx.Value(registeredKeysKey{}).([]fido2.Credential)
+	return cs
+}
+
+// newKeyCtx names the key being registered or sealed, and says it is a backup
+// when other keys are already added.
+func newKeyCtx(ctx context.Context, name string) context.Context {
+	ctx = fido2.WithKeyName(ctx, name)
+	if len(registeredKeys(ctx)) > 0 {
+		role := fido2.RoleNew
+		if AfterSetup(ctx) {
+			role = fido2.RoleBackup // the setup wizard's backup key
+		}
+		ctx = fido2.WithKeyRole(ctx, role)
+	}
+	return ctx
 }

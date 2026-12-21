@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"slices"
 
 	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
@@ -63,12 +64,12 @@ func (m *Manager) askFor(ctx context.Context, id *identityDisk) (ruleAsk, error)
 		if !inSlots(slots, c) {
 			return ruleAsk{}, fmt.Errorf("vaults: unlock method %q: %w", c, ErrNotInRule)
 		}
-		return ruleAsk{only: c}, nil
+		return ruleAsk{only: c, preferred: preferredKeyID(id)}, nil
 	}
 	if inSlots(slots, id.Primary) {
-		return ruleAsk{only: id.Primary}, nil
+		return ruleAsk{only: id.Primary, preferred: preferredKeyID(id)}, nil
 	}
-	return ruleAsk{}, nil
+	return ruleAsk{preferred: preferredKeyID(id)}, nil
 }
 
 // SetPrimary makes a method of the rule the one asked by default; "" goes
@@ -76,6 +77,9 @@ func (m *Manager) askFor(ctx context.Context, id *identityDisk) (ruleAsk, error)
 // but it is approved (by the rule, as asked today) and audited, so nothing
 // at an unlocked Mac changes it silently.
 func (m *Manager) SetPrimary(ctx context.Context, reason, id string) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
 	if err := m.ready(ctx); err != nil {
 		return err
 	}

@@ -353,18 +353,24 @@ export function createFakeBridge(overrides = {}) {
         };
         return withNames(state.unlock);
       }
-      case "unlock.stop":
+      case "securitykey.add": {
+        const n = state.unlock.methods.filter((m) => m.kind === "fido2").length;
+        const id = n ? "fido2-" + (n + 1) : "fido2";
         state.unlock = {
           ...state.unlock,
-          methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: false } : m)),
-          slots: [state.unlock.slots[0].filter((x) => x !== args.id)],
+          methods: [...state.unlock.methods, { id, kind: "fido2", inRule: true, usable: true }],
+          slots: [[...state.unlock.slots[0], id], ...state.unlock.slots.slice(1)],
         };
         return withNames(state.unlock);
-      case "unlock.use":
+      }
+      case "unlock.preferred":
+        state.unlock = { ...state.unlock, preferredKey: args.id };
+        return withNames(state.unlock);
+      case "unlock.remove":
         state.unlock = {
           ...state.unlock,
-          methods: state.unlock.methods.map((m) => (m.id === args.id ? { ...m, inRule: true } : m)),
-          slots: [[...state.unlock.slots[0], args.id]],
+          methods: state.unlock.methods.filter((m) => m.id !== args.id),
+          slots: state.unlock.slots.map((sl) => sl.filter((x) => x !== args.id)),
         };
         return withNames(state.unlock);
       case "unlock.primary":

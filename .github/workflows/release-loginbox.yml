@@ -1,0 +1,98 @@
+# Release the throwaway login box's image: push a tag like loginbox/v0.1.0.
+#
+# The version must equal apps/macos/images/loginbox/VERSION and
+# core/boximage.Version (the image the app asks for). The job builds the
+# image twice and fails unless both builds are byte for byte the same,
+# packages it (package.sh: the disk zstd-compressed in parts under the asset
+# cap), checks the package with the app's own fetcher, and publishes the
+# assets. The app downloads exactly these, from this repository (its id
+# pinned), only from an immutable release, every file checked against
+# SHA256SUMS and the installed files against loginbox.SHA256SUMS.
+#
+# It runs on macOS with Homebrew's e2fsprogs (mke2fs 1.47.1 or newer honours
+# SOURCE_DATE_EPOCH), the same tools as a developer Mac.
+name: release-loginbox
+
+on:
+  push:
+    tags: ["loginbox/v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-loginbox-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: macos-15
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+
+      - name: Version from tag
+        id: t
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#loginbox/v}"
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::bad version $version"; exit 1; }
+          file="$(tr -d '[:space:]' < apps/macos/images/loginbox/VERSION)"
+          [ "$file" = "$version" ] || { echo "::error::tag says $version, VERSION says $file"; exit 1; }
+          grep -q "const Version = \"$version\"" core/boximage/boximage.go || { echo "::error::core/boximage.Version is not $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Tools
+        run: |
+          set -euo pipefail
+          brew install e2fsprogs zstd
+          MKE2FS="$(brew --prefix e2fsprogs)/sbin/mke2fs"
+          "$MKE2FS" -V 2>&1 | head -1
+          v="$("$MKE2FS" -V 2>&1 | head -1 | awk '{print $2}')"
+          [ "$(printf '%s\n1.47.1\n' "$v" | sort -V | head -1)" = "1.47.1" ] || { echo "::error::mke2fs $v is older than 1.47.1"; exit 1; }
+          echo "MKE2FS=$MKE2FS" >> "$GITHUB_ENV"
+
+      - name: Vault kernel
+        run: make -C apps/macos/images
+
+      - name: Build twice and compare
+        run: |
+          set -euo pipefail
+          cd apps/macos/images/loginbox
+          ./build.sh
+          mkdir -p "$RUNNER_TEMP/a" && cp out/* "$RUNNER_TEMP/a/"
+          ./build.sh
+          diff -r "$RUNNER_TEMP/a" out
+          (cd out && shasum -a 256 -c SHA256SUMS)
+          cat out/SHA256SUMS
+
+      - name: Package and check with the app's fetcher
+        run: |
+          set -euo pipefail
+          cd apps/macos/images/loginbox
+          ./package.sh "$RUNNER_TEMP/rel"
+          ./package.sh "$RUNNER_TEMP/rel2"
+          diff -r "$RUNNER_TEMP/rel" "$RUNNER_TEMP/rel2"
+          cd "$GITHUB_WORKSPACE"
+          BOXIMAGE_RELEASE_DIR="$RUNNER_TEMP/rel" BOXIMAGE_EXPECT_SUMS="$PWD/apps/macos/images/loginbox/out/SHA256SUMS" \
+            go test ./core/boximage/ -run TestFetchARealPackage -count=1 -v
+          cat "$RUNNER_TEMP/rel/SHA256SUMS"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.t.outputs.version }}
+        run: |
+          set -euo pipefail
+          # --latest=false: the repository's Latest release stays the app.
+          gh release create "$TAG" "$RUNNER_TEMP"/rel/* \
+            --latest=false \
+            --title "Throwaway login box $VERSION" \
+            --notes "The throwaway login box image, version $VERSION. Downloaded by the app on first use, checked against SHA256SUMS (assets) and loginbox.SHA256SUMS (installed files). Built twice in this job with identical bytes."

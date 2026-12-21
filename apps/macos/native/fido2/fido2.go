@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"github.com/dlebee/credential-vault/core/ports/waiting"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	port "github.com/dlebee/credential-vault/core/ports/fido2"
@@ -42,9 +43,14 @@ type Token struct {
 	// timeoutMS is how long a touch may take. Zero means 30 s.
 	timeoutMS int
 	mu        sync.Mutex // libfido2 allows one operation per key; one at a time is simpler
+	// held are the PIN/UV auth tokens the keys gave (by device path), in locked
+	// memory. The key decides how long each stays valid; the PIN is asked again
+	// only when the key refuses a token. Wiped by Clear, and when a key leaves.
+	held map[string]*lockedToken
 }
 
 var _ port.Token = (*Token)(nil)
+var _ port.Clearer = (*Token)(nil)
 
 var initOnce sync.Once
 
@@ -98,8 +104,10 @@ func mapCode(what string, r C.int) error {
 	switch r {
 	case C.FIDO_OK:
 		return nil
+	case C.FIDO_ERR_OPERATION_DENIED:
+		return fmt.Errorf("%w: %w", port.ErrNotTouched, port.ErrDeclined)
 	case C.FIDO_ERR_USER_ACTION_TIMEOUT, C.FIDO_ERR_ACTION_TIMEOUT, C.FIDO_ERR_TIMEOUT,
-		C.FIDO_ERR_OPERATION_DENIED, C.FIDO_ERR_KEEPALIVE_CANCEL:
+		C.FIDO_ERR_KEEPALIVE_CANCEL:
 		return port.ErrNotTouched
 	case codeNoCred:
 		return port.ErrNoCredential
@@ -186,11 +194,81 @@ func openFirst(srcs []source) (*C.fido_dev_t, error) {
 	return nil, fmt.Errorf("%w: %w", port.ErrNoKey, last)
 }
 
-// withPIN runs op, asking for the PIN when needed and again after a wrong
-// one, until ask gives up or the key blocks.
-func withPIN(ctx context.Context, d *C.fido_dev_t, need bool, ask port.PINFunc, op func(pin *C.char) C.int) error {
+// lockedToken is a PIN/UV auth token in memory that is locked (not swapped to
+// disk) and wiped when dropped.
+type lockedToken struct{ b []byte }
+
+func newLockedToken(src []byte) *lockedToken {
+	b := make([]byte, len(src))
+	copy(b, src)
+	_ = syscall.Mlock(b) // best effort: a refusal is not fatal
+	return &lockedToken{b: b}
+}
+
+func (l *lockedToken) wipe() {
+	for i := range l.b {
+		l.b[i] = 0
+	}
+	_ = syscall.Munlock(l.b)
+	l.b = nil
+}
+
+// Clear wipes every held token (the vaults locked, or the installation went).
+func (t *Token) Clear() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for p, h := range t.held {
+		h.wipe()
+		delete(t.held, p)
+	}
+}
+
+// dropHeld forgets the token held for a key.
+func (t *Token) dropHeld(path string) {
+	if h, ok := t.held[path]; ok {
+		h.wipe()
+		delete(t.held, path)
+	}
+}
+
+// pruneHeld forgets tokens of keys that are no longer plugged in.
+func (t *Token) pruneHeld(srcs []source) {
+	present := map[string]bool{}
+	for _, s := range srcs {
+		present[s.path] = true
+	}
+	for p := range t.held {
+		if !present[p] {
+			t.dropHeld(p)
+		}
+	}
+}
+
+// withToken runs op (a makeCredential or getAssertion called with no PIN) under
+// the key's PIN/UV auth token. A held token is tried first, so an operation is
+// just a confirmation; when the key refuses it (expired, or the key was
+// unplugged), the PIN is asked once and a fresh token is taken. A fresh-PIN
+// operation always asks. The key decides the token's lifetime.
+func (t *Token) withToken(ctx context.Context, d *C.fido_dev_t, path string, rp *C.char, need bool, ask port.PINFunc, op func() C.int) error {
 	if !need {
-		return mapCode("operation", op(nil))
+		return mapCode("operation", op())
+	}
+	if t.held == nil {
+		t.held = map[string]*lockedToken{}
+	}
+	if port.FreshPIN(ctx) {
+		t.dropHeld(path)
+	}
+	if h, ok := t.held[path]; ok {
+		if r := C.fido_dev_set_puat(d, (*C.uchar)(&h.b[0]), C.size_t(len(h.b))); r == C.FIDO_OK {
+			r = op()
+			if r != C.FIDO_ERR_PIN_AUTH_INVALID && r != C.FIDO_ERR_PIN_TOKEN_EXPIRED {
+				return mapCode("operation", r)
+			}
+		}
+		// The key no longer accepts it: forget it and ask for the PIN.
+		t.dropHeld(path)
+		C.fido_dev_set_puat(d, nil, 0)
 	}
 	if ask == nil {
 		return port.ErrPINNeeded
@@ -200,18 +278,152 @@ func withPIN(ctx context.Context, d *C.fido_dev_t, need bool, ask port.PINFunc, 
 		if err != nil {
 			return fmt.Errorf("%w: %w", port.ErrPINInvalid, err)
 		}
-		// The PIN lives in C memory only while libfido2 uses it.
 		cp := C.CString(pin)
-		r := op(cp)
+		r := C.fido_dev_get_puat(d, C.FIDO_PUAT_MAKECRED|C.FIDO_PUAT_GETASSERT, rp, cp)
 		C.memset(unsafe.Pointer(cp), 0, C.size_t(len(pin)))
 		C.free(unsafe.Pointer(cp))
-		if r != codePINInvalid {
+		if r == codePINInvalid {
+			continue
+		}
+		if r != C.FIDO_OK {
 			return mapCode("operation", r)
 		}
+		break
 	}
+	// Keep only the token, in locked memory.
+	if n := int(C.fido_dev_puat_len(d)); n > 0 {
+		tok := C.GoBytes(unsafe.Pointer(C.fido_dev_puat_ptr(d)), C.int(n))
+		t.held[path] = newLockedToken(tok)
+		for i := range tok {
+			tok[i] = 0
+		}
+	}
+	return mapCode("operation", op())
 }
 
 func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.Credential, error) {
+	return t.EnrollExcluding(ctx, rp, ask, nil)
+}
+
+// heldBy reports, without a touch, whether the key certainly holds one of the
+// credentials (a silent assertion that succeeds). A key that cannot answer
+// silently counts as not holding them.
+func heldBy(d *C.fido_dev_t, rp *C.char, exclude []port.Credential) bool {
+	for _, c := range exclude {
+		if len(c.ID) == 0 {
+			continue
+		}
+		a := C.fido_assert_new()
+		hash := make([]byte, 32)
+		ok := C.fido_assert_set_rp(a, rp) == C.FIDO_OK &&
+			C.fido_assert_set_clientdata_hash(a, (*C.uchar)(&hash[0]), 32) == C.FIDO_OK &&
+			C.fido_assert_allow_cred(a, (*C.uchar)(&c.ID[0]), C.size_t(len(c.ID))) == C.FIDO_OK &&
+			C.fido_assert_set_up(a, C.FIDO_OPT_FALSE) == C.FIDO_OK
+		held := ok && C.fido_dev_get_assert(d, a, nil) == C.FIDO_OK
+		C.fido_assert_free(&a)
+		if held {
+			return true
+		}
+	}
+	return false
+}
+
+// PresentOther reports whether a plugged-in key holds none of the credentials.
+func (t *Token) PresentOther(ctx context.Context, rp string, exclude []port.Credential) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	srcs, err := t.list()
+	if err != nil || len(srcs) == 0 {
+		return false
+	}
+	crp := C.CString(rp)
+	defer C.free(unsafe.Pointer(crp))
+	for _, src := range srcs {
+		d, err := src.open()
+		if err != nil {
+			continue
+		}
+		held := heldBy(d, crp, exclude)
+		C.fido_dev_close(d)
+		C.fido_dev_free(&d)
+		if !held {
+			return true
+		}
+	}
+	return false
+}
+
+// Warm reports whether the plugged-in key that holds the credential has a held
+// token (so using it needs no PIN).
+func (t *Token) Warm(ctx context.Context, rp string, c port.Credential) bool {
+	if len(c.ID) == 0 {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.held) == 0 {
+		return false
+	}
+	srcs, err := t.list()
+	if err != nil {
+		return false
+	}
+	crp := C.CString(rp)
+	defer C.free(unsafe.Pointer(crp))
+	for _, src := range srcs {
+		if _, ok := t.held[src.path]; !ok {
+			continue
+		}
+		d, err := src.open()
+		if err != nil {
+			continue
+		}
+		ok := holds(d, crp, c.ID) && t.tokenLive(d, crp, c.ID, src.path)
+		C.fido_dev_close(d)
+		C.fido_dev_free(&d)
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+// tokenLive asks the key, silently (no touch), whether it still accepts the
+// token held for it. A token it refuses (expired, or the key was reset) is
+// forgotten. Called with t.mu held.
+func (t *Token) tokenLive(d *C.fido_dev_t, rp *C.char, id []byte, path string) bool {
+	h, ok := t.held[path]
+	if !ok {
+		return false
+	}
+	a := C.fido_assert_new()
+	defer C.fido_assert_free(&a)
+	hash := make([]byte, 32)
+	for _, r := range []C.int{
+		C.fido_assert_set_rp(a, rp),
+		C.fido_assert_set_clientdata_hash(a, (*C.uchar)(&hash[0]), 32),
+		C.fido_assert_allow_cred(a, (*C.uchar)(&id[0]), C.size_t(len(id))),
+		C.fido_assert_set_up(a, C.FIDO_OPT_FALSE),
+	} {
+		if r != C.FIDO_OK {
+			return false
+		}
+	}
+	if C.fido_dev_set_puat(d, (*C.uchar)(&h.b[0]), C.size_t(len(h.b))) != C.FIDO_OK {
+		return false
+	}
+	r := C.fido_dev_get_assert(d, a, nil)
+	C.fido_dev_set_puat(d, nil, 0)
+	if r == C.FIDO_ERR_PIN_AUTH_INVALID || r == C.FIDO_ERR_PIN_TOKEN_EXPIRED {
+		t.dropHeld(path)
+		return false
+	}
+	return r == C.FIDO_OK
+}
+
+// EnrollExcluding registers a key that holds none of the excluded
+// credentials. If every plugged-in key holds one, it is port.ErrAlreadyRegistered.
+func (t *Token) EnrollExcluding(ctx context.Context, rp string, ask port.PINFunc, exclude []port.Credential) (port.Credential, error) {
 	waiting.Notify()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -225,9 +437,33 @@ func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.C
 	if len(srcs) == 0 {
 		return port.Credential{}, port.ErrNoKey
 	}
-	d, err := openFirst(srcs)
-	if err != nil {
-		return port.Credential{}, err
+	var d *C.fido_dev_t
+	var lastOpen error
+	var devPath string
+	skipped := false
+	t.pruneHeld(srcs)
+	rpc := C.CString(rp)
+	for _, src := range srcs {
+		dev, err := src.open()
+		if err != nil {
+			lastOpen = err
+			continue
+		}
+		if heldBy(dev, rpc, exclude) {
+			C.fido_dev_close(dev)
+			C.fido_dev_free(&dev)
+			skipped = true
+			continue
+		}
+		d, devPath = dev, src.path
+		break
+	}
+	C.free(unsafe.Pointer(rpc))
+	if d == nil {
+		if skipped {
+			return port.Credential{}, port.ErrAlreadyRegistered
+		}
+		return port.Credential{}, fmt.Errorf("%w: %w", port.ErrNoKey, lastOpen)
 	}
 	defer func() { C.fido_dev_close(d); C.fido_dev_free(&d) }()
 	if !supportsHMACSecret(d) {
@@ -261,7 +497,7 @@ func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.C
 		}
 	}
 	uv := bool(C.fido_dev_has_pin(d))
-	if err := withPIN(ctx, d, uv, ask, func(pin *C.char) C.int { return C.fido_dev_make_cred(d, c, pin) }); err != nil {
+	if err := t.withToken(ctx, d, devPath, crp, uv, ask, func() C.int { return C.fido_dev_make_cred(d, c, nil) }); err != nil {
 		return port.Credential{}, err
 	}
 	id := C.GoBytes(unsafe.Pointer(C.fido_cred_id_ptr(c)), C.int(C.fido_cred_id_len(c)))
@@ -308,6 +544,7 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 	}
 	crp := C.CString(rp)
 	defer C.free(unsafe.Pointer(crp))
+	t.pruneHeld(srcs)
 	var opened bool
 	var lastOpen error
 	for _, src := range srcs {
@@ -317,7 +554,7 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 			continue
 		}
 		opened = true
-		out, err := t.secretOn(ctx, d, crp, c, ask, salt)
+		out, err := t.secretOn(ctx, d, src.path, crp, c, ask, salt)
 		C.fido_dev_close(d)
 		C.fido_dev_free(&d)
 		if errors.Is(err, port.ErrNoCredential) {
@@ -331,7 +568,7 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 	return nil, port.ErrNoCredential
 }
 
-func (t *Token) secretOn(ctx context.Context, d *C.fido_dev_t, rp *C.char, c port.Credential, ask port.PINFunc, salt []byte) ([]byte, error) {
+func (t *Token) secretOn(ctx context.Context, d *C.fido_dev_t, path string, rp *C.char, c port.Credential, ask port.PINFunc, salt []byte) ([]byte, error) {
 	if !holds(d, rp, c.ID) {
 		return nil, port.ErrNoCredential
 	}
@@ -355,7 +592,7 @@ func (t *Token) secretOn(ctx context.Context, d *C.fido_dev_t, rp *C.char, c por
 			return nil, err
 		}
 	}
-	if err := withPIN(ctx, d, c.UV, ask, func(pin *C.char) C.int { return C.fido_dev_get_assert(d, a, pin) }); err != nil {
+	if err := t.withToken(ctx, d, path, rp, c.UV, ask, func() C.int { return C.fido_dev_get_assert(d, a, nil) }); err != nil {
 		return nil, err
 	}
 	n := int(C.fido_assert_hmac_secret_len(a, 0))

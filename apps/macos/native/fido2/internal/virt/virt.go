@@ -104,6 +104,16 @@ func (d *Device) setPIN(pin string) {
 
 func (d *Device) Retries() int { d.mu.Lock(); defer d.mu.Unlock(); return d.retries }
 
+// Snapshot returns the PIN tries left, touches asked and assertions made,
+// without waiting: ok is false while the key is mid-operation.
+func (d *Device) Snapshot() (retries, touches, assertions int, ok bool) {
+	if !d.mu.TryLock() {
+		return 0, 0, 0, false
+	}
+	defer d.mu.Unlock()
+	return d.retries, d.Touches, d.Assertions, true
+}
+
 // ---- CTAPHID framing ----
 
 // Write takes one 65-byte report (leading report id 0) from libfido2.

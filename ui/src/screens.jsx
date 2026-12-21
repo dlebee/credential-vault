@@ -1,3 +1,5 @@
+import { StepFlow, approveTitle } from "./stepflow.jsx";
+import { AddSecurityKey } from "./addkey.jsx";
 import { SecretWait } from "./components/components.jsx";
 import { createContext } from "preact";
 import { authName, waitingFor, withMethod } from "./authname.js";
@@ -102,7 +104,7 @@ function macPasswordNow(availability) {
 const METHOD_SUMMARY = {
   touchid: "Your fingerprint on this Mac",
   macpassword: "Your Mac's login password",
-  fido2: "Plug in your key; touch it when it blinks",
+  fido2: "Plug in your key and confirm with it. Any FIDO2-compatible security key, such as a YubiKey.",
   passkey: "Face ID on your iPhone",
 };
 
@@ -110,7 +112,33 @@ const METHOD_SUMMARY = {
 export const MAC_PASSWORD_WARNING =
   "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
 
-export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError }) {
+// Start over: on every wizard step, quiet, on the left. Setup writes nothing
+// until its last step, so this only forgets what is held in memory.
+function StartOver({ onConfirm }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) {
+    return (
+      <div class="setup-actions">
+        <button type="button" class="btn q s" onClick={() => setAsking(true)}>
+          Start over
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div class="setup-actions" role="alert">
+      <span class="small mut">This erases what you've set up so far.</span>
+      <button type="button" class="btn q s" onClick={() => setAsking(false)}>
+        Keep going
+      </button>
+      <button type="button" class="btn s" onClick={() => { setAsking(false); onConfirm(); }}>
+        Start over
+      </button>
+    </div>
+  );
+}
+
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, onStartOver }) {
   const current = step;
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
@@ -157,7 +185,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
   };
   return (
     <main class="page setup-page">
-      <div class="setup-card">
+      <div class={"setup-card" + (current === 2 && flow ? " wide" : "")}>
         <div class="setup-progress" role="progressbar" aria-valuemin="1" aria-valuemax="4" aria-valuenow={current + 1} aria-label="Setup progress">
           {[0, 1, 2, 3].map((i) => (
             <span key={i} class={"setup-seg" + (i < current ? " done" : i === current ? " on" : "")} />
@@ -192,7 +220,30 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             <p class="mut">The recovery code is shown and typed only in that native window, never on this page. It takes effect when you finish the next step.</p>
           </div>
         ) : null}
-        {current === 2 ? (
+        {current === 2 && flow ? (
+          <div class="setup-body">
+            <StepFlow
+              name="security key"
+              kind={flow.kind}
+              withApprove={false}
+              backup={!!flow.backup}
+              heading={flow.phase === "done" ? "Security key added" : flow.backup ? "Add a backup security key" : "Set up your first security key"}
+              intro={(flow.backup && flow.phase !== "done" ? "Use a different key from your first one. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : "")}
+              steps={flow.steps}
+              phase={flow.phase}
+              error={flow.error}
+              note={flowKeys < 2 ? "With only one key, losing it means using another method or your recovery code." : "You can add more keys later, on Unlock methods."}
+              offer={flow.phase === "done" && flowKeys === 1 ? "Do you want to set up a backup security key now? Any one of your keys opens your vaults." : ""}
+              onAnother={flow.phase === "done" && flowKeys === 1 ? onFlowAnother : undefined}
+              onGo={onFlowGo}
+              onStart={onFlowStart}
+              onBack={onFlowBack}
+              onCancel={onFlowCancel}
+              onFinish={onFlowFinish}
+            />
+          </div>
+        ) : null}
+        {current === 2 && !flow ? (
           <div class="setup-body">
             <h1 class="h">Choose how to unlock</h1>
             <p class="mut">
@@ -280,6 +331,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             </button>
           </div>
         ) : null}
+        {(current === 1 || current === 2) && onStartOver ? <StartOver onConfirm={onStartOver} /> : null}
         {current === 3 ? (
           <div class="setup-actions">
             <button type="button" class="btn p" onClick={onOpenVaults}>
@@ -2078,7 +2130,7 @@ function methodName(id, methods) {
   const name = m && pick(m, "name", "Name");
   if (!name) return id;
   const kind = pick(m, "kind", "Kind");
-  if (id === kind) return name;
+  if (id === kind || kind === "touchid" || kind === "macpassword") return name; // one per Mac: never numbered
   const n = String(id).startsWith(kind + "-") ? String(id).slice(kind.length + 1) : "";
   return /^[0-9]+$/.test(n) ? name + " " + n : id;
 }
@@ -2147,9 +2199,9 @@ const METHOD_NOTES = {
     unknown: "Not checked here: whether changing your login password keeps this key working. If it stops working, use your recovery code.",
   },
   fido2: {
-    about: "A FIDO2 key such as a YubiKey. A spare key counts as the same key.",
-    guards: "Needs the physical key to be plugged in. Its secret stays on the key.",
-    unknown: "Not built yet, so nothing about it is checked here.",
+    about: "Any FIDO2-compatible security key, such as a YubiKey. A spare key counts as the same key.",
+    guards: "Needs the physical key plugged in, and its PIN if it has one. Its secret stays on the key.",
+    unknown: "",
   },
   passkey: {
     about: "A passkey approved with Face ID on your iPhone, or on a Mac that has the passkey.",
@@ -2272,6 +2324,38 @@ export function InfoToggle({ label, children }) {
   );
 }
 
+// HoverTip is the styled tooltip (the same pop as the (i) hover info) for a
+// short text on a control, also a disabled one: hover or focus shows it.
+function HoverTip({ text, children }) {
+  const [open, setOpen] = useState(false);
+  const [id] = useState(() => "tip-" + ++infoSeq);
+  const timer = useRef(null);
+  const clear = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+  };
+  const show = (delay) => {
+    clear();
+    timer.current = setTimeout(() => setOpen(true), delay);
+  };
+  const hide = () => {
+    clear();
+    timer.current = setTimeout(() => setOpen(false), 100);
+  };
+  useEffect(() => clear, []);
+  if (!text) return children;
+  return (
+    <span class="info tip" onMouseEnter={() => show(150)} onMouseLeave={hide} onFocusIn={() => show(0)} onFocusOut={hide} aria-describedby={open ? id : undefined}>
+      {children}
+      {open ? (
+        <span class="info-pop tip-pop small up" role="tooltip" id={id}>
+          {text}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 // The warning shown before a method that widens who can open the vaults.
 function addWarning(kind) {
   if (kind === "macpassword") return MAC_PASSWORD_WARNING;
@@ -2285,14 +2369,20 @@ function addWarning(kind) {
  * A state shows only when something is wrong. Details sit behind each (i).
  * The recovery code is not a method here: it lives in Settings › Recovery.
  */
-export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, onUse, onPrimary, error, onDismissError }) {
+export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimary, onRemove, onRename, error, onDismissError, flow, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, keyFlow, onPreferred }) {
   const [confirm, setConfirm] = useState("");
+  const [renaming, setRenaming] = useState("");
+  const [renameTo, setRenameTo] = useState("");
+  // Old data can have several methods and no default. The app never picks one: it asks.
+  const needsDefault = !!pick(unlock, "needsDefault", "NeedsDefault");
   const slots = asArray(pick(unlock, "slots", "Slots"));
-  const primary = pick(unlock, "primary", "Primary") || (asArray(slots[0])[0] || "");
+  const primary = needsDefault ? "" : pick(unlock, "primary", "Primary") || (asArray(slots[0])[0] || "");
   const ruleFormat = !!pick(unlock, "ruleFormat", "RuleFormat");
   const offered = !!pick(unlock, "moveOffered", "MoveOffered");
   const methods = asArray(pick(unlock, "methods", "Methods"));
-  const kinds = methods.map((m) => pick(m, "kind", "Kind"));
+  const inRuleIds = new Set(slots.flatMap((sl) => asArray(sl)));
+  // A method that is not set up (never added, or removed) is not in the list of yours; it is in Add a method.
+  const kinds = methods.filter((m) => !ruleFormat || inRuleIds.has(pick(m, "id", "ID"))).map((m) => pick(m, "kind", "Kind"));
   // A kind the core can register reports "" (ready) or a plain reason in
   // `enrollable`, with details in `enrollInfo`; a kind missing there is not
   // in this build at all.
@@ -2320,6 +2410,49 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
     if (pick(m, "kind", "Kind") === "touchid" && (touch === "not-available" || touch === "locked-out")) return "Touch ID unavailable right now";
     return "";
   };
+  const keyCount = methods.filter((m) => pick(m, "kind", "Kind") === "fido2").length;
+  // Adding a security key is its own flow, apart from setup and other methods.
+  if (keyFlow && keyFlow.flow) {
+    return (
+      <main class="page unlock-page flow-page">
+        <AddSecurityKey
+          flow={keyFlow.flow}
+          approveLabel={approveTitle(asks || authName())}
+          alone={keyCount === 1}
+          onStart={keyFlow.onStart}
+          onBack={keyFlow.onBack}
+          onCancel={keyFlow.onCancel}
+          onDone={keyFlow.onDone}
+          onGo={keyFlow.onGo}
+        />
+      </main>
+    );
+  }
+  if (flow) {
+    const fk = flow.kind;
+    const nm = title(kindNames[fk] || (fk === "fido2" ? "security key" : fk));
+    const heading = "Add " + nm;
+    return (
+      <main class="page unlock-page flow-page">
+        <StepFlow
+          name={nm}
+          kind={fk}
+          heading={heading}
+          intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : ""}
+          steps={flow.steps}
+          phase={flow.phase}
+          error={flow.error}
+          approveLabel={approveTitle(asks || authName())}
+          onStart={onFlowStart}
+          onBack={onFlowBack}
+          onCancel={onFlowCancel}
+          onFinish={onFlowFinish}
+          onAnother={undefined}
+          onGo={onFlowGo}
+        />
+      </main>
+    );
+  }
   return (
     <main class="page unlock-page">
       <div class="page-head">
@@ -2360,10 +2493,152 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
 
           <section class="um-section" aria-label="Your methods">
             <h2 class="um-h">Your methods</h2>
+            {needsDefault ? (
+              <p class="um-warn small" role="alert">
+                Choose your default unlock method. It is the one every request asks first; you can still pick another for one unlock.
+              </p>
+            ) : null}
             <ul class="um-list" aria-label="Unlock methods" role="list">
               {methods.map((m) => {
                 const id = pick(m, "id", "ID");
                 const kind = pick(m, "kind", "Kind");
+                if (kind === "fido2") {
+                  // Security keys are one method with a row per key.
+                  if (id !== pick(methods.find((x) => pick(x, "kind", "Kind") === "fido2"), "id", "ID")) return null;
+                  const keyRows = methods.filter((x) => pick(x, "kind", "Kind") === "fido2");
+                  const ids = keyRows.map((x) => pick(x, "id", "ID"));
+                  const inUse = ids.filter((x) => inRule.has(x));
+                  const groupDefault = ruleFormat && inUse.length > 0 && inUse.includes(primary) && ruleCount > 0;
+                  const why = enrollable.fido2;
+                  return (
+                    <li class="um-group" key="fido2-group" role="listitem" aria-label="Security key" data-state={inUse.length ? "ready" : "idle"}>
+                      <div class="um-row um-group-head">
+                        <span class="um-name">
+                          <span class="body-strong">Security key</span>
+                          <InfoToggle label="About Security key">
+                            <MethodNotes kind="fido2" />
+                            <span class="info-line">Any one of your keys opens your vaults. Each key has its own confirmation and PIN.</span>
+                          </InfoToggle>
+                        </span>
+                        <span class="um-state small mut">{keyRows.length === 1 ? "1 key" : keyRows.length + " keys"}</span>
+                        <span class="um-actions">
+                          {groupDefault ? <span class="badge ok um-pill">Default</span> : null}
+                          {ruleFormat && inUse.length > 0 && !groupDefault && onPrimary ? (
+                            <button type="button" class="btn q s" onClick={() => onPrimary(inUse[0])} disabled={!!pending}>
+                              {pending === "primary:" + inUse[0] ? waitingFor() : "Set as default"}
+                            </button>
+                          ) : null}
+                        </span>
+                      </div>
+                      <ul class="um-keys" role="list" aria-label="Security keys">
+                        {keyRows.map((k) => {
+                          const kid = pick(k, "id", "ID");
+                          const label = pick(k, "label", "Label") || "Security key";
+                          const added = pick(k, "added", "Added");
+                          const several = keyRows.length >= 2;
+                          const preferredId = pick(unlock, "preferredKey", "PreferredKey") || pick(keyRows[0], "id", "ID");
+                          const isPreferred = several && kid === preferredId;
+                          const only = inRule.has(kid) && ruleCount <= 1;
+                          // Removing is refused up front, with the reason, in two cases.
+                          const removeWhy = isPreferred
+                            ? "To remove this key, make another key preferred first."
+                            : !several && groupDefault
+                              ? "To remove this key, add another unlock method and make it the default first."
+                              : only
+                                ? "Your only method can't be removed. Add another first."
+                                : "";
+                          const editing = renaming === kid;
+                          return (
+                            <li class="um-key" key={kid} role="listitem" aria-label={label}>
+                              {editing ? (
+                                <span class="um-key-name">
+                                  <input
+                                    class="um-key-input"
+                                    aria-label="Key name"
+                                    value={renameTo}
+                                    maxLength={64}
+                                    onInput={(e) => setRenameTo(e.currentTarget.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && renameTo.trim()) {
+                                        onRename && onRename(kid, renameTo.trim());
+                                        setRenaming("");
+                                      } else if (e.key === "Escape") setRenaming("");
+                                    }}
+                                  />
+                                </span>
+                              ) : (
+                                <span class="um-key-name">
+                                  <span class="body-strong">{label}</span>
+                                  {added ? <span class="small mut"> Added {String(added).slice(0, 10)}</span> : null}
+                                  {!inRule.has(kid) ? <span class="small mut"> Not in use</span> : null}
+                                </span>
+                              )}
+                              <span class="um-actions">
+                                {editing ? (
+                                  <>
+                                    <button type="button" class="btn q s" onClick={() => setRenaming("")}>
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="btn p s"
+                                      disabled={!renameTo.trim() || !!pending}
+                                      onClick={() => {
+                                        onRename && onRename(kid, renameTo.trim());
+                                        setRenaming("");
+                                      }}
+                                    >
+                                      Save
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span class="um-slot">
+                                      {isPreferred ? <span class="badge r um-pill">Preferred</span> : null}
+                                      {several && !isPreferred && onPreferred ? (
+                                        <button type="button" class="btn q s" onClick={() => onPreferred(kid)} disabled={!!pending}>
+                                          {pending === "preferred:" + kid ? waitingFor() : "Set as preferred"}
+                                        </button>
+                                      ) : null}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      class="btn q s um-fixed"
+                                      onClick={() => {
+                                        setRenaming(kid);
+                                        setRenameTo(label);
+                                      }}
+                                      disabled={!!pending}
+                                    >
+                                      Rename
+                                    </button>
+                                    <HoverTip text={removeWhy}>
+                                      <button
+                                        type="button"
+                                        class="btn q s um-fixed"
+                                        onClick={() => onRemove && onRemove(kid)}
+                                        disabled={!!pending || only || !!removeWhy}
+                                      >
+                                        {pending === "remove:" + kid ? waitingFor() : "Remove"}
+                                      </button>
+                                    </HoverTip>
+                                  </>
+                                )}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <div class="um-group-add">
+                        <button type="button" class="btn q s" disabled={!!why || !!pending || !canEnrol("fido2")} onClick={() => onAdd && onAdd("fido2")}>
+                          Add another key
+                        </button>
+                        {why ? <span class="small mut"> {why}</span> : null}
+                      </div>
+                    </li>
+                  );
+                }
+                if (ruleFormat && !inRule.has(id)) return null;
                 const st = methodState(m, inRule);
                 const name = title(methodName(id, methods));
                 const bad = problem(m, st);
@@ -2390,21 +2665,12 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                           {pending === "primary:" + id ? waitingFor() : "Set as default"}
                         </button>
                       ) : null}
-                      {canEnrol(kind) && !inRule.has(id) ? (
-                        <button type="button" class="btn q s" onClick={() => onUse && onUse(id)} disabled={!!pending}>
-                          {pending === "use:" + id ? waitingFor() : "Use again"}
-                        </button>
-                      ) : null}
                       {inRule.has(id) && canEnrol(kind) ? (
-                        <button
-                          type="button"
-                          class="btn q s"
-                          onClick={() => onStop && onStop(id)}
-                          disabled={!!pending || last}
-                          title={last ? "Your only method can't be removed. Add another first." : undefined}
-                        >
-                          {pending === "stop:" + id ? waitingFor() : "Remove"}
-                        </button>
+                        <HoverTip text={last ? "Your only method can't be removed. Add another first." : isDefault ? "Make another method the default first." : ""}>
+                          <button type="button" class="btn q s" onClick={() => onRemove && onRemove(id)} disabled={!!pending || last || isDefault}>
+                            {pending === "remove:" + id ? waitingFor() : "Remove"}
+                          </button>
+                        </HoverTip>
                       ) : null}
                     </span>
                   </li>

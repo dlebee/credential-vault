@@ -91,15 +91,147 @@ describe("first-run setup", () => {
     await waitFor(() => text(root).includes("Choose how to unlock"));
     const item = (n) => [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")].find((i) => i.getAttribute("aria-label") === n);
     expect(item("Security key").getAttribute("aria-disabled")).toBeNull();
-    expect(item("Security key").textContent).toContain("touch it when it blinks");
+    expect(item("Security key").textContent).toContain("confirm with it");
     expect(item("iPhone passkey").getAttribute("aria-disabled")).toBe("true");
     expect(item("iPhone passkey").textContent).not.toContain("vaults:");
     expect(button(item("iPhone passkey"), "Coming soon").disabled).toBe(true);
     item("iPhone passkey").querySelector("button.info-btn").dispatchEvent(new Event("focus"));
     await waitFor(() => item("iPhone passkey").textContent.includes("no relying party domain"));
     button(item("Security key"), "Use security key").click();
+    // A key is a step view: the steps first (no approval step in setup), then Start.
+    await waitFor(() => text(root).includes("Set up your first security key"));
+    expect(root.querySelectorAll(".um-step").length).toBe(3);
+    expect(calls.find((c) => c[0] === "setup.finish")).toBeUndefined();
+    button(root, "Start").click();
+    // The first key is in: one backup is offered, then setup finishes.
+    await waitFor(() => !!button(root, "Add a backup key"));
+    expect(text(root)).toContain("With only one key, losing it means using another method");
+    button(root, "Not now").click();
     await waitFor(() => text(root).includes("You're set up"));
-    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2" });
+    expect(calls.some((c) => c[0] === "setup.commit")).toBe(true);
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2", paced: true, deferred: true });
+    expect(calls.some((c) => c[0] === "unlock.add")).toBe(false);
+  });
+
+  it("keeps the setup screen when the installation appears (a window regaining focus), so the backup offer is seen", async () => {
+    const { bridge } = fresh({ touchID: "not-available", securityKey: "available" });
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => (cmd === "setup.finish" ? call(cmd, args).then((r) => ((bridge.state.setup = true), r)) : call(cmd, args));
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => !!button(root, "Use security key"));
+    button(root, "Use security key").click();
+    await waitFor(() => !!button(root, "Start"));
+    button(root, "Start").click();
+    await waitFor(() => !!button(root, "Add a backup key"));
+    // The installation exists now, and the window regains focus.
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(text(root)).toContain("Do you want to set up a backup security key now?");
+    expect(button(root, "Not now")).toBeTruthy();
+    button(root, "Not now").click();
+    await waitFor(() => text(root).includes("You're set up"));
+  });
+
+  it("a cancelled touch keeps the step with a Try again, never restarts setup; Back goes to the method choice with the same code", async () => {
+    for (const failAt of ["register", "seal"]) {
+      document.body.innerHTML = "";
+      const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });
+      let first = true;
+      let finishes = 0;
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "setup.finish") finishes++;
+        if (cmd === "setup.finish" && first) {
+          first = false;
+          if (failAt === "seal") bridge.emit("unlock.step", { step: "register", state: "done" });
+          bridge.emit("unlock.step", { step: failAt, state: "failed", error: "sealer: touch was cancelled" });
+          return Promise.reject(new Error("cancelled"));
+        }
+        return call(cmd, args);
+      };
+      const { root } = await mount("#/DVaults", bridge);
+      await waitFor(() => !!button(root, "Get started"));
+      button(root, "Get started").click();
+      await waitFor(() => !!button(root, "Use security key"));
+      button(root, "Use security key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => !!root.querySelector(".lg-row.failed"));
+      expect(root.querySelector(".lg-row.failed").textContent).toContain("You cancelled it.");
+      // Try again lives in the failed row only; the bottom bar keeps Back and Cancel.
+      expect([...root.querySelectorAll("button")].filter((b) => b.textContent.includes("Try again")).length).toBe(1);
+      expect(root.querySelector(".lg-row.failed .lg-end").textContent).toContain("Try again");
+      // The window regains focus (the native prompt closed): still on the step.
+      window.dispatchEvent(new Event("focus"));
+      await new Promise((r) => setTimeout(r, 120));
+      expect(text(root)).not.toContain("Keep your CLI logins sealed");
+      expect(root.querySelector(".lg-row.failed")).toBeTruthy();
+      // Try again retries it.
+      button(root.querySelector(".lg-row.failed"), "Try again").click();
+      await waitFor(() => !!button(root, "Finish") || !!button(root, "Not now"));
+      expect(finishes).toBe(2);
+      // Back goes to the method choice, never to the start; the code is not asked again.
+      document.body.innerHTML = "";
+      const again = fresh({ touchID: "not-available", securityKey: "available" });
+      const m = await mount("#/DVaults", again.bridge);
+      await waitFor(() => !!button(m.root, "Get started"));
+      button(m.root, "Get started").click();
+      await waitFor(() => !!button(m.root, "Use security key"));
+      button(m.root, "Use security key").click();
+      await waitFor(() => !!button(m.root, "Back"));
+      button(m.root, "Back").click();
+      await waitFor(() => text(m.root).includes("Choose how to unlock"));
+      expect(text(m.root)).not.toContain("Keep your CLI logins sealed");
+      expect(again.calls.filter((c) => c[0] === "setup.recovery").length).toBe(1);
+    }
+  }, 20000);
+
+  it("has Start over on the wizard steps: it asks, then throws away what is held and begins again", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    button(root, "Start over").click();
+    await waitFor(() => text(root).includes("This erases what you've set up so far."));
+    expect(calls.map((c) => c[0])).not.toContain("setup.abort");
+    button(root, "Keep going").click();
+    await waitFor(() => !text(root).includes("This erases"));
+    button(root, "Start over").click();
+    await waitFor(() => !!button(root, "Start over") && text(root).includes("This erases"));
+    [...root.querySelectorAll("button")].filter((b) => b.textContent === "Start over").pop().click();
+    await waitFor(() => !!button(root, "Get started"));
+    expect(calls.map((c) => c[0])).toContain("setup.abort");
+  });
+
+  it("offers one backup key in setup, as an add that meets the first key, and no more", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => (cmd === "unlock.add" ? (calls.push([cmd, args]), Promise.resolve({})) : call(cmd, args));
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => !!button(root, "Use security key"));
+    button(root, "Use security key").click();
+    await waitFor(() => !!button(root, "Start"));
+    button(root, "Start").click();
+    await waitFor(() => !!button(root, "Add a backup key"));
+    button(root, "Add a backup key").click();
+    // The wizard's backup does not ask the first key again: no approve step.
+    await waitFor(() => root.querySelectorAll(".um-step").length === 4);
+    expect(text(root)).not.toContain("Confirm it's you");
+    expect(text(root)).toContain("Plug in the new security key");
+    expect(text(root)).toContain("Enter the PIN of your new backup key");
+    expect(text(root)).toContain("Add a backup security key");
+    expect(text(root)).toContain("Use a different key from your first one.");
+    button(root, "Start").click();
+    await waitFor(() => !!button(root, "Finish"));
+    expect(button(root, "Add a backup key")).toBeFalsy();
+    expect(calls.find((c) => c[0] === "unlock.add")[1]).toEqual({ kind: "fido2", label: "", paced: true, afterSetup: true });
+    button(root, "Finish").click();
+    await waitFor(() => text(root).includes("You're set up"));
   });
 
   it("offers both when both work, Touch ID first", async () => {

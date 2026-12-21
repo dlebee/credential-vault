@@ -40,11 +40,24 @@ type Core interface {
 	UnlockSettings(ctx context.Context) (engine.UnlockSettings, error)
 	AdoptUnlockRule(ctx context.Context) error
 	// AddUnlockMethod registers a method of kind and adds it to the rule;
-	// StopUnlockMethod takes one out of the rule, UseUnlockMethod puts a
-	// registered one back. Every kind goes through the same three.
+	// RemoveUnlockMethod unregisters one and drops its sealed share in one
+	// write. Every kind goes through the same two.
 	AddUnlockMethod(ctx context.Context, kind, label string) error
-	StopUnlockMethod(ctx context.Context, id string) error
-	UseUnlockMethod(ctx context.Context, id string) error
+	// CancelUnlockFlow cancels the add-method or setup flow in progress.
+	CancelUnlockFlow()
+	// AddSecurityKey adds one more security key (its own flow, not setup).
+	AddSecurityKey(ctx context.Context, label string) error
+	// ContinueUnlockFlow is the screen's go-ahead after its countdown.
+	ContinueUnlockFlow()
+	// SetupCommit writes what the wizard built; SetupAbort throws it away.
+	SetupCommit(ctx context.Context) error
+	SetupAbort()
+	// RemoveUnlockMethod unregisters a method and takes it out of the rule;
+	// RenameUnlockMethod changes a security key's name.
+	RemoveUnlockMethod(ctx context.Context, id string) error
+	RenameUnlockMethod(ctx context.Context, id, name string) error
+	// SetPreferredKey makes a security key the one asked first.
+	SetPreferredKey(ctx context.Context, id string) error
 	// SetPrimaryMethod makes a method of the rule the one asked by default
 	// ("" for the rule's order).
 	SetPrimaryMethod(ctx context.Context, id string) error

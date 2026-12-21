@@ -146,6 +146,11 @@ func TestPIN(t *testing.T) {
 	if !bytes.Equal(s, s2) {
 		t.Fatal("PIN secret not stable")
 	}
+	// A held token stands in for the PIN until it is cleared (a lock).
+	if _, err := tok.Secret(bg, rp, c, nil, salt(1)); err != nil {
+		t.Fatalf("with a held token and no PIN func: %v", err)
+	}
+	tok.Clear()
 	if _, err := tok.Secret(bg, rp, c, nil, salt(1)); !errors.Is(err, port.ErrPINNeeded) {
 		t.Fatalf("UV credential without a PIN func: %v", err)
 	}
@@ -164,12 +169,15 @@ func TestPIN(t *testing.T) {
 	if err != nil || !bytes.Equal(got, s) || len(seen) != 2 || seen[0] != 8 || seen[1] != 7 {
 		t.Fatalf("retry: %v %v", seen, err)
 	}
-	// The user gives up: not a blocked key.
+	// The user gives up: not a blocked key. (The token the right PIN gave is
+	// cleared first: it would stand in for the PIN.)
+	tok.Clear()
 	giveUp := func(context.Context, int) (string, error) { return "", context.Canceled }
 	if _, err := tok.Secret(bg, rp, c, giveUp, salt(1)); !errors.Is(err, port.ErrPINInvalid) {
 		t.Fatalf("give up: %v", err)
 	}
 	// Keep guessing until the key blocks.
+	tok.Clear()
 	_, err = tok.Secret(bg, rp, c, func(context.Context, int) (string, error) { return "bad", nil }, salt(1))
 	if !errors.Is(err, port.ErrPINBlocked) {
 		t.Fatalf("blocked: %v", err)

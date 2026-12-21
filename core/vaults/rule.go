@@ -150,6 +150,8 @@ func openRule(ctx context.Context, impl map[string]Method, recs []MethodRecord, 
 
 // ruleAsk says how openRuleWith treats a declined prompt.
 type ruleAsk struct {
+	// preferred is the security key asked first among keys.
+	preferred string
 	// stopOnDecline ends the whole request at the first decline (a
 	// cancelled Touch ID sheet or confirmation, an untouched key): the
 	// person said no, so no later method is asked. Approvals use it.
@@ -234,9 +236,21 @@ func openRuleWith(ctx context.Context, impl map[string]Method, recs []MethodReco
 			for _, o := range s.Options {
 				if o.Method == ask.only {
 					options = []optionDisk{o}
+					// A security key stands for all of them: the preferred
+					// key is asked first, and another that is plugged in
+					// answers when it is missing.
+					if rec, ok := findMethod(recs, o.Method); ok && rec.Kind == MethodFIDO2 {
+						options = nil
+						for _, p := range s.Options {
+							if r, ok := findMethod(recs, p.Method); ok && r.Kind == MethodFIDO2 {
+								options = append(options, p)
+							}
+						}
+					}
 				}
 			}
 		}
+		options = keyOrder(ctx, options, recs, impl, ask.preferred)
 		answered := len(got)
 		for _, o := range options {
 			rec, ok := findMethod(recs, o.Method)
@@ -296,4 +310,49 @@ func openRuleWith(ctx context.Context, impl map[string]Method, recs []MethodReco
 		return nil, used, errCheck
 	}
 	return key, used, nil
+}
+
+// warmer is a method that can say whether asking it now is a touch only.
+type warmer interface {
+	Warm(ctx context.Context, rec MethodRecord) bool
+}
+
+// keyOrder reorders the security-key options among their own places: the
+// preferred key first, then keys that already hold a live token (a touch
+// only), then the rest. Other methods keep their place, so the default order is
+// not changed. A preferred key that is not plugged in does not answer and the
+// next is asked, so a backup works when the main key is lost.
+func keyOrder(ctx context.Context, options []optionDisk, recs []MethodRecord, impl map[string]Method, preferred string) []optionDisk {
+	if len(options) < 2 {
+		return options
+	}
+	var at []int
+	var pref, warm, cold []optionDisk
+	for i, o := range options {
+		rec, ok := findMethod(recs, o.Method)
+		if !ok {
+			continue
+		}
+		w, ok := impl[rec.Kind].(warmer)
+		if !ok {
+			continue
+		}
+		at = append(at, i)
+		switch {
+		case o.Method == preferred:
+			pref = append(pref, o)
+		case w.Warm(ctx, rec):
+			warm = append(warm, o)
+		default:
+			cold = append(cold, o)
+		}
+	}
+	if len(at) < 2 {
+		return options
+	}
+	out := append([]optionDisk(nil), options...)
+	for n, o := range append(append(pref, warm...), cold...) {
+		out[at[n]] = o
+	}
+	return out
 }

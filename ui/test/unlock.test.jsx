@@ -23,6 +23,21 @@ function recording(bridge) {
   return calls;
 }
 
+// Adding a method is a step view: Add opens it, Start runs it.
+async function start(root) {
+  await waitFor(() => !!button(root, "Start"));
+  button(root, "Start").click();
+}
+
+// The styled tooltip (not a title attribute): hover the control and read the pop.
+async function tipOf(row, text) {
+  expect(button(row, "Remove").getAttribute("title")).toBeNull();
+  row.querySelector(".info.tip").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  row.querySelector(".info.tip").dispatchEvent(new Event("mouseenter"));
+  await waitFor(() => !!row.querySelector(".tip-pop"));
+  expect(row.querySelector(".tip-pop").textContent).toBe(text); // plain text, no icon
+}
+
 function button(root, label) {
   return [...root.querySelectorAll("button")].find((b) => b.textContent.includes(label));
 }
@@ -153,7 +168,6 @@ describe("unlock settings", () => {
       [{ slots: [["touchid"]], methods: [touch({ usable: false })] }, "broken", "Needs recovery", "Use the recovery code"],
       [{ slots: [["touchid"]], methods: [touch({})] }, "enabled", "", "Not checked on this Mac"],
       [{ slots: [["touchid"]], methods: [touch({ usable: true })], touchID: "not-available" }, "enabled", "Touch ID unavailable right now", "Its key is intact on this Mac"],
-      [{ k: 1, slots: [["keyA"]], methods: [touch({ usable: true }), { id: "keyA", kind: "fido2", usable: true }], otherMethods: true }, "registered", "Not in use", "Its key is intact on this Mac"],
     ];
     for (const [over, key, state, device] of cases) {
       document.body.innerHTML = "";
@@ -248,6 +262,382 @@ describe("unlock settings", () => {
     expect(plainError("Touch ID was not approved")).toBe("Touch ID was not approved");
   });
 
+  describe("adding a security key is a step view", () => {
+    const base = { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }], otherMethods: false };
+    const added = (root, n) => toAdd(root).find((c) => c.getAttribute("aria-label") === n);
+    const set = (root, n) => mine(root).find((c) => c.getAttribute("aria-label") === n);
+    const keys = (n) => Array.from({ length: n }, (_, i) => ({ id: i ? "fido2-" + (i + 1) : "fido2", kind: "fido2", inRule: true, usable: true }));
+    const withKeys = (n, enrollable = { fido2: "" }) => ({
+      ...base,
+      enrollable,
+      slots: [["touchid", ...keys(n).map((k) => k.id)]],
+      methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }, ...keys(n)],
+    });
+    const deferred = () => {
+      let resolve, reject;
+      const p = new Promise((a, b) => ((resolve = a), (reject = b)));
+      return { p, resolve, reject };
+    };
+
+    it("lists every step up front, follows the core's steps, and offers a backup key", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "securitykey.add" ? gate.p.then(() => call(cmd, args)) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => toAdd(root).length > 0);
+      actions(added(root, "Security key"))[0].click();
+      await waitFor(() => text(root).includes("Add a security key"));
+      expect(text(root)).toContain("Confirm it's you with");
+      expect(text(root)).not.toContain("Approve with");
+      expect(text(root)).toContain("Enter the PIN of your new security key");
+      expect(text(root)).toContain("Confirm with the new key to register it");
+      expect(text(root)).toContain("Confirm with the new key again to link it to your vaults");
+      expect(root.querySelectorAll(".um-step").length).toBe(5);
+      expect(calls).not.toContain("securitykey.add");
+      expect(root.querySelector(".um-list")).toBeFalsy();
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("securitykey.add"));
+      bridge.emit("securitykey.step", { step: "approve", state: "active" });
+      bridge.emit("securitykey.step", { step: "approve", state: "done" });
+      bridge.emit("securitykey.step", { step: "pin", state: "active" });
+      const states = () => [...root.querySelectorAll(".um-step")].map((e) => ["done", "active", "failed", "wait"].find((c) => e.classList.contains(c)) || "wait").join();
+      await waitFor(() => states() === "done,active,wait,wait");
+      expect(root.querySelector(".um-step.active").textContent).toContain("Enter the PIN of your new security key");
+      bridge.emit("securitykey.step", { step: "pin", state: "done" });
+      bridge.emit("securitykey.step", { step: "register", state: "active" });
+      await waitFor(() => states() === "done,done,active,wait");
+      bridge.emit("securitykey.step", { step: "register", state: "done" });
+      bridge.emit("securitykey.step", { step: "seal", state: "active" });
+      gate.resolve();
+      // Adding a key from Unlock methods is not the setup wizard: the title says
+      // "Add a security key", there is no backup offer, and Done goes back to the list.
+      await waitFor(() => !!button(root, "Done"));
+      expect(text(root)).toContain("With only one key, losing it means using another method.");
+      expect(text(root)).not.toMatch(/backup/i);
+      expect(button(root, "Add a backup key")).toBeFalsy();
+      expect(button(root, "Not now")).toBeFalsy();
+      expect(button(root, "Start over")).toBeFalsy();
+      button(root, "Done").click();
+      await waitFor(() => !!set(root, "Security key"));
+    });
+
+    it("paces each touch: says why, counts down, and asks only on the go-ahead", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "securitykey.add" ? gate.p.then(() => call(cmd, args)) : cmd === "securitykey.go" ? Promise.resolve({ ok: true }) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => toAdd(root).length > 0);
+      actions(added(root, "Security key"))[0].click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("securitykey.add"));
+      bridge.emit("securitykey.step", { step: "pin", state: "done" });
+      bridge.emit("securitykey.step", { step: "register", state: "pace" });
+      await waitFor(() => text(root).includes("About to ask your security key in 3"));
+      expect(text(root)).toContain("Confirm with your security key to register it with Credential Vault.");
+      expect(button(root, "Start now")).toBeFalsy();
+      expect(calls).not.toContain("securitykey.go");
+      // The countdown runs 3, 2, 1, then asks.
+      await waitFor(() => calls.includes("securitykey.go"), 5000);
+      expect(text(root)).not.toContain("About to ask you");
+      bridge.emit("securitykey.step", { step: "register", state: "done" });
+      bridge.emit("securitykey.step", { step: "seal", state: "pace" });
+      await waitFor(() => text(root).includes("Confirm with your security key again to link it to your vault."));
+      button(root, "Cancel").click();
+      await waitFor(() => calls.includes("securitykey.cancel") || true);
+      gate.reject(new Error("cancelled"));
+    }, 15000);
+
+    it("a decline is not a timeout: 'You declined on your security key'", async () => {
+      const named = withKeys(1);
+      const bridge = createFakeBridge({ unlock: named });
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "securitykey.add") {
+          bridge.emit("securitykey.step", { step: "register", state: "failed", error: "sealer: biometric approval was not granted: fido2: declined on the security key" });
+          return Promise.reject(new Error("declined"));
+        }
+        return call(cmd, args);
+      };
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      button(root, "Add another key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => !!root.querySelector(".lg-row.failed"));
+      expect(root.querySelector(".lg-row.failed").textContent).toContain("You declined on your security key.");
+      expect(root.querySelector(".lg-row.failed").textContent).not.toContain("plugged in");
+    });
+
+    it("says plainly when the key is already added, in the failed row", async () => {
+      const named = withKeys(1);
+      const bridge = createFakeBridge({ unlock: named });
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "securitykey.add") {
+          bridge.emit("securitykey.step", { step: "register", state: "failed", error: "fido2: this key is already added" });
+          return Promise.reject(new Error("fido2: this key is already added"));
+        }
+        return call(cmd, args);
+      };
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      button(root, "Add another key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => !!root.querySelector(".lg-row.failed"));
+      expect(root.querySelector(".lg-row.failed").textContent).toContain("That key is already added.");
+      expect(root.querySelector(".lg-row.failed .lg-end").textContent).toContain("Try again");
+    });
+
+    it("the approving key reads as PIN then Confirm, with the countdown", async () => {
+      const bridge = createFakeBridge({ unlock: withKeys(1) });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "securitykey.add" ? gate.p.then(() => call(cmd, args)) : cmd === "securitykey.go" ? Promise.resolve({ ok: true }) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      button(root, "Add another key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("securitykey.add"));
+      bridge.emit("securitykey.step", { step: "approve", state: "active" });
+      bridge.emit("securitykey.step", { step: "approve-pin", state: "done" });
+      bridge.emit("securitykey.step", { step: "approve", state: "pace" });
+      await waitFor(() => text(root).includes("About to ask your security key in 3"));
+      expect(text(root)).toContain("PIN accepted ✓");
+      expect(text(root)).toContain("Confirm with your current security key.");
+      gate.reject(new Error("cancelled"));
+    }, 8000);
+
+    it("a backup waits for the other key: Continue is on the row, and a key with no PIN shows Not needed", async () => {
+      const named = withKeys(1);
+      const bridge = createFakeBridge({ unlock: named });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "securitykey.add" ? gate.p.then(() => call(cmd, args)) : cmd === "securitykey.go" ? Promise.resolve({ ok: true }) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      button(root, "Add another key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("securitykey.add"));
+      bridge.emit("securitykey.step", { step: "approve-pin", state: "active" });
+      bridge.emit("securitykey.step", { step: "approve", state: "done" });
+      bridge.emit("securitykey.step", { step: "plug", state: "wait" });
+      await waitFor(() => !!root.querySelector(".lg-row.active .lg-end button"));
+      // The approving key's PIN does not light the new key's PIN step.
+      expect(root.querySelectorAll(".lg-row")[2].classList.contains("active")).toBe(false);
+      expect(root.querySelector(".lg-row.active").textContent).toContain("Plug in the new security key");
+      button(root.querySelector(".lg-row.active"), "Continue").click();
+      await waitFor(() => calls.includes("securitykey.go"));
+      bridge.emit("securitykey.step", { step: "plug", state: "done" });
+      bridge.emit("securitykey.step", { step: "register", state: "active" });
+      await waitFor(() => text(root).includes("Not needed"));
+      expect(text(root)).not.toContain("if it has one");
+      expect(text(root)).not.toContain("FIDO2-compatible");
+      gate.reject(new Error("cancelled"));
+    });
+
+    it("Back in the middle cancels in the core and leaves the list as it was", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
+      const calls = recording(bridge);
+      const gate = deferred();
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => (cmd === "securitykey.add" ? gate.p : cmd === "securitykey.cancel" ? Promise.resolve({ ok: true }) : call(cmd, args));
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => toAdd(root).length > 0);
+      actions(added(root, "Security key"))[0].click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => calls.includes("securitykey.add"));
+      bridge.emit("securitykey.step", { step: "approve", state: "active" });
+      button(root, "Back").click();
+      await waitFor(() => calls.includes("securitykey.cancel"));
+      gate.reject(new Error("cancelled"));
+      await waitFor(() => toAdd(root).length > 0);
+      expect(set(root, "Security key")).toBeUndefined();
+      expect(text(root)).not.toContain("cancelled");
+    });
+
+    it("shows security keys as one group with a row per key, and adds another from it", async () => {
+      const named = withKeys(2);
+      named.methods = named.methods.map((m) => (m.kind === "fido2" ? { ...m, label: m.id === "fido2" ? "Blue YubiKey" : "Spare", added: "2026-12-21T10:00:00Z" } : m));
+      const bridge = createFakeBridge({ unlock: named });
+      const calls = recording(bridge);
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      // Touch ID stays one row; the keys are one group with a row each.
+      expect(mine(root).filter((c) => c.getAttribute("aria-label") === "Touch ID").length).toBe(1);
+      const rows = [...root.querySelectorAll(".um-key")];
+      expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual(["Blue YubiKey", "Spare"]);
+      expect(rows[0].textContent).toContain("Added 2026-12-21");
+      // No default inside the group (only the header can be the default); the first key is the preferred one.
+      expect(root.querySelectorAll(".um-key .um-pill").length).toBe(1);
+      expect(rows[0].querySelector(".um-pill").textContent).toContain("Preferred");
+      // Right side: [pill or Set as preferred] [Rename] [Remove], in that order on every row.
+      for (const r of rows) {
+        const labels = [...r.querySelectorAll(".um-actions > *")].map((e) => e.textContent.trim()).filter(Boolean);
+        expect(labels[labels.length - 2]).toBe("Rename");
+        expect(labels[labels.length - 1]).toBe("Remove");
+      }
+      expect(rows[1].querySelector(".um-slot").textContent).toContain("Set as preferred");
+      expect(button(root.querySelector(".um-group-head"), "Set as default") || root.querySelector(".um-group-head .um-pill")).toBeTruthy();
+      button(root, "Add another key").click();
+      await waitFor(() => text(root).includes("Add a security key"));
+      expect(text(root)).not.toMatch(/backup|first key|first one/i);
+      // The same rows and wording as the first key.
+      expect(root.querySelectorAll(".lg-row").length).toBe(5);
+      expect(text(root)).toContain("Plug in the new security key");
+      expect(text(root)).toContain("Confirm with the new key to register it");
+      expect(calls).not.toContain("securitykey.add");
+    });
+
+    it("renames and removes a key from its row", async () => {
+      const named = withKeys(2);
+      const bridge = createFakeBridge({ unlock: named });
+      const sent = [];
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "unlock.rename") {
+          sent.push([cmd, args]);
+          return Promise.resolve({ ...named, methods: named.methods.map((m) => (m.id === args.id ? { ...m, label: args.name } : m)) });
+        }
+        if (cmd === "unlock.remove") {
+          sent.push([cmd, args]);
+          return Promise.resolve({ ...named, slots: [["touchid", "fido2"]], methods: named.methods.filter((m) => m.id !== args.id) });
+        }
+        return call(cmd, args);
+      };
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => root.querySelectorAll(".um-key").length === 2);
+      button(root.querySelectorAll(".um-key")[1], "Rename").click();
+      await waitFor(() => !!root.querySelector(".um-key-input"));
+      const input = root.querySelector(".um-key-input");
+      input.value = "Green key";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(() => !button(root, "Save").disabled);
+      button(root, "Save").click();
+      await waitFor(() => sent.length === 1);
+      expect(sent[0]).toEqual(["unlock.rename", { id: "fido2-2", name: "Green key" }]);
+      await waitFor(() => root.querySelectorAll(".um-key")[1].getAttribute("aria-label") === "Green key");
+      button(root.querySelectorAll(".um-key")[1], "Remove").click();
+      await waitFor(() => sent.length === 2);
+      expect(sent[1]).toEqual(["unlock.remove", { id: "fido2-2" }]);
+      await waitFor(() => root.querySelectorAll(".um-key").length === 1);
+    });
+
+    it("marks one key preferred, offers Set as preferred on the others, and refuses to remove the preferred or the last key while keys are the default", async () => {
+      const named = withKeys(2);
+      named.preferredKey = "fido2";
+      named.primary = "fido2";
+      const bridge = createFakeBridge({ unlock: named });
+      const calls = recording(bridge);
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => root.querySelectorAll(".um-key").length === 2);
+      let rows = () => [...root.querySelectorAll(".um-key")];
+      expect(rows()[0].textContent).toContain("Preferred");
+      expect(button(rows()[0], "Set as preferred")).toBeFalsy();
+      expect(button(rows()[0], "Remove").disabled).toBe(true);
+      // The reason is only in the tooltip, never as text on the row.
+      expect(rows()[0].textContent).not.toContain("preferred first");
+      await tipOf(rows()[0], "To remove this key, make another key preferred first.");
+      expect(button(rows()[1], "Remove").disabled).toBe(false);
+      button(rows()[1], "Set as preferred").click();
+      await waitFor(() => calls.includes("unlock.preferred"));
+      await waitFor(() => rows()[1].textContent.includes("Preferred"));
+      expect(button(rows()[0], "Remove").disabled).toBe(false);
+      expect(button(rows()[1], "Remove").disabled).toBe(true);
+    });
+
+    it("a single key shows no preferred pill, and cannot be removed while security keys are the default", async () => {
+      const one = withKeys(1);
+      one.primary = "fido2";
+      const bridge = createFakeBridge({ unlock: one });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => root.querySelectorAll(".um-key").length === 1);
+      const row = root.querySelector(".um-key");
+      expect(row.querySelector(".um-pill")).toBeFalsy();
+      expect(button(row, "Set as preferred")).toBeFalsy();
+      expect(button(row, "Remove").disabled).toBe(true);
+      expect(row.textContent).not.toContain("default first");
+      await tipOf(row, "To remove this key, add another unlock method and make it the default first.");
+    });
+
+    it("the default method cannot be removed (tooltip), and a state with no default asks for one", async () => {
+      const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" } };
+      u.methods = [
+        { id: "touchid", kind: "touchid", inRule: true, usable: true },
+        { id: "macpassword", kind: "macpassword", inRule: true, usable: true },
+      ];
+      u.slots = [["touchid", "macpassword"]];
+      u.primary = "touchid";
+      const bridge = createFakeBridge({ unlock: u });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!set(root, "Touch ID") && !!set(root, "Mac password"));
+      expect(text(root)).not.toContain("Choose your default unlock method");
+      expect(button(set(root, "Touch ID"), "Remove").disabled).toBe(true);
+      expect(button(set(root, "Mac password"), "Remove").disabled).toBe(false);
+      const tip = set(root, "Touch ID").querySelector(".info.tip");
+      tip.dispatchEvent(new Event("mouseenter"));
+      await waitFor(() => !!set(root, "Touch ID").querySelector(".tip-pop"));
+      expect(set(root, "Touch ID").querySelector(".tip-pop").textContent).toBe("Make another method the default first.");
+    });
+
+    it("Touch ID and the Mac password are never numbered, whatever the stored id", async () => {
+      const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" }, primary: "touchid" };
+      u.methods = [
+        { id: "touchid", kind: "touchid", inRule: true, usable: true },
+        { id: "macpassword-2", kind: "macpassword", inRule: true, usable: true },
+      ];
+      u.slots = [["touchid", "macpassword-2"]];
+      const bridge = createFakeBridge({ unlock: u });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!set(root, "Mac password"));
+      expect(text(root)).not.toContain("Mac password 2");
+      expect(button(set(root, "Mac password"), "Rename")).toBeFalsy();
+    });
+
+    it("the security key's info says what it needs, never that it is not built or checked", async () => {
+      const bridge = createFakeBridge({ unlock: withKeys(1) });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      const info = await openInfo(root.querySelector(".um-group"));
+      expect(info).toContain("Needs the physical key plugged in");
+      expect(info).not.toMatch(/not built|nothing about it is checked|coming soon/i);
+    });
+
+    it("with no default set, asks the person to choose one and picks none itself", async () => {
+      const u = { ...base, ruleFormat: true, enrollable: { touchid: "", macpassword: "" }, kindNames: { touchid: "Touch ID", macpassword: "Mac password" }, needsDefault: true, primary: "" };
+      u.methods = [
+        { id: "touchid", kind: "touchid", inRule: true, usable: true },
+        { id: "macpassword", kind: "macpassword", inRule: true, usable: true },
+      ];
+      u.slots = [["touchid", "macpassword"]];
+      const bridge = createFakeBridge({ unlock: u });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!set(root, "Touch ID") && !!set(root, "Mac password"));
+      expect(text(root)).toContain("Choose your default unlock method");
+      expect(root.querySelectorAll(".um-pill").length).toBe(0);
+      expect(button(set(root, "Touch ID"), "Set as default")).toBeTruthy();
+      expect(button(set(root, "Mac password"), "Set as default")).toBeTruthy();
+    });
+
+    it("disables Add another key at the ceiling, with the core's reason", async () => {
+      const bridge = createFakeBridge({ unlock: withKeys(3, { fido2: "Up to 32 security keys" }) });
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      expect(button(root, "Add another key").disabled).toBe(true);
+      expect(text(root)).toContain("Up to 32 security keys");
+    });
+  });
+
   describe("adding a method", () => {
     const base = { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["touchid"]], methods: [{ id: "touchid", kind: "touchid", inRule: true, usable: true }], otherMethods: false };
     const added = (root, n) => toAdd(root).find((c) => c.getAttribute("aria-label") === n);
@@ -315,6 +705,9 @@ describe("unlock settings", () => {
       actions(added(root, "iPhone passkey"))[0].click();
       await waitFor(() => !!button(added(root, "iPhone passkey"), "Add with"));
       button(added(root, "iPhone passkey"), "Add with").click();
+      await start(root);
+      await waitFor(() => button(root, "Finish"));
+      button(root, "Finish").click();
       await waitFor(() => !!set(root, "iPhone passkey"));
       expect(calls).toContain("unlock.add");
       expect(await openInfo(root.querySelector(".unlock-sub"))).toContain("Now: Touch ID or iPhone passkey alone");
@@ -324,11 +717,13 @@ describe("unlock settings", () => {
       expect(button(set(root, "iPhone passkey"), "Set as default").classList.contains("q")).toBe(true);
       expect(root.querySelector("main [role='note']")).toBeNull();
       button(set(root, "iPhone passkey"), "Remove").click();
-      await waitFor(() => set(root, "iPhone passkey").textContent.includes("Not in use"));
-      expect(calls).toContain("unlock.stop");
-      button(set(root, "iPhone passkey"), "Use again").click();
-      await waitFor(() => !set(root, "iPhone passkey").textContent.includes("Not in use"));
-      expect(calls).toContain("unlock.use");
+      // Removed means not set up: gone from your methods, back in Add a method, no "Use again".
+      await waitFor(() => !set(root, "iPhone passkey"));
+      expect(calls).toContain("unlock.remove");
+      expect(text(root)).not.toContain("Use again");
+      expect(text(root)).not.toContain("Not in use");
+      await waitFor(() => !!added(root, "iPhone passkey"));
+      expect(actions(added(root, "iPhone passkey"))[0].textContent).toBe("Add");
     });
 
     it("keeps Remove disabled on the only method in use, and says why", async () => {
@@ -339,7 +734,10 @@ describe("unlock settings", () => {
       await waitFor(() => mine(root).length > 0);
       const r = button(set(root, "iPhone passkey"), "Remove");
       expect(r.disabled).toBe(true);
-      expect(r.getAttribute("title")).toContain("can't be removed");
+      expect(r.getAttribute("title")).toBeNull();
+      set(root, "iPhone passkey").querySelector(".info.tip").dispatchEvent(new Event("mouseenter"));
+      await waitFor(() => !!set(root, "iPhone passkey").querySelector(".tip-pop"));
+      expect(set(root, "iPhone passkey").querySelector(".tip-pop").textContent).toContain("can't be removed");
     });
 
     it("warns about the Mac password before adding it, and adds it through unlock.add", async () => {
@@ -351,6 +749,9 @@ describe("unlock settings", () => {
       await waitFor(() => !!added(root, "Mac password").querySelector(".um-confirm"));
       expect(added(root, "Mac password").querySelector(".um-confirm").textContent).toContain("Anyone who knows this Mac's login password can then unlock every vault");
       button(added(root, "Mac password"), "Add with").click();
+      await start(root);
+      await waitFor(() => button(root, "Finish"));
+      button(root, "Finish").click();
       await waitFor(() => !!set(root, "Mac password"));
       expect(calls).toContain("unlock.add");
       expect(await openInfo(set(root, "Mac password"))).toContain("can then unlock every vault");
@@ -366,17 +767,23 @@ describe("unlock settings", () => {
       const c = added(root, "Touch ID");
       expect(actions(c).map((b) => b.textContent)).toEqual(["Add"]);
       actions(c)[0].click();
+      await start(root);
       await waitFor(() => calls.includes("unlock.add"));
     });
 
     it("shows a refused add as an error without touching the lists", async () => {
       const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
       const call = bridge.call.bind(bridge);
-      bridge.call = (cmd, args) => (cmd === "unlock.add" ? Promise.reject(new Error("Not approved. Nothing was changed.")) : call(cmd, args));
+      bridge.call = (cmd, args) => (cmd === "securitykey.add" ? Promise.reject(new Error("Not approved. Nothing was changed.")) : call(cmd, args));
       const { root } = await mount("#/DUnlock", bridge);
       await waitFor(() => toAdd(root).length > 0);
       actions(added(root, "Security key"))[0].click();
-      await waitFor(() => text(root).includes("Not approved. Nothing was changed."));
+      await start(root);
+      await waitFor(() => text(root).includes("Your security key didn't respond"));
+      // Failed: Try again and Back are offered, and going back changes nothing.
+      expect(!!button(root, "Try again")).toBe(true);
+      button(root, "Back").click();
+      await waitFor(() => toAdd(root).length > 0);
       expect(added(root, "Security key")).toBeTruthy();
       expect(set(root, "Security key")).toBeUndefined();
     });
@@ -508,5 +915,6 @@ describe("labels name the method that will be asked", () => {
     const has = () => [...root.querySelectorAll("li.vrow button")].some((b) => b.textContent.trim() === "Unlock with authentication");
     await waitFor(has);
     expect(has()).toBe(true);
+
   });
 });

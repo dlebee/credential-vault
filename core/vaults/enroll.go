@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"slices"
+	"strings"
+	"time"
 )
 
 // Enroller is the optional part of a [Method] that registers a new one for
@@ -96,7 +99,146 @@ func (m *Manager) EnrollableInfo(ctx context.Context) map[string]EnrollInfo {
 		}
 		out[k] = info
 	}
+	// A kind at its limit cannot be added, whatever the method says.
+	m.mu.Lock()
+	cur, _ := loadIdentity(m.root)
+	m.mu.Unlock()
+	if cur != nil {
+		for k, lim := range MaxPerKind {
+			if _, ok := out[k]; ok && countKind(cur, k) >= lim {
+				out[k] = EnrollInfo{Reason: "Up to 32 security keys", Detail: ErrTooManyMethods.Error()}
+			}
+		}
+	}
 	return out
+}
+
+// AddMethod registers a new method of kind and makes it one more way to meet
+// the simple rule, in one flow with one write: the current rule is met first,
+// the method registers itself, seals the master key, and only then
+// identity.json changes. A step that fails or is cancelled (a context
+// cancelled while a prompt or a key waits) leaves the existing methods and
+// rule exactly as they were and stores nothing. Steps are reported to a
+// [WithProgress] function.
+func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	if err := checkReason(reason); err != nil {
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
+	e, ok := m.methods()[kind].(Enroller)
+	if !ok {
+		return fmt.Errorf("vaults: %q cannot be registered on this Mac", kind)
+	}
+	m.mu.Lock()
+	cur, err := loadIdentity(m.root)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := checkNewMethodIn(withoutStaleRecords(cur, kind), id); err != nil {
+		return err
+	}
+	if lim, ok := MaxPerKind[kind]; ok && countKind(cur, kind) >= lim {
+		return ErrTooManyMethods
+	}
+	from := cur.Rule.methodIDs()
+	if cur.Rule.K != 1 || len(from) != 1 {
+		return errors.New("vaults: unlock rule: this rule asks for several methods; change it with the full rule editor")
+	}
+	ctx, forgetPIN := WithKeyPINMemo(withRegisteredKeys(ctx, cur.Methods))
+	defer forgetPIN()
+
+	saved := *cur
+	var master []byte
+	if err := stepped(ctx, StepApprove, func() error {
+		var err error
+		master, _, err = m.approveMaster(ctx, &saved, "", reason)
+		if err != nil {
+			m.noteApproval(installLog, "", "unlock-rule", err)
+			return fmt.Errorf("vaults: unlock rule: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	defer wipe(master)
+	m.keepMaster(master)
+
+	// A backup security key: the current key approved; now wait for the
+	// person to swap it for the backup (a screen only).
+	if ex, ok := m.secKeys.(fido2.Excluder); ok && kind == MethodFIDO2 {
+		if existing := registeredKeys(withRegisteredKeys(ctx, cur.Methods)); len(existing) > 0 {
+			if err := awaitOtherKey(ctx, StepSwap, ex, existing); err != nil {
+				return err
+			}
+		}
+	}
+	var rec MethodRecord
+	if err := stepped(ctx, StepRegister, func() error {
+		var err error
+		rec, err = e.Enroll(withRegisteredKeys(ctx, cur.Methods), id, label)
+		return err
+	}); err != nil {
+		return err
+	}
+	rollback := func() { _ = m.methods()[kind].Forget(context.Background(), rec) }
+	var sealed []byte
+	if err := stepped(ctx, StepSeal, func() error {
+		var err error
+		sealed, err = m.methods()[kind].Wrap(ctx, rec, master)
+		if err != nil {
+			return fmt.Errorf("vaults: unlock rule: seal for %s: %w", id, err)
+		}
+		return nil
+	}); err != nil {
+		rollback()
+		return err
+	}
+
+	next := cloneRule(saved.Rule)
+	next.Slots[0].Options = append(next.Slots[0].Options, optionDisk{Method: id, Sealed: sealed})
+	if err := next.validate(); err != nil {
+		rollback()
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now, err := loadIdentity(m.root)
+	if err != nil {
+		rollback()
+		return err
+	}
+	if !sameInstallation(now, &saved) {
+		rollback()
+		return errors.New("vaults: unlock rule: installation changed")
+	}
+	now = withoutStaleRecords(now, kind)
+	if err := checkNewMethodIn(now, id); err != nil {
+		rollback()
+		return err
+	}
+	out := saved
+	rec.Added = m.now().UTC().Format(time.RFC3339)
+	out.Methods = append(append([]MethodRecord(nil), now.Methods...), rec)
+	out.Rule = next
+	out.StateMark = now.StateMark
+	out.Primary = now.Primary
+	if err := m.writeIdentity(&out); err != nil {
+		rollback()
+		return err
+	}
+	if err := m.audit(installLog, "", AuditMethodAdded, map[string]string{"id": id, "kind": kind}); err != nil {
+		return err
+	}
+	return m.audit(installLog, "", AuditUnlockRuleSet, map[string]string{
+		"from": describeRule(saved.Rule.K, from),
+		"to":   describeRule(next.K, next.methodIDs()),
+	})
 }
 
 // EnrollMethod registers a new method of kind for the installation, under a
@@ -112,6 +254,9 @@ func (m *Manager) EnrollMethod(ctx context.Context, kind, id, label string) erro
 		return fmt.Errorf("vaults: %q cannot be registered on this Mac", kind)
 	}
 	if err := m.checkNewMethod(id); err != nil {
+		return err
+	}
+	if err := m.checkLimit(kind); err != nil {
 		return err
 	}
 	rec, err := e.Enroll(ctx, id, label)
@@ -136,6 +281,23 @@ func (m *Manager) EnrollMethod(ctx context.Context, kind, id, label string) erro
 	return m.audit(installLog, "", AuditMethodAdded, map[string]string{"id": id, "kind": kind})
 }
 
+func (m *Manager) checkLimit(kind string) error {
+	lim, ok := MaxPerKind[kind]
+	if !ok {
+		return nil
+	}
+	m.mu.Lock()
+	cur, err := loadIdentity(m.root)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if cur != nil && countKind(cur, kind) >= lim {
+		return ErrTooManyMethods
+	}
+	return nil
+}
+
 func (m *Manager) checkNewMethod(id string) error {
 	m.mu.Lock()
 	cur, err := loadIdentity(m.root)
@@ -144,6 +306,24 @@ func (m *Manager) checkNewMethod(id string) error {
 		return err
 	}
 	return checkNewMethodIn(cur, id)
+}
+
+// MaxPerKind is a sanity ceiling on how many methods of a kind can be
+// registered, not a product limit: a person can add as many security keys as
+// they have, within what identity.json should hold.
+var MaxPerKind = map[string]int{MethodFIDO2: 32}
+
+// ErrTooManyMethods means the kind is at its limit.
+var ErrTooManyMethods = errors.New("vaults: unlock method: up to 32 security keys")
+
+func countKind(cur *identityDisk, kind string) int {
+	n := 0
+	for _, r := range cur.Methods {
+		if r.Kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 func checkNewMethodIn(cur *identityDisk, id string) error {
@@ -194,6 +374,9 @@ func (m *Manager) RemoveFromRule(ctx context.Context, reason, id string) error {
 // meanwhile (another add, a stricter rule) makes this fail instead of being
 // overwritten. identity.json is written in one step.
 func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add bool) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
@@ -228,6 +411,11 @@ func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add boo
 		return fmt.Errorf("vaults: unlock rule: %q is not in the rule", id)
 	case !add && len(from[0]) == 1:
 		return errors.New("vaults: unlock rule: the rule must keep at least one method")
+	}
+	if !add {
+		if err := checkDefaultRemoval(cur, id); err != nil {
+			return err
+		}
 	}
 	var impl Method
 	if add {
@@ -288,4 +476,148 @@ func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add boo
 		"from": describeRule(saved.Rule.K, from),
 		"to":   describeRule(next.K, to),
 	})
+}
+
+// RenameMethod gives a registered method a new name (a security key's name
+// in the list). It changes only the label in identity.json: no key, no
+// rule, no approval.
+func (m *Manager) RenameMethod(ctx context.Context, id, name string) error {
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 64 || strings.ContainsAny(name, "\x00\n\r") {
+		return errors.New("vaults: unlock method: a name is 1 to 64 characters")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, err := loadIdentity(m.root)
+	if err != nil {
+		return err
+	}
+	if cur == nil || !cur.ruled() {
+		return fmt.Errorf("vaults: unlock method: %w", ErrNoInstallation)
+	}
+	i := slices.IndexFunc(cur.Methods, func(r MethodRecord) bool { return r.ID == id })
+	if i < 0 {
+		return fmt.Errorf("vaults: unlock method: no method called %q", id)
+	}
+	next := *cur
+	next.Methods = slices.Clone(cur.Methods)
+	next.Methods[i].Key.Label = name
+	return m.writeIdentity(&next)
+}
+
+// RemoveMethod unregisters a method and takes it out of the simple rule in
+// one write. The current rule is met first; the rule must keep at least one
+// method. The key itself is forgotten (a security key's credential stays on
+// the physical key, harmlessly).
+func (m *Manager) RemoveMethod(ctx context.Context, reason, id string) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	if err := checkReason(reason); err != nil {
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
+	m.mu.Lock()
+	cur, err := loadIdentity(m.root)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if cur == nil || !cur.ruled() {
+		return fmt.Errorf("vaults: unlock rule: %w", ErrNoInstallation)
+	}
+	rec, ok := findMethod(cur.Methods, id)
+	if !ok {
+		return fmt.Errorf("vaults: unlock rule: no method called %q", id)
+	}
+	if err := checkKeyRemoval(cur, id); err != nil {
+		return err
+	}
+	if err := checkDefaultRemoval(cur, id); err != nil {
+		return err
+	}
+	from := cur.Rule.methodIDs()
+	if cur.Rule.K != 1 || len(from) != 1 {
+		return errors.New("vaults: unlock rule: this rule asks for several methods; change it with the full rule editor")
+	}
+	at := slices.Index(from[0], id)
+	if at >= 0 && len(from[0]) == 1 {
+		return errors.New("vaults: unlock rule: the rule must keep at least one method")
+	}
+	saved := *cur
+	master, _, err := m.approveMaster(ctx, &saved, "", reason)
+	if err != nil {
+		m.noteApproval(installLog, "", "unlock-rule", err)
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
+	defer wipe(master)
+	m.keepMaster(master)
+
+	next := cloneRule(saved.Rule)
+	if at >= 0 {
+		next.Slots[0].Options = slices.Delete(next.Slots[0].Options, at, at+1)
+	}
+	if err := next.validate(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now, err := loadIdentity(m.root)
+	if err != nil {
+		return err
+	}
+	if !sameInstallation(now, &saved) {
+		return errors.New("vaults: unlock rule: installation changed")
+	}
+	out := saved
+	out.Methods = slices.DeleteFunc(slices.Clone(now.Methods), func(r MethodRecord) bool { return r.ID == id })
+	out.Rule = next
+	out.StateMark = now.StateMark
+	out.Primary = now.Primary
+	out.PreferredKey = now.PreferredKey
+	if !inSlots(next.methodIDs(), out.Primary) {
+		out.Primary = ""
+		if rec.Kind == MethodFIDO2 && now.Primary == id {
+			// The default was this key: it stays the security keys.
+			out.Primary = preferredKeyID(&out)
+		}
+	}
+	if err := m.writeIdentity(&out); err != nil {
+		return err
+	}
+	if impl, ok := m.methods()[rec.Kind]; ok {
+		_ = impl.Forget(context.Background(), rec)
+	}
+	if !isTouchIDOnly(next.K, next.methodIDs()) {
+		m.dropBackup()
+	}
+	return m.audit(installLog, "", AuditUnlockRuleSet, map[string]string{
+		"from": describeRule(saved.Rule.K, from),
+		"to":   describeRule(next.K, next.methodIDs()),
+	})
+}
+
+// singleInstance kinds exist once per Mac: they keep their plain name and a
+// record of one that is not in the rule (an older "stopped" one) is replaced,
+// not numbered.
+func singleInstance(kind string) bool { return kind == MethodTouchID || kind == MethodMacPassword }
+
+// withoutStaleRecords returns the identity without records of a single-instance
+// kind that are not in the rule (left by an older stop), so adding the kind again
+// is a plain add with the plain id.
+func withoutStaleRecords(id *identityDisk, kind string) *identityDisk {
+	if !singleInstance(kind) {
+		return id
+	}
+	inRule := id.Rule.methodIDs()
+	out := *id
+	out.Methods = slices.DeleteFunc(slices.Clone(id.Methods), func(r MethodRecord) bool {
+		return r.Kind == kind && !inSlots(inRule, r.ID)
+	})
+	return &out
 }

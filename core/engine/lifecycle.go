@@ -140,9 +140,45 @@ func (e *Engine) SetupFinish(ctx context.Context, method string) error {
 			return fmt.Errorf("engine: setup: %w", err)
 		}
 	}
+	ctx, doneFlow, err := e.beginUnlockFlow(ctx)
+	if err != nil {
+		return err
+	}
+	defer doneFlow()
 	if err := e.vaults.FinishSetup(ctx, method); err != nil {
 		return err
 	}
+	if e.vaults.SetupDraftPending() {
+		// The wizard is not done: nothing is written until SetupCommit.
+		return nil
+	}
+	return e.finishSetupTail()
+}
+
+// SetupCommit writes the installation the wizard built, once, when its last
+// step is done or skipped.
+func (e *Engine) SetupCommit(ctx context.Context) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := e.vaults.CommitSetup(ctx); err != nil {
+		return err
+	}
+	return e.finishSetupTail()
+}
+
+// SetupAbort throws away a wizard in progress (Start over): nothing was
+// written.
+func (e *Engine) SetupAbort() {
+	if e != nil {
+		e.vaults.AbortSetup()
+	}
+}
+
+func (e *Engine) finishSetupTail() error {
 	// A new installation MACs its state from the start. Files left from an
 	// earlier one (MCP pairings, app settings, the publisher record, after
 	// Destroy all) are trusted under the new key, as setup's Touch ID allowed.
@@ -953,6 +989,10 @@ type UnlockMethod struct {
 	// InRule is true when some slot of the rule names this method, so it
 	// takes part in opening the vaults.
 	InRule bool `json:"inRule"`
+	// Label is the person's name for a security key ("Blue YubiKey");
+	// Added is when it was registered (RFC 3339). Empty for other methods.
+	Label string `json:"label,omitempty"`
+	Added string `json:"added,omitempty"`
 	// Usable is the method's own prompt-free check (vaults.Method.Usable):
 	// false once its key no longer works on this Mac (a Touch ID key after
 	// the fingerprints changed, or a key that is gone). A method only out
@@ -995,6 +1035,12 @@ type UnlockSettings struct {
 	// Primary is the method asked by default ("" means the rule's order);
 	// another can be chosen for one request.
 	Primary string `json:"primary"`
+	// PreferredKey is the security key asked first ("" when there are none).
+	PreferredKey string `json:"preferredKey"`
+	// NeedsDefault is true when several kinds of method can answer and none is
+	// set as the default (old data): the page asks the person to choose one.
+	// The app never picks one itself.
+	NeedsDefault bool `json:"needsDefault"`
 	// Asks names the method a request asks by default ("Touch ID", "Mac
 	// password"): the primary, else the rule's first. Empty when the rule
 	// needs several methods, so no single one answers: say "authentication".
@@ -1033,6 +1079,7 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 		out.RuleFormat = true
 		out.K, out.Slots = inst.Rule.K, inst.Rule.Slots
 		out.Primary = inst.Rule.Primary
+		out.PreferredKey = inst.Rule.Preferred
 		out.Asks = e.askedName(inst)
 		inRule := map[string]bool{}
 		for _, slot := range inst.Rule.Slots {
@@ -1041,11 +1088,30 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 			}
 		}
 		for _, m := range inst.Rule.Methods {
-			out.Methods = append(out.Methods, UnlockMethod{ID: m.ID, Kind: m.Kind, Name: e.vaults.MethodName(m.Kind), InRule: inRule[m.ID]})
+			um := UnlockMethod{ID: m.ID, Kind: m.Kind, Name: e.vaults.MethodName(m.Kind), InRule: inRule[m.ID]}
+			if m.Kind == vaults.MethodFIDO2 {
+				um.Label, um.Added = m.Name, m.Added
+			}
+			out.Methods = append(out.Methods, um)
 			if m.Kind != vaults.MethodTouchID {
 				out.OtherMethods = true
 			}
 		}
+	}
+	if out.RuleFormat && out.K == 1 && len(out.Slots) == 1 {
+		kinds := map[string]bool{}
+		def := false
+		for _, id := range out.Slots[0] {
+			if id == out.Primary {
+				def = true
+			}
+			for _, m := range out.Methods {
+				if m.ID == id {
+					kinds[m.Kind] = true
+				}
+			}
+		}
+		out.NeedsDefault = len(kinds) >= 2 && !def
 	}
 	// The usability check never fails the settings: without it the page
 	// says the state is unknown rather than guessing.
@@ -1082,6 +1148,25 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 	if label == "" {
 		label = "Credential Vault"
 	}
+	if vaults.AfterSetup(ctx) && e.vaults.SetupDraftPending() {
+		// The wizard's backup key: added to what setup holds in memory.
+		if label == "Credential Vault" {
+			label = ""
+		}
+		fctx, done, err := e.beginUnlockFlow(ctx)
+		if err != nil {
+			return err
+		}
+		defer done()
+		return e.vaults.AddToSetupDraft(fctx, kind, "", label)
+	}
+	if kind == vaults.MethodFIDO2 {
+		// A security key has its own flow, apart from the other methods.
+		if label == "Credential Vault" {
+			label = ""
+		}
+		return e.AddSecurityKey(ctx, label)
+	}
 	st, err := e.UnlockSettings(ctx)
 	if err != nil {
 		return err
@@ -1098,33 +1183,179 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 	if !simpleRule(st) {
 		return fmt.Errorf("engine: %s can only be added while any one method unlocks; change the rule with the full rule editor", kind)
 	}
+	if kind == vaults.MethodFIDO2 && (label == "" || label == "Credential Vault") {
+		n := 0
+		for _, m := range st.Methods {
+			if m.Kind == kind {
+				n++
+			}
+		}
+		label = "Security key"
+		if n > 0 {
+			label = fmt.Sprintf("Security key %d", n+1)
+		}
+	}
 	id := kind
+	taken := st.Methods
+	if kind == vaults.MethodTouchID || kind == vaults.MethodMacPassword {
+		// One per Mac, with its plain id: an older stopped record of the kind is replaced.
+		taken = nil
+		for _, m := range st.Methods {
+			if m.InRule {
+				taken = append(taken, m)
+			}
+		}
+	}
 	for n := 2; ; n++ {
-		if !hasMethod(st.Methods, id) {
+		if !hasMethod(taken, id) {
 			break
 		}
 		id = fmt.Sprintf("%s-%d", kind, n)
 	}
-	if err := e.vaults.EnrollMethod(ctx, kind, id, label); err != nil {
+	// One flow with steps the screen shows; it can be cancelled from the
+	// screen at any step, and then nothing is stored.
+	ctx, done, err := e.beginUnlockFlow(ctx)
+	if err != nil {
 		return err
 	}
-	if err := e.vaults.AddToRule(ctx, "Add "+kind+" to how Credential Vault unlocks", id); err != nil {
-		return fmt.Errorf("engine: %s was registered but is not in the rule yet: %w", kind, err)
-	}
-	return nil
+	defer done()
+	return e.vaults.AddMethod(ctx, "Add "+kind+" to how Credential Vault unlocks", kind, id, label)
 }
 
-// StopUnlockMethod takes a registered method out of the rule. It stays
-// registered and can be added again; the rule keeps at least one method and
-// the recovery code is not part of the rule.
-func (e *Engine) StopUnlockMethod(ctx context.Context, id string) error {
+// beginUnlockFlow starts the one add-method or setup flow that can run at
+// a time: its context can be cancelled with [Engine.CancelUnlockFlow], and
+// its steps are published as [EventUnlockStep].
+func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), error) {
+	return e.beginFlow(ctx, EventUnlockStep)
+}
+
+// beginFlow is beginUnlockFlow for a flow with its own event kind.
+func (e *Engine) beginFlow(ctx context.Context, kind EventKind) (context.Context, func(), error) {
+	e.flowMu.Lock()
+	defer e.flowMu.Unlock()
+	if e.flowCancel != nil {
+		return nil, nil, errors.New("engine: another unlock change is in progress")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	ctx = vaults.WithProgress(ctx, func(p vaults.Progress) {
+		e.emit(Event{Kind: kind, Reason: p.Step, State: p.State, Error: p.Err})
+	})
+	if paced, _ := ctx.Value(pacingKey{}).(bool); paced {
+		// The screen counts down before each touch and sends the go-ahead
+		// ([Engine.ContinueUnlockFlow]); without one it goes on after a while.
+		gate := make(chan struct{}, 1)
+		e.flowGo = gate
+		ctx = vaults.WithGate(ctx, (<-chan struct{})(gate))
+		ctx = vaults.WithPacer(ctx, func(c context.Context, _ string) error {
+			select {
+			case <-gate:
+				return nil
+			case <-c.Done():
+				return c.Err()
+			case <-time.After(30 * time.Second):
+				return nil
+			}
+		})
+	}
+	e.flowCancel = cancel
+	return ctx, func() {
+		e.flowMu.Lock()
+		e.flowCancel, e.flowGo = nil, nil
+		e.flowMu.Unlock()
+		cancel()
+	}, nil
+}
+
+// AddSecurityKey adds one more security key to a set-up installation: its own
+// flow (confirm with the current method, plug in the new key, its PIN, two
+// confirmations), published as [EventSecurityKeyStep] and cancellable. It is
+// not part of setup.
+func (e *Engine) AddSecurityKey(ctx context.Context, label string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return e.vaults.RemoveFromRule(ctx, "Stop using "+id+" to unlock", id)
+	fctx, done, err := e.beginFlow(ctx, EventSecurityKeyStep)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return e.vaults.AddSecurityKey(fctx, label)
+}
+
+// WithAfterSetup marks an add as part of the setup wizard: it uses the master
+// key setup kept in memory and does not ask the first key again.
+func WithAfterSetup(ctx context.Context) context.Context { return vaults.WithAfterSetup(ctx) }
+
+type pacingKey struct{}
+
+// WithPacing asks the add-method and setup flows run under ctx to wait for
+// the screen's go-ahead before each touch of a security key (a countdown that
+// says why). Callers without a screen do not use it and are never held.
+func WithPacing(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pacingKey{}, true)
+}
+
+// ContinueUnlockFlow is the screen's go-ahead for the touch a paced flow is
+// waiting to ask for.
+func (e *Engine) ContinueUnlockFlow() {
+	if e == nil {
+		return
+	}
+	e.flowMu.Lock()
+	g := e.flowGo
+	e.flowMu.Unlock()
+	if g != nil {
+		select {
+		case g <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// CancelUnlockFlow cancels the add-method or setup flow in progress: a
+// waiting key request or prompt ends, and nothing is stored.
+func (e *Engine) CancelUnlockFlow() {
+	if e == nil {
+		return
+	}
+	e.flowMu.Lock()
+	c := e.flowCancel
+	e.flowMu.Unlock()
+	if c != nil {
+		c()
+	}
+}
+
+// RemoveUnlockMethod unregisters a method (a security key) and takes it out
+// of the rule in one change, after the current rule approves it. The rule
+// keeps at least one method; the recovery code is not part of it.
+func (e *Engine) RemoveUnlockMethod(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.vaults.RemoveMethod(ctx, "Remove "+id+" from how Credential Vault unlocks", id)
+}
+
+// RenameUnlockMethod changes a security key's name in the list.
+// SetPreferredKey makes a security key the one asked first.
+func (e *Engine) SetPreferredKey(ctx context.Context, id string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	return e.vaults.SetPreferredKey(ctx, id)
+}
+
+func (e *Engine) RenameUnlockMethod(ctx context.Context, id, name string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	return e.vaults.RenameMethod(ctx, id, name)
 }
 
 // simpleRule reports whether the installation uses the rule format with the
@@ -1165,17 +1396,6 @@ func (e *Engine) SetPrimaryMethod(ctx context.Context, id string) error {
 		reason = "Make " + name + " the unlock method Credential Vault asks first"
 	}
 	return e.vaults.SetPrimary(ctx, reason, id)
-}
-
-// UseUnlockMethod re-adds a registered method to the rule.
-func (e *Engine) UseUnlockMethod(ctx context.Context, id string) error {
-	if e == nil {
-		return errors.New("engine: nil engine")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return e.vaults.AddToRule(ctx, "Use "+id+" to unlock", id)
 }
 
 // ErrMoveDisabled is returned by AdoptUnlockRule when NoMigrateEnv is set.

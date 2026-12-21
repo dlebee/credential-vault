@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/boximage"
 	fido2port "github.com/dlebee/credential-vault/core/ports/fido2"
 	passkeyport "github.com/dlebee/credential-vault/core/ports/passkey"
+	"github.com/dlebee/credential-vault/core/ports/releases"
 	"io"
 	"log"
 	"net"
@@ -144,7 +146,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		// Security keys through libfido2. A key's PIN is asked in the
 		// native prompt's PIN window (Prompt below), with secure keyboard
 		// entry.
-		SecurityKeys: securityKeyPort(),
+		SecurityKeys: securityKeyPort(root),
 		MacPassword:  macPw,
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),
@@ -189,7 +191,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// ~/.config/gh link so it follows unlock and lock at once.
 	ghNudge := make(chan struct{}, 1)
 	tee := newEventTee(eng, ghNudge)
-	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box}
+	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box, BoxImage: boxImage(root)}
 	if adder, cmd, ok := claudeCodeHooks(helper); ok {
 		bcfg.ClaudeCode, bcfg.ClaudeCodeCommand = adder, cmd
 	}
@@ -304,6 +306,7 @@ func (a *App) Shutdown() error {
 }
 
 // passkeyPort is the iPhone passkey port, or nil while moreMethods is off.
+// Only the iPhone passkey is still behind it.
 // It returns the interface, so off is a true nil.
 func passkeyPort() passkeyport.Passkey {
 	if moreMethods != "1" {
@@ -312,10 +315,28 @@ func passkeyPort() passkeyport.Passkey {
 	return passkey.New()
 }
 
-// securityKeyPort is the security key port, or nil while moreMethods is off.
-func securityKeyPort() fido2port.Token {
-	if moreMethods != "1" {
+// securityKeys is the FIDO2 port the app uses: real security keys through
+// libfido2. A test build (tag fakes) may replace it with a software key.
+var securityKeys = func(string) *fido2.Token { return fido2.New() }
+
+// securityKeyPort is the security key port. It is always on: security keys
+// are offered in setup, Unlock methods, another method and MCP in every build.
+func securityKeyPort(root string) fido2port.Token {
+	return securityKeys(root)
+}
+
+// boxImage gets the login box's image on first use: release builds download
+// loginbox/v<boximage.Version> from the official repository (its id
+// pinned, the release immutable, every file checked). A dev build uses a
+// locally built image (make -C apps/macos/images/loginbox install) and
+// downloads nothing.
+func boxImage(root string) bridge.BoxImage {
+	if appVersion == "dev" {
 		return nil
 	}
-	return fido2.New()
+	return &boximage.Fetcher{
+		Dir:    filepath.Join(root, "loginbox"),
+		Source: officialGitHub(),
+		Repo:   releases.Repo{Owner: officialOwner, Name: officialName},
+	}
 }

@@ -18,10 +18,10 @@ var appVersion = "dev"
 var passkeyRP = ""
 
 // moreMethods turns on the unlock methods that are not released yet: the
-// security key and the iPhone passkey. Off unless a build sets
-// -ldflags "-X main.moreMethods=1". Off, the app gives the core no port for
-// them, so they are not offered anywhere (setup, Unlock methods, another
-// method, MCP) and no installation can come to rely on one.
+// iPhone passkey. Off unless a build sets -ldflags "-X main.moreMethods=1".
+// Off, the app gives the core no port for it, so it is not offered anywhere
+// (setup, Unlock methods, another method, MCP) and no installation can come
+// to rely on one. The security key is not behind it any more.
 var moreMethods = ""
 
 // DefaultRoot is ~/.cv, or CV_ROOT when it is an absolute path (to run a

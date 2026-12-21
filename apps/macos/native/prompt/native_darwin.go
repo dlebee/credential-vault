@@ -9,12 +9,13 @@ package prompt
 int cv_prompt_ask_secret(const char *vault, const char *plugin, const char *reason, const char *label, int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_show_recovery(const char *code, int64_t token, char **err);
 int cv_prompt_ask_recovery(int64_t token, uint8_t **out, long *outLen, char **err);
-int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
+int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, const char *skipLabel, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
 int cv_prompt_show_pairing(const char *name, const char *code, int64_t token, char **err);
 int cv_prompt_review_hosts(const char *vault, const char *plugin, const char *hosts, const char *reason, const char *fingerprint, int64_t token, char **err);
 int cv_prompt_ask_pin(const char *reason, int32_t retries, int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_confirm_approval(const char *vault, const char *reason, const char *method, int64_t token, char **err);
 void cv_prompt_confirm_layout(const char *reason, double *textHeight, double *reasonHeight, double *panelHeight);
+int cv_prompt_snapshot(const char *kind, int32_t theme, const char *iconPath, const char *outPath, double *width, double *height);
 void cv_prompt_cancel(int64_t token);
 void cv_prompt_main_init(void);
 void cv_prompt_main_run(void);
@@ -117,9 +118,19 @@ func (nativeUI) checkRecovery(ctx context.Context, groupA, groupB int) ([]byte, 
 	var outA, outB *C.uint8_t
 	var lenA, lenB C.long
 	var cerr *C.char
-	rc := C.cv_prompt_check_recovery(C.int32_t(groupA), C.int32_t(groupB), C.int64_t(token), &outA, &lenA, &outB, &lenB, &cerr)
+	var cskip *C.char
+	if l := skipCheckLabel.Load(); l != nil && *l != "" {
+		cskip = C.CString(*l)
+		defer C.free(unsafe.Pointer(cskip))
+	}
+	rc := C.cv_prompt_check_recovery(C.int32_t(groupA), C.int32_t(groupB), cskip, C.int64_t(token), &outA, &lenA, &outB, &lenB, &cerr)
 	stop()
 	detail := takeErr(cerr)
+	if int32(rc) == codeSkipped {
+		freeBuf(outA, lenA)
+		freeBuf(outB, lenB)
+		return nil, nil, errCheckSkipped
+	}
 	a, err := finishBytes(ctx, rc, outA, lenA, detail)
 	if err != nil {
 		freeBuf(outB, lenB)
@@ -272,4 +283,31 @@ func confirmLayout(reason string) (text, box, panel float64) {
 	var t, b, p C.double
 	C.cv_prompt_confirm_layout(c, &t, &b, &p)
 	return float64(t), float64(b), float64(p)
+}
+
+// snapshot draws one native window (kind: secret, pin-8, pin-2, pin-0,
+// confirm, recovery-show, recovery-check, recovery-ask, pairing, hosts),
+// with stand-in content, to a PNG at out without showing it. theme is
+// "light", "dark" or "" (the app's). icon is a PNG for the app icon, or ""
+// for the running app's. It needs AppKit's main loop (tests tagged render
+// start it). Returns the window's content size in points.
+func snapshot(kind, theme, icon, out string) (w, h float64, err error) {
+	ckind := C.CString(kind)
+	cicon := C.CString(icon)
+	cout := C.CString(out)
+	defer C.free(unsafe.Pointer(ckind))
+	defer C.free(unsafe.Pointer(cicon))
+	defer C.free(unsafe.Pointer(cout))
+	var t C.int32_t
+	switch theme {
+	case "light":
+		t = 1
+	case "dark":
+		t = 2
+	}
+	var cw, ch C.double
+	if rc := C.cv_prompt_snapshot(ckind, t, cicon, cout, &cw, &ch); rc != 0 {
+		return 0, 0, fmt.Errorf("prompt: %s window snapshot failed (%d)", kind, int(rc))
+	}
+	return float64(cw), float64(ch), nil
 }

@@ -107,6 +107,12 @@ func (k *Key) checkPIN(ctx context.Context, ask port.PINFunc) error {
 }
 
 func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.Credential, error) {
+	return t.EnrollExcluding(ctx, rp, ask, nil)
+}
+
+// EnrollExcluding registers a plugged-in key that holds none of the excluded
+// credentials; if every plugged-in key holds one it is port.ErrAlreadyRegistered.
+func (t *Token) EnrollExcluding(ctx context.Context, rp string, ask port.PINFunc, exclude []port.Credential) (port.Credential, error) {
 	if err := ctx.Err(); err != nil {
 		return port.Credential{}, fmt.Errorf("%w: %w", port.ErrNotTouched, err)
 	}
@@ -114,7 +120,16 @@ func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.C
 	if len(ks) == 0 {
 		return port.Credential{}, port.ErrNoKey
 	}
-	k := ks[0]
+	var k *Key
+	for _, cand := range ks {
+		if !cand.holdsAny(rp, exclude) {
+			k = cand
+			break
+		}
+	}
+	if k == nil {
+		return port.Credential{}, port.ErrAlreadyRegistered
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	uv := k.pin != ""
@@ -175,4 +190,28 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 		return m.Sum(nil), nil
 	}
 	return nil, port.ErrNoCredential
+}
+
+// holdsAny reports whether the key holds one of the credentials for rp.
+func (k *Key) holdsAny(rp string, cs []port.Credential) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, c := range cs {
+		for i := range k.creds {
+			if hmac.Equal(k.creds[i].id, c.ID) && k.creds[i].rp == rp {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PresentOther reports whether a plugged-in key holds none of the credentials.
+func (t *Token) PresentOther(ctx context.Context, rp string, exclude []port.Credential) bool {
+	for _, k := range t.plugged() {
+		if !k.holdsAny(rp, exclude) {
+			return true
+		}
+	}
+	return false
 }

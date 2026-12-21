@@ -121,13 +121,24 @@ func TestAddStopAndUseTheMacPassword(t *testing.T) {
 	if len(st.Slots) != 1 || len(st.Slots[0]) != 2 || st.Slots[0][1] != vaults.MethodMacPassword || !st.OtherMethods {
 		t.Fatalf("%+v", st)
 	}
+	// Removing it forgets it; adding it again is a normal add.
 	h.approve(1)
-	if err := h.eng.StopUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
+	if err := h.eng.RemoveUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
 		t.Fatal(err)
 	}
+	if st, _ = h.eng.UnlockSettings(ctx); len(st.Methods) != 1 {
+		t.Fatalf("after removing: %d methods, want 1", len(st.Methods))
+	}
 	h.approve(1)
-	if err := h.eng.UseUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
+	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodMacPassword, ""); err != nil {
 		t.Fatal(err)
+	}
+	// Removed and added again: still the plain Mac password, never "macpassword-2".
+	st, _ = h.eng.UnlockSettings(ctx)
+	for _, m := range st.Methods {
+		if m.Kind == vaults.MethodMacPassword && m.ID != vaults.MethodMacPassword {
+			t.Fatalf("the Mac password came back as %q", m.ID)
+		}
 	}
 	// Without a login password it is not offered again (as a second one).
 	h.enc.SimulateNoPassword(true)
@@ -224,5 +235,52 @@ func TestTouchIDNotOfferedWithoutASensor(t *testing.T) {
 	}
 	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodTouchID, ""); err == nil {
 		t.Fatal("added Touch ID on a Mac without it")
+	}
+}
+
+// Several methods and no default: the app does not pick one, it says a default
+// is needed. The default method cannot be removed or stopped; after another
+// becomes the default, the old one can go.
+func TestTheDefaultMethodCannotBeRemoved(t *testing.T) {
+	h := newPwHarness(t, biometric.Available)
+	ctx := context.Background()
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.SetupFinish(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.AddUnlockMethod(ctx, vaults.MethodTouchID, ""); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := h.eng.UnlockSettings(ctx)
+	if st.Primary != "" || !st.NeedsDefault {
+		t.Fatalf("primary %q needsDefault %v: nothing may be picked for the person, and a default is needed", st.Primary, st.NeedsDefault)
+	}
+	h.approve(1)
+	if err := h.eng.SetPrimaryMethod(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = h.eng.UnlockSettings(ctx); st.NeedsDefault || st.Primary != vaults.MethodMacPassword {
+		t.Fatalf("after choosing: primary %q needsDefault %v", st.Primary, st.NeedsDefault)
+	}
+	// The default cannot be removed.
+	if err := h.eng.RemoveUnlockMethod(ctx, vaults.MethodMacPassword); !errors.Is(err, vaults.ErrDefaultMethod) {
+		t.Fatalf("removing the default: %v, want ErrDefaultMethod", err)
+	}
+	// Another becomes the default; the old one can go.
+	h.approve(1)
+	if err := h.eng.SetPrimaryMethod(ctx, vaults.MethodTouchID); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.RemoveUnlockMethod(ctx, vaults.MethodMacPassword); err != nil {
+		t.Fatalf("removing a method that is not the default: %v", err)
+	}
+	st, _ = h.eng.UnlockSettings(ctx)
+	if st.Primary != vaults.MethodTouchID || len(st.Methods) != 1 || st.NeedsDefault {
+		t.Fatalf("after: primary %q, %d methods", st.Primary, len(st.Methods))
 	}
 }

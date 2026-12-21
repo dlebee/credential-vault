@@ -63,120 +63,547 @@ private func ensureApp() {
     }
 }
 
-private let bg = NSColor(calibratedRed: 0x1e/255.0, green: 0x23/255.0, blue: 0x29/255.0, alpha: 1)
-private let ink = NSColor(calibratedRed: 0xee/255.0, green: 0xf2/255.0, blue: 0xf0/255.0, alpha: 1)
-private let muted = NSColor(calibratedRed: 0x9a/255.0, green: 0xa5/255.0, blue: 0xae/255.0, alpha: 1)
-private let fieldBg = NSColor(calibratedRed: 0x0e/255.0, green: 0x11/255.0, blue: 0x14/255.0, alpha: 1)
-private let accent = NSColor(calibratedRed: 0x5c/255.0, green: 0xd6/255.0, blue: 0x99/255.0, alpha: 1)
-private let line = NSColor(calibratedRed: 0x3a/255.0, green: 0x43/255.0, blue: 0x4e/255.0, alpha: 1)
+// ---- The app's theme, natively ----------------------------------------
+// Every window in this file is drawn in Credential Vault's own look, from
+// this one place: the colour tokens of ui/src/tokens.css (dark and light),
+// the fonts of the type scale, the app icon in a header, the step view's
+// buttons, and the "Drawn by Credential Vault" line. A window builds its
+// content with ThemeSheet and gets all of it. Every colour is dynamic, so
+// it resolves against the window's appearance when drawn.
 
-private func labelView(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSTextField {
-    let v = NSTextField(labelWithString: text)
-    v.font = NSFont.systemFont(ofSize: size, weight: weight)
+private func hex(_ v: UInt32) -> NSColor {
+    NSColor(
+        srgbRed: CGFloat((v >> 16) & 0xff) / 255.0,
+        green: CGFloat((v >> 8) & 0xff) / 255.0,
+        blue: CGFloat(v & 0xff) / 255.0,
+        alpha: 1
+    )
+}
+
+// token is one colour token: its value in the dark theme and in the light.
+private func token(_ dark: UInt32, _ light: UInt32) -> NSColor {
+    let d = hex(dark), l = hex(light)
+    return NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? d : l
+    }
+}
+
+private enum Theme {
+    static let surface = token(0x171a1f, 0xffffff)
+    static let surfaceRaised = token(0x21262e, 0xeef2f0)
+    static let inputBg = token(0x12151a, 0xffffff)
+    static let codeBg = token(0x0e1114, 0xeef2f0)
+    static let line = token(0x2c333c, 0xd9dfdc)
+    static let lineStrong = token(0x4a5462, 0x8f9a95)
+    static let ink = token(0xeef2f0, 0x111418)
+    static let inkMuted = token(0x9aa5ae, 0x4f5a63)
+    static let accent = token(0x5cd699, 0x1f7a52)
+    static let onAccent = token(0x0b1f15, 0xffffff)
+    static let focus = token(0x6be6a8, 0x1f7a52)
+    static let warning = token(0xf2b84b, 0x8a5a00)
+    static let warningSoft = token(0x2a2112, 0xfbf0d9)
+    static let warningLine = token(0x6b5124, 0xe6c98f)
+
+    // The type scale's families: --font-display ("Space Grotesk", "Inter",
+    // system-ui) and --font-sans ("Inter", system-ui), the first installed.
+    // --font-mono is the system's monospaced font.
+    static func display(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        family(["Space Grotesk", "Inter"], size, weight)
+    }
+
+    static func sans(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        family(["Inter"], size, weight)
+    }
+
+    static func mono(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+    }
+
+    private static func family(_ names: [String], _ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        for name in names {
+            let d = NSFontDescriptor(fontAttributes: [
+                .family: name,
+                .traits: [NSFontDescriptor.TraitKey.weight: weight],
+            ])
+            if let f = NSFont(descriptor: d, size: size), f.familyName == name {
+                return f
+            }
+        }
+        return NSFont.systemFont(ofSize: size, weight: weight)
+    }
+}
+
+// appAppearance is the theme the user picked in Credential Vault, as the
+// main window carries it (webview_darwin.m applyWindowTheme): Aqua for
+// light, DarkAqua for dark, nil for "Match the Mac" (follow the system).
+// The main window is the one with the "cv.main" toolbar.
+private func appAppearance() -> NSAppearance? {
+    for w in NSApp.windows where w.toolbar?.identifier == "cv.main" {
+        return w.appearance
+    }
+    return nil
+}
+
+// snapshotIcon stands in for the app icon when a window is drawn to an
+// image by a test binary, which has no icon of its own.
+private var snapshotIcon: NSImage?
+
+// themeStyle is every themed window's style: a title bar (for the close
+// button) that the theme's surface shows through.
+private let themeStyle: NSWindow.StyleMask = [.titled, .closable, .fullSizeContentView]
+
+// themePanel sets up a window built with themeStyle: floating, its title
+// kept for accessibility but not drawn, in the app's theme.
+/// centerOverMain puts a secure window in the middle of the app's main window
+/// (on the same screen), after its size is known. NSWindow.center() would put
+/// it in the upper third of whichever screen it picks. With no visible main
+/// window it falls back to the middle of the main screen.
+func centerOverMain(_ panel: NSWindow) {
+    let main = NSApp.windows.first { $0 !== panel && !($0 is NSPanel) && $0.isVisible && !$0.isMiniaturized }
+    let size = panel.frame.size
+    var frame: NSRect
+    var visible: NSRect
+    if let m = main {
+        frame = m.frame
+        visible = (m.screen ?? NSScreen.main)?.visibleFrame ?? frame
+    } else {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        frame = visible
+    }
+    var origin = NSPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+    // Keep it fully on that screen.
+    origin.x = min(max(origin.x, visible.minX), visible.maxX - size.width)
+    origin.y = min(max(origin.y, visible.minY), visible.maxY - size.height)
+    panel.setFrameOrigin(origin)
+}
+
+private func themePanel(_ p: NSPanel, title: String) {
+    p.title = title
+    p.titleVisibility = .hidden
+    p.titlebarAppearsTransparent = true
+    p.isMovableByWindowBackground = true
+    p.isFloatingPanel = true
+    p.isReleasedWhenClosed = false
+    p.backgroundColor = Theme.surface
+    p.appearance = appAppearance()
+}
+
+// ThemeRoot fills the window with the theme's surface, behind the
+// transparent title bar too.
+private final class ThemeRoot: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.surface.setFill()
+        bounds.fill()
+    }
+}
+
+// ThemeBox is a rounded box: a field's frame, a notice, a code block, the
+// footer's rule.
+private final class ThemeBox: NSView {
+    var fill: NSColor?
+    var stroke: NSColor?
+    var strokeWidth: CGFloat = 1
+    var radius: CGFloat = 6
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let inset = stroke == nil ? 0 : strokeWidth / 2
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
+        if let fill { fill.setFill(); path.fill() }
+        if let stroke { stroke.setStroke(); path.lineWidth = strokeWidth; path.stroke() }
+    }
+}
+
+// ThemeButton is the step view's button, 28 pt tall with 6 pt corners and
+// 13 pt medium text: .btn.p (primary: accent fill, on-accent text), .btn
+// (secondary: raised fill, strong line) or .btn.q (quiet: muted text).
+// Disabled, it is drawn at 45%.
+private final class ThemeButton: NSButton {
+    enum Kind { case primary, secondary, quiet }
+    let kind: Kind
+    static let height: CGFloat = 28
+    static let textFont = Theme.sans(13, .medium)
+
+    init(_ title: String, _ kind: Kind, target: AnyObject? = nil, action: Selector? = nil) {
+        self.kind = kind
+        super.init(frame: .zero)
+        self.title = title
+        self.target = target
+        self.action = action
+        isBordered = false
+        setButtonType(.momentaryPushIn)
+        font = ThemeButton.textFont
+        let w = (title as NSString).size(withAttributes: [.font: ThemeButton.textFont]).width
+        setFrameSize(NSSize(width: max(72, ceil(w) + 24), height: ThemeButton.height))
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isEnabled: Bool {
+        didSet { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let down = isHighlighted && isEnabled
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+        var textColor: NSColor
+        switch kind {
+        case .primary:
+            (down ? Theme.accent.blended(withFraction: 0.18, of: .black) ?? Theme.accent : Theme.accent).setFill()
+            path.fill()
+            textColor = Theme.onAccent
+        case .secondary:
+            (down ? Theme.line : Theme.surfaceRaised).setFill()
+            path.fill()
+            Theme.lineStrong.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+            textColor = Theme.ink
+        case .quiet:
+            if down {
+                Theme.surfaceRaised.setFill()
+                path.fill()
+            }
+            textColor = down ? Theme.ink : Theme.inkMuted
+        }
+        if !isEnabled {
+            textColor = textColor.withAlphaComponent(0.45)
+        }
+        let attrs: [NSAttributedString.Key: Any] = [.font: ThemeButton.textFont, .foregroundColor: textColor]
+        let s = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(
+            at: NSPoint(x: (bounds.width - s.width) / 2, y: (bounds.height - s.height) / 2),
+            withAttributes: attrs
+        )
+        if !isEnabled, kind != .quiet {
+            Theme.surface.withAlphaComponent(0.55).setFill()
+            path.fill()
+        }
+    }
+}
+
+private func themedLabel(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
+    let v = NSTextField(wrappingLabelWithString: text)
+    v.font = font
     v.textColor = color
-    v.backgroundColor = .clear
-    v.isBezeled = false
-    v.isEditable = false
     v.drawsBackground = false
-    v.lineBreakMode = .byWordWrapping
-    v.maximumNumberOfLines = 0
+    v.isBezeled = false
+    v.isBordered = false
+    v.isEditable = false
+    v.isSelectable = false
+    v.preferredMaxLayoutWidth = width
+    let h = v.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)).height ?? 18
+    v.frame = NSRect(x: 0, y: 0, width: width, height: ceil(h))
     return v
 }
 
+// ThemeSheet lays out a themed window from the top down: the header with
+// the app icon, text, fields in the UI's .inp box, notices, any other
+// view, and the footer with the provenance line and the buttons. install
+// sizes the window to its content. Fields' boxes take the focus colour
+// while their field is being typed in.
+private final class ThemeSheet {
+    static let pad: CGFloat = 24
+    static let fieldHeight: CGFloat = 36
+    let width: CGFloat
+    let root: ThemeRoot
+    private(set) var y: CGFloat = 40 // below the window buttons
+    private var fields: [(NSTextField, ThemeBox)] = []
+    private var observer: NSObjectProtocol?
+
+    var inner: CGFloat { width - 2 * ThemeSheet.pad }
+
+    init(width: CGFloat) {
+        self.width = width
+        root = ThemeRoot(frame: NSRect(x: 0, y: 0, width: width, height: 100))
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func gap(_ g: CGFloat) { y += g }
+
+    // header is the app icon, "Credential Vault", the heading and an
+    // optional line under it (such as the vault).
+    func header(_ heading: String, sub: String? = nil) {
+        let pad = ThemeSheet.pad
+        let icon = NSImageView(frame: NSRect(x: pad, y: y, width: 44, height: 44))
+        icon.image = snapshotIcon ?? NSApp.applicationIconImage
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        root.addSubview(icon)
+
+        let x = pad + 44 + 14
+        let w = width - x - pad
+        let app = themedLabel("Credential Vault", font: Theme.sans(12, .medium), color: Theme.inkMuted, width: w)
+        app.setFrameOrigin(NSPoint(x: x, y: y + 2))
+        root.addSubview(app)
+        let head = themedLabel(heading, font: Theme.display(18, .medium), color: Theme.ink, width: w)
+        head.setFrameOrigin(NSPoint(x: x, y: app.frame.maxY + 2))
+        root.addSubview(head)
+        var bottom = head.frame.maxY
+        if let sub, !sub.isEmpty {
+            let s = themedLabel(sub, font: Theme.sans(12.5, .regular), color: Theme.inkMuted, width: w)
+            s.setFrameOrigin(NSPoint(x: x, y: bottom + 2))
+            root.addSubview(s)
+            bottom = s.frame.maxY
+        }
+        y = max(icon.frame.maxY, bottom) + 16
+    }
+
+    // text is a wrapping paragraph across the window. minHeight keeps room
+    // for it (the confirmation's reason box).
+    @discardableResult
+    func text(_ s: String, font: NSFont = Theme.sans(13.5, .regular), color: NSColor = Theme.ink, minHeight: CGFloat = 0, after: CGFloat = 12) -> NSTextField {
+        let v = themedLabel(s, font: font, color: color, width: inner)
+        v.frame = NSRect(x: ThemeSheet.pad, y: y, width: inner, height: max(v.frame.height, minHeight))
+        root.addSubview(v)
+        y = v.frame.maxY + after
+        return v
+    }
+
+    func label(_ s: String) {
+        text(s, font: Theme.sans(11.5, .medium), color: Theme.inkMuted, after: 6)
+    }
+
+    // fieldBox puts f in the UI's .inp box at x on the current line.
+    @discardableResult
+    func fieldBox(_ f: NSTextField, x: CGFloat, width w: CGFloat, mono: Bool = false, placeholder: String = "") -> ThemeBox {
+        let box = ThemeBox(frame: NSRect(x: x, y: y, width: w, height: ThemeSheet.fieldHeight))
+        box.fill = Theme.inputBg
+        box.stroke = Theme.lineStrong
+        f.font = mono ? Theme.mono(15, .regular) : Theme.sans(15, .regular)
+        f.textColor = Theme.ink
+        f.isBezeled = false
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.isEditable = true
+        f.isSelectable = true
+        f.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .font: Theme.sans(14, .regular), .foregroundColor: Theme.inkMuted,
+        ])
+        let fh = ceil(f.cell?.cellSize.height ?? 20)
+        f.frame = NSRect(x: 12, y: (ThemeSheet.fieldHeight - fh) / 2, width: w - 24, height: fh)
+        box.addSubview(f)
+        root.addSubview(box)
+        fields.append((f, box))
+        return box
+    }
+
+    func field(_ f: NSTextField, mono: Bool = false, placeholder: String = "") {
+        fieldBox(f, x: ThemeSheet.pad, width: inner, mono: mono, placeholder: placeholder)
+        y += ThemeSheet.fieldHeight + 12
+    }
+
+    // fieldRow is labelled fields side by side.
+    func fieldRow(_ items: [(String, NSTextField)], mono: Bool = false) {
+        let n = CGFloat(items.count)
+        let gapX: CGFloat = 16
+        let w = (inner - gapX * (n - 1)) / n
+        let top = y
+        for (i, item) in items.enumerated() {
+            let x = ThemeSheet.pad + CGFloat(i) * (w + gapX)
+            let l = themedLabel(item.0, font: Theme.sans(11.5, .medium), color: Theme.inkMuted, width: w)
+            l.setFrameOrigin(NSPoint(x: x, y: top))
+            root.addSubview(l)
+            y = l.frame.maxY + 6
+            fieldBox(item.1, x: x, width: w, mono: mono)
+            y = top
+        }
+        y = top + 15 + 6 + ThemeSheet.fieldHeight + 12
+    }
+
+    // notice is the UI's warning status box.
+    func notice(_ s: String) {
+        let t = themedLabel(s, font: Theme.sans(12.5, .medium), color: Theme.warning, width: inner - 24)
+        let box = ThemeBox(frame: NSRect(x: ThemeSheet.pad, y: y, width: inner, height: t.frame.height + 14))
+        box.fill = Theme.warningSoft
+        box.stroke = Theme.warningLine
+        box.radius = 8
+        t.setFrameOrigin(NSPoint(x: 12, y: 7))
+        box.addSubview(t)
+        root.addSubview(box)
+        y = box.frame.maxY + 12
+    }
+
+    // place adds any view across the window at the current line.
+    func place(_ v: NSView, height: CGFloat, after: CGFloat = 12) {
+        v.frame = NSRect(x: ThemeSheet.pad, y: y, width: v is ThemeButton ? v.frame.width : inner, height: height)
+        root.addSubview(v)
+        y += height + after
+    }
+
+    // codeBox is the UI's code block: a rounded --code-bg box.
+    func codeBox(height: CGFloat) -> ThemeBox {
+        let box = ThemeBox()
+        box.fill = Theme.codeBg
+        box.stroke = Theme.line
+        box.radius = 8
+        place(box, height: height)
+        return box
+    }
+
+    // scrollingText is read-only, selectable text in a field box that
+    // scrolls: a plugin's addresses or words.
+    func scrollingText(_ s: String, mono: Bool, height: CGFloat, after: CGFloat = 12) {
+        let box = ThemeBox()
+        box.fill = Theme.inputBg
+        box.stroke = Theme.line
+        place(box, height: height, after: after)
+        let scroll = NSScrollView(frame: box.bounds.insetBy(dx: 1, dy: 4))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        let view = NSTextView(frame: scroll.contentView.bounds)
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.drawsBackground = false
+        view.textColor = Theme.ink
+        view.font = mono ? Theme.mono(12, .regular) : Theme.sans(12.5, .regular)
+        view.textContainerInset = NSSize(width: 8, height: 2)
+        view.autoresizingMask = [.width]
+        view.isVerticallyResizable = true
+        view.textContainer?.widthTracksTextView = true
+        view.string = s
+        scroll.documentView = view
+        box.addSubview(scroll)
+    }
+
+    // footer is a rule, the lock and provenance line, and the buttons,
+    // right-aligned in the order given.
+    func footer(_ buttons: [ThemeButton], provenance: String = "Drawn by Credential Vault", leading: ThemeButton? = nil) {
+        let pad = ThemeSheet.pad
+        y += 8
+        let rule = ThemeBox(frame: NSRect(x: 0, y: y, width: width, height: 1))
+        rule.fill = Theme.line
+        rule.radius = 0
+        root.addSubview(rule)
+        y += 1 + 14
+
+        var x = width - pad
+        for b in buttons.reversed() {
+            x -= b.frame.width
+            b.setFrameOrigin(NSPoint(x: x, y: y))
+            root.addSubview(b)
+            x -= 8
+        }
+        if let lead = leading {
+            // An extra button at the left of the same row; the provenance
+            // line then sits on its own row below.
+            lead.setFrameOrigin(NSPoint(x: pad, y: y))
+            root.addSubview(lead)
+            y += ThemeButton.height + 12
+            x = width - pad
+        }
+        let noteX = pad + 19
+        let note = themedLabel(provenance, font: Theme.sans(11.5, .regular), color: Theme.inkMuted, width: max(120, x - noteX))
+        let rowH = max(ThemeButton.height, note.frame.height)
+        note.setFrameOrigin(NSPoint(x: noteX, y: y + (rowH - note.frame.height) / 2))
+        root.addSubview(note)
+        let lock = NSImageView(frame: NSRect(x: pad, y: y + (rowH - 14) / 2, width: 13, height: 14))
+        if let img = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil) {
+            lock.image = img.withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+            lock.contentTintColor = Theme.accent
+        }
+        root.addSubview(lock)
+        y += rowH + 16
+    }
+
+    // install makes this the window's content, sized to it, and keeps the
+    // fields' boxes in step with which field is being typed in.
+    func install(in panel: NSPanel) {
+        root.setFrameSize(NSSize(width: width, height: y))
+        panel.setContentSize(root.frame.size)
+        panel.contentView = root
+        centerOverMain(panel)
+        observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.didUpdateNotification, object: panel, queue: nil
+        ) { [weak self, weak panel] _ in
+            guard let self, let panel else { return }
+            self.refreshFocus(panel)
+        }
+    }
+
+    func refreshFocus(_ panel: NSWindow) {
+        let responder = panel.firstResponder
+        for (f, box) in fields {
+            let typing = panel.isKeyWindow && (responder === f || ((responder as? NSText)?.delegate as AnyObject?) === f)
+            let stroke = typing ? Theme.focus : Theme.lineStrong
+            let width: CGFloat = typing ? 2 : 1
+            if box.stroke !== stroke || box.strokeWidth != width {
+                box.stroke = stroke
+                box.strokeWidth = width
+                box.needsDisplay = true
+            }
+        }
+    }
+}
+
+// SecureInput turns Secure Keyboard Entry on while a window is key, for
+// the windows where something secret is typed.
+private struct SecureInput {
+    private var on = false
+
+    mutating func enable() {
+        if !on {
+            EnableSecureEventInput()
+            on = true
+        }
+    }
+
+    mutating func disable() {
+        if on {
+            DisableSecureEventInput()
+            on = false
+        }
+    }
+}
+
+// ---- The windows --------------------------------------------------------
+
+// SecretPanel asks for a plugin's secret (a token, a password). The value
+// is typed in an NSSecureTextField with Secure Keyboard Entry on while
+// the window is key.
 private final class SecretPanel: NSPanel, NSWindowDelegate {
     let field = NSSecureTextField(frame: .zero)
     var accepted = false
-    private var secureOn = false
+    private var secure = SecureInput()
+    private var themeSheet: ThemeSheet?
 
     init(vault: String, plugin: String, reason: String, fieldLabel: String) {
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 280),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        title = "\(plugin) wants a \(fieldLabel)"
-        isFloatingPanel = true
-        isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 480, height: 300), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: "\(plugin) wants a \(fieldLabel)")
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
-
-        let heading = labelView("\(plugin) wants a \(fieldLabel)", size: 15, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: 230, width: 416, height: 22)
-        root.addSubview(heading)
-
-        let vaultLine = labelView("For vault \(vault)", size: 12.5, weight: .regular, color: muted)
-        vaultLine.frame = NSRect(x: 22, y: 210, width: 416, height: 18)
-        root.addSubview(vaultLine)
-
-        let reasonView = labelView(reason, size: 13, weight: .regular, color: NSColor(calibratedWhite: 0.79, alpha: 1))
-        reasonView.frame = NSRect(x: 22, y: 150, width: 416, height: 54)
-        root.addSubview(reasonView)
-
-        let lbl = labelView(fieldLabel, size: 12, weight: .medium, color: muted)
-        lbl.frame = NSRect(x: 22, y: 128, width: 416, height: 16)
-        root.addSubview(lbl)
-
-        field.frame = NSRect(x: 22, y: 88, width: 416, height: 34)
-        field.font = NSFont.systemFont(ofSize: 15)
-        field.textColor = ink
-        field.backgroundColor = fieldBg
-        field.isBezeled = true
-        field.focusRingType = .exterior
-        field.placeholderString = ""
-        root.addSubview(field)
-
-        let note = labelView("Drawn by Credential Vault, not by the plugin", size: 11.5, weight: .regular, color: muted)
-        note.frame = NSRect(x: 22, y: 28, width: 240, height: 16)
-        root.addSubview(note)
-
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
-        cancel.bezelStyle = .rounded
-        cancel.frame = NSRect(x: 250, y: 22, width: 80, height: 28)
-        root.addSubview(cancel)
-
-        let save = NSButton(title: "Save to \(vault)", target: self, action: #selector(onSave))
-        save.bezelStyle = .rounded
-        save.keyEquivalent = "\r"
-        save.frame = NSRect(x: 336, y: 22, width: 102, height: 28)
-        root.addSubview(save)
-
+        let s = ThemeSheet(width: 480)
+        s.header("\(plugin) wants a \(fieldLabel)", sub: "For vault \(vault)")
+        s.text(reason, after: 16)
+        s.label(fieldLabel)
+        field.setAccessibilityLabel(fieldLabel)
+        s.field(field)
+        s.footer([
+            ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel)),
+            ThemeButton("Save to \(vault)", .primary, target: self, action: #selector(onSave)),
+        ], provenance: "Drawn by Credential Vault, not by the plugin")
+        s.root.subviews.compactMap { $0 as? ThemeButton }.forEach {
+            $0.keyEquivalent = $0.kind == .primary ? "\r" : "\u{1b}"
+        }
+        s.install(in: self)
+        themeSheet = s
         initialFirstResponder = field
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        enableSecure()
+        secure.enable()
         makeFirstResponder(field)
     }
 
-    func windowDidResignKey(_ notification: Notification) {
-        disableSecure()
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        disableSecure()
-    }
-
-    private func enableSecure() {
-        if !secureOn {
-            EnableSecureEventInput()
-            secureOn = true
-        }
-    }
-
-    private func disableSecure() {
-        if secureOn {
-            DisableSecureEventInput()
-            secureOn = false
-        }
-    }
+    func windowDidResignKey(_ notification: Notification) { secure.disable() }
+    func windowWillClose(_ notification: Notification) { secure.disable() }
 
     @objc func onCancel() {
         accepted = false
@@ -197,104 +624,58 @@ private final class SecretPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// pinTriesLine is what the PIN window says about the key's tries. Each
+// wrong PIN costs one; the key says how many are left.
+private func pinTriesLine(_ retries: Int32) -> String {
+    if retries <= 0 { return "The key checks the PIN; Credential Vault does not keep it." }
+    return retries == 1
+        ? "1 try left before the key locks its PIN."
+        : "\(retries) tries left before the key locks its PIN."
+}
+
 // PinPanel asks for a security key's PIN. Like SecretPanel it uses an
 // NSSecureTextField and turns Secure Keyboard Entry on while it is key.
+// The PIN stays in this native window: it never reaches the web view.
+// Three or fewer tries left show as a warning.
 private final class PinPanel: NSPanel, NSWindowDelegate {
     let field = NSSecureTextField(frame: .zero)
     var accepted = false
-    private var secureOn = false
+    private var secure = SecureInput()
+    private var themeSheet: ThemeSheet?
 
     init(reason: String, retries: Int32) {
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 250),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        title = "Security key PIN"
-        isFloatingPanel = true
-        isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 440, height: 300), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: "Security key PIN")
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
-
-        let heading = labelView("Enter your security key's PIN", size: 15, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: 200, width: 416, height: 22)
-        root.addSubview(heading)
-
-        let reasonView = labelView(reason, size: 13, weight: .regular, color: NSColor(calibratedWhite: 0.79, alpha: 1))
-        reasonView.frame = NSRect(x: 22, y: 160, width: 416, height: 36)
-        root.addSubview(reasonView)
-
-        var left = "The key checks the PIN; Credential Vault does not keep it."
-        if retries > 0 {
-            left = retries == 1
-                ? "1 try left before the key locks its PIN."
-                : "\(retries) tries left before the key locks its PIN."
+        let s = ThemeSheet(width: 440)
+        s.header("Enter your security key's PIN")
+        s.text(reason, after: 16)
+        s.label("PIN")
+        field.setAccessibilityLabel("Security key PIN")
+        s.field(field)
+        if retries > 0 && retries <= 3 {
+            s.notice(pinTriesLine(retries))
+        } else {
+            s.text(pinTriesLine(retries), font: Theme.sans(12.5, .regular), color: Theme.inkMuted)
         }
-        let retriesView = labelView(left, size: 12, weight: retries > 0 && retries <= 3 ? .semibold : .regular, color: muted)
-        retriesView.frame = NSRect(x: 22, y: 136, width: 416, height: 18)
-        root.addSubview(retriesView)
-
-        field.frame = NSRect(x: 22, y: 88, width: 416, height: 34)
-        field.font = NSFont.systemFont(ofSize: 15)
-        field.textColor = ink
-        field.backgroundColor = fieldBg
-        field.isBezeled = true
-        field.focusRingType = .exterior
-        field.placeholderString = ""
-        root.addSubview(field)
-
-        let note = labelView("Drawn by Credential Vault", size: 11.5, weight: .regular, color: muted)
-        note.frame = NSRect(x: 22, y: 28, width: 220, height: 16)
-        root.addSubview(note)
-
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
-        cancel.bezelStyle = .rounded
-        cancel.frame = NSRect(x: 250, y: 22, width: 80, height: 28)
-        root.addSubview(cancel)
-
-        let ok = NSButton(title: "Continue", target: self, action: #selector(onContinue))
-        ok.bezelStyle = .rounded
+        let cancel = ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel))
+        cancel.keyEquivalent = "\u{1b}"
+        let ok = ThemeButton("Continue", .primary, target: self, action: #selector(onContinue))
         ok.keyEquivalent = "\r"
-        ok.frame = NSRect(x: 336, y: 22, width: 102, height: 28)
-        root.addSubview(ok)
-
+        s.footer([cancel, ok])
+        s.install(in: self)
+        themeSheet = s
         initialFirstResponder = field
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        enableSecure()
+        secure.enable()
         makeFirstResponder(field)
     }
 
-    func windowDidResignKey(_ notification: Notification) {
-        disableSecure()
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        disableSecure()
-    }
-
-    private func enableSecure() {
-        if !secureOn {
-            EnableSecureEventInput()
-            secureOn = true
-        }
-    }
-
-    private func disableSecure() {
-        if secureOn {
-            DisableSecureEventInput()
-            secureOn = false
-        }
-    }
+    func windowDidResignKey(_ notification: Notification) { secure.disable() }
+    func windowWillClose(_ notification: Notification) { secure.disable() }
 
     @objc func onCancel() {
         accepted = false
@@ -318,9 +699,12 @@ private final class PinPanel: NSPanel, NSWindowDelegate {
 // confirmLayout is the confirmation window's layout for a reason: the
 // reason's box is as tall as the wrapped text (never less than before),
 // and the window grows by the same amount, so a reason up to the 300
-// character limit is shown whole, word for word.
-private let confirmReasonFont = NSFont.systemFont(ofSize: 13, weight: .regular)
-private let confirmReasonWidth: CGFloat = 416
+// character limit is shown whole, word for word. panelHeight is for a
+// window with a vault line; the render test checks it against the window.
+private let confirmWidth: CGFloat = 460
+private let confirmReasonFont = Theme.sans(13.5, .regular)
+private let confirmReasonWidth: CGFloat = confirmWidth - 2 * ThemeSheet.pad
+private let confirmFixedHeight: CGFloat = 215 // header, follow-up line and footer
 
 private func confirmLayout(_ reason: String) -> (reasonHeight: CGFloat, panelHeight: CGFloat) {
     let measured = (reason as NSString).boundingRect(
@@ -329,7 +713,7 @@ private func confirmLayout(_ reason: String) -> (reasonHeight: CGFloat, panelHei
         attributes: [.font: confirmReasonFont]
     )
     let rh = max(58, ceil(measured.height) + 8)
-    return (rh, 172 + rh)
+    return (rh, confirmFixedHeight + rh)
 }
 
 // cv_prompt_confirm_layout reports confirmLayout and the reason's own
@@ -358,63 +742,23 @@ public func cv_prompt_confirm_layout(
 // the method is asked next.
 private final class ConfirmPanel: NSPanel, NSWindowDelegate {
     var accepted = false
+    private var themeSheet: ThemeSheet?
 
     init(vault: String, reason: String, method: String) {
-        let layout = confirmLayout(reason)
-        let h = layout.panelHeight
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: h),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        title = "Approve with your \(method)"
-        isFloatingPanel = true
-        isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: confirmWidth, height: 300), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: "Approve with your \(method)")
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
-
-        let heading = labelView("Approve with your \(method)", size: 15, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: h - 50, width: 416, height: 22)
-        root.addSubview(heading)
-
-        if !vault.isEmpty {
-            let vaultLine = labelView("For vault \(vault)", size: 12.5, weight: .regular, color: muted)
-            vaultLine.frame = NSRect(x: 22, y: h - 70, width: 416, height: 18)
-            root.addSubview(vaultLine)
-        }
-
-        let reasonView = labelView(reason, size: 13, weight: .regular, color: NSColor(calibratedWhite: 0.79, alpha: 1))
-        reasonView.font = confirmReasonFont
-        reasonView.preferredMaxLayoutWidth = confirmReasonWidth
-        reasonView.frame = NSRect(x: 22, y: 96, width: confirmReasonWidth, height: layout.reasonHeight)
-        root.addSubview(reasonView)
-
-        let next = labelView("After Continue, Credential Vault asks your \(method).", size: 12, weight: .regular, color: muted)
-        next.frame = NSRect(x: 22, y: 70, width: 416, height: 18)
-        root.addSubview(next)
-
-        let note = labelView("Drawn by Credential Vault", size: 11.5, weight: .regular, color: muted)
-        note.frame = NSRect(x: 22, y: 28, width: 220, height: 16)
-        root.addSubview(note)
-
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
-        cancel.bezelStyle = .rounded
+        let s = ThemeSheet(width: confirmWidth)
+        s.header("Approve with your \(method)", sub: vault.isEmpty ? nil : "For vault \(vault)")
+        let r = s.text(reason, font: confirmReasonFont, minHeight: confirmLayout(reason).reasonHeight, after: 8)
+        r.preferredMaxLayoutWidth = confirmReasonWidth
+        s.text("After Continue, Credential Vault asks your \(method).", font: Theme.sans(12.5, .regular), color: Theme.inkMuted)
+        let cancel = ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel))
         cancel.keyEquivalent = "\u{1b}"
-        cancel.frame = NSRect(x: 250, y: 22, width: 80, height: 28)
-        root.addSubview(cancel)
-
-        let ok = NSButton(title: "Continue", target: self, action: #selector(onContinue))
-        ok.bezelStyle = .rounded
-        ok.frame = NSRect(x: 336, y: 22, width: 102, height: 28)
-        root.addSubview(ok)
+        s.footer([cancel, ThemeButton("Continue", .primary, target: self, action: #selector(onContinue))])
+        s.install(in: self)
+        themeSheet = s
     }
 
     @objc func onCancel() {
@@ -436,66 +780,48 @@ private final class ConfirmPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// RecoveryShowPanel shows the 12 recovery words once, hidden until Show,
+// with Copy and Continue after the person says they wrote them down.
 private final class RecoveryShowPanel: NSPanel, NSWindowDelegate {
     var confirmed = false
     private let code: String
     private let words: [String]
     private var cells: [NSTextField] = []
-    private let showBtn = NSButton(title: "Show (make sure no one is watching)", target: nil, action: nil)
+    private let showBtn = ThemeButton("Show (make sure no one is watching)", .secondary)
     private let saved = NSButton(checkboxWithTitle: "I've written it down somewhere that isn't this Mac", target: nil, action: nil)
-    private let copy = NSButton(title: "Copy", target: nil, action: nil)
-    private let done = NSButton(title: "Continue", target: nil, action: nil)
+    private let copy = ThemeButton("Copy", .quiet)
+    private let done = ThemeButton("Continue", .primary)
     private var revealed = false
+    private var themeSheet: ThemeSheet?
 
     init(code: String) {
         self.code = code
         self.words = code.split(whereSeparator: { $0 == " " }).map(String.init)
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 420),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        title = "Recovery words"
-        isFloatingPanel = true
-        isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 420), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: "Recovery words")
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
+        let s = ThemeSheet(width: 560)
+        s.header("Write down your 12 recovery words")
+        s.text("If your unlock methods no longer open your vaults, these words bring them back. They open vaults without any of them, so keep them off this Mac: on paper, or in a password manager on your phone. Write them in order. They are shown once and are not stored.", color: Theme.inkMuted, after: 14)
 
-        let heading = labelView("Write down your 12 recovery words", size: 16, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: 372, width: 516, height: 24)
-        root.addSubview(heading)
-
-        let body = labelView("If your unlock methods no longer open your vaults, these words bring them back. They open vaults without any of them, so keep them off this Mac: on paper, or in a password manager on your phone. Write them in order. They are shown once and are not stored.", size: 13, weight: .regular, color: muted)
-        body.frame = NSRect(x: 22, y: 296, width: 516, height: 70)
-        root.addSubview(body)
-
-        let grid = NSView(frame: NSRect(x: 22, y: 178, width: 516, height: 108))
-        grid.wantsLayer = true
-        grid.layer?.backgroundColor = fieldBg.cgColor
-        grid.layer?.cornerRadius = 8
-        root.addSubview(grid)
+        let grid = s.codeBox(height: 112)
         let cols = 3
         let rows = 4
-        let cellW = CGFloat(516 - 24) / CGFloat(cols)
+        let cellW = (s.inner - 24) / CGFloat(cols)
         for i in 0..<12 {
             let col = i / rows
             let row = i % rows
-            let y = CGFloat(108 - 10) - CGFloat(row + 1) * 22
-            let num = labelView("\(i + 1).", size: 12, weight: .regular, color: muted)
+            let y = 12 + CGFloat(row) * 22
+            let num = NSTextField(labelWithString: "\(i + 1).")
+            num.font = Theme.sans(12, .regular)
+            num.textColor = Theme.inkMuted
             num.alignment = .right
-            num.frame = NSRect(x: 12 + CGFloat(col) * cellW, y: y, width: 26, height: 20)
+            num.frame = NSRect(x: 12 + CGFloat(col) * cellW, y: y + 1, width: 26, height: 18)
             grid.addSubview(num)
             let cell = NSTextField(labelWithString: "•••••")
-            cell.font = NSFont.monospacedSystemFont(ofSize: 15, weight: .medium)
-            cell.textColor = ink
+            cell.font = Theme.mono(15, .medium)
+            cell.textColor = Theme.ink
             cell.frame = NSRect(x: 12 + CGFloat(col) * cellW + 32, y: y, width: cellW - 36, height: 20)
             grid.addSubview(cell)
             cells.append(cell)
@@ -503,30 +829,26 @@ private final class RecoveryShowPanel: NSPanel, NSWindowDelegate {
 
         showBtn.target = self
         showBtn.action = #selector(onShow)
-        showBtn.bezelStyle = .rounded
-        showBtn.frame = NSRect(x: 22, y: 138, width: 320, height: 28)
-        root.addSubview(showBtn)
+        s.place(showBtn, height: ThemeButton.height, after: 10)
 
         saved.target = self
         saved.action = #selector(onSaved)
-        saved.frame = NSRect(x: 22, y: 100, width: 516, height: 24)
+        saved.attributedTitle = NSAttributedString(string: saved.title, attributes: [
+            .font: Theme.sans(13, .regular), .foregroundColor: Theme.ink,
+        ])
         saved.isEnabled = false
-        root.addSubview(saved)
+        s.place(saved, height: 22, after: 4)
 
         copy.target = self
         copy.action = #selector(onCopy)
-        copy.bezelStyle = .rounded
-        copy.frame = NSRect(x: 22, y: 28, width: 80, height: 28)
         copy.isEnabled = false
-        root.addSubview(copy)
-
         done.target = self
         done.action = #selector(onDone)
-        done.bezelStyle = .rounded
         done.keyEquivalent = "\r"
-        done.frame = NSRect(x: 400, y: 28, width: 138, height: 28)
         done.isEnabled = false
-        root.addSubview(done)
+        s.footer([copy, done])
+        s.install(in: self)
+        themeSheet = s
     }
 
     @objc func onShow() {
@@ -534,6 +856,7 @@ private final class RecoveryShowPanel: NSPanel, NSWindowDelegate {
         for (i, cell) in cells.enumerated() {
             cell.stringValue = i < words.count ? words[i] : ""
         }
+        showBtn.isEnabled = false
         showBtn.isHidden = true
         saved.isEnabled = true
         copy.isEnabled = true
@@ -576,95 +899,49 @@ private final class RecoveryShowPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// RecoveryCheckPanel asks for two of the recovery words, from the
+// person's copy, with Secure Keyboard Entry on while it is key.
 private final class RecoveryCheckPanel: NSPanel, NSWindowDelegate {
     let fieldA = NSTextField(frame: .zero)
     let fieldB = NSTextField(frame: .zero)
     var accepted = false
-    private var secureOn = false
+    var skipped = false
+    private var secure = SecureInput()
+    private var themeSheet: ThemeSheet?
 
-    init(groupA: Int, groupB: Int) {
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 280),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        title = "Check your backup"
-        isFloatingPanel = true
-        isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+    // skipLabel, when not empty, adds a quiet button at the left of the
+    // button row that skips the check (the caller decides what that means:
+    // only test builds pass a label).
+    init(groupA: Int, groupB: Int, skipLabel: String = "") {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 520, height: 300), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: "Check your backup")
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
-
-        let heading = labelView("Check your backup", size: 16, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: 232, width: 476, height: 24)
-        root.addSubview(heading)
-
-        let body = labelView("Type two of the words from your copy, not from memory. A wrong answer means starting over with new words, so nothing half-saved is left.", size: 13, weight: .regular, color: muted)
-        body.frame = NSRect(x: 22, y: 176, width: 476, height: 50)
-        root.addSubview(body)
-
-        let lblA = labelView("Word \(groupA)", size: 12, weight: .medium, color: muted)
-        lblA.frame = NSRect(x: 22, y: 148, width: 220, height: 16)
-        root.addSubview(lblA)
-        fieldA.frame = NSRect(x: 22, y: 112, width: 220, height: 30)
-        fieldA.font = NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
-        fieldA.textColor = ink
-        fieldA.backgroundColor = fieldBg
-        fieldA.isBezeled = true
-        root.addSubview(fieldA)
-
-        let lblB = labelView("Word \(groupB)", size: 12, weight: .medium, color: muted)
-        lblB.frame = NSRect(x: 278, y: 148, width: 220, height: 16)
-        root.addSubview(lblB)
-        fieldB.frame = NSRect(x: 278, y: 112, width: 220, height: 30)
-        fieldB.font = NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
-        fieldB.textColor = ink
-        fieldB.backgroundColor = fieldBg
-        fieldB.isBezeled = true
-        root.addSubview(fieldB)
-
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
-        cancel.bezelStyle = .rounded
-        cancel.frame = NSRect(x: 300, y: 28, width: 80, height: 28)
-        root.addSubview(cancel)
-
-        let ok = NSButton(title: "Confirm", target: self, action: #selector(onOK))
-        ok.bezelStyle = .rounded
+        let s = ThemeSheet(width: 520)
+        s.header("Check your backup")
+        s.text("Type two of the words from your copy, not from memory. A wrong answer means starting over with new words, so nothing half-saved is left.", color: Theme.inkMuted, after: 16)
+        s.fieldRow([("Word \(groupA)", fieldA), ("Word \(groupB)", fieldB)], mono: true)
+        let cancel = ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel))
+        cancel.keyEquivalent = "\u{1b}"
+        let ok = ThemeButton("Confirm", .primary, target: self, action: #selector(onOK))
         ok.keyEquivalent = "\r"
-        ok.frame = NSRect(x: 388, y: 28, width: 110, height: 28)
-        root.addSubview(ok)
-
+        var lead: ThemeButton? = nil
+        if !skipLabel.isEmpty {
+            lead = ThemeButton(skipLabel, .quiet, target: self, action: #selector(onSkip))
+        }
+        s.footer([cancel, ok], leading: lead)
+        s.install(in: self)
+        themeSheet = s
         initialFirstResponder = fieldA
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        if !secureOn {
-            EnableSecureEventInput()
-            secureOn = true
-        }
+        secure.enable()
         makeFirstResponder(fieldA)
     }
 
-    func windowDidResignKey(_ notification: Notification) {
-        if secureOn {
-            DisableSecureEventInput()
-            secureOn = false
-        }
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        if secureOn {
-            DisableSecureEventInput()
-            secureOn = false
-        }
-    }
+    func windowDidResignKey(_ notification: Notification) { secure.disable() }
+    func windowWillClose(_ notification: Notification) { secure.disable() }
 
     @objc func onCancel() {
         accepted = false
@@ -678,6 +955,13 @@ private final class RecoveryCheckPanel: NSPanel, NSWindowDelegate {
         close()
     }
 
+    @objc func onSkip() {
+        accepted = false
+        skipped = true
+        NSApp.stopModal(withCode: .OK)
+        close()
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         accepted = false
         NSApp.stopModal(withCode: .cancel)
@@ -685,82 +969,41 @@ private final class RecoveryCheckPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// RecoveryAskPanel asks for all 12 recovery words to recover the vaults,
+// with Secure Keyboard Entry on while it is key.
 private final class RecoveryAskPanel: NSPanel, NSWindowDelegate {
     let field = NSTextField(frame: .zero)
     var accepted = false
-    private var secureOn = false
+    private var secure = SecureInput()
+    private var themeSheet: ThemeSheet?
 
-    convenience init() {
-        self.init(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 220),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        title = "Recover vaults"
-        isFloatingPanel = true
-        isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 520, height: 240), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: "Recover vaults")
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
-
-        let heading = labelView("Enter your 12 recovery words", size: 16, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: 170, width: 476, height: 24)
-        root.addSubview(heading)
-
-        let body = labelView("In order, separated by spaces. The first four letters of each word are enough.", size: 13, weight: .regular, color: muted)
-        body.frame = NSRect(x: 22, y: 142, width: 476, height: 20)
-        root.addSubview(body)
-
-        field.frame = NSRect(x: 22, y: 96, width: 476, height: 34)
-        field.font = NSFont.systemFont(ofSize: 14, weight: .regular)
-        field.textColor = ink
-        field.backgroundColor = fieldBg
-        field.placeholderString = "word1 word2 word3 … word12"
-        field.isBezeled = true
-        root.addSubview(field)
-
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
-        cancel.bezelStyle = .rounded
-        cancel.frame = NSRect(x: 300, y: 28, width: 80, height: 28)
-        root.addSubview(cancel)
-
-        let ok = NSButton(title: "Recover", target: self, action: #selector(onOK))
-        ok.bezelStyle = .rounded
+        let s = ThemeSheet(width: 520)
+        s.header("Enter your 12 recovery words")
+        s.text("In order, separated by spaces. The first four letters of each word are enough.", color: Theme.inkMuted, after: 14)
+        field.setAccessibilityLabel("Recovery words")
+        s.field(field, placeholder: "word1 word2 word3 … word12")
+        let cancel = ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel))
+        cancel.keyEquivalent = "\u{1b}"
+        let ok = ThemeButton("Recover", .primary, target: self, action: #selector(onOK))
         ok.keyEquivalent = "\r"
-        ok.frame = NSRect(x: 388, y: 28, width: 110, height: 28)
-        root.addSubview(ok)
-
+        s.footer([cancel, ok])
+        s.install(in: self)
+        themeSheet = s
         initialFirstResponder = field
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        if !secureOn {
-            EnableSecureEventInput()
-            secureOn = true
-        }
+        secure.enable()
         makeFirstResponder(field)
     }
 
-    func windowDidResignKey(_ notification: Notification) {
-        if secureOn {
-            DisableSecureEventInput()
-            secureOn = false
-        }
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        if secureOn {
-            DisableSecureEventInput()
-            secureOn = false
-        }
-    }
+    func windowDidResignKey(_ notification: Notification) { secure.disable() }
+    func windowWillClose(_ notification: Notification) { secure.disable() }
 
     @objc func onCancel() {
         accepted = false
@@ -781,60 +1024,40 @@ private final class RecoveryAskPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// PairingShowPanel shows an MCP pairing code once, with Copy and Continue.
 private final class PairingShowPanel: NSPanel, NSWindowDelegate {
     var confirmed = false
     private let code: String
     private let codeView = NSTextField(labelWithString: "")
+    private var themeSheet: ThemeSheet?
 
     init(name: String, code: String) {
         self.code = code
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 280),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        title = "Pairing code"
-        isFloatingPanel = true
-        isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 300), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: "Pairing code")
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
+        let s = ThemeSheet(width: 560)
+        s.header("Pairing code for \(name)")
+        s.text("Copy this code into the app you are pairing. For Claude Code, use Add to Claude Code instead: the code then never leaves this Mac's pairing file. Reveal code in Settings → MCP shows it again after your approval.", color: Theme.inkMuted, after: 14)
 
-        let heading = labelView("Pairing code for \(name)", size: 16, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: 232, width: 516, height: 24)
-        root.addSubview(heading)
-
-        let body = labelView("Copy this code into the app you are pairing. For Claude Code, use Add to Claude Code instead: the code then never leaves this Mac's pairing file. Reveal code in Settings → MCP shows it again after your approval.", size: 13, weight: .regular, color: muted)
-        body.frame = NSRect(x: 22, y: 176, width: 516, height: 50)
-        root.addSubview(body)
-
-        codeView.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
-        codeView.textColor = ink
+        let box = s.codeBox(height: 44)
+        codeView.font = Theme.mono(13, .medium)
+        codeView.textColor = Theme.ink
         codeView.alignment = .center
-        codeView.frame = NSRect(x: 22, y: 128, width: 516, height: 36)
-        codeView.backgroundColor = fieldBg
-        codeView.drawsBackground = true
-        codeView.isBezeled = true
+        codeView.drawsBackground = false
+        codeView.isBezeled = false
+        codeView.lineBreakMode = .byTruncatingMiddle
         codeView.stringValue = code
-        root.addSubview(codeView)
+        let ch = ceil(codeView.cell?.cellSize.height ?? 18)
+        codeView.frame = NSRect(x: 12, y: (44 - ch) / 2, width: s.inner - 24, height: ch)
+        box.addSubview(codeView)
 
-        let copy = NSButton(title: "Copy", target: self, action: #selector(onCopy))
-        copy.bezelStyle = .rounded
-        copy.frame = NSRect(x: 22, y: 28, width: 80, height: 28)
-        root.addSubview(copy)
-
-        let done = NSButton(title: "Continue", target: self, action: #selector(onDone))
-        done.bezelStyle = .rounded
+        let done = ThemeButton("Continue", .primary, target: self, action: #selector(onDone))
         done.keyEquivalent = "\r"
-        done.frame = NSRect(x: 400, y: 28, width: 138, height: 28)
-        root.addSubview(done)
+        s.footer([ThemeButton("Copy", .quiet, target: self, action: #selector(onCopy)), done])
+        s.install(in: self)
+        themeSheet = s
     }
 
     @objc func onCopy() {
@@ -864,79 +1087,24 @@ private final class PairingShowPanel: NSPanel, NSWindowDelegate {
 // Continue or Cancel. Closing the window is Cancel.
 private final class HostReviewPanel: NSPanel, NSWindowDelegate {
     var confirmed = false
+    private var themeSheet: ThemeSheet?
 
     init(vault: String, plugin: String, hosts: [String], reason: String, fingerprint: String) {
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 470),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        title = "Review addresses"
-        isFloatingPanel = true
-        isReleasedWhenClosed = false
-        backgroundColor = bg
-        appearance = NSAppearance(named: .darkAqua)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 480), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: "Review addresses")
         delegate = self
-        center()
 
-        let root = NSView(frame: contentView!.bounds)
-        root.wantsLayer = true
-        root.layer?.backgroundColor = bg.cgColor
-        contentView = root
-
-        let heading = labelView("\(plugin) in \(vault) asks to reach \(hosts.count) addresses", size: 16, weight: .semibold, color: ink)
-        heading.frame = NSRect(x: 22, y: 418, width: 516, height: 40)
-        root.addSubview(heading)
-
-        let fp = labelView("List \(fingerprint). The approval prompt will name this list next.", size: 12, weight: .medium, color: accent)
-        fp.frame = NSRect(x: 22, y: 396, width: 516, height: 18)
-        root.addSubview(fp)
-
-        let list = scrollingText(hosts.joined(separator: "\n"), mono: true)
-        list.frame = NSRect(x: 22, y: 172, width: 516, height: 216)
-        root.addSubview(list)
-
-        let says = labelView("\(plugin)'s own words (not checked by Credential Vault):", size: 12, weight: .medium, color: muted)
-        says.frame = NSRect(x: 22, y: 144, width: 516, height: 18)
-        root.addSubview(says)
-
-        let words = scrollingText(reason.isEmpty ? "(none)" : reason, mono: false)
-        words.frame = NSRect(x: 22, y: 72, width: 516, height: 66)
-        root.addSubview(words)
-
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(onCancel))
-        cancel.bezelStyle = .rounded
+        let s = ThemeSheet(width: 560)
+        s.header("\(plugin) in \(vault) asks to reach \(hosts.count) addresses")
+        s.text("List \(fingerprint). The approval prompt will name this list next.", font: Theme.sans(12.5, .medium), color: Theme.accent, after: 8)
+        s.scrollingText(hosts.joined(separator: "\n"), mono: true, height: 200, after: 14)
+        s.label("\(plugin)'s own words (not checked by Credential Vault):")
+        s.scrollingText(reason.isEmpty ? "(none)" : reason, mono: false, height: 66)
+        let cancel = ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel))
         cancel.keyEquivalent = "\u{1b}"
-        cancel.frame = NSRect(x: 282, y: 24, width: 110, height: 28)
-        root.addSubview(cancel)
-
-        let next = NSButton(title: "Continue", target: self, action: #selector(onContinue))
-        next.bezelStyle = .rounded
-        next.frame = NSRect(x: 400, y: 24, width: 138, height: 28)
-        root.addSubview(next)
-    }
-
-    private func scrollingText(_ text: String, mono: Bool) -> NSScrollView {
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 516, height: 100))
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        scroll.drawsBackground = true
-        scroll.backgroundColor = fieldBg
-        let view = NSTextView(frame: scroll.contentView.bounds)
-        view.isEditable = false
-        view.isSelectable = true
-        view.isRichText = false
-        view.drawsBackground = true
-        view.backgroundColor = fieldBg
-        view.textColor = ink
-        view.font = mono ? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) : NSFont.systemFont(ofSize: 12)
-        view.autoresizingMask = [.width]
-        view.isVerticallyResizable = true
-        view.textContainer?.widthTracksTextView = true
-        view.string = text
-        scroll.documentView = view
-        return scroll
+        s.footer([cancel, ThemeButton("Continue", .primary, target: self, action: #selector(onContinue))])
+        s.install(in: self)
+        themeSheet = s
     }
 
     @objc func onContinue() {
@@ -956,6 +1124,86 @@ private final class HostReviewPanel: NSPanel, NSWindowDelegate {
         NSApp.stopModal(withCode: .cancel)
         return true
     }
+}
+
+// cv_prompt_snapshot draws one of the windows, with stand-in content, to
+// a PNG without showing it: the window is built but never put on screen.
+// kind names the window; theme is 1 for light, 2 for dark, otherwise the
+// app's; iconPath is a PNG for the app icon ("" for the running app's).
+// Secret fields hold a stand-in so their dots show; nothing typed is
+// involved. For the render test (go test -tags render). Returns 0, 1 when
+// the image cannot be made or written, 2 for an unknown kind.
+@_cdecl("cv_prompt_snapshot")
+public func cv_prompt_snapshot(
+    _ kind: UnsafePointer<CChar>,
+    _ theme: Int32,
+    _ iconPath: UnsafePointer<CChar>,
+    _ outPath: UnsafePointer<CChar>,
+    _ width: UnsafeMutablePointer<Double>,
+    _ height: UnsafeMutablePointer<Double>
+) -> Int32 {
+    let kindS = String(cString: kind)
+    let iconS = String(cString: iconPath)
+    let outS = String(cString: outPath)
+    var rc: Int32 = 1
+    onMain {
+        ensureApp()
+        snapshotIcon = iconS.isEmpty ? nil : NSImage(contentsOfFile: iconS)
+        defer { snapshotIcon = nil }
+        let panel: NSPanel
+        var clear: () -> Void = {}
+        switch kindS {
+        case "secret":
+            let p = SecretPanel(vault: "prod", plugin: "Kubernetes", reason: "The cluster's API token, to reach the cluster from this vault.", fieldLabel: "API token")
+            p.field.stringValue = "0000000000000000"
+            clear = { p.field.stringValue = "" }
+            panel = p
+        case "pin-8", "pin-2", "pin-0":
+            let retries: Int32 = kindS == "pin-8" ? 8 : kindS == "pin-2" ? 2 : 0
+            let p = PinPanel(reason: "Credential Vault needs it to use your security key.", retries: retries)
+            p.field.stringValue = "000000"
+            clear = { p.field.stringValue = "" }
+            panel = p
+        case "confirm":
+            panel = ConfirmPanel(vault: "prod", reason: "Unlock prod for Claude Code: run kubectl get pods in the payments namespace.", method: "security key")
+        case "recovery-show":
+            panel = RecoveryShowPanel(code: "legal winner thank year wave sausage worth useful legal winner thank yellow")
+        case "recovery-check":
+            panel = RecoveryCheckPanel(groupA: 3, groupB: 9)
+        case "recovery-check-skip":
+            panel = RecoveryCheckPanel(groupA: 3, groupB: 9, skipLabel: "Skip")
+        case "recovery-ask":
+            panel = RecoveryAskPanel()
+        case "pairing":
+            panel = PairingShowPanel(name: "Claude Desktop", code: "cvp_0000000000000000000000000000000000000000")
+        case "hosts":
+            panel = HostReviewPanel(vault: "prod", plugin: "Kubernetes", hosts: ["api.example.com", "uploads.example.com", "registry.example.com"], reason: "To call the cluster API and pull images.", fingerprint: "a1b2-c3d4")
+        default:
+            rc = 2
+            return
+        }
+        if theme == 1 { panel.appearance = NSAppearance(named: .aqua) }
+        if theme == 2 { panel.appearance = NSAppearance(named: .darkAqua) }
+        defer {
+            clear()
+            panel.close()
+        }
+        guard let view = panel.contentView else { return }
+        width.pointee = Double(view.bounds.width)
+        height.pointee = Double(view.bounds.height)
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        (panel.appearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+            view.cacheDisplay(in: view.bounds, to: rep)
+        }
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        do {
+            try png.write(to: URL(fileURLWithPath: outS))
+            rc = 0
+        } catch {
+            rc = 1
+        }
+    }
+    return rc
 }
 
 private func runModal(_ window: NSWindow) {
@@ -1122,6 +1370,7 @@ public func cv_prompt_show_recovery(
 public func cv_prompt_check_recovery(
     _ groupA: Int32,
     _ groupB: Int32,
+    _ skipLabel: UnsafePointer<CChar>?,
     _ token: Int64,
     _ outA: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>,
     _ outALen: UnsafeMutablePointer<Int>,
@@ -1131,7 +1380,7 @@ public func cv_prompt_check_recovery(
 ) -> Int32 {
     var rc: Int32 = 1
     onMain {
-        let panel = RecoveryCheckPanel(groupA: Int(groupA), groupB: Int(groupB))
+        let panel = RecoveryCheckPanel(groupA: Int(groupA), groupB: Int(groupB), skipLabel: skipLabel.map { String(cString: $0) } ?? "")
         guard register(token, panel) else {
             rc = 3
             err.pointee = cstr("withdrawn")
@@ -1143,6 +1392,13 @@ public func cv_prompt_check_recovery(
             panel.fieldB.stringValue = ""
             rc = 3
             err.pointee = cstr("withdrawn")
+            return
+        }
+        if panel.skipped {
+            panel.fieldA.stringValue = ""
+            panel.fieldB.stringValue = ""
+            rc = 4
+            err.pointee = cstr("skipped")
             return
         }
         if !panel.accepted {

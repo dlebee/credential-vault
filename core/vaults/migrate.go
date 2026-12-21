@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"os"
 	"path/filepath"
 )
@@ -33,18 +34,24 @@ type RuleInfo struct {
 	Methods []MethodInfo
 	// Primary is the method asked by default; "" means the rule's order.
 	Primary string
+	// Preferred is the security key asked first ("" when there is none).
+	Preferred string
 }
 
 // MethodInfo is a registered unlock method.
 type MethodInfo struct {
 	ID   string
 	Kind string
+	// Name is the person's name for it (a security key: "Blue YubiKey");
+	// Added is when it was registered, RFC 3339, or "".
+	Name  string
+	Added string
 }
 
 func ruleInfo(id *identityDisk) RuleInfo {
-	info := RuleInfo{K: id.Rule.K, Slots: id.Rule.methodIDs(), Primary: id.Primary}
+	info := RuleInfo{K: id.Rule.K, Slots: id.Rule.methodIDs(), Primary: id.Primary, Preferred: preferredKeyID(id)}
 	for _, r := range id.Methods {
-		info.Methods = append(info.Methods, MethodInfo{ID: r.ID, Kind: r.Kind})
+		info.Methods = append(info.Methods, MethodInfo{ID: r.ID, Kind: r.Kind, Name: r.Key.Label, Added: r.Added})
 	}
 	return info
 }
@@ -236,6 +243,9 @@ func isTouchIDOnly(k int, slots [][]string) bool {
 // current rule cannot be met any more, use the recovery code ([Recover]).
 // Vault disk keys and the recovery record do not change.
 func (m *Manager) SetUnlockRule(ctx context.Context, reason string, k int, slots [][]string) error {
+	// Changing who can open the vaults always asks for the key's PIN, even
+	// if a PIN/UV auth token is held.
+	ctx = fido2.WithFreshPIN(ctx)
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
