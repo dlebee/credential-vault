@@ -285,3 +285,56 @@ func TestMacPasswordUsableAndForget(t *testing.T) {
 		t.Fatal("available without password keys")
 	}
 }
+
+// The Mac password as the primary method: it alone is asked, and with
+// Touch ID gone the vaults still open and actions are approved. Touch ID,
+// chosen by hand, is the backup.
+func TestMacPasswordAsPrimary(t *testing.T) {
+	r := newPwRig(t)
+	r.setupV2()
+	r.create("dev")
+	dev := r.mustUnlock("dev")
+	if err := r.m.EnrollMethod(ctxb, MethodMacPassword, MethodMacPassword, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.AddToRule(ctxb, "Add the Mac password", MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	// Negative control: with Touch ID primary and gone, nothing else is
+	// tried on its own.
+	if err := r.m.SetPrimary(ctxb, "Make Touch ID primary", MethodTouchID); err != nil {
+		t.Fatal(err)
+	}
+	r.enc.SimulateNoBiometry(true)
+	if _, err := r.unlock("dev"); !errors.Is(err, ErrChosenMethod) {
+		t.Fatalf("touch id primary, gone: %v", err)
+	}
+	r.enc.SimulateNoBiometry(false)
+	if err := r.m.SetPrimary(ctxb, "Make the Mac password primary", MethodMacPassword); err != nil {
+		t.Fatal(err)
+	}
+	r.enc.SimulateNoBiometry(true)
+	if got := r.mustUnlock("dev"); !bytes.Equal(got, dev) {
+		t.Fatal("disk key changed")
+	}
+	const reason = "Keep dev open"
+	res, err := r.m.Approver().Approve(ctxb, biometric.Request{Vault: "dev", Reason: reason})
+	if err != nil || res != biometric.Approved || r.touch.lastReason() != reason {
+		t.Fatalf("approve: %v %v %q", res, err, r.touch.lastReason())
+	}
+	if f := r.lastAudit(AuditApproved); f["methods"] != MethodMacPassword {
+		t.Fatalf("audit %v", f)
+	}
+	// Touch ID chosen by hand while it is gone fails; once back, it works.
+	if _, err := r.m.Unlock(WithMethod(ctxb, MethodTouchID), "dev", "unlock dev", 0); err == nil {
+		t.Fatal("touch id chosen while gone opened the vault")
+	}
+	r.enc.SimulateNoBiometry(false)
+	_ = r.m.Lock("dev")
+	if _, err := r.m.Unlock(WithMethod(ctxb, MethodTouchID), "dev", "unlock dev", 0); err != nil {
+		t.Fatalf("touch id chosen: %v", err)
+	}
+	if r.identity().Primary != MethodMacPassword {
+		t.Fatal("choosing a backup changed the primary")
+	}
+}

@@ -400,6 +400,15 @@ describe("primary method and a backup for one request", () => {
     expect(unlock.args.vault).toBe("research");
   });
 
+  it("names the Mac password on a locked vault when it is the only method", async () => {
+    const pwOnly = { ruleFormat: true, moveOffered: false, moveDisabled: false, k: 1, slots: [["macpassword"]], methods: [{ id: "macpassword", kind: "macpassword", inRule: true, usable: true }], otherMethods: true };
+    const bridge = createFakeBridge({ unlock: pwOnly });
+    const { root } = await mount("#/DVault/research", bridge);
+    await waitFor(() => !!button(root, "Unlock with Mac password"));
+    expect(button(root, "Unlock with Touch ID")).toBeUndefined();
+    expect(button(root, "Use another method")).toBeUndefined();
+  });
+
   it("unlocks with the primary when no backup is chosen", async () => {
     const bridge = createFakeBridge({ unlock: { ...two, primary: "fido2" } });
     const calls = withArgs(bridge);
