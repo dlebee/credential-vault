@@ -1,8 +1,8 @@
 package sealer
 
 // Capabilities is what this Mac can do right now, read without any prompt.
-// LAError codes are the positive values of LocalAuthentication's error
-// codes, 0 meaning the policy can be evaluated. Build the value with
+// The codes are the categories sealer.swift names from LAError.Code, 0
+// meaning the policy can be evaluated. Build the value with
 // ReadCapabilities, or fill it in a test.
 type Capabilities struct {
 	SecureEnclave bool
@@ -24,13 +24,16 @@ const (
 	BiometryUnknown Biometry = 4
 )
 
-// LAError codes (negated) that matter here.
+// Categories from cv_auth_capabilities (keep in sync with sealer.swift).
+// They are our own numbers: the raw LAError values are negative and an
+// earlier version of this file got one of them wrong.
 const (
-	laPasscodeNotSet       int32 = 5
-	laBiometryNotAvailable int32 = 6
-	laBiometryNotEnrolled  int32 = 7
-	laBiometryLockout      int32 = 8
-	laBiometryDisconnected int32 = 14
+	laOther                int32 = 1
+	laBiometryNotAvailable int32 = 2
+	laBiometryNotEnrolled  int32 = 3
+	laBiometryLockout      int32 = 4
+	laBiometryDisconnected int32 = 5
+	laPasscodeNotSet       int32 = 6
 )
 
 // Offer is what the settings UI shows for each method on this Mac.

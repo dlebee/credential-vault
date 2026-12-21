@@ -97,10 +97,12 @@ public func cv_biometric_evaluate(
     let text = String(cString: reason)
     let ctx = LAContext()
     ctx.localizedReason = text
+    // Biometrics only: hide the fallback button. With the Mac password
+    // allowed, keep the system's own button and behaviour: a custom title
+    // could turn the click into a userFallback error instead of a password
+    // field (unproven either way, see lab e27).
     if allowPassword == 0 {
         ctx.localizedFallbackTitle = ""
-    } else {
-        ctx.localizedFallbackTitle = "Use Mac password"
     }
     ctx.touchIDAuthenticationAllowableReuseDuration = 0
     ctx.localizedCancelTitle = "Cancel"

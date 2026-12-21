@@ -79,6 +79,11 @@ func checkID(id string) error {
 
 var errUnknownFile = errors.New("unknown key")
 
+// errUnsupportedPolicy means the key file names a policy this build does
+// not know (a newer build wrote it). The key cannot be used here, but it can
+// still be deleted.
+var errUnsupportedPolicy = errors.New("sealer: key policy is not supported by this version")
+
 func writeKeyFile(id, label string, policy Policy, handle, pub []byte) error {
 	path, err := keyPath(id)
 	if err != nil {
@@ -167,13 +172,13 @@ func readKeyRecord(id, label string) (handle, pub []byte, policy Policy, err err
 	}
 	if !policy.valid() {
 		wipe(handle)
-		return nil, nil, "", errUnknownFile
+		return nil, nil, "", fmt.Errorf("%w: %q", errUnsupportedPolicy, rec.Policy)
 	}
 	return handle, pub, policy, nil
 }
 
 func removeKeyFile(id, label string) error {
-	if _, _, err := readKeyFile(id, label); err != nil {
+	if _, _, err := readKeyFile(id, label); err != nil && !errors.Is(err, errUnsupportedPolicy) {
 		return err
 	}
 	path, err := keyPath(id)

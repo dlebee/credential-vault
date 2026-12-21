@@ -81,6 +81,9 @@ func (s *Sealer) CreateKeyWithPolicy(ctx context.Context, label string, policy P
 	if !policy.valid() {
 		return port.KeyRef{}, fmt.Errorf("sealer: unknown key policy %q", string(policy))
 	}
+	if policy == "" {
+		policy = PolicyTouchID
+	}
 	if err := checkLabel(label); err != nil {
 		return port.KeyRef{}, err
 	}

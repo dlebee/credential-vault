@@ -211,9 +211,12 @@ public func cv_sealer_agree(
 // cv_auth_capabilities reports what this Mac can do, without any prompt.
 // out[0] secure enclave available (0/1)
 // out[1] biometry type: 0 none, 1 touchID, 2 faceID, 3 opticID, 4 unknown
-// out[2] canEvaluate biometrics: 0 ok, else LAError code (positive)
-// out[3] canEvaluate deviceOwnerAuthentication: 0 ok, else LAError code
-// LAError codes are negative in Swift; they are negated here.
+// out[2] canEvaluate biometrics: 0 ok, else a category (see below)
+// out[3] canEvaluate deviceOwnerAuthentication: 0 ok, else a category
+// Categories are named here from LAError.Code, not by raw number, and match
+// the la* constants in capabilities.go:
+//   1 other, 2 biometry not available, 3 not enrolled, 4 lockout,
+//   5 disconnected, 6 passcode not set
 @_cdecl("cv_auth_capabilities")
 public func cv_auth_capabilities(_ out: UnsafeMutablePointer<Int32>) {
     out[0] = SecureEnclave.isAvailable ? 1 : 0
@@ -227,9 +230,21 @@ public func cv_auth_capabilities(_ out: UnsafeMutablePointer<Int32>) {
     case .none: out[1] = 0
     @unknown default: out[1] = 4
     }
-    out[2] = okBio ? 0 : Int32(-(e1?.code ?? -1))
+    out[2] = okBio ? 0 : category(e1)
     let any = LAContext()
     var e2: NSError?
     let okAny = any.canEvaluatePolicy(.deviceOwnerAuthentication, error: &e2)
-    out[3] = okAny ? 0 : Int32(-(e2?.code ?? -1))
+    out[3] = okAny ? 0 : category(e2)
+}
+
+private func category(_ e: NSError?) -> Int32 {
+    guard let e = e, e.domain == LAErrorDomain, let code = LAError.Code(rawValue: e.code) else { return 1 }
+    switch code {
+    case .biometryNotAvailable: return 2
+    case .biometryNotEnrolled: return 3
+    case .biometryLockout: return 4
+    case .biometryDisconnected: return 5
+    case .passcodeNotSet: return 6
+    default: return 1
+    }
 }

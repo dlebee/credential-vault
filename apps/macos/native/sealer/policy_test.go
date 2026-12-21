@@ -100,7 +100,7 @@ func TestKeyFilePolicyRoundTripAndOldFiles(t *testing.T) {
 	m["policy"] = "from-the-future"
 	b3, _ = json.Marshal(m)
 	_ = os.WriteFile(path3, b3, 0o600)
-	if _, _, _, err := readKeyRecord("aa03", "prod"); !errors.Is(err, errUnknownFile) {
+	if _, _, _, err := readKeyRecord("aa03", "prod"); !errors.Is(err, errUnsupportedPolicy) {
 		t.Fatalf("future policy: %v", err)
 	}
 	_ = port.ErrUnknownKey
@@ -143,4 +143,66 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestUnsupportedPolicyIsRefusedButTheKeyCanBeDeleted(t *testing.T) {
+	t.Setenv("CV_HOME", t.TempDir())
+	pub := make([]byte, wrapPubLen)
+	if err := writeKeyFile("bb01", "prod", PolicyPassword, []byte("h"), pub); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := keyPath("bb01")
+	body, _ := os.ReadFile(path)
+	var m map[string]any
+	_ = json.Unmarshal(body, &m)
+	m["policy"] = "from-the-future"
+	body, _ = json.Marshal(m)
+	_ = os.WriteFile(path, body, 0o600)
+
+	if _, _, _, err := readKeyRecord("bb01", "prod"); !errors.Is(err, errUnsupportedPolicy) {
+		t.Fatalf("want errUnsupportedPolicy, got %v", err)
+	}
+	// Not "unknown key": the person must be told to update, not that the key vanished.
+	if _, _, err := readKeyFile("bb01", "prod"); errors.Is(err, errUnknownFile) {
+		t.Fatal("future policy reported as unknown key")
+	}
+	if err := removeKeyFile("bb01", "prod"); err != nil {
+		t.Fatalf("delete of an unsupported key: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("key file still there")
+	}
+}
+
+func TestEmptyPolicyIsStoredAsTouchID(t *testing.T) {
+	var got []Policy
+	s := newWith(nopApprover{}, &policyRecorder{fakeNative: newFake(), got: &got})
+	if _, err := s.CreateKeyWithPolicy(context.Background(), "prod", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != PolicyTouchID {
+		t.Fatalf("native saw %q", got)
+	}
+}
+
+func TestDetectEdgeCases(t *testing.T) {
+	// A sensor that is disconnected (lid closed) is still offered.
+	o := Detect(Capabilities{true, BiometryTouchID, laBiometryDisconnected, 0})
+	if !o.TouchID.Available || o.TouchID.Reason == "" || !o.MacPassword.Available {
+		t.Fatalf("%+v", o)
+	}
+	// An unknown reason from the system never offers the password as usable.
+	o = Detect(Capabilities{true, BiometryTouchID, 0, laOther})
+	if o.MacPassword.Available || o.MacPassword.Reason == "" {
+		t.Fatalf("%+v", o)
+	}
+	// A reason is never empty when a method is greyed out.
+	for _, c := range []Capabilities{{}, {SecureEnclave: true}, {true, BiometryUnknown, laOther, laOther}} {
+		o := Detect(c)
+		for name, of := range map[string]Offer{"touch": o.TouchID, "pass": o.MacPassword} {
+			if !of.Available && of.Reason == "" {
+				t.Errorf("%+v %s: greyed out with no reason", c, name)
+			}
+		}
+	}
 }

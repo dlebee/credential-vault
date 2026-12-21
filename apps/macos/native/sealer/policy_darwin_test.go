@@ -50,3 +50,17 @@ func TestReadCapabilitiesIsConsistent(t *testing.T) {
 		t.Fatalf("Touch ID offered on %+v", c)
 	}
 }
+
+// The native side reports categories, never LAError's raw negative numbers
+// (an earlier version had biometryDisconnected as 14; it is -13).
+func TestCapabilityCodesAreCategories(t *testing.T) {
+	c := ReadCapabilities()
+	for _, v := range []int32{c.BiometricsCode, c.OwnerAuthCode} {
+		if v < 0 || v > laPasscodeNotSet {
+			t.Fatalf("code %d is not a category", v)
+		}
+	}
+	if c.Biometry < BiometryNone || c.Biometry > BiometryUnknown {
+		t.Fatalf("biometry %d", c.Biometry)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	port "github.com/dlebee/credential-vault/core/ports/biometric"
 )
@@ -63,8 +64,26 @@ func (a *Approver) ApproveOrPassword(ctx context.Context, req port.Request) (por
 
 // PasswordReason is the dialog text when the Mac password is allowed.
 func PasswordReason(reason string) string {
-	reason = strings.TrimRight(strings.TrimSpace(reason), ".")
-	return reason + ". Touch ID or your Mac password."
+	const note = "Touch ID or your Mac password."
+	r := strings.TrimSpace(reason)
+	var out string
+	switch {
+	case r == "":
+		return reason
+	case strings.HasSuffix(r, "."):
+		out = r + " " + note
+	case strings.HasSuffix(r, "?"), strings.HasSuffix(r, "!"), strings.HasSuffix(r, "…"), strings.HasSuffix(r, ":"):
+		out = r + " " + note
+	default:
+		out = r + ". " + note
+	}
+	// The port limits the reason to MaxReasonLen characters and shows it
+	// unchanged. If our sentence would push a valid reason over, leave the
+	// reason alone: the password button still works.
+	if utf8.RuneCountInString(out) > port.MaxReasonLen {
+		return reason
+	}
+	return out
 }
 
 func (a *Approver) approve(ctx context.Context, req port.Request, allowPassword bool) (port.Result, error) {
