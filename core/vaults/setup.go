@@ -191,7 +191,10 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 		if method == MethodMacPassword {
 			label = ""
 		}
-		rec, err = pw.Enroll(ctx, method, label)
+		err = stepped(ctx, StepRegister, func() (e error) {
+			rec, e = pw.Enroll(ctx, method, label)
+			return e
+		})
 		if err != nil {
 			return fmt.Errorf("vaults: setup: %w", err)
 		}
@@ -211,8 +214,12 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	}
 
 	// A new installation starts with the unlock rule "this method alone".
-	stored, err := m.ruleIdentity(ctx, identityDisk{Created: m.now(), Recovery: p.rec},
-		[]MethodRecord{rec}, master, 1, [][]string{{rec.ID}})
+	var stored *identityDisk
+	err = stepped(ctx, StepSeal, func() (e error) {
+		stored, e = m.ruleIdentity(ctx, identityDisk{Created: m.now(), Recovery: p.rec},
+			[]MethodRecord{rec}, master, 1, [][]string{{rec.ID}})
+		return e
+	})
 	if err != nil {
 		rollback()
 		return fmt.Errorf("vaults: setup: %w", err)

@@ -43,6 +43,8 @@ type Core interface {
 	// StopUnlockMethod takes one out of the rule, UseUnlockMethod puts a
 	// registered one back. Every kind goes through the same three.
 	AddUnlockMethod(ctx context.Context, kind, label string) error
+	// CancelUnlockFlow cancels the add-method or setup flow in progress.
+	CancelUnlockFlow()
 	StopUnlockMethod(ctx context.Context, id string) error
 	UseUnlockMethod(ctx context.Context, id string) error
 	// SetPrimaryMethod makes a method of the rule the one asked by default

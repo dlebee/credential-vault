@@ -140,6 +140,11 @@ func (e *Engine) SetupFinish(ctx context.Context, method string) error {
 			return fmt.Errorf("engine: setup: %w", err)
 		}
 	}
+	ctx, doneFlow, err := e.beginUnlockFlow(ctx)
+	if err != nil {
+		return err
+	}
+	defer doneFlow()
 	if err := e.vaults.FinishSetup(ctx, method); err != nil {
 		return err
 	}
@@ -1105,16 +1110,50 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 		}
 		id = fmt.Sprintf("%s-%d", kind, n)
 	}
-	// A security key's PIN is asked once for registering and sealing.
-	ctx, forgetPIN := vaults.WithKeyPINMemo(ctx)
-	defer forgetPIN()
-	if err := e.vaults.EnrollMethod(ctx, kind, id, label); err != nil {
+	// One flow with steps the screen shows; it can be cancelled from the
+	// screen at any step, and then nothing is stored.
+	ctx, done, err := e.beginUnlockFlow(ctx)
+	if err != nil {
 		return err
 	}
-	if err := e.vaults.AddToRule(ctx, "Add "+kind+" to how Credential Vault unlocks", id); err != nil {
-		return fmt.Errorf("engine: %s was registered but is not in the rule yet: %w", kind, err)
+	defer done()
+	return e.vaults.AddMethod(ctx, "Add "+kind+" to how Credential Vault unlocks", kind, id, label)
+}
+
+// beginUnlockFlow starts the one add-method or setup flow that can run at
+// a time: its context can be cancelled with [Engine.CancelUnlockFlow], and
+// its steps are published as [EventUnlockStep].
+func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), error) {
+	e.flowMu.Lock()
+	defer e.flowMu.Unlock()
+	if e.flowCancel != nil {
+		return nil, nil, errors.New("engine: another unlock change is in progress")
 	}
-	return nil
+	ctx, cancel := context.WithCancel(ctx)
+	ctx = vaults.WithProgress(ctx, func(p vaults.Progress) {
+		e.emit(Event{Kind: EventUnlockStep, Reason: p.Step, State: p.State, Error: p.Err})
+	})
+	e.flowCancel = cancel
+	return ctx, func() {
+		e.flowMu.Lock()
+		e.flowCancel = nil
+		e.flowMu.Unlock()
+		cancel()
+	}, nil
+}
+
+// CancelUnlockFlow cancels the add-method or setup flow in progress: a
+// waiting key request or prompt ends, and nothing is stored.
+func (e *Engine) CancelUnlockFlow() {
+	if e == nil {
+		return
+	}
+	e.flowMu.Lock()
+	c := e.flowCancel
+	e.flowMu.Unlock()
+	if c != nil {
+		c()
+	}
 }
 
 // StopUnlockMethod takes a registered method out of the rule. It stays

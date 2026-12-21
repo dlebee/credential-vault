@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -315,5 +317,133 @@ func TestSetupWithAPINKeyTouchesTwiceAsksOnce(t *testing.T) {
 				t.Fatalf("the PIN was asked %d times, want %d", asked, tc.asked)
 			}
 		})
+	}
+}
+
+// Adding a key reports its steps in order, in one flow: the current rule,
+// then register, then seal. Nothing is stored until the end.
+func TestAddMethodReportsStepsAndStoresOnce(t *testing.T) {
+	k := newKeyRig(t)
+	k.setupV2()
+	k.b.Plugged = false
+	var got []string
+	ctx := WithProgress(ctxb, func(p Progress) { got = append(got, p.Step+":"+p.State) })
+	if err := k.m.AddMethod(ctx, "Add a security key", MethodFIDO2, "keyA", "key A"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"approve:active", "approve:done", "register:active", "register:done", "seal:active", "seal:done"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("steps %v, want %v", got, want)
+	}
+	id := k.identity()
+	if len(id.Methods) != 2 || got[0] == "" {
+		t.Fatalf("methods %v", id.Methods)
+	}
+	if ids := id.Rule.methodIDs(); len(ids) != 1 || len(ids[0]) != 2 {
+		t.Fatalf("rule %v: the key is one more way in", ids)
+	}
+	if k.a.Touches != 2 {
+		t.Fatalf("the key was touched %d times, want 2", k.a.Touches)
+	}
+}
+
+// Backing out in the middle (here, while the key waits for its first touch)
+// leaves the methods, the rule and the files as they were.
+func TestAddMethodCancelledStoresNothing(t *testing.T) {
+	for _, stage := range []string{"register", "seal"} {
+		t.Run(stage, func(t *testing.T) {
+			k := newKeyRig(t)
+			k.setupV2()
+			k.b.Plugged = false
+			before, err := os.ReadFile(filepath.Join(k.root, "identity.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(ctxb)
+			defer cancel()
+			n := 0
+			k.a.Ask = func(c context.Context, op string) bool {
+				n++
+				if (stage == "register" && n == 1) || (stage == "seal" && n == 2) {
+					cancel()
+					<-c.Done()
+					return false
+				}
+				return true
+			}
+			if err := k.m.AddMethod(ctx, "Add a security key", MethodFIDO2, "keyA", "key A"); err == nil {
+				t.Fatal("a cancelled add succeeded")
+			}
+			after, _ := os.ReadFile(filepath.Join(k.root, "identity.json"))
+			if !bytes.Equal(before, after) {
+				t.Fatal("a cancelled add changed identity.json")
+			}
+			if len(k.identity().Methods) != 1 {
+				t.Fatal("a cancelled add left a method behind")
+			}
+			// And it can be added after.
+			k.a.Ask = nil
+			if err := k.m.AddMethod(ctxb, "Add a security key", MethodFIDO2, "keyA", "key A"); err != nil {
+				t.Fatalf("add after a cancel: %v", err)
+			}
+		})
+	}
+}
+
+// A main key and two backups: each opens the vault alone (they are options of
+// one slot, so a rule that needs "a security key" is met by any one of them).
+// A fourth is refused, by the core and in the settings.
+func TestUpToThreeKeysAnyOneOpens(t *testing.T) {
+	k := newKeyRig(t)
+	c := keyfake.NewKey()
+	k.tok = keyfake.New(k.a, k.b, c)
+	k.reopen(true)
+	k.setupV2()
+	k.create("dev")
+	disk := k.mustUnlock("dev")
+	keys := []*keyfake.Key{k.a, k.b, c}
+	for i, key := range keys {
+		for _, o := range keys {
+			o.Plugged = o == key
+		}
+		if err := k.m.AddMethod(ctxb, "Add a security key", MethodFIDO2, []string{"key", "backup", "backup2"}[i], "k"); err != nil {
+			t.Fatalf("key %d: %v", i, err)
+		}
+	}
+	for _, o := range keys {
+		o.Plugged = true
+	}
+	d := keyfake.NewKey()
+	k.tok = keyfake.New(k.a, k.b, c, d)
+	k.reopen(true)
+	if info := k.m.EnrollableInfo(ctxb)[MethodFIDO2]; info.Reason != "Up to 3 security keys" {
+		t.Fatalf("settings reason %q", info.Reason)
+	}
+	for _, o := range keys {
+		o.Plugged = false
+	}
+	d.Plugged = true
+	if err := k.m.AddMethod(ctxb, "Add a security key", MethodFIDO2, "fourth", "k"); !errors.Is(err, ErrTooManyMethods) {
+		t.Fatalf("fourth key: %v", err)
+	}
+	if err := k.m.EnrollSecurityKey(ctxb, "fourth", "k"); !errors.Is(err, ErrTooManyMethods) {
+		t.Fatalf("fourth key through EnrollMethod: %v", err)
+	}
+	// Drop Touch ID from the rule's options by removing it, then each key alone opens.
+	if err := k.m.RemoveFromRule(ctxb, "stop Touch ID", MethodTouchID); err != nil {
+		t.Fatal(err)
+	}
+	for i, key := range keys {
+		for _, o := range keys {
+			o.Plugged = o == key
+		}
+		d.Plugged = false
+		got, err := k.unlock("dev")
+		if err != nil {
+			t.Fatalf("key %d alone: %v", i, err)
+		}
+		if !bytes.Equal(got, disk) {
+			t.Fatalf("key %d opened a different disk key", i)
+		}
 	}
 }

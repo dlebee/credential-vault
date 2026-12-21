@@ -35,9 +35,17 @@ func WithKeyPINMemo(ctx context.Context) (context.Context, func()) {
 
 // memoAsk wraps ask with the context's memo, if it has one.
 func memoAsk(ctx context.Context, ask fido2.PINFunc) fido2.PINFunc {
+	if ask == nil {
+		return nil
+	}
 	m, _ := ctx.Value(pinMemoKey{}).(*pinMemo)
-	if m == nil || ask == nil {
-		return ask
+	if m == nil {
+		return func(ctx context.Context, retries int) (string, error) {
+			report(ctx, StepPIN, StateActive, "")
+			p, err := ask(ctx, retries)
+			report(ctx, StepPIN, StateDone, "")
+			return p, err
+		}
 	}
 	return func(ctx context.Context, retries int) (string, error) {
 		m.mu.Lock()
@@ -47,7 +55,9 @@ func memoAsk(ctx context.Context, ask fido2.PINFunc) fido2.PINFunc {
 			return p, nil
 		}
 		m.mu.Unlock()
+		report(ctx, StepPIN, StateActive, "")
 		p, err := ask(ctx, retries)
+		report(ctx, StepPIN, StateDone, "")
 		if err != nil {
 			return "", err
 		}

@@ -96,7 +96,132 @@ func (m *Manager) EnrollableInfo(ctx context.Context) map[string]EnrollInfo {
 		}
 		out[k] = info
 	}
+	// A kind at its limit cannot be added, whatever the method says.
+	m.mu.Lock()
+	cur, _ := loadIdentity(m.root)
+	m.mu.Unlock()
+	if cur != nil {
+		for k, lim := range MaxPerKind {
+			if _, ok := out[k]; ok && countKind(cur, k) >= lim {
+				out[k] = EnrollInfo{Reason: "Up to 3 security keys", Detail: ErrTooManyMethods.Error()}
+			}
+		}
+	}
 	return out
+}
+
+// AddMethod registers a new method of kind and makes it one more way to meet
+// the simple rule, in one flow with one write: the current rule is met first,
+// the method registers itself, seals the master key, and only then
+// identity.json changes. A step that fails or is cancelled (a context
+// cancelled while a prompt or a key waits) leaves the existing methods and
+// rule exactly as they were and stores nothing. Steps are reported to a
+// [WithProgress] function.
+func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string) error {
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	if err := checkReason(reason); err != nil {
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
+	e, ok := m.methods()[kind].(Enroller)
+	if !ok {
+		return fmt.Errorf("vaults: %q cannot be registered on this Mac", kind)
+	}
+	m.mu.Lock()
+	cur, err := loadIdentity(m.root)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := checkNewMethodIn(cur, id); err != nil {
+		return err
+	}
+	if lim, ok := MaxPerKind[kind]; ok && countKind(cur, kind) >= lim {
+		return ErrTooManyMethods
+	}
+	from := cur.Rule.methodIDs()
+	if cur.Rule.K != 1 || len(from) != 1 {
+		return errors.New("vaults: unlock rule: this rule asks for several methods; change it with the full rule editor")
+	}
+	ctx, forgetPIN := WithKeyPINMemo(ctx)
+	defer forgetPIN()
+
+	saved := *cur
+	var master []byte
+	if err := stepped(ctx, StepApprove, func() error {
+		var err error
+		master, _, err = m.approveMaster(ctx, &saved, "", reason)
+		if err != nil {
+			m.noteApproval(installLog, "", "unlock-rule", err)
+			return fmt.Errorf("vaults: unlock rule: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	defer wipe(master)
+	m.keepMaster(master)
+
+	var rec MethodRecord
+	if err := stepped(ctx, StepRegister, func() error {
+		var err error
+		rec, err = e.Enroll(ctx, id, label)
+		return err
+	}); err != nil {
+		return err
+	}
+	rollback := func() { _ = m.methods()[kind].Forget(context.Background(), rec) }
+	var sealed []byte
+	if err := stepped(ctx, StepSeal, func() error {
+		var err error
+		sealed, err = m.methods()[kind].Wrap(ctx, rec, master)
+		if err != nil {
+			return fmt.Errorf("vaults: unlock rule: seal for %s: %w", id, err)
+		}
+		return nil
+	}); err != nil {
+		rollback()
+		return err
+	}
+
+	next := cloneRule(saved.Rule)
+	next.Slots[0].Options = append(next.Slots[0].Options, optionDisk{Method: id, Sealed: sealed})
+	if err := next.validate(); err != nil {
+		rollback()
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now, err := loadIdentity(m.root)
+	if err != nil {
+		rollback()
+		return err
+	}
+	if !sameInstallation(now, &saved) {
+		rollback()
+		return errors.New("vaults: unlock rule: installation changed")
+	}
+	if err := checkNewMethodIn(now, id); err != nil {
+		rollback()
+		return err
+	}
+	out := saved
+	out.Methods = append(append([]MethodRecord(nil), now.Methods...), rec)
+	out.Rule = next
+	out.StateMark = now.StateMark
+	out.Primary = now.Primary
+	if err := m.writeIdentity(&out); err != nil {
+		rollback()
+		return err
+	}
+	if err := m.audit(installLog, "", AuditMethodAdded, map[string]string{"id": id, "kind": kind}); err != nil {
+		return err
+	}
+	return m.audit(installLog, "", AuditUnlockRuleSet, map[string]string{
+		"from": describeRule(saved.Rule.K, from),
+		"to":   describeRule(next.K, next.methodIDs()),
+	})
 }
 
 // EnrollMethod registers a new method of kind for the installation, under a
@@ -112,6 +237,9 @@ func (m *Manager) EnrollMethod(ctx context.Context, kind, id, label string) erro
 		return fmt.Errorf("vaults: %q cannot be registered on this Mac", kind)
 	}
 	if err := m.checkNewMethod(id); err != nil {
+		return err
+	}
+	if err := m.checkLimit(kind); err != nil {
 		return err
 	}
 	rec, err := e.Enroll(ctx, id, label)
@@ -136,6 +264,23 @@ func (m *Manager) EnrollMethod(ctx context.Context, kind, id, label string) erro
 	return m.audit(installLog, "", AuditMethodAdded, map[string]string{"id": id, "kind": kind})
 }
 
+func (m *Manager) checkLimit(kind string) error {
+	lim, ok := MaxPerKind[kind]
+	if !ok {
+		return nil
+	}
+	m.mu.Lock()
+	cur, err := loadIdentity(m.root)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if cur != nil && countKind(cur, kind) >= lim {
+		return ErrTooManyMethods
+	}
+	return nil
+}
+
 func (m *Manager) checkNewMethod(id string) error {
 	m.mu.Lock()
 	cur, err := loadIdentity(m.root)
@@ -144,6 +289,23 @@ func (m *Manager) checkNewMethod(id string) error {
 		return err
 	}
 	return checkNewMethodIn(cur, id)
+}
+
+// MaxPerKind is how many methods of a kind can be registered: a main
+// security key and two backups.
+var MaxPerKind = map[string]int{MethodFIDO2: 3}
+
+// ErrTooManyMethods means the kind is at its limit.
+var ErrTooManyMethods = errors.New("vaults: unlock method: up to 3 security keys")
+
+func countKind(cur *identityDisk, kind string) int {
+	n := 0
+	for _, r := range cur.Methods {
+		if r.Kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 func checkNewMethodIn(cur *identityDisk, id string) error {

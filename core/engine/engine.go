@@ -129,9 +129,12 @@ type Config struct {
 
 // Engine is the running app core. Do not copy it.
 type Engine struct {
-	root     string
-	arch     string
-	approver biometric.Approver
+	// flowCancel cancels the add-method or setup flow in progress.
+	flowMu     sync.Mutex
+	flowCancel context.CancelFunc
+	root       string
+	arch       string
+	approver   biometric.Approver
 	// baseApprover is the vault manager's approver: the installation's
 	// unlock rule, or Touch ID before the rule format. approver asks it
 	// too, but unwraps the master key instead while the state key is not

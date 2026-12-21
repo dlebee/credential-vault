@@ -503,6 +503,12 @@ func (b *Bridge) pushEngine(ev engine.Event) {
 			"app":    ev.App,
 			"reason": ev.Reason,
 		}})
+	case engine.EventUnlockStep:
+		b.send(Event{Event: "unlock.step", Data: map[string]any{
+			"step":  ev.Reason,
+			"state": ev.State,
+			"error": ev.Error,
+		}})
 	case engine.EventApprovalDone:
 		b.send(Event{Event: "approval.done", Data: map[string]any{
 			"vault": ev.Vault,

@@ -21,6 +21,10 @@ const (
 	EventApprovalPending EventKind = "approval.pending"
 	// EventApprovalDone means that MCP Touch ID prompt has ended.
 	EventApprovalDone EventKind = "approval.done"
+	// EventUnlockStep is one step of adding an unlock method or of setup:
+	// Reason is the step ("approve", "register", "seal", "pin"), State is
+	// active, done or failed, Error is a plain reason when it failed.
+	EventUnlockStep EventKind = "unlock.step"
 )
 
 // Event is one UI notification.
@@ -33,6 +37,8 @@ type Event struct {
 	Time   time.Time `json:"time"`
 	App    string    `json:"app,omitempty"`
 	Reason string    `json:"reason,omitempty"`
+	// Error is a plain reason for a failed unlock step.
+	Error string `json:"error,omitempty"`
 	// Done and Total carry install progress (bytes or items).
 	Done  int64 `json:"done,omitempty"`
 	Total int64 `json:"total,omitempty"`

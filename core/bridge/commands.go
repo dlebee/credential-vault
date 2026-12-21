@@ -62,6 +62,9 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockAdopt(ctx, args)
 	case "unlock.add":
 		return b.unlockAdd(ctx, args)
+	case "unlock.cancel":
+		b.core.CancelUnlockFlow()
+		return map[string]bool{"ok": true}, nil
 	case "unlock.stop":
 		return b.unlockStop(ctx, args)
 	case "unlock.use":
