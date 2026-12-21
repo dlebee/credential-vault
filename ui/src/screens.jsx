@@ -199,8 +199,8 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
               name="security key"
               kind={flow.kind}
               withApprove={!!flow.backup}
-              heading={flow.phase === "done" ? "Security key added" : flow.backup ? "Add a backup key" : "Set up your first security key"}
-              intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : ""}
+              heading={flow.phase === "done" ? "Security key added" : flow.backup ? "Add a backup security key" : "Set up your first security key"}
+              intro={(flow.backup && flow.phase !== "done" ? "Use a different key from your first one. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back and pick another method, or cancel, at any point." : "")}
               steps={flow.steps}
               phase={flow.phase}
               error={flow.error}
@@ -2363,7 +2363,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
           name={nm}
           kind={fk}
           heading={heading}
-          intro={flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : ""}
+          intro={(fk === "fido2" && keyCount > 0 && flow.phase !== "done" ? "Use a different key from your first one. " : "") + (flow.phase === "ready" ? "Nothing is saved until the last step. You can go back or cancel at any point." : "")}
           steps={flow.steps}
           phase={flow.phase}
           error={flow.error}

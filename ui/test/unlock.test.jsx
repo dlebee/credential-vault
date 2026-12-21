@@ -339,6 +339,27 @@ describe("unlock settings", () => {
       gate.reject(new Error("cancelled"));
     }, 15000);
 
+    it("says plainly when the key is already added, in the failed row", async () => {
+      const named = withKeys(1);
+      const bridge = createFakeBridge({ unlock: named });
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "unlock.add") {
+          bridge.emit("unlock.step", { step: "register", state: "failed", error: "fido2: this key is already added" });
+          return Promise.reject(new Error("fido2: this key is already added"));
+        }
+        return call(cmd, args);
+      };
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => !!root.querySelector(".um-group"));
+      button(root, "Add another key").click();
+      await waitFor(() => !!button(root, "Start"));
+      button(root, "Start").click();
+      await waitFor(() => !!root.querySelector(".lg-row.failed"));
+      expect(root.querySelector(".lg-row.failed").textContent).toContain("This key is already added.");
+      expect(root.querySelector(".lg-row.failed .lg-end").textContent).toContain("Try again");
+    });
+
     it("Back in the middle cancels in the core and leaves the list as it was", async () => {
       const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
       const calls = recording(bridge);
@@ -377,6 +398,10 @@ describe("unlock settings", () => {
       expect(button(root.querySelector(".um-group-head"), "Set as default") || root.querySelector(".um-group-head .um-pill")).toBeTruthy();
       button(root, "Add another key").click();
       await waitFor(() => text(root).includes("Add a backup security key"));
+      expect(text(root)).toContain("Use a different key from your first one.");
+      // The same rows and wording as the first key.
+      expect(root.querySelectorAll(".lg-row").length).toBe(4);
+      expect(text(root)).toContain("Confirm with your security key to register it with Credential Vault");
       expect(calls).not.toContain("unlock.add");
     });
 

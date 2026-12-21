@@ -29,6 +29,9 @@ type PINFunc func(ctx context.Context, retries int) (string, error)
 const SaltLen = 32
 
 var (
+	// ErrAlreadyRegistered means every plugged-in key already holds one of
+	// the credentials it was asked to leave out: that key is already added.
+	ErrAlreadyRegistered = errors.New("fido2: this key is already added")
 	// ErrNoKey means no security key is plugged in.
 	ErrNoKey = errors.New("fido2: no security key found")
 	// ErrNoCredential means keys are plugged in, none holds this credential
@@ -64,4 +67,11 @@ type Token interface {
 	// tries every plugged-in key until one holds c, without touching the
 	// others. It needs a touch, and the PIN when c.UV is set (ask).
 	Secret(ctx context.Context, rpID string, c Credential, ask PINFunc, salt []byte) ([]byte, error)
+}
+
+// Excluder is a Token that can register a key while leaving out keys that
+// already hold one of the given credentials (a key registered before). With
+// several keys plugged in it uses one that holds none of them.
+type Excluder interface {
+	EnrollExcluding(ctx context.Context, rpID string, ask PINFunc, exclude []Credential) (Credential, error)
 }

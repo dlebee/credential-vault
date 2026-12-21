@@ -202,6 +202,8 @@ describe("first-run setup", () => {
     button(root, "Add a backup key").click();
     await waitFor(() => root.querySelectorAll(".um-step").length === 4);
     expect(text(root)).toContain("Approve with your current method");
+    expect(text(root)).toContain("Add a backup security key");
+    expect(text(root)).toContain("Use a different key from your first one.");
     button(root, "Start").click();
     await waitFor(() => !!button(root, "Finish"));
     expect(button(root, "Add a backup key")).toBeFalsy();

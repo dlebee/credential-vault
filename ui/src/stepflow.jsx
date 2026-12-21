@@ -34,6 +34,7 @@ function Countdown({ step, onGo }) {
 // never a raw error.
 export function plainStepError(text) {
   const t = String(text || "");
+  if (/already added/i.test(t)) return "This key is already added. Plug in a different key and try again.";
   if (/cancel/i.test(t)) return "You cancelled it.";
   if (/pin/i.test(t) && /(wrong|invalid|incorrect|blocked)/i.test(t)) return "The key didn't accept that PIN.";
   if (/not approved|timeout|no key|not found|didn't respond|not touched/i.test(t)) return "Your security key didn't respond. Check it is plugged in and confirm with it when asked.";

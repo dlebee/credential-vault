@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	keyfake "github.com/dlebee/credential-vault/core/fakes/fido2"
+	portfido2 "github.com/dlebee/credential-vault/core/ports/fido2"
 )
 
 // keyRig is the global-rule rig (Touch ID fake, one installation) with a
@@ -485,5 +486,37 @@ func TestRenameAndRemoveKeys(t *testing.T) {
 	}
 	if len(k.identity().Methods) != 2 {
 		t.Fatal("a refused removal changed the methods")
+	}
+}
+
+// The same key cannot be added twice: with only that key plugged in the add
+// says so and stores nothing; with another key plugged in too, the other one
+// is the one registered.
+func TestTheSameKeyIsNotAddedTwice(t *testing.T) {
+	k := newKeyRig(t)
+	k.setupV2()
+	k.b.Plugged = false
+	if err := k.m.AddMethod(ctxb, "Add", MethodFIDO2, "keyA", "Key A"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(k.identity().Methods)
+	err := k.m.AddMethod(ctxb, "Add", MethodFIDO2, "dup", "Key A again")
+	if !errors.Is(err, portfido2.ErrAlreadyRegistered) {
+		t.Fatalf("same key twice: %v", err)
+	}
+	if len(k.identity().Methods) != before {
+		t.Fatal("a duplicate was stored")
+	}
+	// Both plugged in: key B is registered, not A again.
+	k.b.Plugged = true
+	if err := k.m.AddMethod(ctxb, "Add", MethodFIDO2, "keyB", "Key B"); err != nil {
+		t.Fatal(err)
+	}
+	if k.b.Touches == 0 || len(k.identity().Methods) != before+1 {
+		t.Fatalf("key B was not the one added (touches A %d, B %d)", k.a.Touches, k.b.Touches)
+	}
+	// Now both are registered: adding a third time with only them plugged is refused.
+	if err := k.m.AddMethod(ctxb, "Add", MethodFIDO2, "keyC", "again"); !errors.Is(err, portfido2.ErrAlreadyRegistered) {
+		t.Fatalf("a third add with both keys known: %v", err)
 	}
 }

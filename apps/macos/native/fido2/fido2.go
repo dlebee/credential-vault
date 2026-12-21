@@ -212,6 +212,35 @@ func withPIN(ctx context.Context, d *C.fido_dev_t, need bool, ask port.PINFunc, 
 }
 
 func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.Credential, error) {
+	return t.EnrollExcluding(ctx, rp, ask, nil)
+}
+
+// heldBy reports, without a touch, whether the key certainly holds one of the
+// credentials (a silent assertion that succeeds). A key that cannot answer
+// silently counts as not holding them.
+func heldBy(d *C.fido_dev_t, rp *C.char, exclude []port.Credential) bool {
+	for _, c := range exclude {
+		if len(c.ID) == 0 {
+			continue
+		}
+		a := C.fido_assert_new()
+		hash := make([]byte, 32)
+		ok := C.fido_assert_set_rp(a, rp) == C.FIDO_OK &&
+			C.fido_assert_set_clientdata_hash(a, (*C.uchar)(&hash[0]), 32) == C.FIDO_OK &&
+			C.fido_assert_allow_cred(a, (*C.uchar)(&c.ID[0]), C.size_t(len(c.ID))) == C.FIDO_OK &&
+			C.fido_assert_set_up(a, C.FIDO_OPT_FALSE) == C.FIDO_OK
+		held := ok && C.fido_dev_get_assert(d, a, nil) == C.FIDO_OK
+		C.fido_assert_free(&a)
+		if held {
+			return true
+		}
+	}
+	return false
+}
+
+// EnrollExcluding registers a key that holds none of the excluded
+// credentials. If every plugged-in key holds one, it is port.ErrAlreadyRegistered.
+func (t *Token) EnrollExcluding(ctx context.Context, rp string, ask port.PINFunc, exclude []port.Credential) (port.Credential, error) {
 	waiting.Notify()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -225,9 +254,31 @@ func (t *Token) Enroll(ctx context.Context, rp string, ask port.PINFunc) (port.C
 	if len(srcs) == 0 {
 		return port.Credential{}, port.ErrNoKey
 	}
-	d, err := openFirst(srcs)
-	if err != nil {
-		return port.Credential{}, err
+	var d *C.fido_dev_t
+	var lastOpen error
+	skipped := false
+	rpc := C.CString(rp)
+	for _, src := range srcs {
+		dev, err := src.open()
+		if err != nil {
+			lastOpen = err
+			continue
+		}
+		if heldBy(dev, rpc, exclude) {
+			C.fido_dev_close(dev)
+			C.fido_dev_free(&dev)
+			skipped = true
+			continue
+		}
+		d = dev
+		break
+	}
+	C.free(unsafe.Pointer(rpc))
+	if d == nil {
+		if skipped {
+			return port.Credential{}, port.ErrAlreadyRegistered
+		}
+		return port.Credential{}, fmt.Errorf("%w: %w", port.ErrNoKey, lastOpen)
 	}
 	defer func() { C.fido_dev_close(d); C.fido_dev_free(&d) }()
 	if !supportsHMACSecret(d) {

@@ -64,7 +64,14 @@ func EnrollSecurityKey(ctx context.Context, tok fido2.Token, ask fido2.PINFunc, 
 	if id == "" || strings.Contains(id, "\x00") {
 		return MethodRecord{}, errors.New("vaults: a security key needs a method id")
 	}
-	c, err := tok.Enroll(ctx, fido2RP, ask)
+	var c fido2.Credential
+	var err error
+	if ex, ok := tok.(fido2.Excluder); ok && len(registeredKeys(ctx)) > 0 {
+		// A key already added is not registered a second time.
+		c, err = ex.EnrollExcluding(ctx, fido2RP, ask, registeredKeys(ctx))
+	} else {
+		c, err = tok.Enroll(ctx, fido2RP, ask)
+	}
 	if err != nil {
 		return MethodRecord{}, mapSecurityKeyErr(err)
 	}
@@ -226,3 +233,25 @@ func (m *Manager) EnrollSecurityKey(ctx context.Context, id, label string) error
 // key, so setup need not ask the key a second time to prove the rule opens
 // (a security key costs a touch, and a PIN, each time).
 func (securityKey) provenByWrap() bool { return true }
+
+type registeredKeysKey struct{}
+
+// withRegisteredKeys tells a registration which security keys are already
+// added (the records of this kind), so it can leave those keys out.
+func withRegisteredKeys(ctx context.Context, recs []MethodRecord) context.Context {
+	var cs []fido2.Credential
+	for _, r := range recs {
+		if r.Kind != MethodFIDO2 {
+			continue
+		}
+		if c, err := parseSecurityKey(r); err == nil {
+			cs = append(cs, c)
+		}
+	}
+	return context.WithValue(ctx, registeredKeysKey{}, cs)
+}
+
+func registeredKeys(ctx context.Context) []fido2.Credential {
+	cs, _ := ctx.Value(registeredKeysKey{}).([]fido2.Credential)
+	return cs
+}

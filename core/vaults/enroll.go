@@ -168,7 +168,7 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 	var rec MethodRecord
 	if err := stepped(ctx, StepRegister, func() error {
 		var err error
-		rec, err = e.Enroll(ctx, id, label)
+		rec, err = e.Enroll(withRegisteredKeys(ctx, cur.Methods), id, label)
 		return err
 	}); err != nil {
 		return err
