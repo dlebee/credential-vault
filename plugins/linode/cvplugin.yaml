@@ -19,13 +19,14 @@ tools:
     from: "pypi:linode-cli"
     kind: wheel
     entry: linodecli
-    # --suppress-warnings stops linode-cli's update check, which asks PyPI on
-    # every call; the vault (rightly) can't reach PyPI, so it printed "Unable
-    # to determine if a new linode-cli package is available". Checked in
-    # 5.72.0: only this flag skips the request (LINODE_CLI_SUPPRESS_VERSION_WARNING
-    # and the config's suppress-version-warning only hide the later notice).
+    # The vault can't reach PyPI, so linode-cli's own update notice would
+    # only tell people to run pip there. LINODE_CLI_SUPPRESS_VERSION_WARNING
+    # hides it. It does not stop the PyPI attempt or its "Unable to
+    # determine if a new linode-cli package is available" line (5.72.0:
+    # only --suppress-warnings does); that choice is the user's.
     launcher:
-      exec: [python3.12, "-m", linodecli, "--suppress-warnings"]
+      env: ["LINODE_CLI_SUPPRESS_VERSION_WARNING=1"]
+      exec: [python3.12, "-m", linodecli]
     check: ["linode-cli", "--version"]
 
 daemons:
