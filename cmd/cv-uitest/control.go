@@ -54,6 +54,11 @@ func (h *harness) handleNoBiometry(w http.ResponseWriter, r *http.Request) {
 		h.Sealer.SimulateEnrollmentChange()
 	}
 	h.Sealer.SimulateNoBiometry(body.On)
+	if body.On {
+		h.Touch.Set(biometric.NotAvailable)
+	} else {
+		h.Touch.Set(biometric.Available)
+	}
 	writeJSON(w, map[string]any{"ok": true, "on": body.On})
 }
 

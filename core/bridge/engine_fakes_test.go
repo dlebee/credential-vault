@@ -123,6 +123,7 @@ type harness struct {
 	root    string
 	eng     *engine.Engine
 	bio     *biofake.Approver
+	touch   *biofake.Checker
 	hyper   *vmfake.Hypervisor
 	inet    *inetfake.Internet
 	clock   *fakeClock
@@ -258,13 +259,14 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, root: root, bio: bio, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
+	h := &harness{t: t, root: root, bio: bio, touch: &biofake.Checker{}, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, prompt: pr}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
 	eng, err := engine.New(engine.Config{
 		Root:        root,
 		Approver:    bio,
+		TouchID:     h.touch,
 		Sealer:      enc,
 		Hypervisor:  hyper,
 		Prompt:      pr,

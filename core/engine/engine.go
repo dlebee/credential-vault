@@ -56,6 +56,9 @@ type Config struct {
 	Root string
 	// Approver is Touch ID for KeepOpen, Destroy, install, and rules.
 	Approver biometric.Approver
+	// TouchID reports, without a prompt, whether Touch ID can be used now.
+	// Optional: nil reports Unknown and setup is not held back.
+	TouchID biometric.Checker
 	// Sealer unwraps the master key on Unlock.
 	Sealer sealer.Sealer
 	// Hypervisor creates vault VMs.
@@ -114,6 +117,7 @@ type Engine struct {
 	// it too, but unwraps the master key instead while the state key is
 	// not in memory (core/statemac).
 	baseApprover biometric.Approver
+	touchID      biometric.Checker
 	keys         *statemac.Keyring
 	bundled      string
 	hyper        vm.Hypervisor
@@ -233,6 +237,7 @@ func New(cfg Config) (*Engine, error) {
 		arch:         arch,
 		approver:     keys.Approver(cfg.Approver),
 		baseApprover: cfg.Approver,
+		touchID:      cfg.TouchID,
 		keys:         keys,
 		bundled:      cfg.BundledPlugins,
 		refresh:      map[string]bool{},

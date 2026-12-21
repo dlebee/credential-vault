@@ -54,6 +54,8 @@ type harness struct {
 	Tools    *toolServers
 	Releases *fakereleases.Server
 	innerBio *biofake.Approver
+	// Touch is the fake Touch ID availability (POST /__test/nobiometry).
+	Touch    *biofake.Checker
 	keepRoot bool
 }
 
@@ -197,6 +199,7 @@ func openHarness(opt harnessOpts) (*harness, error) {
 	innerBio := biofake.New()
 	h.innerBio = innerBio
 	h.Bio = newGateBio(innerBio)
+	h.Touch = &biofake.Checker{}
 	h.Prompt = newGatePrompt(promptfake.New())
 	h.Sealer = sealfake.New(sealBridge{a: h.Bio})
 	h.Hyper = vmfake.New()
@@ -241,6 +244,7 @@ func openHarness(opt harnessOpts) (*harness, error) {
 		eng, err := engine.New(engine.Config{
 			Root:        root,
 			Approver:    h.Bio,
+			TouchID:     h.Touch,
 			Sealer:      h.Sealer,
 			Hypervisor:  h.Hyper,
 			Releases:    gh,
@@ -260,6 +264,7 @@ func openHarness(opt harnessOpts) (*harness, error) {
 		eng, err := engine.New(engine.Config{
 			Root:        root,
 			Approver:    h.Bio,
+			TouchID:     h.Touch,
 			Sealer:      h.Sealer,
 			Hypervisor:  h.Hyper,
 			Prompt:      h.Prompt,

@@ -8,6 +8,7 @@ package biometric
 #include <stdlib.h>
 int cv_biometric_evaluate(const char *reason, int64_t token, char **err);
 void cv_biometric_cancel(int64_t token);
+int cv_biometric_available(void);
 */
 import "C"
 
@@ -67,3 +68,5 @@ func takeErr(p *C.char) string {
 	C.free(unsafe.Pointer(p))
 	return s
 }
+
+func nativeAvailable() int32 { return int32(C.cv_biometric_available()) }

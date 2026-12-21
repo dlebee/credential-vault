@@ -310,7 +310,7 @@ func (b *Bridge) dispatch(msg []byte) (string, any, error) {
 // window and the buddy) is told to reload its list.
 func changesVaultList(cmd string) bool {
 	switch cmd {
-	case "setup.start", "vault.create", "vault.destroy", "vault.destroyAll", "vault.recover":
+	case "setup.start", "setup.finish", "vault.create", "vault.destroy", "vault.destroyAll", "vault.recover":
 		return true
 	default:
 		return false
@@ -336,7 +336,7 @@ func (b *Bridge) sendListChanged(args json.RawMessage) {
 
 func waitsOnUser(cmd string) bool {
 	switch cmd {
-	case "setup.start",
+	case "setup.start", "setup.recovery", "setup.finish",
 		"vault.create", "vault.unlock", "vault.keepOpen",
 		"vault.destroy", "vault.destroyAll",
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",

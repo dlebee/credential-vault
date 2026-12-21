@@ -129,6 +129,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	eng, err := engine.New(engine.Config{
 		Root:         root,
 		Approver:     approver,
+		TouchID:      biometric.NewChecker(),
 		Sealer:       seal,
 		Hypervisor:   hyper,
 		Releases:     pluginSource(lay),

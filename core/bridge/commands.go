@@ -24,6 +24,12 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.vaultList(args)
 	case "setup.start":
 		return b.setupStart(ctx, args)
+	case "setup.methods":
+		return b.setupMethods(ctx, args)
+	case "setup.recovery":
+		return b.setupRecovery(ctx, args)
+	case "setup.finish":
+		return b.setupFinish(ctx, args)
 	case "vault.create":
 		return b.vaultCreate(ctx, args)
 	case "vault.unlock":
@@ -172,6 +178,44 @@ func (b *Bridge) setupStart(ctx context.Context, args json.RawMessage) (any, err
 	}
 	if err := b.core.Setup(ctx); err != nil {
 		return nil, err
+	}
+	return map[string]any{"done": true}, nil
+}
+
+func (b *Bridge) setupMethods(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	return b.core.SetupOptions(ctx), nil
+}
+
+func (b *Bridge) setupRecovery(ctx context.Context, args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	if err := b.core.SetupRecovery(ctx); err != nil {
+		return nil, err
+	}
+	return b.core.SetupOptions(ctx), nil
+}
+
+type setupFinishArgs struct {
+	Method string `json:"method"`
+}
+
+func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, error) {
+	var a setupFinishArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.Method != vaults.MethodTouchID {
+		return nil, errf("That unlock method isn't available yet. Touch ID is the only one for now.")
+	}
+	if err := b.core.SetupFinish(ctx, a.Method); err != nil {
+		if errors.Is(err, vaults.ErrNoPendingSetup) {
+			return nil, errf("The recovery code waited too long or was not made. Start setup again; it shows a new code.")
+		}
+		return nil, mapApprove(err)
 	}
 	return map[string]any{"done": true}, nil
 }

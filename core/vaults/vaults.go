@@ -355,7 +355,9 @@ type Manager struct {
 	logs      map[string]*audit.Log
 	events    chan Event
 	settingUp bool
-	keys      *statemac.Keyring
+	// pending is a begun setup waiting for FinishSetup (setup.go).
+	pending *pendingSetup
+	keys    *statemac.Keyring
 
 	// testMethods adds method kinds in this package's tests only.
 	testMethods map[string]Method

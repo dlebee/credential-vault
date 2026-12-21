@@ -82,3 +82,9 @@ var _ bridge.Core = (*tinyCore)(nil)
 func (s *tinyCore) Processes(_ context.Context, vault string) (engine.ProcessList, error) {
 	return engine.ProcessList{Vault: vault, Processes: []engine.Process{}}, nil
 }
+
+func (s *tinyCore) SetupOptions(context.Context) engine.SetupOptions {
+	return engine.SetupOptions{Methods: []engine.SetupMethod{{Kind: "touchid", Built: true, Availability: "available"}}, CanFinish: true}
+}
+func (s *tinyCore) SetupRecovery(context.Context) error       { return nil }
+func (s *tinyCore) SetupFinish(context.Context, string) error { return nil }

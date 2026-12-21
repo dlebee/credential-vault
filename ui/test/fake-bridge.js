@@ -217,6 +217,17 @@ export function createFakeBridge(overrides = {}) {
     for (const fn of listeners.get(event) || []) fn(data);
   }
 
+  const NO_TOUCH =
+    "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. Touch ID is the only unlock method for now, so this can't finish on this Mac until Touch ID works. Your recovery code stays valid.";
+  function setupOptions() {
+    const t = state.touchID || "available";
+    return {
+      methods: [{ kind: "touchid", built: true, availability: t }, { kind: "macpassword", built: false }, { kind: "fido2", built: false }, { kind: "passkey", built: false }],
+      canFinish: t !== "not-available",
+      pending: !!state.setupPending,
+    };
+  }
+
   async function call(cmd, args = {}) {
     if (gone) throw new Error("The bridge is gone");
     if (state.delay) await new Promise((r) => setTimeout(r, state.delay));
@@ -225,6 +236,19 @@ export function createFakeBridge(overrides = {}) {
       case "vault.list":
         return { vaults: state.vaults, setup: state.setup !== false };
       case "setup.start":
+        state.setup = true;
+        return { done: true };
+      case "setup.methods":
+        return setupOptions();
+      case "setup.recovery":
+        if (state.touchID === "not-available") throw new Error(NO_TOUCH);
+        state.setupPending = true;
+        return setupOptions();
+      case "setup.finish":
+        if (args.method !== "touchid") throw new Error("That unlock method isn't available yet. Touch ID is the only one for now.");
+        if (!state.setupPending) throw new Error("The recovery code waited too long or was not made. Start setup again; it shows a new code.");
+        if (state.touchID === "not-available") throw new Error(NO_TOUCH);
+        state.setupPending = false;
         state.setup = true;
         return { done: true };
       case "vault.create": {

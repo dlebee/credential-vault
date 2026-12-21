@@ -155,3 +155,9 @@ var _ bridge.Core = (*stubCore)(nil)
 func (s *stubCore) Processes(_ context.Context, vault string) (engine.ProcessList, error) {
 	return engine.ProcessList{Vault: vault, Processes: []engine.Process{}}, nil
 }
+
+func (s *stubCore) SetupOptions(context.Context) engine.SetupOptions {
+	return engine.SetupOptions{Methods: []engine.SetupMethod{{Kind: "touchid", Built: true, Availability: "available"}}, CanFinish: true}
+}
+func (s *stubCore) SetupRecovery(context.Context) error       { return nil }
+func (s *stubCore) SetupFinish(context.Context, string) error { return nil }

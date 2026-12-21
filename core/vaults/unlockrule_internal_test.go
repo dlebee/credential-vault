@@ -780,28 +780,58 @@ func TestMethodsUsableIsSeparateFromTheRule(t *testing.T) {
 }
 
 // A Mac with no usable Touch ID (no sensor, none paired, none enrolled):
-// setup stops before anything is written or shown, with ErrNoBiometry, not
-// "not approved" and not an OS code.
+// the method step fails with ErrNoBiometry, not "not approved" and not an
+// OS code; nothing is written, no key is left, and the code stays waiting
+// until Touch ID works. (The engine refuses earlier, before any code is
+// shown; that is tested in core/bridge.)
 func TestSetupWithoutTouchID(t *testing.T) {
 	r := newRig(t)
 	r.enc.SimulateNoBiometry(true)
-	shown := false
-	err := r.m.Setup(ctxb, func(string) error { shown = true; return nil }, func(string) error { return nil })
-	if !errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrNotApproved) {
-		t.Fatalf("setup without Touch ID: %v", err)
+	if err := r.m.BeginSetup(ctxb, func(c string) error { r.code = c; return nil }, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
 	}
-	if shown {
-		t.Fatal("a recovery code was shown for an installation that was not made")
+	if _, err := os.Stat(filepath.Join(r.root, "identity.json")); !os.IsNotExist(err) {
+		t.Fatalf("identity.json written by the recovery step: %v", err)
+	}
+	err := r.m.FinishSetup(ctxb, MethodTouchID)
+	if !errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrNotApproved) {
+		t.Fatalf("finish without Touch ID: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(r.root, "identity.json")); !os.IsNotExist(err) {
 		t.Fatalf("identity.json written: %v", err)
 	}
-	if r.enc.Keys() != 0 || r.touch.count() != 0 {
-		t.Fatalf("keys %d prompts %d", r.enc.Keys(), r.touch.count())
+	if r.enc.Keys() != 0 || r.touch.count() != 0 || !r.m.SetupPending() {
+		t.Fatalf("keys %d prompts %d pending %v", r.enc.Keys(), r.touch.count(), r.m.SetupPending())
 	}
-	// Once Touch ID works, setup goes through.
+	if err := r.m.FinishSetup(ctxb, "macpassword"); !errors.Is(err, ErrMethodNotAvailable) {
+		t.Fatalf("a method that is not built: %v", err)
+	}
+	// Once Touch ID works, the same code finishes setup and recovers.
 	r.enc.SimulateNoBiometry(false)
-	r.setupV2()
+	if err := r.m.FinishSetup(ctxb, MethodTouchID); err != nil {
+		t.Fatal(err)
+	}
+	if r.m.SetupPending() {
+		t.Fatal("still pending after setup")
+	}
+	r.create("dev")
+	dev := r.mustUnlock("dev")
+	r.enc.SimulateEnrollmentChange()
+	if err := r.m.Recover(ctxb, r.code); err != nil {
+		t.Fatalf("the code shown in the recovery step does not recover: %v", err)
+	}
+	if !bytes.Equal(r.mustUnlock("dev"), dev) {
+		t.Fatal("dev after recovery")
+	}
+	// The combined Setup on a Mac without Touch ID leaves nothing pending.
+	r2 := newRig(t)
+	r2.enc.SimulateNoBiometry(true)
+	if err := r2.m.Setup(ctxb, func(string) error { return nil }, func(string) error { return nil }); !errors.Is(err, sealer.ErrNoBiometry) {
+		t.Fatalf("combined setup: %v", err)
+	}
+	if r2.m.SetupPending() {
+		t.Fatal("combined setup left a code pending")
+	}
 }
 
 // Touch ID out of reach for now (the lid closed, the keyboard unpaired):

@@ -21,6 +21,12 @@ type Core interface {
 	// SetupDone reports whether Setup saved the recovery code.
 	SetupDone() (bool, error)
 	Setup(ctx context.Context) error
+	// SetupOptions lists the unlock methods first-run setup can offer;
+	// SetupRecovery shows and checks the recovery code; SetupFinish enrols
+	// the chosen method and writes the installation.
+	SetupOptions(ctx context.Context) engine.SetupOptions
+	SetupRecovery(ctx context.Context) error
+	SetupFinish(ctx context.Context, method string) error
 	CreateVault(ctx context.Context, name string, opt vaults.Options) (engine.Created, error)
 	Unlock(ctx context.Context, vault, reason string, d time.Duration) error
 	KeepOpen(ctx context.Context, vault string, d time.Duration) error

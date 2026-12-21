@@ -67,8 +67,29 @@ function SetupShield() {
   );
 }
 
-export function SetupScreen({ step, pending, error, onStart, onOpenVaults, onRecover, onDismissError }) {
+/** What first-run setup says about Touch ID on this Mac, from the
+ * engine's prompt-free check. */
+function touchIdNow(availability) {
+  switch (availability) {
+    case "available":
+      return { ok: true, text: "Ready on this Mac." };
+    case "not-available":
+      return { ok: false, text: "Not available on this Mac right now: no sensor, none paired (a closed lid or a keyboard without Touch ID), or no fingerprint set up." };
+    case "locked-out":
+      return { ok: true, text: "Locked after too many tries. Unlock your Mac with its password, then try again." };
+    default:
+      return { ok: true, text: "Could not check Touch ID on this Mac. Trying it will tell." };
+  }
+}
+
+const SETUP_LATER = { macpassword: "Mac password", fido2: "Security key", passkey: "iPhone passkey" };
+
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError }) {
   const current = step;
+  const methods = asArray(pick(options, "methods", "Methods"));
+  const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
+  const touch = methods.find((m) => pick(m, "kind", "Kind") === "touchid");
+  const touchState = touchIdNow(touch ? pick(touch, "availability", "Availability") : "");
   return (
     <main class="page setup-page">
       <div class="setup-card">
@@ -82,20 +103,67 @@ export function SetupScreen({ step, pending, error, onStart, onOpenVaults, onRec
           <div class="setup-body">
             <SetupShield />
             <h1 class="h">Keep your CLI logins sealed</h1>
-            <p class="mut">A vault is a small encrypted space on this Mac for tools like the Azure CLI and kubectl. Their logins live inside it, and nothing can use them until you touch the sensor.</p>
+            <p class="mut">A vault is a small encrypted space on this Mac for tools like the Azure CLI and kubectl. Their logins live inside it, and nothing can use them until you unlock it.</p>
             <ul class="setup-points">
-              <li>Each unlock lasts a few minutes, then the vault locks again.</li>
-              <li>Everything that happens is written to an audit log.</li>
-              <li>Losing a vault never loses anything you can't get back: you'd sign in again.</li>
+              <li>First you write down a recovery code. It always opens every vault.</li>
+              <li>Then you pick how you unlock day to day.</li>
+              <li>Each unlock lasts a few minutes, then the vault locks again, and everything is written to an audit log.</li>
             </ul>
-            <p class="mut small">Takes about two minutes</p>
+            {!canFinish ? (
+              <p class="mut small" role="note">
+                This Mac has no unlock method Credential Vault can use yet: Touch ID isn't available here, and the other methods aren't built yet.
+                Setup can't finish on this Mac, so it won't show a recovery code it couldn't use. Nothing has been written.
+              </p>
+            ) : (
+              <p class="mut small">Takes about two minutes</p>
+            )}
           </div>
         ) : null}
-        {current === 1 || current === 2 ? (
+        {current === 1 ? (
           <div class="setup-body">
-            <h1 class="h">{current === 1 ? "Write down your recovery code" : "Check your backup"}</h1>
+            <h1 class="h">Write down your recovery code</h1>
             <p role="status">Continue in the window that opened.</p>
-            <p class="mut">The recovery code is shown and typed only in that native window, never on this page.</p>
+            <p class="mut">The recovery code is shown and typed only in that native window, never on this page. It takes effect when you finish the next step.</p>
+          </div>
+        ) : null}
+        {current === 2 ? (
+          <div class="setup-body">
+            <h1 class="h">Choose how to unlock</h1>
+            <p class="mut">
+              Pick the main way to open your vaults. It is one setting for the whole app, and every vault still keeps its own key and its own lock. Your
+              recovery code always works too.
+            </p>
+            <ul class="setup-methods" role="list" aria-label="Unlock methods">
+              <li class={"setup-method" + (touchState.ok ? "" : " off")} role="listitem" aria-label="Touch ID" aria-disabled={touchState.ok ? undefined : "true"}>
+                <div class="copy">
+                  <div class="body-strong">Touch ID</div>
+                  <div class="mut small">{touchState.text}</div>
+                </div>
+                <button type="button" class="btn p s" onClick={() => onChoose("touchid")} disabled={pending || !touchState.ok}>
+                  {pending ? "Waiting for Touch ID" : "Use Touch ID"}
+                </button>
+              </li>
+              {methods
+                .filter((m) => !pick(m, "built", "Built"))
+                .map((m) => {
+                  const kind = pick(m, "kind", "Kind");
+                  return (
+                    <li key={kind} class="setup-method off" role="listitem" aria-label={SETUP_LATER[kind] || kind} aria-disabled="true">
+                      <div class="copy">
+                        <div class="body-strong">{SETUP_LATER[kind] || kind}</div>
+                        <div class="mut small">Not available yet</div>
+                      </div>
+                    </li>
+                  );
+                })}
+            </ul>
+            <p class="mut small">You can add more methods later. That comes in an update; today Touch ID is the only one.</p>
+            {!touchState.ok ? (
+              <p class="mut small" role="note">
+                Nothing is saved until a method is set up. Your recovery code waits for 15 minutes; if Touch ID comes back (open the lid, connect the
+                keyboard), check again.
+              </p>
+            ) : null}
           </div>
         ) : null}
         {current === 3 ? (
@@ -106,11 +174,18 @@ export function SetupScreen({ step, pending, error, onStart, onOpenVaults, onRec
         ) : null}
         {current === 0 ? (
           <div class="setup-actions">
-            <button type="button" class="btn p" onClick={onStart} disabled={pending}>
+            <button type="button" class="btn p" onClick={onStart} disabled={pending || !canFinish}>
               Get started
             </button>
             <button type="button" class="btn q" onClick={onRecover}>
               Recover vaults…
+            </button>
+          </div>
+        ) : null}
+        {current === 2 && !touchState.ok ? (
+          <div class="setup-actions">
+            <button type="button" class="btn q" onClick={onCheckAgain} disabled={pending}>
+              Check again
             </button>
           </div>
         ) : null}
@@ -1984,6 +2059,12 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, er
   const enabled = methods.filter((m) => methodState(m, inRule).key === "enabled").length;
   const rule = unlockRuleText(unlock);
   const list = asArray(vaults);
+  // The sensor right now, apart from whether the key is intact.
+  const touchNow = {
+    available: "Touch ID can be used on this Mac now",
+    "not-available": "Touch ID isn't available on this Mac right now",
+    "locked-out": "Touch ID is locked after too many tries; unlock your Mac with its password",
+  }[pick(unlock, "touchID", "TouchID")];
   return (
     <main class="page">
       <div class="page-head">
@@ -2016,6 +2097,7 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, er
                   <MethodNotes kind={kind} />
                   <span class="mut small">{st.config}</span>
                   <span class="mut small">{st.device}</span>
+                  {kind === "touchid" && touchNow ? <span class="mut small">{touchNow}</span> : null}
                 </div>
               );
             })}

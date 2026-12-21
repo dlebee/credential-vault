@@ -44,6 +44,30 @@ const (
 	Unavailable Result = "unavailable"
 )
 
+// Availability is whether Touch ID can be used on this machine right now,
+// found without showing a prompt.
+type Availability string
+
+const (
+	// Available means a sensor is there and a fingerprint is enrolled.
+	Available Availability = "available"
+	// NotAvailable means no sensor, none paired (a keyboard without Touch
+	// ID, a closed lid), or no fingerprint enrolled.
+	NotAvailable Availability = "not-available"
+	// LockedOut means too many failed attempts: macOS asks for the Mac
+	// password before Touch ID works again.
+	LockedOut Availability = "locked-out"
+	// Unknown means the check could not be made. Callers must not read it
+	// as either answer.
+	Unknown Availability = "unknown"
+)
+
+// Checker reports Availability without a prompt. It is optional: an
+// installation without one says Unknown.
+type Checker interface {
+	Availability(ctx context.Context) Availability
+}
+
 // Valid reports whether r is one of the four dialog outcomes.
 func (r Result) Valid() bool {
 	switch r {

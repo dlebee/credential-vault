@@ -6,84 +6,177 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 )
 
-// Setup creates the shared sign-in without creating a vault: a Touch ID
-// key, a random master key, the unlock rule "Touch ID alone" over it, and
-// a recovery wrap. show is called with the grouped recovery code, then
-// check. After both succeed, Setup opens the master key through the new
-// rule with the reason [SetupFinishReason] so Touch ID is proven to work.
-// The identity is written and recovery.created is audited only after that
-// unwrap succeeds. Any error removes the sealer key and leaves no identity file
-// and no recovery.created audit entry.
+// ErrNoPendingSetup means FinishSetup found no recovery code waiting: setup
+// was never begun, was cancelled, or waited longer than PendingSetupTTL.
+var ErrNoPendingSetup = errors.New("vaults: setup: no recovery code is waiting; start setup again")
+
+// ErrMethodNotAvailable means FinishSetup was asked for an unlock method
+// this app does not have yet.
+var ErrMethodNotAvailable = errors.New("vaults: setup: that unlock method is not available yet")
+
+// PendingSetupTTL is how long a checked recovery code waits in memory for
+// the person to pick an unlock method.
+const PendingSetupTTL = 15 * time.Minute
+
+// pendingSetup is a begun setup: the master key and its recovery wrap, in
+// memory only. Nothing of it is on disk until FinishSetup writes it.
+type pendingSetup struct {
+	master []byte
+	rec    recoveryDisk
+	at     time.Time
+}
+
+func (p *pendingSetup) wipe() {
+	if p != nil {
+		wipe(p.master)
+	}
+}
+
+// Setup is BeginSetup then FinishSetup with Touch ID, for callers that
+// do both at once. A failure leaves nothing on disk and nothing pending.
 //
 // Setup when an identity already exists returns [ErrExists].
 func (m *Manager) Setup(ctx context.Context, show func(code string) error, check func(code string) error) error {
+	if err := m.BeginSetup(ctx, show, check); err != nil {
+		return err
+	}
+	if err := m.FinishSetup(ctx, MethodTouchID); err != nil {
+		m.CancelSetup()
+		return err
+	}
+	return nil
+}
+
+// BeginSetup is the recovery-code half of setup: a random master key and
+// its recovery wrap are made, show is called with the grouped code, then
+// check. Both are kept in memory only, for PendingSetupTTL, until
+// FinishSetup enrols an unlock method. Nothing is written and no key is
+// made, so quitting before FinishSetup leaves no installation and the
+// code shown never takes effect. A second BeginSetup replaces the first.
+func (m *Manager) BeginSetup(ctx context.Context, show func(code string) error, check func(code string) error) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	if show == nil || check == nil {
 		return errors.New("vaults: setup: show and check are required")
 	}
-
-	m.mu.Lock()
-	id, err := loadIdentity(m.root)
+	release, err := m.claimSetup()
 	if err != nil {
-		m.mu.Unlock()
 		return err
 	}
-	if id != nil {
-		m.mu.Unlock()
-		return fmt.Errorf("vaults: setup: %w", ErrExists)
-	}
-	if m.settingUp {
-		m.mu.Unlock()
-		return errors.New("vaults: setup already in progress")
-	}
-	m.settingUp = true
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		m.settingUp = false
-		m.mu.Unlock()
-	}()
+	defer release()
+	m.CancelSetup()
 
 	master, err := randomKey()
 	if err != nil {
 		return err
 	}
-	defer wipe(master)
+	code, rec, err := sealRecovery(m.now(), master)
+	if err != nil {
+		wipe(master)
+		return err
+	}
+	codeBytes := []byte(code)
+	defer wipe(codeBytes)
+	if err := show(code); err != nil {
+		wipe(master)
+		return fmt.Errorf("vaults: setup: %w", err)
+	}
+	if err := check(code); err != nil {
+		wipe(master)
+		return fmt.Errorf("vaults: setup: %w", err)
+	}
+	m.mu.Lock()
+	m.pending = &pendingSetup{master: master, rec: rec, at: m.now()}
+	m.mu.Unlock()
+	return nil
+}
+
+// SetupPending reports whether a checked recovery code is waiting for
+// FinishSetup.
+func (m *Manager) SetupPending() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pending != nil && m.now().Sub(m.pending.at) <= PendingSetupTTL
+}
+
+// CancelSetup forgets a begun setup and wipes its master key.
+func (m *Manager) CancelSetup() {
+	m.mu.Lock()
+	p := m.pending
+	m.pending = nil
+	m.mu.Unlock()
+	p.wipe()
+}
+
+// claimSetup refuses when an installation exists or another setup step
+// is running, and marks one as running.
+func (m *Manager) claimSetup() (func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, err := loadIdentity(m.root)
+	if err != nil {
+		return nil, err
+	}
+	if id != nil {
+		return nil, fmt.Errorf("vaults: setup: %w", ErrExists)
+	}
+	if m.settingUp {
+		return nil, errors.New("vaults: setup already in progress")
+	}
+	m.settingUp = true
+	return func() {
+		m.mu.Lock()
+		m.settingUp = false
+		m.mu.Unlock()
+	}, nil
+}
+
+// FinishSetup enrols the chosen unlock method for the begun setup: a new
+// Touch ID key, the unlock rule "Touch ID alone" over the master key, and
+// one Touch ID approval ([SetupFinishReason]) that proves the rule opens
+// it. Only then is identity.json written, once, and recovery.created
+// audited. Touch ID is the only method today; any other is
+// [ErrMethodNotAvailable]. A failure (no Touch ID on this Mac, a
+// cancelled prompt) writes nothing, removes any key it made, and keeps
+// the code waiting so the person can try again.
+func (m *Manager) FinishSetup(ctx context.Context, method string) error {
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	if method != MethodTouchID {
+		return fmt.Errorf("%w (%q)", ErrMethodNotAvailable, method)
+	}
+	release, err := m.claimSetup()
+	if err != nil {
+		return err
+	}
+	defer release()
+	m.mu.Lock()
+	p := m.pending
+	if p != nil && m.now().Sub(p.at) > PendingSetupTTL {
+		m.pending = nil
+		m.mu.Unlock()
+		p.wipe()
+		return ErrNoPendingSetup
+	}
+	m.mu.Unlock()
+	if p == nil {
+		return ErrNoPendingSetup
+	}
+	master := p.master
 
 	ref, err := m.sealer.CreateKey(ctx, SealerLabel)
 	if err != nil {
 		return fmt.Errorf("vaults: setup: create sign-in key: %w", err)
 	}
-	code, rec, err := sealRecovery(m.now(), master)
-	if err != nil {
-		m.abandonKey(ref)
-		return err
-	}
-	codeBytes := []byte(code)
-	defer wipe(codeBytes)
-
-	rollback := func() {
-		m.mu.Lock()
-		_ = os.Remove(identityPath(m.root))
-		m.mu.Unlock()
-		m.abandonKey(ref)
-	}
-
-	if err := show(code); err != nil {
-		rollback()
-		return fmt.Errorf("vaults: setup: %w", err)
-	}
-	if err := check(code); err != nil {
-		rollback()
-		return fmt.Errorf("vaults: setup: %w", err)
-	}
+	rollback := func() { m.abandonKey(ref) }
 
 	// A new installation starts with the unlock rule "Touch ID alone".
-	stored, err := m.ruleIdentity(ctx, identityDisk{Created: m.now(), Recovery: rec},
+	stored, err := m.ruleIdentity(ctx, identityDisk{Created: m.now(), Recovery: p.rec},
 		[]MethodRecord{{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}},
 		master, 1, touchIDOnly())
 	if err != nil {
@@ -124,20 +217,23 @@ func (m *Manager) Setup(ctx context.Context, show func(code string) error, check
 	}
 	if cur != nil {
 		m.mu.Unlock()
-		m.abandonKey(ref)
+		rollback()
 		return fmt.Errorf("vaults: setup: %w", ErrExists)
 	}
 	if err := storeIdentity(m.root, stored); err != nil {
 		m.mu.Unlock()
-		m.abandonKey(ref)
+		rollback()
 		return err
 	}
 	if err := m.audit(installLog, "", AuditRecoveryCreated, nil); err != nil {
+		_ = os.Remove(identityPath(m.root))
 		m.mu.Unlock()
 		rollback()
 		return err
 	}
+	m.pending = nil
 	m.mu.Unlock()
+	p.wipe()
 	m.keys.SetAdopted(true)
 	return nil
 }

@@ -15,6 +15,8 @@ import (
 	"github.com/dlebee/credential-vault/core/control"
 	"github.com/dlebee/credential-vault/core/egress"
 	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/core/statemac"
@@ -82,13 +84,32 @@ func (e *Engine) ListVaults() ([]Vault, error) {
 // Setup saves the shared sign-in and recovery code. No vault is created.
 // The code is shown and checked only in native sheets, then wiped.
 func (e *Engine) Setup(ctx context.Context) error {
+	if err := e.SetupRecovery(ctx); err != nil {
+		return err
+	}
+	if err := e.SetupFinish(ctx, vaults.MethodTouchID); err != nil {
+		e.vaults.CancelSetup()
+		return err
+	}
+	return nil
+}
+
+// SetupRecovery is the first half of setup: the recovery code is shown and
+// checked in the native sheets, and kept with a new master key in memory
+// until SetupFinish. Nothing is written. It is refused when no built
+// unlock method can be used on this Mac, so no code is shown for a setup
+// that could not finish.
+func (e *Engine) SetupRecovery(ctx context.Context) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	err := e.vaults.Setup(ctx, func(code string) error {
+	if !e.SetupOptions(ctx).CanFinish {
+		return fmt.Errorf("engine: setup: %w", sealer.ErrNoBiometry)
+	}
+	return e.vaults.BeginSetup(ctx, func(code string) error {
 		buf := []byte(code)
 		defer wipe(buf)
 		return e.prompt.ShowRecoveryCode(ctx, buf)
@@ -97,7 +118,22 @@ func (e *Engine) Setup(ctx context.Context) error {
 		defer wipe(buf)
 		return e.prompt.CheckRecoveryCode(ctx, buf)
 	})
-	if err != nil {
+}
+
+// SetupFinish enrols the chosen unlock method (Touch ID is the only one
+// today) and writes the installation. On a Mac with no usable Touch ID it
+// stops before any key is made or prompt shown; the code stays waiting.
+func (e *Engine) SetupFinish(ctx context.Context, method string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if method == vaults.MethodTouchID && e.TouchIDAvailability(ctx) == biometric.NotAvailable {
+		return fmt.Errorf("engine: setup: %w", sealer.ErrNoBiometry)
+	}
+	if err := e.vaults.FinishSetup(ctx, method); err != nil {
 		return err
 	}
 	// A new installation MACs its state from the start. Files left from an
@@ -112,6 +148,10 @@ func (e *Engine) Setup(ctx context.Context) error {
 	}
 	return nil
 }
+
+// SetupPending reports whether a checked recovery code waits for
+// SetupFinish.
+func (e *Engine) SetupPending() bool { return e != nil && e.vaults.SetupPending() }
 
 // CreateVault creates a locked vault and an empty disk image file.
 // Setup must already have saved the recovery code.
@@ -778,6 +818,58 @@ const NoMigrateEnv = "CV_NO_MIGRATE"
 
 func moveDisabled() bool { return os.Getenv(NoMigrateEnv) != "" }
 
+// TouchIDAvailability reports whether Touch ID can be used on this Mac now,
+// without a prompt. Unknown when the app has no checker.
+func (e *Engine) TouchIDAvailability(ctx context.Context) biometric.Availability {
+	if e == nil || e.touchID == nil {
+		return biometric.Unknown
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.touchID.Availability(ctx)
+}
+
+// SetupMethod is one unlock method the first-run setup lists.
+type SetupMethod struct {
+	Kind string `json:"kind"`
+	// Built is false for a method this app does not have yet: listed so
+	// the page is honest about what is planned, never offered.
+	Built bool `json:"built"`
+	// Availability on this Mac now, for a built method: available,
+	// not-available, locked-out or unknown.
+	Availability string `json:"availability,omitempty"`
+}
+
+// SetupOptions is what the first-run setup can offer on this Mac. The
+// recovery code is always made by setup and is not a choice.
+type SetupOptions struct {
+	Methods []SetupMethod `json:"methods"`
+	// CanFinish is false when no built method can be used on this Mac:
+	// setup would stop before writing anything.
+	CanFinish bool `json:"canFinish"`
+	// Pending is true when a checked recovery code waits for a method.
+	Pending bool `json:"pending"`
+}
+
+// SetupMethodKinds still to come, listed by SetupOptions as not built.
+var laterMethodKinds = []string{"macpassword", "fido2", "passkey"}
+
+// SetupOptions lists the unlock methods for first-run setup. It asks
+// nothing and shows no prompt.
+func (e *Engine) SetupOptions(ctx context.Context) SetupOptions {
+	touch := e.TouchIDAvailability(ctx)
+	out := SetupOptions{
+		Methods:   []SetupMethod{{Kind: vaults.MethodTouchID, Built: true, Availability: string(touch)}},
+		CanFinish: touch != biometric.NotAvailable,
+		Pending:   e.SetupPending(),
+	}
+	for _, k := range laterMethodKinds {
+		out.Methods = append(out.Methods, SetupMethod{Kind: k})
+	}
+	return out
+}
+
 // UnlockMethod is a registered unlock method. Being registered, being in
 // the rule and working on this Mac are three separate facts.
 type UnlockMethod struct {
@@ -810,6 +902,10 @@ type UnlockSettings struct {
 	K       int            `json:"k"`
 	Slots   [][]string     `json:"slots"`
 	Methods []UnlockMethod `json:"methods"`
+	// TouchID is whether Touch ID can be used on this Mac now (prompt-free):
+	// available, not-available, locked-out or unknown. It is about the
+	// sensor, not about any one key (see UnlockMethod.Usable).
+	TouchID string `json:"touchID"`
 	// OtherMethods is false while Touch ID is the only built-in method:
 	// then recovery can bring back Touch ID, but a Mac where no Touch ID
 	// key can be made has no method to recover to yet.
@@ -830,7 +926,7 @@ func (e *Engine) UnlockSettings(ctx context.Context) (UnlockSettings, error) {
 	if !ok {
 		return UnlockSettings{}, vaults.ErrNoInstallation
 	}
-	out := UnlockSettings{MoveDisabled: moveDisabled()}
+	out := UnlockSettings{MoveDisabled: moveDisabled(), TouchID: string(e.TouchIDAvailability(ctx))}
 	if !inst.UnlockRule {
 		out.MoveOffered = !out.MoveDisabled
 		out.K = 1

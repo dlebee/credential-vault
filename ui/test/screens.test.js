@@ -60,7 +60,8 @@ describe("screens", () => {
     expect(text(root)).not.toContain("+ New vault");
     const start = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Get started"));
     start.click();
-    await waitFor(() => text(root).includes("You're set up") || text(root).includes("Continue in the window that opened"));
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Use Touch ID")).click();
     await waitFor(() => text(root).includes("You're set up"));
     expect(text(root)).toContain("Create vaults whenever you need them");
     const open = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Open Vaults"));
@@ -75,7 +76,7 @@ describe("screens", () => {
     bridge.state.vaults = [];
     const inner = bridge.call.bind(bridge);
     bridge.call = async (cmd, args = {}) => {
-      if (cmd === "setup.start") await new Promise((r) => setTimeout(r, 250));
+      if (cmd === "setup.recovery") await new Promise((r) => setTimeout(r, 250));
       return inner(cmd, args);
     };
     const { root } = await mount("#/DVaults", bridge);
@@ -83,7 +84,7 @@ describe("screens", () => {
     start.click();
     await waitFor(() => text(root).includes("Continue in the window that opened"));
     expect(text(root)).toContain("Write down your recovery code");
-    await waitFor(() => text(root).includes("You're set up"));
+    await waitFor(() => text(root).includes("Choose how to unlock"));
   });
 
   it("renders vault plugins tab from the plugin tree", async () => {

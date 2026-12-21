@@ -128,3 +128,24 @@ public func cv_biometric_evaluate(
     err.pointee = cstr(evalErr?.localizedDescription ?? "not approved")
     return code
 }
+
+// Prompt-free check: can Touch ID be used now? 0 available, 1 no sensor /
+// none paired / none enrolled, 5 locked out, 8 anything else (unknown).
+@_cdecl("cv_biometric_available")
+public func cv_biometric_available() -> Int32 {
+    var canErr: NSError?
+    if LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &canErr) {
+        return 0
+    }
+    guard let e = canErr, e.domain == LAErrorDomain else { return 8 }
+    switch e.code {
+    case LAError.biometryNotAvailable.rawValue,
+         LAError.biometryNotEnrolled.rawValue,
+         LAError.biometryNotPaired.rawValue:
+        return 1
+    case LAError.biometryLockout.rawValue:
+        return 5
+    default:
+        return 8
+    }
+}
