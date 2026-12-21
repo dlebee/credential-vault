@@ -40,13 +40,17 @@ describe("first-run setup", () => {
     expect(text(root)).toContain("Your recovery code always works too");
     const items = [...root.querySelectorAll("[aria-label='Unlock methods'] [role='listitem']")];
     expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password", "Security key", "iPhone passkey"]);
-    // Only Touch ID can be chosen; the others are shown but not offered.
+    // Only Touch ID can be chosen; the others say Coming soon. Every row
+    // has the same kind of button; only Touch ID carries "Recommended".
+    const acts = (i) => [...i.querySelectorAll("button")].filter((b) => !b.classList.contains("info-btn"));
     for (const i of items.slice(1)) {
       expect(i.getAttribute("aria-disabled")).toBe("true");
-      expect(i.querySelectorAll("button").length).toBe(0);
-      expect(i.textContent).toContain("Not available yet");
+      expect(acts(i).map((b) => b.textContent)).toEqual(["Coming soon"]);
+      expect(acts(i)[0].disabled).toBe(true);
     }
-    expect(items[0].textContent).toContain("Ready on this Mac");
+    expect(items[0].textContent).toContain("Your fingerprint on this Mac");
+    expect(items[0].querySelector(".um-rec").textContent).toBe("Recommended");
+    expect(acts(items[0])[0].className).toBe("btn p s");
     button(root, "Use Touch ID").click();
     await waitFor(() => text(root).includes("You're set up"));
     expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "touchid" });
@@ -63,10 +67,16 @@ describe("first-run setup", () => {
     expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Touch ID", "Mac password", "Security key", "iPhone passkey"]);
     expect(items[0].getAttribute("aria-disabled")).toBe("true");
     expect(items[1].getAttribute("aria-disabled")).toBeNull();
-    expect(items[1].textContent).toContain("can then unlock every vault");
+    expect(items[0].textContent).toContain("No Touch ID on this Mac");
+    expect(items[0].querySelector(".um-rec")).toBeNull();
     expect(button(root, "Use Touch ID").disabled).toBe(true);
     expect(text(root)).not.toContain("Nothing is saved until a method is set up");
+    // The warning shows before the choice is made, with Cancel.
     button(root, "Use Mac password").click();
+    await waitFor(() => !!items[1].querySelector(".um-confirm"));
+    expect(items[1].querySelector(".um-confirm").textContent).toContain("can then unlock every vault");
+    expect(calls.map((c) => c[0])).not.toContain("setup.finish");
+    button(items[1], "Use Mac password").click();
     await waitFor(() => text(root).includes("You're set up"));
     expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "macpassword" });
   });
@@ -82,9 +92,10 @@ describe("first-run setup", () => {
     expect(item("Security key").getAttribute("aria-disabled")).toBeNull();
     expect(item("Security key").textContent).toContain("touch it when it blinks");
     expect(item("iPhone passkey").getAttribute("aria-disabled")).toBe("true");
-    expect(item("iPhone passkey").textContent).toContain("no relying party domain");
-    expect(button(item("iPhone passkey"), "Use iPhone passkey").disabled).toBe(true);
-    expect(item("Security key").textContent).not.toContain("Not available yet");
+    expect(item("iPhone passkey").textContent).not.toContain("vaults:");
+    expect(button(item("iPhone passkey"), "Coming soon").disabled).toBe(true);
+    item("iPhone passkey").querySelector("button.info-btn").dispatchEvent(new Event("focus"));
+    await waitFor(() => item("iPhone passkey").textContent.includes("no relying party domain"));
     button(item("Security key"), "Use security key").click();
     await waitFor(() => text(root).includes("You're set up"));
     expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2" });

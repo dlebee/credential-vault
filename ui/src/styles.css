@@ -526,3 +526,5 @@ main.page { padding: 14px 20px; gap: 10px; }
 .info-pop * { font-size: 12px; line-height: 1.45; margin: 0; }
 .info-pop b, .info-pop strong, .info-pop .body-strong { color: var(--ink); font-weight: 600; }
 .info-pop.up { top: auto; bottom: calc(100% + 6px); }
+.um-rec { font-size: 11px; padding: 1px 7px; }
+.setup-methods.um-list { display: block; gap: 0; margin: 12px 0 8px; text-align: left; }

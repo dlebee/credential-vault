@@ -858,6 +858,8 @@ type SetupMethod struct {
 	// Reason says why a built method cannot be used now (a key not
 	// plugged in, a build without a passkey domain).
 	Reason string `json:"reason,omitempty"`
+	// Detail is the full reason, for the details popover.
+	Detail string `json:"detail,omitempty"`
 }
 
 // SetupOptions is what the first-run setup can offer on this Mac. The
@@ -896,17 +898,20 @@ func (e *Engine) SetupOptions(ctx context.Context) SetupOptions {
 	}
 	// A security key and a passkey register themselves the same way at
 	// setup as later; a kind this build lacks is listed as not built.
-	var enrollable map[string]string
+	var enrollable map[string]vaults.EnrollInfo
 	if e != nil && e.vaults != nil {
-		enrollable = e.vaults.EnrollableKinds(ctx)
+		enrollable = e.vaults.EnrollableInfo(ctx)
 	}
 	for _, k := range laterMethodKinds {
-		why, built := enrollable[k]
-		m := SetupMethod{Kind: k, Built: built}
+		info, built := enrollable[k]
+		// A kind this build cannot offer at all (no passkey domain, no
+		// libfido2) is listed as not built: "Coming soon", never offered.
+		built = built && !info.NotBuilt
+		m := SetupMethod{Kind: k, Built: built, Detail: info.Detail}
 		if built {
 			m.Availability = string(biometric.Available)
-			if why != "" {
-				m.Availability, m.Reason = string(biometric.NotAvailable), why
+			if info.Reason != "" {
+				m.Availability, m.Reason = string(biometric.NotAvailable), info.Reason
 			} else {
 				out.CanFinish = true
 			}

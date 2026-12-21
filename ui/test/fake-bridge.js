@@ -226,6 +226,9 @@ export function createFakeBridge(overrides = {}) {
   function extraMethod(kind, st) {
     if (st === undefined) return { kind, built: false };
     if (st === "available") return { kind, built: true, availability: "available" };
+    // As the engine: a reason that says this build cannot offer the kind
+    // makes it "not built" ("Coming soon"), with the reason as the detail.
+    if (/in this build|no relying party/.test(st)) return { kind, built: false, detail: st };
     return { kind, built: true, availability: "not-available", reason: st };
   }
   // The core names every method (from the method itself); the fake does the

@@ -98,6 +98,14 @@ function macPasswordNow(availability) {
     : { ok: false, text: "Not available on this Mac: set a login password in System Settings first." };
 }
 
+/** One line per method kind, the same in setup and on Unlock methods. */
+const METHOD_SUMMARY = {
+  touchid: "Your fingerprint on this Mac",
+  macpassword: "Your Mac's login password",
+  fido2: "Plug in your key; touch it when it blinks",
+  passkey: "Face ID on your iPhone",
+};
+
 /** The warning every Mac password choice carries: the method is global. */
 export const MAC_PASSWORD_WARNING =
   "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
@@ -114,21 +122,36 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
   };
   const touchState = touchIdNow(touch ? pick(touch, "availability", "Availability") : "");
   const pw = methods.find((m) => pick(m, "kind", "Kind") === "macpassword" && pick(m, "built", "Built"));
-  const pwState = pw ? macPasswordNow(pick(pw, "availability", "Availability")) : null;
-  // A security key or passkey this build has: offered when it can be set up
-  // now, otherwise shown with the reason.
-  const extra = methods
-    .filter((m) => ["fido2", "passkey"].includes(pick(m, "kind", "Kind")) && pick(m, "built", "Built"))
+  // One row per method, built the same way as "Add a method" on the Unlock
+  // methods screen: a one-line summary, the same button for every method
+  // that can be used, a plain reason or "Coming soon" otherwise.
+  const rows = ["touchid", "macpassword", "fido2", "passkey"]
+    .map((kind) => methods.find((m) => pick(m, "kind", "Kind") === kind))
+    .filter(Boolean)
     .map((m) => {
       const kind = pick(m, "kind", "Kind");
-      const ok = pick(m, "availability", "Availability") === "available";
-      const why = pick(m, "reason", "Reason") || "";
-      const ready = kind === "fido2" ? "Plug in your key now; you touch it when it blinks." : "Approve with Face ID on your iPhone, or on a Mac that has the passkey.";
-      return { kind, ok, text: ok ? ready : "Not available here: " + why };
+      const built = !!pick(m, "built", "Built");
+      const avail = pick(m, "availability", "Availability");
+      let ok = built && avail === "available";
+      let reason = "";
+      let note = "";
+      if (kind === "touchid") {
+        ok = built && touchState.ok;
+        if (avail === "not-available") reason = "No Touch ID on this Mac";
+        if (avail === "locked-out") note = "Touch ID is locked after too many tries; unlock your Mac with its password first.";
+        note = note || (ok ? "" : touchState.text);
+      } else if (kind === "macpassword" && built && !ok) {
+        reason = "This Mac has no login password";
+      } else if (built && !ok) {
+        reason = pick(m, "reason", "Reason") || "Can't be used right now";
+      }
+      return { kind, name: title(nameOf(kind)), built, ok, reason, note, detail: pick(m, "detail", "Detail") || "" };
     });
-  const anyOk = touchState.ok || (pwState && pwState.ok) || extra.some((x) => x.ok);
+  const anyOk = rows.some((r) => r.ok);
   const [chosen, setChosen] = useState("");
+  const [confirm, setConfirm] = useState("");
   const choose = (kind) => {
+    setConfirm("");
     setChosen(kind);
     onChoose(kind);
   };
@@ -176,56 +199,56 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
               Pick the main way to open your vaults. It is one setting for the whole app, and every vault still keeps its own key and its own lock. Your
               recovery code always works too.
             </p>
-            <ul class="setup-methods" role="list" aria-label="Unlock methods">
-              <li class={"setup-method" + (touchState.ok ? "" : " off")} role="listitem" aria-label={title(nameOf("touchid"))} aria-disabled={touchState.ok ? undefined : "true"}>
-                <div class="copy">
-                  <div class="body-strong">{title(nameOf("touchid"))}</div>
-                  <div class="mut small">{touchState.text}</div>
-                </div>
-                <button type="button" class="btn p s" onClick={() => choose("touchid")} disabled={pending || !touchState.ok}>
-                  {pending && chosen === "touchid" ? waitingFor(nameOf("touchid")) : "Use " + nameOf("touchid")}
-                </button>
-              </li>
-              {pwState ? (
-                <li class={"setup-method" + (pwState.ok ? "" : " off")} role="listitem" aria-label={title(nameOf("macpassword"))} aria-disabled={pwState.ok ? undefined : "true"}>
-                  <div class="copy">
-                    <div class="body-strong">{title(nameOf("macpassword"))}</div>
-                    <div class="mut small">{pwState.text}</div>
-                    {pwState.ok ? <div class="mut small">{MAC_PASSWORD_WARNING}</div> : null}
-                  </div>
-                  <button type="button" class={"btn s " + (touchState.ok ? "q" : "p")} onClick={() => choose("macpassword")} disabled={pending || !pwState.ok}>
-                    {pending && chosen === "macpassword" ? waitingFor(nameOf("macpassword")) : "Use " + nameOf("macpassword")}
-                  </button>
-                </li>
-              ) : null}
-              {extra.map((x) => (
-                <li key={x.kind} class={"setup-method" + (x.ok ? "" : " off")} role="listitem" aria-label={title(nameOf(x.kind))} aria-disabled={x.ok ? undefined : "true"}>
-                  <div class="copy">
-                    <div class="body-strong">{title(nameOf(x.kind))}</div>
-                    <div class="mut small">{x.text}</div>
-                  </div>
-                  <button type="button" class="btn q s" onClick={() => choose(x.kind)} disabled={pending || !x.ok}>
-                    {pending && chosen === x.kind ? waitingFor(nameOf(x.kind)) : "Use " + nameOf(x.kind)}
-                  </button>
-                </li>
-              ))}
-              {methods
-                .filter((m) => !pick(m, "built", "Built"))
-                .map((m) => {
-                  const kind = pick(m, "kind", "Kind");
-                  return (
-                    <li key={kind} class="setup-method off" role="listitem" aria-label={title(nameOf(kind))} aria-disabled="true">
-                      <div class="copy">
-                        <div class="body-strong">{title(nameOf(kind))}</div>
-                        <div class="mut small">Not available yet</div>
-                      </div>
-                    </li>
-                  );
-                })}
+            <ul class="um-list setup-methods" role="list" aria-label="Unlock methods">
+              {rows.map((r) => {
+                const warning = addWarning(r.kind);
+                const asking = confirm === r.kind && r.ok;
+                return (
+                  <li key={r.kind} class="um-row" role="listitem" aria-label={r.name} aria-disabled={r.ok ? undefined : "true"} data-state={r.ok ? "ready" : r.built ? "unavailable" : "soon"}>
+                    <span class="um-name">
+                      <span class="body-strong">{r.name}</span>
+                      {r.kind === "touchid" && r.ok ? <span class="badge um-rec">Recommended</span> : null}
+                      <InfoToggle label={"About " + r.name}>
+                        <MethodNotes kind={r.kind} />
+                        {warning && r.kind !== "passkey" ? <span class="info-line">{warning}</span> : null}
+                        {r.note ? <span class="info-line">{r.note}</span> : null}
+                        {!r.built ? <span class="info-line">Not in this build of Credential Vault yet.</span> : null}
+                        {r.detail ? <span class="info-line">Details: {r.detail}</span> : null}
+                        <span class="info-line">You can add more methods later, on Unlock methods.</span>
+                      </InfoToggle>
+                    </span>
+                    <span class="um-state small mut">{!r.built ? "" : r.ok ? METHOD_SUMMARY[r.kind] : r.reason}</span>
+                    <span class="um-actions">
+                      {asking ? (
+                        <>
+                          <button type="button" class="btn q s" onClick={() => setConfirm("")} disabled={pending}>
+                            Cancel
+                          </button>
+                          <button type="button" class="btn p s" onClick={() => choose(r.kind)} disabled={pending}>
+                            {"Use " + nameOf(r.kind)}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          class={r.ok ? "btn p s" : "btn s um-off"}
+                          onClick={() => (warning ? setConfirm(r.kind) : choose(r.kind))}
+                          disabled={pending || !r.ok}
+                        >
+                          {pending && chosen === r.kind ? waitingFor(nameOf(r.kind)) : !r.built ? "Coming soon" : "Use " + nameOf(r.kind)}
+                        </button>
+                      )}
+                    </span>
+                    {asking ? (
+                      <span class="um-confirm small" role="note">
+                        {warning}
+                      </span>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
-            <p class="mut small">
-              {pw ? "You can add more methods later, in Settings." : "You can add more methods later, in Settings."}
-            </p>
+            <p class="mut small">You can add more methods later, on Unlock methods.</p>
             {!anyOk ? (
               <p class="mut small" role="note">
                 Nothing is saved until a method is set up. Your recovery code waits for 15 minutes; if Touch ID comes back (open the lid, connect the
@@ -2412,7 +2435,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                           <span class="info-line">Adding asks your current method once, then this method's own. Your recovery code stays.</span>
                         </InfoToggle>
                       </span>
-                      <span class="um-state small mut">{soon ? "" : why}</span>
+                      <span class="um-state small mut">{soon ? "" : why || METHOD_SUMMARY[l.kind] || ""}</span>
                       <span class="um-actions">
                         {confirm === l.kind && ready ? (
                           <>
