@@ -2326,7 +2326,7 @@ export function InfoToggle({ label, children }) {
 
 // HoverTip is the styled tooltip (the same pop as the (i) hover info) for a
 // short text on a control, also a disabled one: hover or focus shows it.
-function HoverTip({ text, children }) {
+function HoverTip({ text, children, refused = false }) {
   const [open, setOpen] = useState(false);
   const [id] = useState(() => "tip-" + ++infoSeq);
   const timer = useRef(null);
@@ -2349,18 +2349,13 @@ function HoverTip({ text, children }) {
       {children}
       {open ? (
         <span class="info-pop tip-pop small up" role="tooltip" id={id}>
+          {refused ? <span class="tip-no" aria-hidden="true">⊘</span> : null}
           {text}
         </span>
       ) : null}
     </span>
   );
 }
-
-const IconTrash = () => (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9h6.6L12 4M6.5 7v3.5M9.5 7v3.5" />
-  </svg>
-);
 
 // The warning shown before a method that widens who can open the vaults.
 function addWarning(kind) {
@@ -2609,16 +2604,14 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                     >
                                       Rename
                                     </button>
-                                    <HoverTip text={removeWhy}>
+                                    <HoverTip text={removeWhy} refused>
                                       <button
                                         type="button"
-                                        class="btn q s um-trash"
+                                        class="btn q s um-fixed"
                                         onClick={() => onRemove && onRemove(kid)}
                                         disabled={!!pending || only || !!removeWhy}
-                                        aria-label={"Remove " + label}
                                       >
-                                        {pending === "remove:" + kid ? waitingFor() : <IconTrash />}
-                                        <span class="um-sr">Remove</span>
+                                        {pending === "remove:" + kid ? waitingFor() : "Remove"}
                                       </button>
                                     </HoverTip>
                                   </>

@@ -35,7 +35,8 @@ async function tipOf(row, text) {
   row.querySelector(".info.tip").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
   row.querySelector(".info.tip").dispatchEvent(new Event("mouseenter"));
   await waitFor(() => !!row.querySelector(".tip-pop"));
-  expect(row.querySelector(".tip-pop").textContent).toBe(text);
+  expect(row.querySelector(".tip-pop .tip-no").textContent).toBe("⊘"); // the red "not allowed" sign
+  expect(row.querySelector(".tip-pop").textContent).toBe("⊘" + text);
 }
 
 function button(root, label) {
