@@ -564,6 +564,15 @@ export function loginBoxFor(bridge, box, setBox, vault, plugins, selected) {
   return {
     available: !!box.available,
     open: !!box.open && box.vault === name && box.plugin === selected,
+    canGet: !!box.canGet,
+    getting: !!box.getting,
+    done: box.done || 0,
+    total: box.total || 0,
+    getError: box.getError || "",
+    async get() {
+      const s = await bridge.call("loginbox.get", {});
+      if (s) setBox(s);
+    },
     async openFor(url, code) {
       const title = ((rec && pluginName(rec)) || selected) + " sign-in";
       const s = await bridge.call("loginbox.open", { vault: name, plugin: selected, url, code: code || "", title });

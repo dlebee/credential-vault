@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/boximage"
 	"github.com/dlebee/credential-vault/core/ports/loginbox"
+	"github.com/dlebee/credential-vault/core/ports/releases"
 )
 
 // Login box commands. The throwaway login box is an option next to a
@@ -40,11 +42,35 @@ type loginBoxView struct {
 	Open      bool   `json:"open"`
 	Vault     string `json:"vault,omitempty"`
 	Plugin    string `json:"plugin,omitempty"`
+	// CanGet is true when the image can be downloaded (a release build;
+	// a dev build uses a locally built image).
+	CanGet bool `json:"canGet"`
+	// Getting is true while the image downloads; Done and Total are bytes.
+	Getting bool  `json:"getting,omitempty"`
+	Done    int64 `json:"done,omitempty"`
+	Total   int64 `json:"total,omitempty"`
+	// GetError is why the last download failed ("" when it did not).
+	GetError string `json:"getError,omitempty"`
+}
+
+// BoxImage gets the login box's image on first use (core/boximage).
+type BoxImage interface {
+	Installed() bool
+	Fetch(ctx context.Context, progress func(boximage.Progress)) error
+}
+
+// boxGet is the image download's state, guarded by Bridge.mu.
+type boxGet struct {
+	running     bool
+	done, total int64
+	err         string
+	pushed      time.Time
 }
 
 func (b *Bridge) loginBoxView() loginBoxView {
-	v := loginBoxView{Available: b.box != nil && b.box.Available()}
+	v := loginBoxView{Available: b.box != nil && b.box.Available(), CanGet: b.boxImage != nil}
 	b.mu.Lock()
+	v.Getting, v.Done, v.Total, v.GetError = b.boxGet.running, b.boxGet.done, b.boxGet.total, b.boxGet.err
 	if b.boxOpen != nil {
 		v.Open = true
 		v.Vault = b.boxOpen.vault
@@ -98,6 +124,70 @@ func (b *Bridge) loginBoxOpen(args json.RawMessage) (any, error) {
 	}
 	b.pushLoginBox()
 	return b.loginBoxView(), nil
+}
+
+// loginBoxGet starts downloading the box's image, if it is not installed
+// and no download runs. It returns at once; progress and the end arrive as
+// loginbox.changed events. A failed download can be started again.
+func (b *Bridge) loginBoxGet(args json.RawMessage) (any, error) {
+	if err := emptyArgs(args); err != nil {
+		return nil, err
+	}
+	if b.boxImage == nil {
+		return nil, errf("this build uses a locally built throwaway browser")
+	}
+	if b.box != nil && b.box.Available() {
+		return b.loginBoxView(), nil
+	}
+	b.mu.Lock()
+	if b.boxGet.running {
+		b.mu.Unlock()
+		return b.loginBoxView(), nil
+	}
+	b.boxGet = boxGet{running: true}
+	b.mu.Unlock()
+	go b.runBoxGet()
+	b.pushLoginBox()
+	return b.loginBoxView(), nil
+}
+
+// boxGetTimeout bounds one download.
+const boxGetTimeout = 2 * time.Hour
+
+func (b *Bridge) runBoxGet() {
+	ctx, cancel := context.WithTimeout(context.Background(), boxGetTimeout)
+	defer cancel()
+	err := b.boxImage.Fetch(ctx, func(p boximage.Progress) {
+		b.mu.Lock()
+		b.boxGet.done, b.boxGet.total = p.Done, p.Total
+		push := time.Since(b.boxGet.pushed) >= 250*time.Millisecond || p.Done == p.Total
+		if push {
+			b.boxGet.pushed = time.Now()
+		}
+		b.mu.Unlock()
+		if push {
+			b.pushLoginBox()
+		}
+	})
+	b.mu.Lock()
+	b.boxGet.running = false
+	if err != nil {
+		b.boxGet.err = boxGetError(err)
+	}
+	b.mu.Unlock()
+	b.pushLoginBox()
+}
+
+// boxGetError says plainly why the download failed.
+func boxGetError(err error) string {
+	switch {
+	case errors.Is(err, boximage.ErrChecksum), errors.Is(err, boximage.ErrAssets), errors.Is(err, boximage.ErrMutable), errors.Is(err, releases.ErrRepoID):
+		return "The download did not pass its checks, so nothing was installed."
+	case errors.Is(err, releases.ErrNotFound):
+		return "This version of the throwaway browser is not published yet."
+	default:
+		return "The download stopped before it finished. Check your connection and try again."
+	}
 }
 
 func (b *Bridge) loginBoxClose(args json.RawMessage) (any, error) {

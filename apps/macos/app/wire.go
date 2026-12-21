@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/boximage"
 	fido2port "github.com/dlebee/credential-vault/core/ports/fido2"
 	passkeyport "github.com/dlebee/credential-vault/core/ports/passkey"
+	"github.com/dlebee/credential-vault/core/ports/releases"
 	"io"
 	"log"
 	"net"
@@ -189,7 +191,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// ~/.config/gh link so it follows unlock and lock at once.
 	ghNudge := make(chan struct{}, 1)
 	tee := newEventTee(eng, ghNudge)
-	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box}
+	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box, BoxImage: boxImage(root)}
 	if adder, cmd, ok := claudeCodeHooks(helper); ok {
 		bcfg.ClaudeCode, bcfg.ClaudeCodeCommand = adder, cmd
 	}
@@ -321,4 +323,20 @@ var securityKeys = func(string) *fido2.Token { return fido2.New() }
 // are offered in setup, Unlock methods, another method and MCP in every build.
 func securityKeyPort(root string) fido2port.Token {
 	return securityKeys(root)
+}
+
+// boxImage gets the login box's image on first use: release builds download
+// loginbox/v<boximage.Version> from the official repository (its id
+// pinned, the release immutable, every file checked). A dev build uses a
+// locally built image (make -C apps/macos/images/loginbox install) and
+// downloads nothing.
+func boxImage(root string) bridge.BoxImage {
+	if appVersion == "dev" {
+		return nil
+	}
+	return &boximage.Fetcher{
+		Dir:    filepath.Join(root, "loginbox"),
+		Source: officialGitHub(),
+		Repo:   releases.Repo{Owner: officialOwner, Name: officialName},
+	}
 }

@@ -14,16 +14,60 @@ async function setup() {
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("throwaway login box button", () => {
-  it("is disabled with the reason when the box is not installed", async () => {
+  it("never rests on 'not installed': the first click gets the image, then opens", async () => {
     const { root, show, button } = await setup();
     show(undefined);
     expect(button()).toBeUndefined();
-    show({ available: false, open: false });
+    const calls = [];
+    let state = { available: false, open: false, canGet: true };
+    const box = () => ({
+      ...state,
+      get: async () => {
+        calls.push(["get"]);
+        state = { ...state, getting: true, done: 0, total: 1_100_000_000 };
+      },
+      openFor: async (url, code) => calls.push(["open", url, code]),
+      close: async () => calls.push(["close"]),
+    });
+    show(box());
+    expect(text(root)).not.toContain("not installed");
+    expect(button().disabled).toBe(false);
+    expect(button().textContent).toBe("Open in a throwaway browser");
+    button().click();
+    await settle();
+    expect(calls).toEqual([["get"]]);
+    // Progress in the button.
+    state = { ...state, getting: true, done: 340_000_000, total: 1_100_000_000 };
+    show(box());
+    expect(button().textContent).toBe("Getting the throwaway browser… 340 MB of 1.1 GB");
     expect(button().disabled).toBe(true);
-    expect(text(root)).toContain("Throwaway browser not installed");
+    // Done: it opens the box that was asked for.
+    state = { available: true, open: false, canGet: true, done: 1_100_000_000, total: 1_100_000_000 };
+    show(box());
+    await settle();
+    await settle();
+    expect(calls[1]).toEqual(["open", "https://github.com/login/device", "AB12-CD34"]);
     // The usual routes stay: the link and Copy.
     expect(root.querySelector("a").getAttribute("href")).toBe("https://github.com/login/device");
     expect(text(root)).toContain("Copy");
+  });
+
+  it("offers a retry when getting the image failed", async () => {
+    const { root, show, button } = await setup();
+    const calls = [];
+    show({ available: false, open: false, canGet: true, getError: "The download stopped before it finished. Check your connection and try again.", get: async () => calls.push("get") });
+    expect(button().textContent).toBe("Try again: get the throwaway browser");
+    expect(root.querySelector("[role=alert]").textContent).toContain("try again");
+    button().click();
+    await settle();
+    expect(calls).toEqual(["get"]);
+  });
+
+  it("in a dev build without a local image, says how to build it", async () => {
+    const { root, show, button } = await setup();
+    show({ available: false, open: false, canGet: false });
+    expect(button().disabled).toBe(true);
+    expect(text(root)).toContain("locally built throwaway browser");
   });
 
   it("opens the box with the page and the code, and closes it", async () => {
