@@ -154,6 +154,30 @@ private let themeStyle: NSWindow.StyleMask = [.titled, .closable, .fullSizeConte
 
 // themePanel sets up a window built with themeStyle: floating, its title
 // kept for accessibility but not drawn, in the app's theme.
+/// centerOverMain puts a secure window in the middle of the app's main window
+/// (on the same screen), after its size is known. NSWindow.center() would put
+/// it in the upper third of whichever screen it picks. With no visible main
+/// window it falls back to the middle of the main screen.
+func centerOverMain(_ panel: NSWindow) {
+    let main = NSApp.windows.first { $0 !== panel && !($0 is NSPanel) && $0.isVisible && !$0.isMiniaturized }
+    let size = panel.frame.size
+    var frame: NSRect
+    var visible: NSRect
+    if let m = main {
+        frame = m.frame
+        visible = (m.screen ?? NSScreen.main)?.visibleFrame ?? frame
+    } else {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        frame = visible
+    }
+    var origin = NSPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+    // Keep it fully on that screen.
+    origin.x = min(max(origin.x, visible.minX), visible.maxX - size.width)
+    origin.y = min(max(origin.y, visible.minY), visible.maxY - size.height)
+    panel.setFrameOrigin(origin)
+}
+
 private func themePanel(_ p: NSPanel, title: String) {
     p.title = title
     p.titleVisibility = .hidden
@@ -495,7 +519,7 @@ private final class ThemeSheet {
         root.setFrameSize(NSSize(width: width, height: y))
         panel.setContentSize(root.frame.size)
         panel.contentView = root
-        panel.center()
+        centerOverMain(panel)
         observer = NotificationCenter.default.addObserver(
             forName: NSWindow.didUpdateNotification, object: panel, queue: nil
         ) { [weak self, weak panel] _ in
