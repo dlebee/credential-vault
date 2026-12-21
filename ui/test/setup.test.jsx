@@ -108,7 +108,8 @@ describe("first-run setup", () => {
     expect(text(root)).toContain("With only one key, losing it means using another method");
     button(root, "Not now").click();
     await waitFor(() => text(root).includes("You're set up"));
-    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2", paced: true });
+    expect(calls.some((c) => c[0] === "setup.commit")).toBe(true);
+    expect(calls.find((c) => c[0] === "setup.finish")[1]).toEqual({ method: "fido2", paced: true, deferred: true });
     expect(calls.some((c) => c[0] === "unlock.add")).toBe(false);
   });
 
@@ -186,6 +187,24 @@ describe("first-run setup", () => {
       expect(again.calls.filter((c) => c[0] === "setup.recovery").length).toBe(1);
     }
   }, 20000);
+
+  it("has Start over on the wizard steps: it asks, then throws away what is held and begins again", async () => {
+    const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => text(root).includes("Choose how to unlock"));
+    button(root, "Start over").click();
+    await waitFor(() => text(root).includes("This erases what you've set up so far."));
+    expect(calls.map((c) => c[0])).not.toContain("setup.abort");
+    button(root, "Keep going").click();
+    await waitFor(() => !text(root).includes("This erases"));
+    button(root, "Start over").click();
+    await waitFor(() => !!button(root, "Start over") && text(root).includes("This erases"));
+    [...root.querySelectorAll("button")].filter((b) => b.textContent === "Start over").pop().click();
+    await waitFor(() => !!button(root, "Get started"));
+    expect(calls.map((c) => c[0])).toContain("setup.abort");
+  });
 
   it("offers one backup key in setup, as an add that meets the first key, and no more", async () => {
     const { bridge, calls } = fresh({ touchID: "not-available", securityKey: "available" });

@@ -77,10 +77,10 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
       flowKeys={keys}
       onFlowStart={() =>
         steps.start(async () => {
-          // The first key finishes setup; the one backup offered here is an
-          // ordinary add (it meets the rule, which is the first key).
+          // Nothing is written until the wizard's last step: the first key and
+          // the one backup offered here are kept in memory, then committed.
           if (steps.flow.backup) await bridge.call("unlock.add", { kind: "fido2", label: "", paced: true, afterSetup: true });
-          else await bridge.call("setup.finish", { method: steps.flow.kind, paced: true });
+          else await bridge.call("setup.finish", { method: steps.flow.kind, paced: true, deferred: true });
           setKeys((n) => n + 1);
         })
       }
@@ -91,11 +91,28 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
       }}
       onFlowCancel={() => steps.cancel()}
       onFlowGo={(step) => steps.go(step)}
-      onFlowFinish={() => {
-        // The wizard is over: the master key it kept for a backup key is wiped.
-        bridge.call("setup.end", {}).catch(() => {});
+      onFlowFinish={async () => {
+        // The wizard's last step is done or skipped: write the installation once.
+        try {
+          await bridge.call("setup.commit", {});
+          steps.close();
+          setStep(3);
+        } catch (err) {
+          screen.fail(err);
+        }
+      }}
+      onStartOver={async () => {
+        // Throw away what the wizard holds (nothing was written) and begin again.
+        if (steps.flow && steps.flow.phase === "running") await steps.cancel();
+        try {
+          await bridge.call("setup.abort", {});
+        } catch {
+          /* nothing to undo */
+        }
         steps.close();
-        setStep(3);
+        setKeys(0);
+        setStep(0);
+        loadOptions();
       }}
       onChoose={(method) => {
         // A security key is several steps: show them, and let the person go

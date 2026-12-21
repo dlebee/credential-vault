@@ -241,10 +241,10 @@ func TestBackupWaitsForTheOtherKey(t *testing.T) {
 	}
 }
 
-// In the setup wizard the backup key skips the first key's approval: setup kept
-// the master key in memory. After the wizard ends (EndSetupBackup) the approval
-// is asked again, and the master key is gone.
-func TestWizardBackupSkipsTheApproval(t *testing.T) {
+// The wizard keeps setup in memory: nothing is written until its last step. The
+// backup key joins the draft without asking the first key again; committing
+// writes one identity with both keys; aborting (Start over) leaves nothing.
+func TestWizardWritesOnceAtTheEnd(t *testing.T) {
 	a, b := keyfake.NewKey(), keyfake.NewKey()
 	a.SetPIN("1111")
 	b.SetPIN("2222")
@@ -259,28 +259,64 @@ func TestWizardBackupSkipsTheApproval(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
+	onDisk := func() bool {
+		st, err := h.eng.UnlockSettings(ctx)
+		return err == nil && st.RuleFormat
+	}
+
+	// Start over after the first key: nothing was written, nothing to undo.
 	if err := h.eng.SetupRecovery(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.eng.SetupFinish(ctx, vaults.MethodFIDO2); err != nil {
+	if err := h.eng.SetupFinish(vaults.WithDeferredSetup(ctx), vaults.MethodFIDO2); err != nil {
+		t.Fatal(err)
+	}
+	if onDisk() {
+		t.Fatal("the first key wrote identity.json before the wizard ended")
+	}
+	h.eng.SetupAbort()
+	if onDisk() || h.eng.SetupPending() {
+		t.Fatal("start over left setup behind")
+	}
+
+	// A full run: first key, backup, commit.
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.SetupFinish(vaults.WithDeferredSetup(ctx), vaults.MethodFIDO2); err != nil {
 		t.Fatal(err)
 	}
 	touchesA := a.Touches
 	b.Plugged = true
-	if err := h.eng.AddUnlockMethod(engine.WithAfterSetup(ctx), vaults.MethodFIDO2, ""); err != nil {
+	if err := h.eng.AddUnlockMethod(vaults.WithAfterSetup(ctx), vaults.MethodFIDO2, ""); err != nil {
 		t.Fatalf("the wizard's backup: %v", err)
 	}
 	if a.Touches != touchesA {
 		t.Fatalf("key A was asked again (%d touches, was %d)", a.Touches, touchesA)
 	}
-	if b.Touches == 0 {
-		t.Fatal("key B was not registered")
+	if onDisk() {
+		t.Fatal("the backup wrote identity.json before the wizard ended")
 	}
-	// Outside the wizard (or after it ends) the current key approves again.
-	h.eng.EndSetupBackup()
-	before := a.Touches + b.Touches
-	_ = h.eng.AddUnlockMethod(engine.WithAfterSetup(ctx), vaults.MethodFIDO2, "")
-	if a.Touches+b.Touches == before {
-		t.Fatal("an add after the wizard ended did not ask a key to approve")
+	if err := h.eng.SetupCommit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	st, err := h.eng.UnlockSettings(ctx)
+	if err != nil || !st.RuleFormat {
+		t.Fatalf("after commit: %v %+v", err, st)
+	}
+	n := 0
+	for _, m := range st.Methods {
+		if m.Kind == vaults.MethodFIDO2 {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d keys after the wizard, want 2", n)
+	}
+	// And the committed installation opens with key B alone.
+	a.Plugged = false
+	h.approve(0)
+	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatalf("create a vault with key B alone: %v", err)
 	}
 }

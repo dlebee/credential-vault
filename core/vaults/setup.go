@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"os"
 	"time"
 )
@@ -246,6 +247,22 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 		return errors.New("vaults: setup: unwrapped master key did not match")
 	}
 	wipe(plain)
+	if deferred, _ := ctx.Value(deferredSetupKey{}).(bool); deferred {
+		// The wizard is not finished: keep everything in memory and write
+		// identity.json once, when its last step is done (CommitSetup).
+		m.mu.Lock()
+		m.draft = &setupDraft{stored: stored, master: append([]byte(nil), master...)}
+		m.pending = nil
+		m.mu.Unlock()
+		p.wipe()
+		return nil
+	}
+	return m.finishWrite(stored, master, p, rollback)
+}
+
+// finishWrite is the end of setup: the state key, identity.json, the audit
+// entry. It is the same whether setup ends at once or when the wizard does.
+func (m *Manager) finishWrite(stored *identityDisk, master []byte, p *pendingSetup, rollback func()) error {
 	// A new installation MACs its state files from the start.
 	if err := m.keys.SetMaster(master); err != nil {
 		rollback()
@@ -284,66 +301,148 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	}
 	m.pending = nil
 	m.mu.Unlock()
-	if method == MethodFIDO2 {
-		// The wizard may add a backup key right away: keep the master key in
-		// memory for that, a short while, and never ask the first key again.
-		m.keepSetupMaster(p.master)
+	if p != nil {
+		p.wipe()
 	}
-	p.wipe()
 	m.keys.SetAdopted(true)
 	return nil
 }
 
-// setupKeepTTL is how long the wizard can still add a backup key without
-// approving again.
-const setupKeepTTL = 10 * time.Minute
+type deferredSetupKey struct{}
 
-func (m *Manager) keepSetupMaster(master []byte) {
-	m.setupKeepMu.Lock()
-	defer m.setupKeepMu.Unlock()
-	if m.setupKeep != nil {
-		wipe(m.setupKeep)
-	}
-	if m.setupKeepTimer != nil {
-		m.setupKeepTimer.Stop()
-	}
-	m.setupKeep = append([]byte(nil), master...)
-	m.setupKeepTimer = time.AfterFunc(setupKeepTTL, m.EndSetupBackup)
+// WithDeferredSetup makes FinishSetup keep the new installation in memory
+// instead of writing it: the setup wizard may still add a backup key, and
+// nothing is written until [Manager.CommitSetup]. If the app quits first,
+// nothing was written and setup starts again.
+func WithDeferredSetup(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deferredSetupKey{}, true)
 }
 
-// EndSetupBackup wipes the master key the wizard kept for adding a backup
-// key. The wizard calls it when it ends (finished or left); it also happens
-// on its own after ten minutes.
-func (m *Manager) EndSetupBackup() {
-	m.setupKeepMu.Lock()
-	defer m.setupKeepMu.Unlock()
-	if m.setupKeep != nil {
-		wipe(m.setupKeep)
-		m.setupKeep = nil
+// setupDraft is a finished first step of setup that is not on disk yet.
+type setupDraft struct {
+	stored *identityDisk
+	master []byte
+}
+
+// SetupDraftPending reports whether setup is waiting for CommitSetup.
+func (m *Manager) SetupDraftPending() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.draft != nil
+}
+
+// CommitSetup writes the installation the wizard built, once, atomically with
+// the state key and the audit entry.
+func (m *Manager) CommitSetup(ctx context.Context) error {
+	m.mu.Lock()
+	d := m.draft
+	m.draft = nil
+	m.mu.Unlock()
+	if d == nil {
+		return ErrNoPendingSetup
 	}
-	if m.setupKeepTimer != nil {
-		m.setupKeepTimer.Stop()
-		m.setupKeepTimer = nil
+	defer wipe(d.master)
+	return m.finishWrite(d.stored, d.master, nil, func() {})
+}
+
+// AbortSetup throws away a wizard in progress: the draft and the recovery
+// code. Nothing was written, so nothing is removed.
+func (m *Manager) AbortSetup() {
+	m.mu.Lock()
+	d, p := m.draft, m.pending
+	m.draft, m.pending = nil, nil
+	m.mu.Unlock()
+	if d != nil {
+		wipe(d.master)
 	}
+	p.wipe()
+}
+
+// AddToSetupDraft adds the wizard's backup key to the installation that is not
+// written yet: the first key already proved who is here, and the master key is
+// in memory, so no approval is asked. The new key registers, seals its share,
+// and joins the rule; nothing reaches disk until CommitSetup.
+func (m *Manager) AddToSetupDraft(ctx context.Context, kind, id, label string) error {
+	m.mu.Lock()
+	d := m.draft
+	m.mu.Unlock()
+	if d == nil {
+		return ErrNoPendingSetup
+	}
+	e, ok := m.methods()[kind].(Enroller)
+	if !ok {
+		return fmt.Errorf("vaults: %q cannot be registered on this Mac", kind)
+	}
+	if id == "" {
+		id = nextSetupID(d.stored, kind)
+		if label == "" {
+			label = fmt.Sprintf("Security key %d", countKind(d.stored, kind)+1)
+		}
+	}
+	if err := checkNewMethodIn(d.stored, id); err != nil {
+		return err
+	}
+	if lim, ok := MaxPerKind[kind]; ok && countKind(d.stored, kind) >= lim {
+		return ErrTooManyMethods
+	}
+	ctx, forgetPIN := WithKeyPINMemo(withRegisteredKeys(ctx, d.stored.Methods))
+	defer forgetPIN()
+	if ex, ok := m.secKeys.(fido2.Excluder); ok && kind == MethodFIDO2 {
+		if existing := registeredKeys(ctx); len(existing) > 0 {
+			if err := awaitOtherKey(ctx, ex, existing); err != nil {
+				return err
+			}
+		}
+	}
+	var rec MethodRecord
+	if err := stepped(ctx, StepRegister, func() error {
+		var err error
+		rec, err = e.Enroll(ctx, id, label)
+		return err
+	}); err != nil {
+		return err
+	}
+	var sealed []byte
+	if err := stepped(ctx, StepSeal, func() error {
+		var err error
+		sealed, err = m.methods()[kind].Wrap(ctx, rec, d.master)
+		return err
+	}); err != nil {
+		return err
+	}
+	next := cloneRule(d.stored.Rule)
+	next.Slots[0].Options = append(next.Slots[0].Options, optionDisk{Method: id, Sealed: sealed})
+	if err := next.validate(); err != nil {
+		return err
+	}
+	rec.Added = m.now().UTC().Format(time.RFC3339)
+	m.mu.Lock()
+	d.stored.Methods = append(append([]MethodRecord(nil), d.stored.Methods...), rec)
+	d.stored.Rule = next
+	m.mu.Unlock()
+	return nil
 }
 
 type afterSetupKey struct{}
 
-// WithAfterSetup marks an add that is part of the setup wizard: it uses the
-// master key setup kept in memory instead of asking the current method again.
+// WithAfterSetup marks an add as the setup wizard's backup key.
 func WithAfterSetup(ctx context.Context) context.Context {
 	return context.WithValue(ctx, afterSetupKey{}, true)
 }
 
-// setupMaster is a copy of the kept master key when ctx is the wizard's.
-func (m *Manager) setupMaster(ctx context.Context) []byte {
-	if ok, _ := ctx.Value(afterSetupKey{}).(bool); !ok {
-		return nil
+// AfterSetup reports whether ctx is the wizard's backup add.
+func AfterSetup(ctx context.Context) bool {
+	ok, _ := ctx.Value(afterSetupKey{}).(bool)
+	return ok
+}
+
+// nextSetupID is an unused method id for kind in the draft ("fido2-2", ...).
+func nextSetupID(d *identityDisk, kind string) string {
+	id := kind
+	for n := 2; ; n++ {
+		if _, taken := findMethod(d.Methods, id); !taken {
+			return id
+		}
+		id = fmt.Sprintf("%s-%d", kind, n)
 	}
-	m.setupKeepMu.Lock()
-	defer m.setupKeepMu.Unlock()
-	if m.setupKeep == nil {
-		return nil
-	}
-	return append([]byte(nil), m.setupKeep...)
 }

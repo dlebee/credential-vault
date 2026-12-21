@@ -111,7 +111,33 @@ const METHOD_SUMMARY = {
 export const MAC_PASSWORD_WARNING =
   "Anyone who knows this Mac's login password can then unlock every vault and approve actions in it, as your other unlock methods would.";
 
-export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo }) {
+// Start over: on every wizard step, quiet, on the left. Setup writes nothing
+// until its last step, so this only forgets what is held in memory.
+function StartOver({ onConfirm }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) {
+    return (
+      <div class="setup-actions">
+        <button type="button" class="btn q s" onClick={() => setAsking(true)}>
+          Start over
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div class="setup-actions" role="alert">
+      <span class="small mut">This erases what you've set up so far.</span>
+      <button type="button" class="btn q s" onClick={() => setAsking(false)}>
+        Keep going
+      </button>
+      <button type="button" class="btn s" onClick={() => { setAsking(false); onConfirm(); }}>
+        Start over
+      </button>
+    </div>
+  );
+}
+
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, onStartOver }) {
   const current = step;
   const methods = asArray(pick(options, "methods", "Methods"));
   const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
@@ -304,6 +330,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             </button>
           </div>
         ) : null}
+        {(current === 1 || current === 2) && onStartOver ? <StartOver onConfirm={onStartOver} /> : null}
         {current === 3 ? (
           <div class="setup-actions">
             <button type="button" class="btn p" onClick={onOpenVaults}>

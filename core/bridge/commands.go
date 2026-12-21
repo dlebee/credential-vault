@@ -66,8 +66,13 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.unlockRemove(ctx, args)
 	case "unlock.rename":
 		return b.unlockRename(ctx, args)
-	case "setup.end":
-		b.core.EndSetupBackup()
+	case "setup.commit":
+		if err := b.core.SetupCommit(ctx); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	case "setup.abort":
+		b.core.SetupAbort()
 		return map[string]bool{"ok": true}, nil
 	case "unlock.go":
 		b.core.ContinueUnlockFlow()
@@ -233,6 +238,9 @@ func (b *Bridge) setupRecovery(ctx context.Context, args json.RawMessage) (any, 
 type setupFinishArgs struct {
 	Method string `json:"method"`
 	Paced  bool   `json:"paced"`
+	// Deferred: the wizard may still add a backup key; nothing is written
+	// until setup.commit.
+	Deferred bool `json:"deferred"`
 }
 
 func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, error) {
@@ -245,7 +253,7 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 	default:
 		return nil, errf("That unlock method isn't available. Set up with one the setup page offers; add others later in Settings.")
 	}
-	if err := b.core.SetupFinish(pacing(ctx, a.Paced), a.Method); err != nil {
+	if err := b.core.SetupFinish(deferSetup(pacing(ctx, a.Paced), a.Deferred && a.Method == vaults.MethodFIDO2), a.Method); err != nil {
 		if errors.Is(err, vaults.ErrNoPendingSetup) {
 			return nil, errf("The recovery code waited too long or was not made. Start setup again; it shows a new code.")
 		}
@@ -1412,7 +1420,14 @@ func chosenOptional(m map[string]bool) []string {
 
 func afterSetup(ctx context.Context, on bool) context.Context {
 	if on {
-		return engine.WithAfterSetup(ctx)
+		return vaults.WithAfterSetup(ctx)
+	}
+	return ctx
+}
+
+func deferSetup(ctx context.Context, on bool) context.Context {
+	if on {
+		return vaults.WithDeferredSetup(ctx)
 	}
 	return ctx
 }

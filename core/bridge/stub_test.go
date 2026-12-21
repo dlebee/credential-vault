@@ -113,7 +113,8 @@ func (s *stubCore) AddUnlockMethod(context.Context, string, string) error    { r
 func (s *stubCore) RemoveUnlockMethod(context.Context, string) error         { return nil }
 func (s *stubCore) RenameUnlockMethod(context.Context, string, string) error { return nil }
 func (s *stubCore) ContinueUnlockFlow()                                      {}
-func (s *stubCore) EndSetupBackup()                                          {}
+func (s *stubCore) SetupCommit(context.Context) error                        { return nil }
+func (s *stubCore) SetupAbort()                                              {}
 func (s *stubCore) CancelUnlockFlow()                                        {}
 func (s *stubCore) StopUnlockMethod(context.Context, string) error           { return nil }
 func (s *stubCore) UseUnlockMethod(context.Context, string) error            { return nil }

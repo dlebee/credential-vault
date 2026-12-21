@@ -47,8 +47,9 @@ type Core interface {
 	CancelUnlockFlow()
 	// ContinueUnlockFlow is the screen's go-ahead after its countdown.
 	ContinueUnlockFlow()
-	// EndSetupBackup wipes the master key kept for the wizard's backup key.
-	EndSetupBackup()
+	// SetupCommit writes what the wizard built; SetupAbort throws it away.
+	SetupCommit(ctx context.Context) error
+	SetupAbort()
 	// RemoveUnlockMethod unregisters a method and takes it out of the rule;
 	// RenameUnlockMethod changes a security key's name.
 	RemoveUnlockMethod(ctx context.Context, id string) error

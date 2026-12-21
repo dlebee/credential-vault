@@ -148,6 +148,37 @@ func (e *Engine) SetupFinish(ctx context.Context, method string) error {
 	if err := e.vaults.FinishSetup(ctx, method); err != nil {
 		return err
 	}
+	if e.vaults.SetupDraftPending() {
+		// The wizard is not done: nothing is written until SetupCommit.
+		return nil
+	}
+	return e.finishSetupTail()
+}
+
+// SetupCommit writes the installation the wizard built, once, when its last
+// step is done or skipped.
+func (e *Engine) SetupCommit(ctx context.Context) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := e.vaults.CommitSetup(ctx); err != nil {
+		return err
+	}
+	return e.finishSetupTail()
+}
+
+// SetupAbort throws away a wizard in progress (Start over): nothing was
+// written.
+func (e *Engine) SetupAbort() {
+	if e != nil {
+		e.vaults.AbortSetup()
+	}
+}
+
+func (e *Engine) finishSetupTail() error {
 	// A new installation MACs its state from the start. Files left from an
 	// earlier one (MCP pairings, app settings, the publisher record, after
 	// Destroy all) are trusted under the new key, as setup's Touch ID allowed.
@@ -1095,6 +1126,18 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 	if label == "" {
 		label = "Credential Vault"
 	}
+	if vaults.AfterSetup(ctx) && e.vaults.SetupDraftPending() {
+		// The wizard's backup key: added to what setup holds in memory.
+		if label == "Credential Vault" {
+			label = ""
+		}
+		fctx, done, err := e.beginUnlockFlow(ctx)
+		if err != nil {
+			return err
+		}
+		defer done()
+		return e.vaults.AddToSetupDraft(fctx, kind, "", label)
+	}
 	st, err := e.UnlockSettings(ctx)
 	if err != nil {
 		return err
@@ -1182,13 +1225,6 @@ func (e *Engine) beginUnlockFlow(ctx context.Context) (context.Context, func(), 
 // WithAfterSetup marks an add as part of the setup wizard: it uses the master
 // key setup kept in memory and does not ask the first key again.
 func WithAfterSetup(ctx context.Context) context.Context { return vaults.WithAfterSetup(ctx) }
-
-// EndSetupBackup wipes what the wizard kept for adding a backup key.
-func (e *Engine) EndSetupBackup() {
-	if e != nil {
-		e.vaults.EndSetupBackup()
-	}
-}
 
 type pacingKey struct{}
 
