@@ -2324,6 +2324,44 @@ export function InfoToggle({ label, children }) {
   );
 }
 
+// HoverTip is the styled tooltip (the same pop as the (i) hover info) for a
+// short text on a control, also a disabled one: hover or focus shows it.
+function HoverTip({ text, children }) {
+  const [open, setOpen] = useState(false);
+  const [id] = useState(() => "tip-" + ++infoSeq);
+  const timer = useRef(null);
+  const clear = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+  };
+  const show = (delay) => {
+    clear();
+    timer.current = setTimeout(() => setOpen(true), delay);
+  };
+  const hide = () => {
+    clear();
+    timer.current = setTimeout(() => setOpen(false), 100);
+  };
+  useEffect(() => clear, []);
+  if (!text) return children;
+  return (
+    <span class="info tip" onMouseEnter={() => show(150)} onMouseLeave={hide} onFocusIn={() => show(0)} onFocusOut={hide} aria-describedby={open ? id : undefined}>
+      {children}
+      {open ? (
+        <span class="info-pop tip-pop small up" role="tooltip" id={id}>
+          {text}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+const IconTrash = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9h6.6L12 4M6.5 7v3.5M9.5 7v3.5" />
+  </svg>
+);
+
 // The warning shown before a method that widens who can open the vaults.
 function addWarning(kind) {
   if (kind === "macpassword") return MAC_PASSWORD_WARNING;
@@ -2503,7 +2541,9 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                             ? "To remove this key, make another key preferred first."
                             : !several && groupDefault
                               ? "To remove this key, add another unlock method and make it the default first."
-                              : "";
+                              : only
+                                ? "Your only method can't be removed. Add another first."
+                                : "";
                           const editing = renaming === kid;
                           return (
                             <li class="um-key" key={kid} role="listitem" aria-label={label}>
@@ -2551,9 +2591,9 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                 ) : (
                                   <>
                                     <span class="um-slot">
-                                      {isPreferred ? <span class="badge ok um-pill">Preferred</span> : null}
+                                      {isPreferred ? <span class="badge r um-pill">Preferred</span> : null}
                                       {several && !isPreferred && onPreferred ? (
-                                        <button type="button" class="btn q s" onClick={() => onPreferred(kid)} disabled={!!pending}>
+                                        <button type="button" class="btn p s" onClick={() => onPreferred(kid)} disabled={!!pending}>
                                           {pending === "preferred:" + kid ? waitingFor() : "Set as preferred"}
                                         </button>
                                       ) : null}
@@ -2569,15 +2609,18 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onStop, 
                                     >
                                       Rename
                                     </button>
-                                    <button
-                                      type="button"
-                                      class="btn q s um-fixed"
-                                      onClick={() => onRemove && onRemove(kid)}
-                                      disabled={!!pending || only || !!removeWhy}
-                                      title={removeWhy || (only ? "Your only method can't be removed. Add another first." : undefined)}
-                                    >
-                                      {pending === "remove:" + kid ? waitingFor() : "Remove"}
-                                    </button>
+                                    <HoverTip text={removeWhy}>
+                                      <button
+                                        type="button"
+                                        class="btn q s um-trash"
+                                        onClick={() => onRemove && onRemove(kid)}
+                                        disabled={!!pending || only || !!removeWhy}
+                                        aria-label={"Remove " + label}
+                                      >
+                                        {pending === "remove:" + kid ? waitingFor() : <IconTrash />}
+                                        <span class="um-sr">Remove</span>
+                                      </button>
+                                    </HoverTip>
                                   </>
                                 )}
                               </span>

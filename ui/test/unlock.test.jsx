@@ -29,6 +29,15 @@ async function start(root) {
   button(root, "Start").click();
 }
 
+// The styled tooltip (not a title attribute): hover the control and read the pop.
+async function tipOf(row, text) {
+  expect(button(row, "Remove").getAttribute("title")).toBeNull();
+  row.querySelector(".info.tip").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  row.querySelector(".info.tip").dispatchEvent(new Event("mouseenter"));
+  await waitFor(() => !!row.querySelector(".tip-pop"));
+  expect(row.querySelector(".tip-pop").textContent).toBe(text);
+}
+
 function button(root, label) {
   return [...root.querySelectorAll("button")].find((b) => b.textContent.includes(label));
 }
@@ -539,7 +548,7 @@ describe("unlock settings", () => {
       expect(button(rows()[0], "Remove").disabled).toBe(true);
       // The reason is only in the tooltip, never as text on the row.
       expect(rows()[0].textContent).not.toContain("preferred first");
-      expect(button(rows()[0], "Remove").title).toBe("To remove this key, make another key preferred first.");
+      await tipOf(rows()[0], "To remove this key, make another key preferred first.");
       expect(button(rows()[1], "Remove").disabled).toBe(false);
       button(rows()[1], "Set as preferred").click();
       await waitFor(() => calls.includes("unlock.preferred"));
@@ -559,7 +568,7 @@ describe("unlock settings", () => {
       expect(button(row, "Set as preferred")).toBeFalsy();
       expect(button(row, "Remove").disabled).toBe(true);
       expect(row.textContent).not.toContain("default first");
-      expect(button(row, "Remove").title).toBe("To remove this key, add another unlock method and make it the default first.");
+      await tipOf(row, "To remove this key, add another unlock method and make it the default first.");
     });
 
     it("disables Add another key at the ceiling, with the core's reason", async () => {
