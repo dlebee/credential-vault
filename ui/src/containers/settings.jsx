@@ -220,7 +220,7 @@ export function SettingsPairedContainer({ bridge, onTouchId, sub }) {
           pending={screen.busy === "pair"}
           touchId
           error={screen.error}
-          confirmLabel="Pair with Touch ID"
+          confirmLabel="Pair"
           onClose={() => setPairOpen(false)}
           onConfirm={(typed) =>
             screen.run(

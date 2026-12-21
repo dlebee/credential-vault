@@ -213,7 +213,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
                 })}
             </ul>
             <p class="mut small">
-              {pw ? "You can add more methods later, in Settings." : "You can add more methods later. That comes in an update; today Touch ID is the only one."}
+              {pw ? "You can add more methods later, in Settings." : "You can add more methods later, in Settings."}
             </p>
             {!anyOk ? (
               <p class="mut small" role="note">
@@ -320,8 +320,8 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
                       </a>
                     </>
                   ) : (
-                    <button type="button" class="btn p s" aria-label="Unlock with Touch ID" disabled={!!unlocking} onClick={() => onUnlock(name)}>
-                      {busy ? "Waiting for Touch ID" : "Unlock"}
+                    <button type="button" class="btn p s" aria-label="Unlock" disabled={!!unlocking} onClick={() => onUnlock(name)}>
+                      {busy ? "Waiting for approval" : "Unlock"}
                     </button>
                   )}
                 </span>
@@ -365,7 +365,7 @@ function FingerprintIcon() {
 /**
  * UnlockChoices is the unlock settings a locked vault's card needs: the
  * primary method and the rule's methods ({ primary, methods: [{ id, kind }] }).
- * Without it the card asks Touch ID, as before.
+ * Without it the card says only "Unlock": the primary method answers.
  */
 export const UnlockChoices = createContext(null);
 
@@ -377,20 +377,20 @@ export function UnlockCard({ vault, pending, onUnlock }) {
   const [picking, setPicking] = useState(false);
   const methods = asArray(choices && choices.methods);
   const primary = (choices && choices.primary) || (methods[0] && methods[0].id) || "";
-  const primaryName = primary ? methodName(primary, methods) : "Touch ID";
+  const primaryName = primary ? methodName(primary, methods) : "";
   const others = methods.filter((m) => m.id !== primary);
   const unlock = (id) => onUnlock && (id ? onUnlock(id) : onUnlock());
   return (
     <div class={"unlock-card" + (pending ? " waiting" : "")}>
-      <button type="button" class="unlock-big" onClick={() => unlock("")} disabled={pending} aria-label={"Unlock with " + primaryName}>
+      <button type="button" class="unlock-big" onClick={() => unlock("")} disabled={pending} aria-label={primaryName ? "Unlock with " + primaryName : "Unlock"}>
         <span class="unlock-ring">
           <FingerprintIcon />
         </span>
-        <span class="unlock-label">{"Unlock with " + primaryName}</span>
+        <span class="unlock-label">{primaryName ? "Unlock with " + primaryName : "Unlock"}</span>
       </button>
       <h2 class="h">{vaultLabel(vault)} is locked</h2>
       {pending ? (
-        <p role="status">{"Waiting for " + primaryName}</p>
+        <p role="status">{primaryName ? "Waiting for " + primaryName : "Waiting for approval"}</p>
       ) : (
         <p class="mut">Its plugins, tools and rules are sealed until you unlock it.</p>
       )}
@@ -770,10 +770,10 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
             <span title="Comes from a value you set, such as your git hosts">
               <span class="badge">your value</span> from your settings
             </span>
-            <span title="Approved one at a time with Touch ID">
-              <span class="badge w">asked</span> approved with Touch ID
+            <span title="Approved by you, one at a time">
+              <span class="badge w">asked</span> approved by you
             </span>
-            <span title="Refused and never asked about again. Unblocking asks for Touch ID.">
+            <span title="Refused and never asked about again. Unblocking asks for your approval.">
               <span class="badge e">blocked</span> refused
             </span>
           </div>
@@ -823,7 +823,7 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                         <td style={{ textAlign: "right" }}>
                           {blocked ? (
                             pendingHost === host ? (
-                              <span role="status">waiting for Touch ID</span>
+                              <span role="status">waiting for approval</span>
                             ) : (
                               <button type="button" class="btn q s" onClick={() => onUnblock(host)}>
                                 Unblock…
@@ -918,7 +918,7 @@ export function VaultSettingsScreen({ vault, now, onKeep, onLock, pending, onDes
         <SettingSelect
           id="unlock-for"
           label="Unlock for"
-          hint={"How long " + name + " stays open after Touch ID. Changing this asks for Touch ID."}
+          hint={"How long " + name + " stays open after it is unlocked. Changing this asks for your approval."}
           value={normalizeDuration(pick(vault, "unlockFor", "UnlockFor") || "15m")}
           options={withStoredOption(
             UNLOCK_FOR_OPTIONS,
@@ -972,7 +972,7 @@ export function VaultSettingsScreen({ vault, now, onKeep, onLock, pending, onDes
           <div class="copy">
             <div class="body-strong">{pick(vault, "shells", "Shells") ? "Shells are allowed" : "Shells are off"}</div>
             <div class="mut small">
-              A shell is a terminal inside {name} with every plugin's tools and sign-ins. Turning this on asks for Touch ID. Turning it off closes any open shell.
+              A shell is a terminal inside {name} with every plugin's tools and sign-ins. Turning this on asks for your approval. Turning it off closes any open shell.
             </div>
           </div>
           <button
@@ -1142,7 +1142,7 @@ export function InstallProgress({ progress, fallback }) {
   if (p.phase === "approve") {
     return (
       <div class="install-progress" role="status">
-        Downloads done and checked. Waiting for Touch ID
+        Downloads done and checked. Waiting for approval
       </div>
     );
   }
@@ -1225,7 +1225,7 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
                 <span class={"dot" + (vault === n ? " on" : "")} />
                 <span>
                   <b>{vaultLabel(v)}</b>
-                  <div class="mut small">{has ? "already has " + pick(plan, "name", "Name") : vaultState(v) !== "open" ? "locked · Touch ID unlocks it to add" : "open"}</div>
+                  <div class="mut small">{has ? "already has " + pick(plan, "name", "Name") : vaultState(v) !== "open" ? "locked · unlocking it adds it" : "open"}</div>
                 </span>
               </button>
             );
@@ -1305,7 +1305,7 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
             </table>
           </div>
         ) : null}
-        <p class="mut small">{pick(plan, "dynamic", "Dynamic") ? "May ask you, with Touch ID, to reach more hosts later." : "It never asks for other hosts."}</p>
+        <p class="mut small">{pick(plan, "dynamic", "Dynamic") ? "May ask for your approval to reach more hosts later." : "It never asks for other hosts."}</p>
       </section>
       <section>
         <h3 class="h">What it brings</h3>
@@ -1365,8 +1365,8 @@ export function InstallScreen({ plan, vaults, pluginsByVault, selectedVault, set
         ) : (
           <button type="button" class="btn p" onClick={onAdd} disabled={!vault}>
             {vault && vaults.find((v) => vaultName(v) === vault && vaultState(v) !== "open")
-              ? "Unlock " + vault + " and add with Touch ID"
-              : "Add with Touch ID"}
+              ? "Unlock " + vault + " and add"
+              : "Add"}
           </button>
         )}
       </div>
@@ -1545,7 +1545,7 @@ function BuddyPreview({ now, keepOpenAdds }) {
         <div class="mut small">
           <p>Floats above other apps where you put it, and comes back there. The app icon on top opens Credential Vault; right-click hides the buddy.</p>
           <p>
-            Each vault is a dial: the ring drains with the time left. Press inside to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. Unlock and Keep open ask for Touch ID.
+            Each vault is a dial: the ring drains with the time left. Press inside to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. Unlock and Keep open ask for your approval.
           </p>
           <p>
             Before a vault locks, a bubble pops out beside the buddy with <b>{keepOpenLabel(keepOpenAdds)}</b>; its × lets it lock.
@@ -1639,7 +1639,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
           ) : null}
         </svg>
         {asking ? (
-          <span class="dial-in ask" role="status" aria-label={"Asking to unlock " + name} title="Waiting for Touch ID">
+          <span class="dial-in ask" role="status" aria-label={"Asking to unlock " + name} title="Waiting for approval">
             <IconAsk />
           </span>
         ) : busy ? (
@@ -1660,7 +1660,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
             <IconLock />
           </button>
         ) : (
-          <button type="button" class="dial-in" aria-label="Unlock" title={"Unlock " + name + " with Touch ID"} disabled={!!working} onClick={() => onUnlock(name)}>
+          <button type="button" class="dial-in" aria-label="Unlock" title={"Unlock " + name} disabled={!!working} onClick={() => onUnlock(name)}>
             <IconFinger />
           </button>
         )}
@@ -1712,7 +1712,7 @@ function AskBubble({ approval, side }) {
         </span>
       </div>
       {why ? <div class="bub-why">“{why}”</div> : null}
-      <div class="bub-hint">Answer with Touch ID</div>
+      <div class="bub-hint">Answer in the approval prompt</div>
     </div>
   );
 }
@@ -1873,7 +1873,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
         <div class="copy">
           <div class="body-strong">{p.enabled ? "MCP is on" : "MCP is off"}</div>
           <div class="mut small">
-            When off, no AI app can ask to open a vault and nothing new can be paired. Your paired apps stay listed. Turning it back on asks for Touch ID.
+            When off, no AI app can ask to open a vault and nothing new can be paired. Your paired apps stay listed. Turning it back on asks for your approval.
           </div>
         </div>
         <button
@@ -1906,7 +1906,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
               <div class="mut small">
                 {p.claudeDesktop
                   ? "✓ Extension installed, paired as Claude Desktop."
-                  : "Installs the credential-vault extension in Claude Desktop with its own pairing. Asks for Touch ID the first time; Claude then asks you to confirm."}
+                  : "Installs the credential-vault extension in Claude Desktop with its own pairing. Asks for your approval the first time; Claude then asks you to confirm."}
               </div>
             </div>
             <button
@@ -1922,7 +1922,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">Pair a new app</div>
-            <div class="mut small">Name the app, such as Claude Code or Cursor. Asks for Touch ID; the name appears in every unlock prompt it causes.</div>
+            <div class="mut small">Name the app, such as Claude Code or Cursor. Asks for your approval; the name appears in every unlock prompt it causes.</div>
           </div>
           <button type="button" class="btn s" onClick={() => onPair && onPair()}>
             Pair an app…
@@ -1990,7 +1990,7 @@ export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, p
             );
           })}
           <p class="mut small">
-            The Claude Code extension uses this pairing's code file; the code itself is never copied into Claude Code. Reveal code shows it here after Touch ID, for other apps; it can only ask to unlock, and every unlock still needs Touch ID.
+            The Claude Code extension uses this pairing's code file; the code itself is never copied into Claude Code. Reveal code shows it here after your approval, for other apps; it can only ask to unlock, and every unlock still needs your approval.
           </p>
         </div>
       ) : null}
@@ -2264,7 +2264,7 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
                           <span class="mut small">One approval with your current method, then your Mac password in the system window. Your recovery code stays.</span>
                         </>
                       ) : (
-                        <span class="mut small">One Touch ID for the current rule, then this method's own approval. Your recovery code stays.</span>
+                        <span class="mut small">One approval by your current unlock rule, then this method's own. Your recovery code stays.</span>
                       )}
                       <button type="button" class="btn s" onClick={() => onAdd && onAdd(l.kind)} disabled={!!pending}>
                         {pending === "add:" + l.kind ? "Waiting for approval" : "Add…"}
@@ -2290,8 +2290,8 @@ export function UnlockScreen({ unlock, vaults, now, loading, pending, onMove, on
 
           {!other ? (
             <p class="mut small" role="note">
-              Touch ID is the only unlock method for now. The recovery code can set Touch ID up again after your fingerprints change, but on a Mac
-              where Touch ID cannot be set up there is no other method to switch to yet.
+              Touch ID is the only unlock method in your rule. Add another (your Mac password, a security key) so a new fingerprint or a closed
+              lid never leaves you with only the recovery code.
             </p>
           ) : null}
 
@@ -2380,7 +2380,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">Recover vaults</div>
-            <div class="mut small">If Touch ID no longer opens them (a new Mac, a reset Touch ID), this brings every vault back at once with your recovery code.</div>
+            <div class="mut small">If your unlock methods no longer open them (a new Mac, changed fingerprints, a lost key), this brings every vault back at once with your recovery code.</div>
           </div>
           <button type="button" class="btn s" onClick={onRecover}>
             Recover vaults…
@@ -2389,7 +2389,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">New recovery code</div>
-            <div class="mut small">Makes a new code for all vaults and retires the old one. Asks for Touch ID.</div>
+            <div class="mut small">Makes a new code for all vaults and retires the old one. Asks for your approval.</div>
           </div>
           <button type="button" class="btn s" onClick={onNewCode}>
             Make a new code…
@@ -2398,7 +2398,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">Trust changed files</div>
-            <div class="mut small">Plugin, network rule and settings files that another program changed are refused until you check them. This trusts them as they are now. Asks for Touch ID.</div>
+            <div class="mut small">Plugin, network rule and settings files that another program changed are refused until you check them. This trusts them as they are now. Asks for your approval.</div>
           </div>
           <button type="button" class="btn s" onClick={onTrust} disabled={setup === false || refused != null}>
             Trust changed files…
@@ -2425,7 +2425,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
                   Cancel
                 </button>
                 <button type="button" class="btn p s" onClick={onConfirmTrust} disabled={refused.length === 0 || pending === "trust"}>
-                  {pending === "trust" ? "Waiting for Touch ID" : "Trust these files"}
+                  {pending === "trust" ? "Waiting for approval" : "Trust these files"}
                 </button>
               </div>
             </div>
@@ -2439,7 +2439,7 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">Destroy all vaults</div>
-            <div class="mut small">Deletes every vault, its disk and every sign-in in it, and the shared recovery code. Asks for Touch ID. Cannot be undone.</div>
+            <div class="mut small">Deletes every vault, its disk and every sign-in in it, and the shared recovery code. Asks for your approval. Cannot be undone.</div>
             {setup === false ? <div class="mut small">Nothing to destroy yet</div> : null}
           </div>
           <button type="button" class="btn s d" onClick={onDestroyAll} disabled={setup === false}>
@@ -2584,14 +2584,14 @@ export function NewVaultDialog({ name, setName, label, setLabel, pending, error,
         </label>
         <p id="new-vault-hint" class="mut small">{hint}</p>
         {pending ? (
-          <p role="status">Waiting for Touch ID</p>
+          <p role="status">Waiting for approval</p>
         ) : (
           <div class="row-actions">
             <button type="button" class="btn q" onClick={onClose}>
               Cancel
             </button>
             <button type="button" class="btn p" onClick={onCreate} disabled={!ok}>
-              Create with Touch ID
+              Create
             </button>
           </div>
         )}
@@ -2613,7 +2613,7 @@ export function ConfirmDialog({ title, body, confirmLabel, danger, pending, touc
               <progress aria-label={working} />
             </div>
           ) : (
-            <p role="status">{touchId ? "Waiting for Touch ID" : "Working…"}</p>
+            <p role="status">{touchId ? "Waiting for approval" : "Working…"}</p>
           )
         ) : (
           <div class="row-actions">
@@ -2647,7 +2647,7 @@ export function NameDialog({ title, name, setName, pending, touchId, error, conf
           />
         </label>
         {pending ? (
-          <p role="status">{touchId ? "Waiting for Touch ID" : "Working…"}</p>
+          <p role="status">{touchId ? "Waiting for approval" : "Working…"}</p>
         ) : (
           <div class="row-actions">
             <button type="button" class="btn q" onClick={onClose}>

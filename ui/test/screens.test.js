@@ -193,7 +193,8 @@ describe("screens", () => {
     const inst = await mount("#/DInstall/git");
     await waitFor(() => text(inst.root).includes("Add Git") || text(inst.root).includes("Which vault"));
     expect(text(inst.root)).toContain("Which vault");
-    expect(text(inst.root)).toMatch(/add with Touch ID/i);
+    expect(text(inst.root)).not.toMatch(/Touch ID/);
+    expect([...inst.root.querySelectorAll("button")].some((b) => /^(Add|Unlock .+ and add)$/.test(b.textContent.trim()))).toBe(true);
     document.body.innerHTML = "";
     const needsHosts = createFakeBridge();
     const inner = needsHosts.call.bind(needsHosts);
@@ -648,7 +649,7 @@ describe("screens", () => {
     input.value = "Zed";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    const confirm = [...root.querySelectorAll("[role=dialog] button")].find((b) => b.textContent.includes("Pair with Touch ID"));
+    const confirm = [...root.querySelectorAll("[role=dialog] button")].find((b) => b.textContent.trim() === "Pair");
     confirm.click();
     await waitFor(() => text(root).includes("native window") && bridge.state.mcp.apps.some((a) => a.name === "Zed"));
     expect(text(root)).toContain("The pairing code is shown in a native window.");
@@ -669,7 +670,8 @@ describe("screens", () => {
     const { root, bridge } = await mount("#/DVaults");
     bridge.emit("approval.pending", { vault: "prod", app: "Cursor", reason: "kubectl get pods" });
     await waitFor(() => text(root).includes("Cursor is asking to unlock prod: kubectl get pods"));
-    expect(text(root)).toContain("Waiting for Touch ID");
+    expect(text(root)).toContain("Waiting for approval");
+    expect(text(root)).not.toContain("Touch ID");
     bridge.emit("approval.done", { vault: "prod" });
     await waitFor(() => !text(root).includes("Cursor is asking to unlock prod"));
     expect(text(root)).not.toContain("Cursor is asking to unlock prod");
@@ -925,7 +927,7 @@ describe("install progress", () => {
     expect(bar.max).toBe(52428800);
     expect(bar.value).toBe(26214400);
     render(h(InstallProgress, { progress: { phase: "approve" } }), root);
-    expect(text(root)).toContain("Downloads done and checked. Waiting for Touch ID");
+    expect(text(root)).toContain("Downloads done and checked. Waiting for approval");
     render(h(InstallProgress, { progress: { phase: "transfer" } }), root);
     expect(text(root)).toContain("Installing in the vault");
     render(h(InstallProgress, { progress: null, fallback: "Preparing the install…" }), root);

@@ -75,7 +75,7 @@ func (e *Engine) adoptState(ctx context.Context, vault string) error {
 		return fmt.Errorf("engine: trust files: %w", err)
 	}
 	if res != biometric.Approved {
-		return fmt.Errorf("engine: the files on this Mac were not trusted (Touch ID %s), so the vault stays locked", res)
+		return fmt.Errorf("engine: the files on this Mac were not trusted (approval %s), so the vault stays locked", res)
 	}
 	files, err := e.sealAll()
 	if err != nil {

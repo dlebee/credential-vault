@@ -25,7 +25,7 @@ App → UI, answer:
 
 ```json
 {"id": "1", "ok": true, "result": {"vault": "prod", "state": "open"}}
-{"id": "1", "ok": false, "error": "Touch ID was not approved"}
+{"id": "1", "ok": false, "error": "Not approved. Nothing was changed."}
 ```
 
 App → UI, push:

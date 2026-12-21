@@ -60,7 +60,7 @@ const KindTrusted = "state.trusted"
 var (
 	// ErrNoKey means the state key is not in memory yet: no Touch ID
 	// approval has unwrapped the master key since the app started.
-	ErrNoKey = errors.New("statemac: the state key is not available until Touch ID approves")
+	ErrNoKey = errors.New("statemac: the state key is not available until an unlock method approves")
 	// ErrMissing means a file that must carry a MAC has none.
 	ErrMissing = errors.New("statemac: the file has no integrity check")
 	// ErrMismatch means a file's MAC does not match its contents.

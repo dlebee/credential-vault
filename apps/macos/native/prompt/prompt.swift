@@ -473,7 +473,7 @@ private final class RecoveryShowPanel: NSPanel, NSWindowDelegate {
         heading.frame = NSRect(x: 22, y: 372, width: 516, height: 24)
         root.addSubview(heading)
 
-        let body = labelView("If Touch ID no longer opens your vaults, these words bring them back. They open vaults without Touch ID, so keep them off this Mac: on paper, or in a password manager on your phone. Write them in order. They are shown once and are not stored.", size: 13, weight: .regular, color: muted)
+        let body = labelView("If your unlock methods no longer open your vaults, these words bring them back. They open vaults without any of them, so keep them off this Mac: on paper, or in a password manager on your phone. Write them in order. They are shown once and are not stored.", size: 13, weight: .regular, color: muted)
         body.frame = NSRect(x: 22, y: 296, width: 516, height: 70)
         root.addSubview(body)
 
@@ -811,7 +811,7 @@ private final class PairingShowPanel: NSPanel, NSWindowDelegate {
         heading.frame = NSRect(x: 22, y: 232, width: 516, height: 24)
         root.addSubview(heading)
 
-        let body = labelView("Copy this code into the app you are pairing. For Claude Code, use Add to Claude Code instead: the code then never leaves this Mac's pairing file. Reveal code in Settings → MCP shows it again after Touch ID.", size: 13, weight: .regular, color: muted)
+        let body = labelView("Copy this code into the app you are pairing. For Claude Code, use Add to Claude Code instead: the code then never leaves this Mac's pairing file. Reveal code in Settings → MCP shows it again after your approval.", size: 13, weight: .regular, color: muted)
         body.frame = NSRect(x: 22, y: 176, width: 516, height: 50)
         root.addSubview(body)
 
@@ -889,7 +889,7 @@ private final class HostReviewPanel: NSPanel, NSWindowDelegate {
         heading.frame = NSRect(x: 22, y: 418, width: 516, height: 40)
         root.addSubview(heading)
 
-        let fp = labelView("List \(fingerprint). Touch ID will name this list next.", size: 12, weight: .medium, color: accent)
+        let fp = labelView("List \(fingerprint). The approval prompt will name this list next.", size: 12, weight: .medium, color: accent)
         fp.frame = NSRect(x: 22, y: 396, width: 516, height: 18)
         root.addSubview(fp)
 

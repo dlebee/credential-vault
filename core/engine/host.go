@@ -287,7 +287,7 @@ func (e *Engine) hostAddTool(ctx context.Context, vault, plugin string, m *manif
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	if res != biometric.Approved {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, "Touch ID was not approved")
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, "not approved")
 	}
 	locked, err := e.installer.LockOptional(ctx, vault, plugin, params.Tool)
 	if err != nil {
@@ -334,7 +334,7 @@ func (e *Engine) hostRemoveTool(ctx context.Context, vault, plugin string, m *ma
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	if res != biometric.Approved {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, "Touch ID was not approved")
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, "not approved")
 	}
 	if !e.toolUsedByOther(vault, plugin, params.Tool) {
 		if err := e.agentDropTool(ctx, sess.machine, params.Tool); err != nil {

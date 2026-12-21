@@ -24,10 +24,10 @@ func TestNoTouchIDIsNotRelabelled(t *testing.T) {
 	}
 
 	cancel := fmt.Errorf("vaults: unlock dev: %w (Canceled by user.)", sealer.ErrNotApproved)
-	if got := userError(mapUserErr(cancel)); got != "Touch ID was not approved" {
+	if got := userError(mapUserErr(cancel)); got != "Not approved. Nothing was changed." {
 		t.Fatalf("cancel: %q", got)
 	}
-	if got := userError(mapUserErr(fmt.Errorf("x: %w", vaults.ErrNotApproved))); got != "Touch ID was not approved" {
+	if got := userError(mapUserErr(fmt.Errorf("x: %w", vaults.ErrNotApproved))); got != "Not approved. Nothing was changed." {
 		t.Fatalf("vaults not approved: %q", got)
 	}
 
@@ -38,7 +38,7 @@ func TestNoTouchIDIsNotRelabelled(t *testing.T) {
 	}
 	// An enclave error whose OS text happens to say "cancelled" is still
 	// an enclave error, not a refused Touch ID.
-	if got := userError(mapUserErr(fmt.Errorf("%w: unwrap: operation cancelled by the system", sealer.ErrEnclave))); got == "Touch ID was not approved" {
+	if got := userError(mapUserErr(fmt.Errorf("%w: unwrap: operation cancelled by the system", sealer.ErrEnclave))); got == "Not approved. Nothing was changed." {
 		t.Fatal("enclave error relabelled as not approved")
 	}
 

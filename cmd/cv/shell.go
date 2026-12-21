@@ -45,7 +45,7 @@ func runShell(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if w, h, err := term.GetSize(int(inFile.Fd())); err == nil && w > 0 && h > 0 {
 			cols, rows = w, h
 		}
-		fmt.Fprintln(stderr, "Touch ID: approve the shell in the Credential Vault prompt…")
+		fmt.Fprintln(stderr, "Approve the shell in the Credential Vault prompt…")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

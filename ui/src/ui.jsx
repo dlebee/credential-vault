@@ -214,10 +214,10 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
         </span>
         {touchIdWaiting ? (
           <span class="touch-wait" role="status">
-            <span class="g w" /> Waiting for Touch ID…
+            <span class="g w" /> Waiting for approval…
           </span>
         ) : (
-          <span>Touch ID ready</span>
+          <span>Ready</span>
         )}
         <span class="grow mono"> </span>
         <span>Buddy on</span>

@@ -16,7 +16,7 @@ import (
 // ID (sealer.ErrNoBiometry). It names the cause and does not promise that
 // recovery can finish: with Touch ID the only method, it cannot here.
 const NoTouchIDMessage = "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. " +
-	"Touch ID is the only unlock method for now, so this can't finish on this Mac until Touch ID works. Your recovery code stays valid."
+	"Choose another unlock method on this page, or set up Touch ID and try again. Your recovery code stays valid."
 
 var (
 	errTooLarge  = errors.New("message too large")

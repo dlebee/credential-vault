@@ -493,7 +493,7 @@ func TestEngineListCreateUnlock(t *testing.T) {
 	if got["ok"] != false {
 		t.Fatalf("cancelled unlock succeeded: %v", got)
 	}
-	if got["error"] != "Touch ID was not approved" {
+	if got["error"] != "Not approved. Nothing was changed." {
 		t.Fatalf("cancel error %v", got["error"])
 	}
 }

@@ -65,7 +65,7 @@ func askPrompts(title, vault string, hosts []string, listed func([]string) strin
 		}
 		alone := []string{h}
 		if runes(askHead(title, vault, alone, listed, 0, 0)) > biometric.MaxReasonLen {
-			return nil, fmt.Errorf("rules: ask: address %s is too long to show in a Touch ID prompt", h)
+			return nil, fmt.Errorf("rules: ask: address %s is too long to show in an approval prompt", h)
 		}
 		cur = alone
 	}

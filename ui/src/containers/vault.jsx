@@ -521,7 +521,7 @@ export function VaultContainer({
               {updateAsk.tools.length ? <p>New tools: {updateAsk.tools.join(", ")}</p> : null}
             </>
           }
-          confirmLabel="Update with Touch ID"
+          confirmLabel="Update"
           pending={screen.busy === "update"}
           touchId
           onClose={() => setUpdateAsk(null)}

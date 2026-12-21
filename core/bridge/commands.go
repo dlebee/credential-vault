@@ -1278,11 +1278,11 @@ func mapUserErr(err error) error {
 		return errf("That recovery code does not match this Mac.")
 	}
 	if errors.Is(err, vaults.ErrNotApproved) || errors.Is(err, mcp.ErrNotApproved) {
-		return errf("Touch ID was not approved")
+		return errf("Not approved. Nothing was changed.")
 	}
 	msg := err.Error()
 	if strings.Contains(msg, "not approved") || strings.Contains(msg, "cancelled") {
-		return errf("Touch ID was not approved")
+		return errf("Not approved. Nothing was changed.")
 	}
 	return err
 }

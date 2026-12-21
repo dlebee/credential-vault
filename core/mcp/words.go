@@ -15,7 +15,7 @@ const (
 
 // dialogText is the Touch ID dialog as macOS composes it from a reason.
 func dialogText(localizedReason string) string {
-	return fmt.Sprintf("%s is trying to %s.\nTouch ID to allow this.", helperName, localizedReason)
+	return fmt.Sprintf("%s is trying to %s.\nApprove to allow this.", helperName, localizedReason)
 }
 
 // unlockReason is the Touch ID sentence for an unlock a paired app asked

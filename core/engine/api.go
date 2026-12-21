@@ -158,7 +158,7 @@ func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 		return err
 	}
 	if res != biometric.Approved {
-		return errors.New("engine: Touch ID was not approved")
+		return errors.New("engine: not approved")
 	}
 	return nil
 }

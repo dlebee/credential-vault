@@ -106,7 +106,7 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 // let plugin's exports be used by tool on this Mac. Only Approved passes.
 func (e *Engine) approveHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, tool, file string) error {
 	if e.approver == nil {
-		return errors.New("Use on this Mac needs Touch ID, and no approver is set")
+		return errors.New("Use on this Mac needs an approval, and no approver is set")
 	}
 	name := m.Name
 	if name == "" {
@@ -118,7 +118,7 @@ func (e *Engine) approveHookup(ctx context.Context, vault, plugin string, m *man
 		return err
 	}
 	if res != biometric.Approved {
-		return errors.New("Use on this Mac was not approved with Touch ID")
+		return errors.New("Use on this Mac was not approved")
 	}
 	return nil
 }

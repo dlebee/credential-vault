@@ -218,7 +218,7 @@ export function createFakeBridge(overrides = {}) {
   }
 
   const NO_TOUCH =
-    "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. Touch ID is the only unlock method for now, so this can't finish on this Mac until Touch ID works. Your recovery code stays valid.";
+    "Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up. Nothing was changed. Choose another unlock method on this page, or set up Touch ID and try again. Your recovery code stays valid.";
   // state.macPassword: undefined is a build without the Mac password
   // method; "available" or "not-available" mirrors the core's check.
   // state.securityKey / state.passkey: undefined is a build without the
