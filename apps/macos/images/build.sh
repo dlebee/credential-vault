@@ -31,11 +31,13 @@ fetch() { # url file sha256
   }
 }
 
-# Kernel 7.3.9 from Alpine 3.25, same pin as the previous image build.
-fetch "$ALPINE/releases/aarch64/netboot/vmlinuz-virt" vmlinuz-virt-aarch64 76c75d9e2f489ff3616ab70108891d4a5966e5dd96065a4bd17f0738c213e85a
-fetch "$ALPINE/releases/x86_64/netboot/vmlinuz-virt" vmlinuz-virt-x86_64 e0d2b6564c86a6979191387635e362b980ae948046dc0e4c85112064245adea2
-
-fetch "$ALPINE/main/aarch64/linux-virt-7.3.9-r0.apk" aarch64/linux-virt-7.3.9-r0.apk 252f96d434c05945501f4b55ede97b0160030dbd8ce9f177bfb5cf4fb1d2b8a5
+# Kernel 7.3.10 from Alpine 3.25. The kernel and its modules come from the
+# same linux-virt package (boot/vmlinuz-virt is the file netboot ships), so
+# they always match. Alpine keeps only the newest package revision in main:
+# when this 404s, pin the new revision and its SHA-256.
+KVER=7.3.10
+KREL=r0
+fetch "$ALPINE/main/aarch64/linux-virt-$KVER-$KREL.apk" aarch64/linux-virt-$KVER-$KREL.apk b0860e4ab2193fe3ff3e55e18d3647370dd942ec61a8733f455ee1ec0e014b5a
 fetch "$ALPINE/main/aarch64/cryptsetup-2.8.8-r0.apk" aarch64/cryptsetup-2.8.8-r0.apk 8d0506a83176fe3fa93c56e535d98071bad388769c090a40b775e6a9f71d4af8
 fetch "$ALPINE/main/aarch64/cryptsetup-libs-2.8.8-r0.apk" aarch64/cryptsetup-libs-2.8.8-r0.apk d1195283a7e725aa76bed732678622a4ecf499e18aab26f90adee3742a04b7be
 fetch "$ALPINE/main/aarch64/device-mapper-libs-2.03.44-r1.apk" aarch64/device-mapper-libs-2.03.44-r1.apk f22ed416621e855832f6ed8e44459cc57913d624f36cef8f6e4cab688b20c580
@@ -53,7 +55,7 @@ fetch "$ALPINE/main/aarch64/libeconf-0.8.8-r0.apk" aarch64/libeconf-0.8.8-r0.apk
 fetch "$ALPINE/main/aarch64/musl-1.2.6-r7.apk" aarch64/musl-1.2.6-r7.apk 1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec
 fetch "$ALPINE/main/aarch64/busybox-static-1.38.0-r9.apk" aarch64/busybox-static-1.38.0-r9.apk f8bb13c6250b78d96be79ec5447fda1ef732513ea6ff6ce1a4a2d0938372e8bc
 
-fetch "$ALPINE/main/x86_64/linux-virt-7.3.9-r0.apk" x86_64/linux-virt-7.3.9-r0.apk e773b4a1143447d6df88c716e9e4cc54c96edba3c7eb622849bdb5d88dcc8310
+fetch "$ALPINE/main/x86_64/linux-virt-$KVER-$KREL.apk" x86_64/linux-virt-$KVER-$KREL.apk 986dd04e86f2d05e089a704cf365baa657777340b3b0a931dbf4e41c4f35e11f
 fetch "$ALPINE/main/x86_64/cryptsetup-2.8.8-r0.apk" x86_64/cryptsetup-2.8.8-r0.apk 40d01818c32c96ca79f4dafc540a6fe45bb2f3324da759c1d682235ab699d3e8
 fetch "$ALPINE/main/x86_64/cryptsetup-libs-2.8.8-r0.apk" x86_64/cryptsetup-libs-2.8.8-r0.apk e74f5c087957bedfa6d79aba3e16ad19610bc8ae5ef75884fd565d9757f5f1f7
 fetch "$ALPINE/main/x86_64/device-mapper-libs-2.03.44-r1.apk" x86_64/device-mapper-libs-2.03.44-r1.apk ac743ff1f5fa0865ceb6b16f138547e73a307ba1023f4d5d85f5db1fb0511af8
@@ -103,8 +105,9 @@ build_arch() { # alpine-arch goarch kernel-out
     "$T/root/dev" "$T/root/proc" "$T/root/sys"
   R="$T/root"
 
-  unpack_apk "$DL/$alpine/linux-virt-7.3.9-r0.apk" "$T/apk"
-  K="$T/apk/lib/modules/7.3.9-0-virt/kernel"
+  unpack_apk "$DL/$alpine/linux-virt-$KVER-$KREL.apk" "$T/apk"
+  cp "$T/apk/boot/vmlinuz-virt" "$T/vmlinuz-virt"
+  K="$T/apk/lib/modules/$KVER-0-virt/kernel"
   for m in net/vmw_vsock/vsock net/vmw_vsock/vmw_vsock_virtio_transport_common net/vmw_vsock/vmw_vsock_virtio_transport \
            drivers/block/virtio_blk drivers/virtio/virtio_mmio drivers/virtio/virtio_pci \
            drivers/char/hw_random/virtio-rng lib/crc/crc16 crypto/crc32c-cryptoapi \
@@ -157,7 +160,7 @@ build_arch() { # alpine-arch goarch kernel-out
   (cd "$R" && find . | cpio -o --format newc 2>/dev/null | gzip -9) > "$dest/initramfs.gz"
 
   if [ "$goarch" = arm64 ]; then
-    python3 -I - "$DL/vmlinuz-virt-aarch64" "$dest/Image" <<'PY'
+    python3 -I - "$T/vmlinuz-virt" "$dest/Image" <<'PY'
 import gzip, struct, sys
 d = open(sys.argv[1], 'rb').read()
 assert d[:2] == b'MZ' and d[4:8] == b'zimg', 'not an EFI zboot kernel'
@@ -165,7 +168,7 @@ off, size = struct.unpack('<II', d[8:16])
 open(sys.argv[2], 'wb').write(gzip.decompress(d[off:off + size]))
 PY
   else
-    cp "$DL/vmlinuz-virt-x86_64" "$dest/vmlinuz"
+    cp "$T/vmlinuz-virt" "$dest/vmlinuz"
   fi
   rm -rf "$T"
   echo "built $dest"
