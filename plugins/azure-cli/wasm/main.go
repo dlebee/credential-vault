@@ -527,16 +527,15 @@ func toolsSection(st daemonStatus) map[string]any {
 		}},
 	}
 	if !st.KubeloginInstalled {
-		row := []any{
-			map[string]any{"button": map[string]any{"id": addKubeID, "label": "Add"}},
-		}
+		// The button names its tool, so nobody adds it by surprise.
+		why := "Optional: lets kubectl sign in to AKS clusters with your az login."
 		if st.KubernetesInstalled {
-			row = append(row, map[string]any{"text": map[string]any{
-				"value": "Kubernetes is in this vault: AKS clusters need this",
-				"tone":  "muted",
-			}})
+			why = "Kubernetes is in this vault: AKS clusters need this"
 		}
-		children = append(children, map[string]any{"row": row})
+		children = append(children, map[string]any{"row": []any{
+			map[string]any{"button": map[string]any{"id": addKubeID, "label": "Add kubelogin"}},
+			map[string]any{"text": map[string]any{"value": why, "tone": "muted"}},
+		}})
 	}
 	return map[string]any{"section": map[string]any{
 		"title":    "Tools",

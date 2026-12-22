@@ -49,7 +49,7 @@
           },
           {
             "row": [
-              { "button": { "id": "add-kubelogin", "label": "Add" } },
+              { "button": { "id": "add-kubelogin", "label": "Add kubelogin" } },
               { "text": { "value": "Kubernetes is in this vault: AKS clusters need this", "tone": "muted" } }
             ]
           }

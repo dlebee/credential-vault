@@ -110,6 +110,10 @@ func TestPluginWasm(t *testing.T) {
 		t.Fatal("notify did not refresh the status")
 	}
 
+	// The button names the tool it adds.
+	if !strings.Contains(string(view), `"label":"Add kubelogin"`) {
+		t.Fatalf("add button %s", view)
+	}
 	view = click("add-kubelogin")
 	if h.addTool != "kubelogin" {
 		t.Fatalf("addTool %q", h.addTool)
