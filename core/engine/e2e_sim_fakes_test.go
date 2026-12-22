@@ -527,3 +527,48 @@ func TestKeyRemovalGuards(t *testing.T) {
 		t.Fatalf("removing the last key while keys are the default: %v, want ErrLastKeyDefault", err)
 	}
 }
+
+// No key plugged in when "Security key" is chosen in setup: the flow waits, a
+// cancel stores nothing, and plugging the simulator's key in goes on.
+func TestSetupWaitsForTheSimulatorsKey(t *testing.T) {
+	sim := startSim(t)
+	sim.auto("a", true)
+	sim.plug("a", false)
+	h := newHarness(t, func(cfg *engine.Config) {
+		cfg.SecurityKeys = fido2.NewSocketDir(sim.dir)
+		cfg.SecurityKeyPIN = func(context.Context, int) (string, error) { return "1234", nil }
+	})
+	ctx := engine.WithPacing(vaults.WithDeferredSetup(context.Background()))
+	waitFor := stepWaiter(t, h, engine.EventUnlockStep)
+	if !offersSecurityKey(h) {
+		t.Fatal("not offered with no key plugged in")
+	}
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res := make(chan error, 1)
+	start := func() { go func() { res <- h.eng.SetupFinish(ctx, vaults.MethodFIDO2) }() }
+	start()
+	waitFor("swap", vaults.StateWait)
+	h.eng.CancelUnlockFlow()
+	if err := <-res; err == nil {
+		t.Fatal("a cancelled wait finished setup")
+	}
+	if done, err := h.eng.SetupDone(); err != nil || done {
+		t.Fatalf("a cancelled wait stored something: %v %v", done, err)
+	}
+	start()
+	waitFor("swap", vaults.StateWait)
+	sim.plug("a", true)
+	waitFor("register", vaults.StatePace)
+	h.eng.ContinueUnlockFlow()
+	if err := <-res; err != nil {
+		t.Fatalf("after plugging in: %v", err)
+	}
+	if err := h.eng.SetupCommit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if keyMethods(t, h) != 1 {
+		t.Fatal("the key was not added")
+	}
+}

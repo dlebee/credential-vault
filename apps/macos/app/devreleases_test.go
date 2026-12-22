@@ -145,7 +145,7 @@ func TestReleaseBuildPinsOfficialRepoID(t *testing.T) {
 	old := appVersion
 	appVersion = "0.7.0"
 	t.Cleanup(func() { appVersion = old })
-	gh, ok := pluginSource(BundleLayout{Resources: t.TempDir()}).(*releases.GitHub)
+	gh, ok := pluginSource(BundleLayout{Resources: t.TempDir()}, nil).(*releases.GitHub)
 	if !ok {
 		t.Fatalf("release build source is %T, want *releases.GitHub", gh)
 	}

@@ -34,6 +34,12 @@ type GitHub struct {
 	Client      *http.Client
 	ExpectedIDs map[string]int64
 	MaxAsset    int64
+	// SignedIn, when set, returns routes that add a GitHub sign-in to a
+	// request; this package never sees the token. They are used only after
+	// api.github.com says the anonymous allowance is used up, to repeat
+	// that release lookup (GET), in order until one answers. Asset
+	// downloads never use them, and every check stays the same.
+	SignedIn func() []http.RoundTripper
 }
 
 var _ Source = (*GitHub)(nil)

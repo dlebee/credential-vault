@@ -52,7 +52,7 @@ func wasmhostRepoRoot(t *testing.T) string {
 func buildWasmhostMain(t *testing.T, root string, fakes bool) string {
 	t.Helper()
 	dir := t.TempDir()
-	mod := "module wasmhostnmcheck\n\ngo 1.26.0\n\nrequire github.com/dlebee/credential-vault v0.0.0\n\nreplace github.com/dlebee/credential-vault => " + root + "\n"
+	mod := "module wasmhostnmcheck\n\ngo 1.27.5\n\nrequire github.com/dlebee/credential-vault v0.0.0\n\nreplace github.com/dlebee/credential-vault => " + root + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod), 0o600); err != nil {
 		t.Fatal(err)
 	}

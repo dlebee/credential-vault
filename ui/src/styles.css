@@ -247,7 +247,11 @@ td.row-act > * + * { margin-left: 6px; }
 .tw.compact.tall { max-height: none; flex: 1 1 0; min-height: 160px; }
 .tabpanel .tabpanel { flex: 1; min-height: 0; }
 
-.cv-device .code-row { display: flex; align-items: center; gap: 12px; }
+.cv-device .code-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.cv-device .code-row > .code-large { flex: none; white-space: nowrap; }
+.cv-device .code-row > .btn { flex: none; max-width: 100%; white-space: normal; }
+/* A message about the box goes on its own line, under the code and buttons. */
+.cv-device .code-row > .cv-text { flex: 0 0 100%; }
 .cv-device .code-large { user-select: all; -webkit-user-select: all; cursor: text; }
 
 .install-bar { position: sticky; bottom: -22px; margin: 0 -26px -22px; padding: 14px 26px; justify-content: flex-end; align-items: center; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-top: 1px solid var(--line); z-index: 2; }

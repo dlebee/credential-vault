@@ -19,8 +19,8 @@ const (
 // token mode the sealed token.
 const CancelPort = 7001
 
-// available reports whether dir holds the image.
-func available(dir string) bool {
+// available reports whether dir holds the image and ready, if set, agrees.
+func available(dir string, ready func() bool) bool {
 	if dir == "" {
 		return false
 	}
@@ -30,7 +30,7 @@ func available(dir string) bool {
 			return false
 		}
 	}
-	return true
+	return ready == nil || ready()
 }
 
 // cmdline is the box's kernel command line. req must be valid: its URL

@@ -79,13 +79,9 @@ func (m *Manager) AddSecurityKey(ctx context.Context, label string) error {
 	m.keepMaster(master)
 
 	// Plug in the new key: it may already be there. Only a screen with a
-	// Continue button waits; otherwise registering says if only added keys answer.
-	if ex, ok := m.secKeys.(fido2.Excluder); ok {
-		if existing := registeredKeys(ctx); len(existing) > 0 {
-			if err := awaitOtherKey(ctx, KeyStepPlug, ex, existing); err != nil {
-				return err
-			}
-		}
+	// Continue button waits; otherwise registering says if there is no new key.
+	if err := awaitKey(ctx, KeyStepPlug, m.secKeys, registeredKeys(ctx)); err != nil {
+		return err
 	}
 	var rec MethodRecord
 	if err := stepped(ctx, KeyStepRegister, func() error {

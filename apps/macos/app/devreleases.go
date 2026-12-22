@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,14 +38,14 @@ type devReleases struct {
 var _ releases.Source = devReleases{}
 
 // officialGitHub reads releases from GitHub with the official repository's
-// id pinned.
-func officialGitHub() *releases.GitHub {
-	return &releases.GitHub{ExpectedIDs: map[string]int64{officialOwner + "/" + officialName: officialRepoID}}
+// id pinned. signedIn may be nil (releases.GitHub.SignedIn).
+func officialGitHub(signedIn func() []http.RoundTripper) *releases.GitHub {
+	return &releases.GitHub{ExpectedIDs: map[string]int64{officialOwner + "/" + officialName: officialRepoID}, SignedIn: signedIn}
 }
 
 // pluginSource returns the release source for this build.
-func pluginSource(lay BundleLayout) releases.Source {
-	gh := officialGitHub()
+func pluginSource(lay BundleLayout, signedIn func() []http.RoundTripper) releases.Source {
+	gh := officialGitHub(signedIn)
 	if appVersion != "dev" || lay.Resources == "" {
 		return gh
 	}

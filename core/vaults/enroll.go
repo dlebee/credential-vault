@@ -18,7 +18,8 @@ import (
 type Enroller interface {
 	Method
 	// Available says, without a prompt, whether this build and Mac can
-	// register one now. A non-nil error is the reason to show.
+	// register one. A non-nil error is the reason to show. A security key
+	// that is not plugged in is not one: adding it waits for the key.
 	Available(ctx context.Context) error
 	// Enroll registers one under id. It may show the method's own prompt.
 	Enroll(ctx context.Context, id, label string) (MethodRecord, error)
@@ -48,7 +49,7 @@ func (m *Manager) EnrollableKinds(ctx context.Context) map[string]string {
 // Unavailable is why a method cannot be added now, in plain words for the
 // screen (Reason), with the underlying error kept for the details.
 // NotBuilt means this build cannot offer the method at all, as opposed to
-// "not right now" (plug in the key, no sensor on this Mac).
+// "not right now" (no sensor on this Mac).
 type Unavailable struct {
 	Reason   string
 	NotBuilt bool
@@ -169,13 +170,11 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 	defer wipe(master)
 	m.keepMaster(master)
 
-	// A backup security key: the current key approved; now wait for the
-	// person to swap it for the backup (a screen only).
-	if ex, ok := m.secKeys.(fido2.Excluder); ok && kind == MethodFIDO2 {
-		if existing := registeredKeys(withRegisteredKeys(ctx, cur.Methods)); len(existing) > 0 {
-			if err := awaitOtherKey(ctx, StepSwap, ex, existing); err != nil {
-				return err
-			}
+	// A security key: the current method approved; now wait for the person to
+	// plug in the new key (a screen only).
+	if kind == MethodFIDO2 {
+		if err := awaitKey(ctx, StepSwap, m.secKeys, registeredKeys(ctx)); err != nil {
+			return err
 		}
 	}
 	var rec MethodRecord

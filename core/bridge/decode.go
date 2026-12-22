@@ -8,6 +8,7 @@ import (
 	"io"
 	"unicode/utf8"
 
+	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/statemac"
 )
@@ -211,6 +212,11 @@ func shortError(err error) string {
 	var refused *statemac.RefusedError
 	if errors.As(err, &refused) {
 		msg = refused.Error()
+	}
+	// The same for GitHub's rate limit, which any plugin install can meet.
+	var limit *releases.RateLimitError
+	if errors.As(err, &limit) {
+		msg = limit.Error()
 	}
 	if msg == "" {
 		return "request failed"

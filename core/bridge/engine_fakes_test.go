@@ -910,7 +910,7 @@ func TestEngineUnlockSettings(t *testing.T) {
 // A method that registers itself goes through the same commands as every
 // other: unlock.add and unlock.remove, whatever the kind.
 // The security key goes through the same app flow as the passkey: the
-// settings say whether one can be added (a key must be plugged in), adding
+// settings offer it whether or not a key is plugged in, adding
 // registers it with one touch and puts it in the rule after the current
 // rule approves (one more touch to seal), and stopping takes it out again
 // without touching it.
@@ -929,8 +929,8 @@ func TestEngineAddSecurityKeyMethod(t *testing.T) {
 		return en
 	}
 	h.key.Plugged = false
-	if why, _ := enrollable("u1")["fido2"].(string); why != "Plug in a security key" {
-		t.Fatalf("no key plugged in: enrollable fido2 = %q", why)
+	if why, _ := enrollable("u1")["fido2"].(string); why != "" {
+		t.Fatalf("no key plugged in: enrollable fido2 = %q, want it offered", why)
 	}
 	h.approve(1)
 	if got := h.call("u2", "unlock.add", `{"kind":"fido2","label":"YubiKey"}`); got["ok"] != false {

@@ -284,7 +284,7 @@ func replaceWithTokenWasm(t *testing.T, rootDir, dist string) {
 	repo := filepath.Clean(filepath.Join(rootDir, "..", ".."))
 	if err := os.WriteFile(filepath.Join(mod, "go.mod"), []byte(fmt.Sprintf(`module cvtokentest
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/dlebee/credential-vault v0.0.0

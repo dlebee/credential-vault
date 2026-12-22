@@ -100,7 +100,8 @@ describe("first-run setup", () => {
     button(item("Security key"), "Use security key").click();
     // A key is a step view: the steps first (no approval step in setup), then Start.
     await waitFor(() => text(root).includes("Set up your first security key"));
-    expect(root.querySelectorAll(".um-step").length).toBe(3);
+    expect(root.querySelectorAll(".um-step").length).toBe(4);
+    expect(root.querySelector(".um-step").textContent).toContain("Plug in your security key");
     expect(calls.find((c) => c[0] === "setup.finish")).toBeUndefined();
     button(root, "Start").click();
     // The first key is in: one backup is offered, then setup finishes.
@@ -204,6 +205,77 @@ describe("first-run setup", () => {
     [...root.querySelectorAll("button")].filter((b) => b.textContent === "Start over").pop().click();
     await waitFor(() => !!button(root, "Get started"));
     expect(calls.map((c) => c[0])).toContain("setup.abort");
+  });
+
+  // Setup with setup.finish held open, as while the core waits for a key.
+  // Exactly "Start": every wizard step also has "Start over".
+  const startButton = (root) => [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === "Start");
+  async function waitingForKey() {
+    const { bridge, calls } = fresh({ securityKey: "available" });
+    const call = bridge.call.bind(bridge);
+    const held = [];
+    bridge.call = (cmd, args) => {
+      if (cmd === "setup.finish") {
+        calls.push([cmd, args]);
+        return new Promise((resolve, reject) => held.push({ resolve: () => resolve(call(cmd, args)), reject }));
+      }
+      if (cmd === "unlock.cancel") {
+        calls.push([cmd, args]);
+        held.at(-1).reject(new Error("context canceled"));
+        return Promise.resolve({ ok: true });
+      }
+      return call(cmd, args);
+    };
+    const { root } = await mount("#/DVaults", bridge);
+    await waitFor(() => !!button(root, "Get started"));
+    button(root, "Get started").click();
+    await waitFor(() => !!button(root, "Use security key"));
+    expect(button(root, "Use security key").disabled).toBe(false);
+    button(root, "Use security key").click();
+    await waitFor(() => !!startButton(root));
+    const start = async () => {
+      const n = held.length;
+      startButton(root).click();
+      await waitFor(() => held.length > n);
+      bridge.emit("unlock.step", { step: "swap", state: "wait" });
+      await waitFor(() => !!root.querySelector(".um-step.active"));
+    };
+    await start();
+    return { bridge, calls, held, root, start };
+  }
+
+  it("waits for the first key to be plugged in, then goes on by itself", async () => {
+    const { bridge, held, root } = await waitingForKey();
+    expect(root.querySelector(".um-step.active").textContent).toContain("Plug in your security key");
+    expect(root.querySelector(".um-step.active").textContent).toContain("Waiting for your key");
+    bridge.emit("unlock.step", { step: "swap", state: "done" });
+    bridge.emit("unlock.step", { step: "register", state: "active" });
+    await waitFor(() => root.querySelector(".um-step.active").textContent.includes("register it"));
+    expect(root.querySelector(".um-step").classList.contains("done")).toBe(true);
+    held[0].resolve();
+    await waitFor(() => !!button(root, "Add a backup key"));
+  });
+
+  it("Cancel and Back work while waiting for the key, and nothing is stored", async () => {
+    const { bridge, calls, root, start } = await waitingForKey();
+    button(root, "Cancel").click();
+    await waitFor(() => !!startButton(root));
+    expect(root.querySelector(".lg-row.failed")).toBeFalsy();
+    await start();
+    button(root, "Back").click();
+    await waitFor(() => !!button(root, "Use security key"));
+    expect(calls.filter((c) => c[0] === "unlock.cancel").length).toBe(2);
+    expect(calls.some((c) => c[0] === "setup.commit")).toBe(false);
+    expect(bridge.state.setup).toBe(false);
+  });
+
+  it("says plainly that a key without FIDO2 or hmac-secret isn't supported", async () => {
+    const { bridge, held, root } = await waitingForKey();
+    bridge.emit("unlock.step", { step: "swap", state: "done" });
+    bridge.emit("unlock.step", { step: "register", state: "failed", error: "fido2: this key does not support hmac-secret" });
+    held[0].reject(new Error("vaults: setup: fido2: this key does not support hmac-secret"));
+    await waitFor(() => !!root.querySelector(".lg-row.failed"));
+    expect(root.querySelector(".lg-row.failed").textContent).toContain("This security key isn't supported.");
   });
 
   it("offers one backup key in setup, as an add that meets the first key, and no more", async () => {

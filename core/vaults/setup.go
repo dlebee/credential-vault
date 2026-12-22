@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"os"
 	"time"
 )
@@ -194,6 +193,9 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 		}
 		if method == MethodFIDO2 {
 			label = "Security key" // the name the person sees; Rename changes it
+			if err := awaitKey(ctx, StepSwap, m.secKeys, nil); err != nil {
+				return fmt.Errorf("vaults: setup: %w", err)
+			}
 		}
 		err = stepped(ctx, StepRegister, func() (e error) {
 			rec, e = pw.Enroll(ctx, method, label)
@@ -387,11 +389,9 @@ func (m *Manager) AddToSetupDraft(ctx context.Context, kind, id, label string) e
 	}
 	ctx, forgetPIN := WithKeyPINMemo(withRegisteredKeys(ctx, d.stored.Methods))
 	defer forgetPIN()
-	if ex, ok := m.secKeys.(fido2.Excluder); ok && kind == MethodFIDO2 {
-		if existing := registeredKeys(ctx); len(existing) > 0 {
-			if err := awaitOtherKey(ctx, StepSwap, ex, existing); err != nil {
-				return err
-			}
+	if kind == MethodFIDO2 {
+		if err := awaitKey(ctx, StepSwap, m.secKeys, registeredKeys(ctx)); err != nil {
+			return err
 		}
 	}
 	var rec MethodRecord

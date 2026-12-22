@@ -1,0 +1,68 @@
+# Checks pull requests for known Go vulnerabilities with govulncheck.
+#
+# Fails when our code can reach a known vulnerability (standard library or
+# dependency), or when a package does not load. Vulnerabilities that are only
+# in the dependency tree are printed and do not fail the job.
+#
+# To bypass it, put the label `skip-vulncheck` on the pull request.
+#
+# Scanned, from Linux and without cgo:
+#   - the root module as linux/arm64 (guest side) and darwin/arm64 (app, cv)
+#   - every plugin as linux/arm64 (daemons) and wasip1/wasm (plugin.wasm)
+#
+# Not covered, because it needs cgo with the macOS SDK:
+#   - files built only with `darwin && cgo`: the Virtualization.framework
+#     backend and the Touch ID, sealer, prompt, passkey and security key
+#     bindings
+#   - src/cmd/cv, src/platform and src/macos as darwin (the first engine; the
+#     app does not import them)
+# govulncheck reads Go only: libfido2, libcbor and OpenSSL are not checked.
+name: vulncheck
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulncheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'skip-vulncheck') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Scan
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          failed=0
+          scan() { # dir goos goarch [packages]
+            echo "::group::$1 $2/$3"
+            (cd "$1" && GOOS=$2 GOARCH=$3 govulncheck -show verbose "${@:4}") || {
+              failed=1
+              echo "::error::govulncheck failed for $1 on $2/$3"
+            }
+            echo "::endgroup::"
+          }
+          scan . linux arm64 ./...
+          # -e lists packages that do not load too, so govulncheck fails on them.
+          darwin=$(GOOS=darwin GOARCH=arm64 go list -e ./... | grep -vE '/credential-vault/src/(cmd/cv|platform|macos)(/|$)')
+          # shellcheck disable=SC2086 # one argument per package
+          scan . darwin arm64 $darwin
+          for mod in plugins/*/go.mod; do
+            scan "${mod%/go.mod}" linux arm64 ./...
+            scan "${mod%/go.mod}" wasip1 wasm ./...
+          done
+          exit "$failed"

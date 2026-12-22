@@ -320,3 +320,134 @@ func TestWizardWritesOnceAtTheEnd(t *testing.T) {
 		t.Fatalf("create a vault with key B alone: %v", err)
 	}
 }
+
+// stepWaiter waits for a flow event of kind.
+func stepWaiter(t *testing.T, h *harness, kind engine.EventKind) func(step, state string) {
+	return func(step, state string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case ev := <-h.eng.Events():
+				if ev.Kind == kind && ev.Reason == step && ev.State == state {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("no %s/%s", step, state)
+			}
+		}
+	}
+}
+
+func offersSecurityKey(h *harness) bool {
+	for _, m := range h.eng.SetupOptions(context.Background()).Methods {
+		if m.Kind == vaults.MethodFIDO2 {
+			return m.Built && m.Availability == "available" && m.Reason == ""
+		}
+	}
+	return false
+}
+
+// Setup's first key: offered with no key plugged in, then the flow waits for
+// one. Continue without a key keeps waiting, a cancel stores nothing and
+// leaves the recovery code waiting, and plugging the key in goes on.
+func TestSetupWaitsForTheFirstKey(t *testing.T) {
+	key := keyfake.NewKey()
+	key.SetPIN("4821")
+	key.Plugged = false
+	h := newHarness(t, func(cfg *engine.Config) {
+		cfg.SecurityKeys = keyfake.New(key)
+		cfg.SecurityKeyPIN = func(context.Context, int) (string, error) { return "4821", nil }
+	})
+	ctx := engine.WithPacing(vaults.WithDeferredSetup(context.Background()))
+	waitFor := stepWaiter(t, h, engine.EventUnlockStep)
+	if !offersSecurityKey(h) {
+		t.Fatal("setup does not offer a security key with none plugged in")
+	}
+	if err := h.eng.SetupRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res := make(chan error, 1)
+	start := func() { go func() { res <- h.eng.SetupFinish(ctx, vaults.MethodFIDO2) }() }
+
+	start()
+	waitFor("swap", vaults.StateWait)
+	h.eng.CancelUnlockFlow()
+	if err := <-res; err == nil {
+		t.Fatal("a cancelled wait finished setup")
+	}
+	if done, err := h.eng.SetupDone(); err != nil || done {
+		t.Fatalf("a cancelled wait stored something: done=%v err=%v", done, err)
+	}
+	if !h.eng.SetupPending() {
+		t.Fatal("a cancelled wait lost the recovery code")
+	}
+
+	start()
+	waitFor("swap", vaults.StateWait)
+	h.eng.ContinueUnlockFlow()
+	waitFor("swap", vaults.StateWait)
+	key.Plugged = true
+	waitFor("swap", vaults.StateDone)
+	waitFor("register", vaults.StatePace)
+	h.eng.ContinueUnlockFlow()
+	waitFor("seal", vaults.StatePace)
+	h.eng.ContinueUnlockFlow()
+	if err := <-res; err != nil {
+		t.Fatalf("after plugging in: %v", err)
+	}
+	if err := h.eng.SetupCommit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if keyMethods(t, h) != 1 {
+		t.Fatal("the key was not added")
+	}
+}
+
+// The first key added from Unlock methods waits the same way.
+func TestAddFirstKeyWaitsForIt(t *testing.T) {
+	key := keyfake.NewKey()
+	key.SetPIN("4821")
+	key.Plugged = false
+	h := newHarness(t, func(cfg *engine.Config) {
+		cfg.SecurityKeys = keyfake.New(key)
+		cfg.SecurityKeyPIN = func(context.Context, int) (string, error) { return "4821", nil }
+	})
+	h.setup()
+	st, err := h.eng.UnlockSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why, ok := st.Enrollable[vaults.MethodFIDO2]; !ok || why != "" {
+		t.Fatalf("not offered with no key plugged in: %q", why)
+	}
+	waitFor := stepWaiter(t, h, engine.EventSecurityKeyStep)
+	res := make(chan error, 1)
+	start := func() {
+		h.approve(1)
+		go func() {
+			res <- h.eng.AddUnlockMethod(engine.WithPacing(context.Background()), vaults.MethodFIDO2, "")
+		}()
+	}
+
+	start()
+	waitFor("plug", vaults.StateWait)
+	h.eng.CancelUnlockFlow()
+	if err := <-res; err == nil || keyMethods(t, h) != 0 {
+		t.Fatalf("cancel while waiting: err=%v, %d keys", err, keyMethods(t, h))
+	}
+
+	start()
+	waitFor("plug", vaults.StateWait)
+	key.Plugged = true
+	waitFor("register", vaults.StatePace)
+	h.eng.ContinueUnlockFlow()
+	waitFor("seal", vaults.StatePace)
+	h.eng.ContinueUnlockFlow()
+	if err := <-res; err != nil {
+		t.Fatal(err)
+	}
+	if keyMethods(t, h) != 1 {
+		t.Fatal("the key was not added")
+	}
+}

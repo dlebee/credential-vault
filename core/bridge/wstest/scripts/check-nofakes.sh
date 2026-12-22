@@ -50,7 +50,7 @@ case "$build_err" in
 	;;
 esac
 
-GOFLAGS= GOTOOLCHAIN=auto GOPROXY=off go build -tags= -o "$out/sample" ./core/bridge/wstest/testdata/nofakes
+GOFLAGS= GOTOOLCHAIN=auto GOPROXY=off go build -buildvcs=false -tags= -o "$out/sample" ./core/bridge/wstest/testdata/nofakes
 
 nm=$(go tool nm "$out/sample")
 

@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -126,10 +127,19 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// Dev builds only: every vault is locked at start, so its plugins can be
 	// brought up to the bundled build.
 	syncDevPlugins(root, lay)
+	// Release lookups may borrow an open vault's GitHub sign-in when GitHub
+	// limits anonymous requests.
+	vaultGh := &vaultGitHub{root: root}
 	// The throwaway login box. Its image lives in <root>/loginbox
 	// (apps/macos/images/loginbox, make install ROOT=<root>); without it
 	// neither the device-code component nor the token prompt offers it.
-	box := loginbox.New(loginbox.Config{Dir: filepath.Join(root, "loginbox"), Logf: log.Printf})
+	// A release build also wants the image version this app uses.
+	image := boxImage(root, vaultGh.routes)
+	boxCfg := loginbox.Config{Dir: filepath.Join(root, "loginbox"), Logf: log.Printf}
+	if image != nil {
+		boxCfg.Ready = image.Installed
+	}
+	box := loginbox.New(boxCfg)
 	// Dev builds only: installed plugin files that equal the bundled build
 	// are accepted (and recorded) even though they differ from the record.
 	bundled := ""
@@ -149,7 +159,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		SecurityKeys: securityKeyPort(root),
 		MacPassword:  macPw,
 		Hypervisor:   hyper,
-		Releases:     pluginSource(lay),
+		Releases:     pluginSource(lay, vaultGh.routes),
 		Sources:      &toolsrc.Resolver{},
 		Prompt:       pr,
 		LoginBox:     box,
@@ -166,6 +176,20 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		_ = lock.Close()
 		return nil, err
 	}
+	openVaults := func() ([]string, error) {
+		vs, err := eng.ListVaults()
+		if err != nil {
+			return nil, err
+		}
+		var open []string
+		for _, v := range vs {
+			if v.State == "open" {
+				open = append(open, v.Name)
+			}
+		}
+		return open, nil
+	}
+	vaultGh.setOpen(openVaults)
 	// The development-folder switch is authenticated with the state key.
 	settings.SetKeys(eng.StateKeys())
 	// Dev builds only: plugins just refreshed from the bundle carry their
@@ -191,7 +215,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// ~/.config/gh link so it follows unlock and lock at once.
 	ghNudge := make(chan struct{}, 1)
 	tee := newEventTee(eng, ghNudge)
-	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box, BoxImage: boxImage(root)}
+	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box, BoxImage: image}
 	if adder, cmd, ok := claudeCodeHooks(helper); ok {
 		bcfg.ClaudeCode, bcfg.ClaudeCodeCommand = adder, cmd
 	}
@@ -244,19 +268,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Settings: settings,
 		Pairs:    pairs,
 	}
-	if gl, err := newGhLinker(root, func() ([]string, error) {
-		vs, err := eng.ListVaults()
-		if err != nil {
-			return nil, err
-		}
-		var open []string
-		for _, v := range vs {
-			if v.State == "open" {
-				open = append(open, v.Name)
-			}
-		}
-		return open, nil
-	}); err == nil {
+	if gl, err := newGhLinker(root, openVaults); err == nil {
 		gl.nudge = ghNudge
 		gl.notify = func(text string) { br.Notify("gh.changed", map[string]string{"text": text}) }
 		ctx, cancel := context.WithCancel(context.Background())
@@ -330,13 +342,17 @@ func securityKeyPort(root string) fido2port.Token {
 // pinned, the release immutable, every file checked). A dev build uses a
 // locally built image (make -C apps/macos/images/loginbox install) and
 // downloads nothing.
-func boxImage(root string) bridge.BoxImage {
+func boxImage(root string, signedIn func() []http.RoundTripper) bridge.BoxImage {
 	if appVersion == "dev" {
 		return nil
 	}
-	return &boximage.Fetcher{
+	f := &boximage.Fetcher{
 		Dir:    filepath.Join(root, "loginbox"),
-		Source: officialGitHub(),
+		Source: officialGitHub(signedIn),
 		Repo:   releases.Repo{Owner: officialOwner, Name: officialName},
 	}
+	if err := f.Clean(); err != nil {
+		log.Printf("throwaway browser: clean up: %v", err)
+	}
+	return f
 }

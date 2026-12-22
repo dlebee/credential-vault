@@ -2418,6 +2418,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimar
         <AddSecurityKey
           flow={keyFlow.flow}
           approveLabel={approveTitle(asks || authName())}
+          first={keyCount === (keyFlow.flow.phase === "done" ? 1 : 0)}
           alone={keyCount === 1}
           onStart={keyFlow.onStart}
           onBack={keyFlow.onBack}

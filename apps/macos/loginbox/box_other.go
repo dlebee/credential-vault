@@ -11,6 +11,7 @@ import (
 // Config is what New needs. See the darwin build.
 type Config struct {
 	Dir      string
+	Ready    func() bool
 	MemoryMB uint64
 	Limit    time.Duration
 	Logf     func(format string, args ...any)

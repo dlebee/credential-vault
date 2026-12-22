@@ -180,7 +180,10 @@ func (b *Bridge) runBoxGet() {
 
 // boxGetError says plainly why the download failed.
 func boxGetError(err error) string {
+	var limit *releases.RateLimitError
 	switch {
+	case errors.As(err, &limit):
+		return limit.Error()
 	case errors.Is(err, boximage.ErrChecksum), errors.Is(err, boximage.ErrAssets), errors.Is(err, boximage.ErrMutable), errors.Is(err, releases.ErrRepoID):
 		return "The download did not pass its checks, so nothing was installed."
 	case errors.Is(err, releases.ErrNotFound):
