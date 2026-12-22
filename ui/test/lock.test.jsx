@@ -115,7 +115,7 @@ describe("lock", () => {
     expect(lock().classList.contains("refused")).toBe(false);
   });
 
-  it("has a door on the buddy that opens the app, with or without vaults", () => {
+  it("has a button on the buddy that opens the app, with or without vaults", () => {
     const onOpen = vi.fn();
     for (const vaults of [[], [vault("open", 9 * MIN)]]) {
       act(() => render(<BuddyCard vaults={vaults} now={now} onOpen={onOpen} />, root));

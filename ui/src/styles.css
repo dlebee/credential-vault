@@ -348,12 +348,12 @@ main.page { padding: 14px 20px; gap: 10px; }
 .cv-select-all { font-size: 12px; color: var(--ink-muted); padding: 6px 10px 0; }
 
 /* ---- Vault buddy: a slim column of dials ---------------------------- */
-.buddy.bud { width: 80px; border-radius: 40px; padding: 8px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; overflow: visible; }
+.buddy.bud { width: 68px; border-radius: 34px; padding: 8px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; overflow: visible; }
 .buddy.bud.drag { cursor: grab; user-select: none; -webkit-user-select: none; }
 .buddy.bud .empty { font-size: 11px; text-align: center; margin: 0 6px; }
 .dial { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.dial-name { font-size: 10px; font-weight: 400; line-height: 12px; color: var(--ink-muted); max-width: 66px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dial-face { position: relative; width: 56px; height: 56px; }
+.dial-name { font-size: 10px; font-weight: 400; line-height: 12px; color: var(--ink-muted); max-width: 58px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dial-face { position: relative; width: 46px; height: 46px; }
 .dial-face > .lk { position: absolute; left: 3px; top: 3px; }
 .dial-in { all: unset; position: absolute; inset: 0; border-radius: 50%; cursor: pointer; box-sizing: border-box; }
 .dial-face:has(> button.dial-in:hover:not([disabled])) > .lk { transform: scale(1.07); }
@@ -362,7 +362,7 @@ main.page { padding: 14px 20px; gap: 10px; }
 .dial-in[disabled], .bud-ib[disabled] { cursor: default; }
 .dial-keep[disabled], .bud-ib[disabled] { opacity: .45; cursor: default; }
 .dial-in.wait, .dial-in.ask { cursor: default; }
-.dial-keep, .dial-q { all: unset; position: absolute; right: -7px; top: 1px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; box-sizing: border-box; color: var(--ink); background: var(--surface-raised); border: 1px solid var(--line-strong); }
+.dial-keep, .dial-q { all: unset; position: absolute; right: -9px; top: -2px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; box-sizing: border-box; color: var(--ink); background: var(--surface-raised); border: 1px solid var(--line-strong); }
 .dial-keep { cursor: pointer; }
 .dial-keep:hover { background: var(--line); }
 .dial-keep svg, .dial-q svg { width: 14px; height: 14px; }
@@ -372,7 +372,7 @@ main.page { padding: 14px 20px; gap: 10px; }
 .bud-ib { all: unset; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); display: grid; place-items: center; color: var(--ink-muted); cursor: pointer; box-sizing: border-box; }
 .bud-ib:hover { color: var(--ink); background: var(--surface-raised); }
 .bud-ib svg { width: 14px; height: 14px; }
-.bud-door { border-color: transparent; margin-bottom: -6px; }
+.bud-open { border-color: transparent; margin-bottom: -6px; }
 .bud-line { align-self: stretch; height: 1px; background: var(--line); }
 
 /* The bubble beside the pill when a vault is about to lock. The pill stays

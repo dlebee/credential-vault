@@ -29,7 +29,7 @@ It belongs to our app, not to plugins. It stands beside a vault's name everywher
 
 - It follows the app's real state and nothing waits for it. Never draw it open for a locked vault, or shut for an open one.
 - Always put the word beside it: "locked", "8:58 left", "locks in 0:28". Colour and level are never the only signal.
-- Sizes in use: 18 (menu bar), 26, 30, 34, 44, 50 and 112 px. Not under 18 px.
+- Sizes in use: 18 (menu bar), 26, 30, 34, 40, 44 and 112 px. Not under 18 px.
 - Leave room above it: the open loop rises about an eighth of its size.
 - Under Reduce Motion it stands still. State, level and colour still change.
 - The menu bar draws it in one ink, so there the level alone shows the time.

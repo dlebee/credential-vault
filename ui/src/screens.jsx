@@ -1642,7 +1642,7 @@ function BuddyPreview({ now, keepOpenAdds }) {
       <div class="buddy-preview-col">
         <div class="lbl">How it works</div>
         <div class="mut small">
-          <p>Floats above other apps where you put it, and comes back there. The door on top opens Credential Vault; right-click hides the buddy.</p>
+          <p>Floats above other apps where you put it, and comes back there. The arrow on top opens Credential Vault; right-click hides the buddy.</p>
           <p>
             Each vault is a lock that empties with the time left. Press it to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. Unlock and Keep open ask for your approval.
           </p>
@@ -1708,10 +1708,9 @@ const IconKey = () => (
     <path d="M10.8 12.2 20 3M16 7l3 3M18 5l2 2" />
   </svg>
 );
-const IconDoor = () => (
+const IconOpen = () => (
   <svg {...BI}>
-    <path d="M3 21h18M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17" />
-    <path d="M14 12h.01" />
+    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3" />
   </svg>
 );
 /** BuddyDial is one vault: its name above, and its lock, which empties with
@@ -1726,7 +1725,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
   const busy = working === name;
   // One lock for every state, under the button, so it can move from one to
   // the next.
-  const lock = <VaultLock vault={v} now={now} size={50} waiting={asking || (busy && !open)} busy={busy && open} />;
+  const lock = <VaultLock vault={v} now={now} size={40} waiting={asking || (busy && !open)} busy={busy && open} />;
   return (
     <div class={"dial " + state} title={vaultLabel(v) + " · " + status}>
       <div class="dial-face">
@@ -1849,8 +1848,8 @@ export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockA
           onHide();
         }}
       >
-        <button type="button" class="bud-ib bud-door" aria-label="Open Credential Vault" title="Open Credential Vault" onClick={() => onOpen && onOpen()}>
-          <IconDoor />
+        <button type="button" class="bud-ib bud-open" aria-label="Open Credential Vault" title="Open Credential Vault" onClick={() => onOpen && onOpen()}>
+          <IconOpen />
         </button>
         <span class="bud-line" />
         {vaults.length === 0 && none ? <p class="empty">{none}</p> : null}

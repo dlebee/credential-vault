@@ -152,7 +152,7 @@ func openWindows(w *application.App) error {
 		Name:          buddyWindowName,
 		Title:         "Vault buddy",
 		URL:           "/#/buddy",
-		Width:         80,
+		Width:         68,
 		Height:        120,
 		Frameless:     true,
 		DisableResize: true,

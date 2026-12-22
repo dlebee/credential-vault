@@ -371,7 +371,7 @@ static void buddyRestorePlace(void) {
     if (!gBuddyPanel) return;
     NSRect f = gBuddyPanel.frame;
     gBuddyPillX = 0;
-    f.size = NSMakeSize(80, NSHeight(f));
+    f.size = NSMakeSize(68, NSHeight(f));
     id saved = [[NSUserDefaults standardUserDefaults] objectForKey:kBuddyTopLeft];
     if ([saved isKindOfClass:[NSArray class]] && [saved count] == 2) {
         f.origin.x = [saved[0] doubleValue];
@@ -559,7 +559,7 @@ static void setUpBuddy(void) {
     gBuddyPanel.releasedWhenClosed = NO;
     // The pill's own size, so restoring its place never clamps a frame
     // wider than the pill (which used to push it left on every start).
-    [gBuddyPanel setContentSize:NSMakeSize(80, 120)];
+    [gBuddyPanel setContentSize:NSMakeSize(68, 120)];
     buddyRestorePlace();
     // A display unplugged or a resolution change: pull it back on screen.
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
