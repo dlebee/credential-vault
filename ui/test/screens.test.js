@@ -56,7 +56,7 @@ describe("screens", () => {
     expect(text(root)).toContain("Get started");
     expect(text(root)).toContain("Recover vaults");
     expect(root.querySelector(".setup-card")).toBeTruthy();
-    expect(root.querySelector(".setup-icon")).toBeTruthy();
+    expect(root.querySelector(".setup-body .lk")).toBeTruthy();
     expect(root.querySelector(".setup-actions")).toBeTruthy();
     expect(root.querySelector("nav[aria-label='Vaults']")).toBeFalsy();
     expect(text(root)).not.toContain("+ New vault");

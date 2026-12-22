@@ -431,6 +431,10 @@ func startUI(app *App) {
 	}()
 }
 
+// menuOpen is whether the menu bar lock was last drawn open, once menuShown:
+// it moves only when that changes. Guarded by uiMu.
+var menuShown, menuOpen bool
+
 func refreshMenu() {
 	uiMu.Lock()
 	app := uiApp
@@ -452,6 +456,12 @@ func refreshMenu() {
 		}
 	}
 	model := BuildMenu(vaults, time.Now(), menuBar)
+	uiMu.Lock()
+	if menuShown && menuOpen != model.AnyOpen {
+		model.Frames = MenuFrames(model.AnyOpen, model.level)
+	}
+	menuShown, menuOpen = true, model.AnyOpen
+	uiMu.Unlock()
 	raw, err := json.Marshal(model)
 	if err != nil {
 		return

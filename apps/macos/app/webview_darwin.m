@@ -184,26 +184,60 @@ WKWebView *cvViewOf(NSWindow *w) {
 
 static CVStatusTarget *gDelegate;
 
-// applyStatusImage shows svg, the logo as MenuIcon drew it. If it cannot be
-// read, the system's padlocks stand in, so the state always shows.
-static void applyStatusImage(BOOL anyOpen, NSString *svg) {
-    static NSString *shown = nil;
-    if (!gStatus || !gStatus.button) return;
-    if (svg.length > 0 && [svg isEqualToString:shown]) return;
-    shown = [svg copy];
-    NSString *says = anyOpen ? @"A vault is open" : @"Vaults locked";
-    NSImage *img = svg.length > 0 ? [[NSImage alloc] initWithData:[svg dataUsingEncoding:NSUTF8StringEncoding]] : nil;
+// lockImage reads svg, the logo as MenuIcon drew it. If it cannot be read, the
+// system's padlock stands in, so the state always shows.
+static NSImage *lockImage(id svg, BOOL open) {
+    NSString *s = [svg isKindOfClass:[NSString class]] ? svg : @"";
+    NSString *says = open ? @"A vault is open" : @"Vaults locked";
+    NSImage *img = s.length > 0 ? [[NSImage alloc] initWithData:[s dataUsingEncoding:NSUTF8StringEncoding]] : nil;
     if (img.valid && img.size.width > 0) {
         img.size = NSMakeSize(18, 18);
         img.accessibilityDescription = says;
     } else {
-        img = [NSImage imageWithSystemSymbolName:anyOpen ? @"lock.open.fill" : @"lock.fill" accessibilityDescription:says];
+        img = [NSImage imageWithSystemSymbolName:open ? @"lock.open.fill" : @"lock.fill" accessibilityDescription:says];
     }
-    if (img) {
-        img.template = YES;
-        gStatus.button.image = img;
-        gStatus.button.imagePosition = NSImageLeft;
+    img.template = YES;
+    return img;
+}
+
+static void setStatusImage(NSImage *img) {
+    if (!gStatus.button || !img) return;
+    gStatus.button.image = img;
+    gStatus.button.imagePosition = NSImageLeft;
+}
+
+// applyStatusImage shows svg in the menu bar, after a quarter second of
+// frames when the lock opens or shuts. A newer state always replaces it.
+static void applyStatusImage(BOOL open, id svg, NSArray *frames) {
+    static NSString *shown = nil;
+    static NSImage *settled = nil;
+    static NSTimer *timer = nil;
+    if (!gStatus.button) return;
+    BOOL same = [svg isKindOfClass:[NSString class]] && [svg isEqualToString:shown];
+    if (!same) {
+        shown = [svg isKindOfClass:[NSString class]] ? [svg copy] : nil;
+        settled = lockImage(svg, open);
     }
+    if ([frames isKindOfClass:[NSArray class]] && frames.count > 0 && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        NSMutableArray<NSImage *> *left = [NSMutableArray array];
+        for (id f in frames) {
+            NSImage *img = lockImage(f, open);
+            if (img) [left addObject:img];
+        }
+        [timer invalidate];
+        timer = [NSTimer timerWithTimeInterval:0.035 repeats:YES block:^(NSTimer *t) {
+            if (left.count > 0) {
+                setStatusImage(left.firstObject);
+                [left removeObjectAtIndex:0];
+                return;
+            }
+            [t invalidate];
+            setStatusImage(settled);
+        }];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+        return;
+    }
+    if (!same && !timer.valid) setStatusImage(settled);
 }
 
 static void rebuildMenu(NSString *json) {
@@ -216,7 +250,7 @@ static void rebuildMenu(NSString *json) {
     if (gStatus) gStatus.visible = menuBar;
 
     BOOL anyOpen = [root[@"anyOpen"] boolValue];
-    applyStatusImage(anyOpen, [root[@"icon"] isKindOfClass:[NSString class]] ? root[@"icon"] : @"");
+    applyStatusImage(anyOpen, root[@"icon"], root[@"frames"]);
     NSString *soonest = [root[@"soonest"] isKindOfClass:[NSString class]] ? root[@"soonest"] : @"";
     if (gStatus.button) {
         gStatus.button.title = soonest;
@@ -249,6 +283,7 @@ static void rebuildMenu(NSString *json) {
             mi.target = gDelegate;
             mi.representedObject = name;
             mi.enabled = YES;
+            mi.image = lockImage(itemDict[@"icon"], [action isEqualToString:@"lock"]);
             [menu addItem:mi];
         }
     } else {

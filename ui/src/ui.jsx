@@ -4,7 +4,7 @@ import { useContext, useState } from "preact/hooks";
 import { VERSION_LABEL } from "./version.js";
 import { href } from "./routes.js";
 import { shellPost } from "./shell.js";
-import { Lock, lockTone, toneColor, VaultLock } from "./lock.jsx";
+import { BrandLock, Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
   formatMemory,
   lockingSoon,
@@ -14,14 +14,7 @@ import {
   vaultLabel,
   vaultName,
   vaultState,
-  vaultStatusText, ringFraction } from "./format.js";
-
-/** brandVault is the vault the logo in the top bar stands for: the open one
- * that locks first, the same as the menu bar. None open: a closed lock. */
-function brandVault(vaults) {
-  const until = (v) => Date.parse(pick(v, "openUntil", "OpenUntil")) || 0;
-  return vaults.filter((v) => vaultState(v) === "open").sort((a, b) => until(a) - until(b))[0];
-}
+  vaultStatusText } from "./format.js";
 
 export function StatusDot({ level }) {
   const cls = level === "warning" ? "w" : level === "error" ? "e" : "r";
@@ -121,7 +114,6 @@ export function titlebarMouseDown(e) {
 
 export function Shell({ route, vaults, now, children, buddy, onNewVault, touchIdWaiting }) {
   const openCount = vaults.filter((v) => vaultState(v) === "open").length;
-  const first = brandVault(vaults);
   if (buddy) {
     return <div class="app-shell buddy-shell">{children}</div>;
   }
@@ -129,7 +121,7 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
     <div class="app-shell">
       <header class="topbar" onMouseDown={titlebarMouseDown}>
         <a class="brand" href={href("DVaults")}>
-          <Lock id="*" open={!!first} level={first ? ringFraction(first, now) : 0} tone={lockTone(first, now)} size={30} waiting={!!touchIdWaiting} calm intro />
+          <BrandLock vaults={vaults} now={now} size={30} waiting={!!touchIdWaiting} />
           <span>Credential Vault</span>
         </a>
         <a
@@ -364,7 +356,8 @@ export function Starting() {
 
 export function Loading({ text = "Loading…" }) {
   return (
-    <p class="empty" role="status">
+    <p class="empty with-lock" role="status">
+      <Lock id="loading" size={28} busy calm />
       {text}
     </p>
   );

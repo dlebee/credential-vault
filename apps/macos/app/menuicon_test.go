@@ -38,6 +38,31 @@ func TestMenuIconIsValidAndTellsOpenFromLocked(t *testing.T) {
 	}
 }
 
+func TestMenuFramesEndBesideTheirIcon(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		frames := MenuFrames(open, 0.5)
+		if len(frames) == 0 || len(frames) > 10 {
+			t.Fatalf("open %v: %d frames", open, len(frames))
+		}
+		for _, f := range frames {
+			if f == MenuIcon(!open, 0.5) {
+				t.Fatalf("open %v: a frame shows the other state's settled icon", open)
+			}
+		}
+	}
+}
+
+func TestBuildMenuGivesEachVaultItsLock(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	m := BuildMenu([]engine.Vault{
+		{Name: "a", State: "open", UnlockFor: 10 * time.Minute, OpenUntil: now.Add(5 * time.Minute)},
+		{Name: "b", State: "locked"},
+	}, now, true)
+	if m.Vaults[0].Icon != MenuIcon(true, 0.5) || m.Vaults[1].Icon != MenuIcon(false, 0) {
+		t.Fatalf("rows %+v", m.Vaults)
+	}
+}
+
 func TestBuildMenuIconFollowsTheVaultThatLocksFirst(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	m := BuildMenu([]engine.Vault{

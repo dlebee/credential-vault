@@ -19,6 +19,7 @@ type MenuVault struct {
 	Action    string `json:"action"`
 	Remaining string `json:"remaining,omitempty"`
 	Title     string `json:"title"`
+	Icon      string `json:"icon"` // SVG, see MenuIcon
 }
 
 // MenuModel is the menu bar item built from vault status and the clock.
@@ -27,10 +28,12 @@ type MenuModel struct {
 	CountLine string      `json:"countLine"`
 	Soonest   string      `json:"soonest"`
 	AnyOpen   bool        `json:"anyOpen"`
-	Icon      string      `json:"icon"` // SVG, see MenuIcon
+	Icon      string      `json:"icon"`             // SVG, see MenuIcon
+	Frames    []string    `json:"frames,omitempty"` // played first, see MenuFrames
 	MenuBar   bool        `json:"menuBar"`
 	OpenCount int         `json:"openCount"`
 	LockCount int         `json:"lockCount"`
+	level     float64
 }
 
 // FormatMSS formats a remaining duration as m:ss. Negative values are 0:00.
@@ -75,24 +78,28 @@ func BuildMenu(vaults []engine.Vault, now time.Time, menuBar bool) MenuModel {
 			}
 			row.Remaining = FormatMSS(left)
 			row.Title = shown + "  " + row.Remaining
+			full := 1.0
+			if v.UnlockFor > 0 {
+				full = float64(left) / float64(v.UnlockFor)
+			}
+			row.Icon = MenuIcon(true, full)
 			if !haveSoonest || left < soonest {
 				soonest = left
 				haveSoonest = true
-				level = 1
-				if v.UnlockFor > 0 {
-					level = float64(left) / float64(v.UnlockFor)
-				}
+				level = full
 			}
 		} else {
 			out.LockCount++
 			row.Action = actionUnlock
 			row.Title = shown
+			row.Icon = MenuIcon(false, 0)
 		}
 		out.Vaults = append(out.Vaults, row)
 	}
 	out.CountLine = fmt.Sprintf("%d open · %d locked", out.OpenCount, out.LockCount)
 	if out.AnyOpen {
 		out.Icon = MenuIcon(true, level)
+		out.level = level
 		if haveSoonest {
 			out.Soonest = FormatMSS(soonest)
 		}

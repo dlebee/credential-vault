@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { ringFraction, vaultLockingSoon, vaultName, vaultState } from "./format.js";
+import { pick, ringFraction, vaultLockingSoon, vaultName, vaultState } from "./format.js";
 
 // The logo, in a 64 by 64 box: the loop, and the round body with C and V
 // cut out of it.
@@ -70,12 +70,13 @@ function useMoment(id, open, waiting, calm) {
  * waiting sends rings out while the person is asked; busy runs a light round
  * the edge; intro cuts the letters out of a solid disc, once. calm is for a
  * lock whose question may be about something else, so its end is no refusal.
+ * solid is the plain logo, for a lock that stands for no vault.
  */
-export function Lock({ id = "", open = false, level = 0, tone = "locked", size = 24, waiting = false, busy = false, intro = false, calm = false }) {
+export function Lock({ id = "", open = false, level = 0, tone = "locked", size = 24, waiting = false, busy = false, intro = false, calm = false, solid = false }) {
   const key = useId();
   const moment = useMoment(id, open, waiting, calm);
   // The clip in styles.css (.lk-tank) is BODY.
-  const cls = ["lk", tone, open ? "open" : "shut", moment, waiting ? "waiting" : "", busy ? "busy" : ""].filter(Boolean).join(" ");
+  const cls = ["lk", tone, open ? "open" : "shut", moment, waiting ? "waiting" : "", busy ? "busy" : "", solid ? "solid" : ""].filter(Boolean).join(" ");
   const y = EMPTY_Y - Math.round((Math.max(0, Math.min(1, level)) * (EMPTY_Y - FULL_Y)) / STEP) * STEP;
   const wave = WAVE(size < 40 ? 4.5 : 3.4);
   return (
@@ -138,4 +139,13 @@ function Wave({ d, back }) {
 export function VaultLock({ vault, now, soon, ...rest }) {
   const open = vaultState(vault) === "open";
   return <Lock id={vaultName(vault)} open={open} level={open ? ringFraction(vault, now) : 0} tone={lockTone(vault, now, soon)} {...rest} />;
+}
+
+/** BrandLock is the logo where it stands for the whole app (the top bar, the
+ * top of the buddy): it shows the open vault that locks first, the same as
+ * the menu bar. With none open it is a closed lock. */
+export function BrandLock({ vaults, now, ...rest }) {
+  const until = (v) => Date.parse(pick(v, "openUntil", "OpenUntil")) || 0;
+  const first = vaults.filter((v) => vaultState(v) === "open").sort((a, b) => until(a) - until(b))[0];
+  return <Lock id="*" open={!!first} level={first ? ringFraction(first, now) : 0} tone={lockTone(first, now)} calm intro {...rest} />;
 }

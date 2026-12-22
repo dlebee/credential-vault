@@ -213,7 +213,6 @@ main.page.setup-page { display: flex; flex-direction: row; justify-content: cent
 .setup-seg { flex: 1; height: 4px; border-radius: 999px; background: var(--line); }
 .setup-seg.done { background: var(--accent); }
 .setup-seg.on { background: var(--ink); }
-.setup-icon { width: 44px; height: 44px; color: var(--accent); }
 .setup-body { display: flex; flex-direction: column; gap: 14px; }
 .setup-points { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
 .setup-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
@@ -349,7 +348,7 @@ main.page { padding: 14px 20px; gap: 10px; }
 .cv-select-all { font-size: 12px; color: var(--ink-muted); padding: 6px 10px 0; }
 
 /* ---- Vault buddy: a slim column of dials ---------------------------- */
-.buddy.bud { width: 80px; border-radius: 40px; padding: 8px 0; display: flex; flex-direction: column; align-items: center; gap: 7px; overflow: visible; }
+.buddy.bud { width: 80px; border-radius: 40px; padding: 16px 0 8px; display: flex; flex-direction: column; align-items: center; gap: 7px; overflow: visible; }
 .buddy.bud.drag { cursor: grab; user-select: none; -webkit-user-select: none; }
 .buddy.bud .empty { font-size: 11px; text-align: center; margin: 0 6px; }
 .dial { display: flex; flex-direction: column; align-items: center; gap: 2px; }
@@ -373,8 +372,7 @@ main.page { padding: 14px 20px; gap: 10px; }
 .bud-foot { display: flex; }
 .bud-ib { all: unset; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); display: grid; place-items: center; color: var(--ink-muted); cursor: pointer; box-sizing: border-box; }
 .bud-ib:hover { color: var(--ink); background: var(--surface-raised); }
-.bud-app { all: unset; width: 34px; height: 34px; border-radius: 8px; cursor: pointer; display: block; transition: transform .12s ease; }
-.bud-app img { display: block; width: 34px; height: 34px; }
+.bud-app { all: unset; width: 44px; height: 44px; border-radius: 50%; cursor: pointer; display: block; transition: transform .12s ease; }
 .bud-app:hover { transform: scale(1.08); }
 .bud-app:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .bud-ib svg { width: 14px; height: 14px; }
@@ -597,6 +595,8 @@ main.page.flow-page > .um-flow { width: 100%; max-width: 880px; }
 /* The lock (src/lock.jsx): the logo, showing whether a vault is open and how
  * much of its window is left. The app's state sets the classes and the level;
  * the motion only follows. */
+.with-lock { display: flex; align-items: center; gap: 10px; }
+.ask-banner { display: flex; align-items: center; gap: 12px; }
 .starting { flex: 1; display: grid; place-items: center; min-height: 60vh; }
 .lk { display: block; flex: none; position: relative; overflow: visible; color: var(--ink-muted); transition: color .4s ease; }
 .lk.ok { color: var(--accent); }
@@ -608,6 +608,7 @@ main.page.flow-page > .um-flow { width: 100%; max-width: 880px; }
 .lk-move { display: block; transform-origin: 32px 41.5px; }
 .lk-over { position: absolute; inset: 0; }
 .lk-body { opacity: .28; }
+.lk.solid .lk-body { opacity: 1; }
 .lk-loop { transform-origin: 42px 20px; transition: transform .16s ease-in; }
 .lk.open .lk-loop { transform: translateY(-5px) rotate(23deg); }
 /* The buddy is always on screen, so the water must cost next to nothing: the

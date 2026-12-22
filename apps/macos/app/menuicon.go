@@ -17,16 +17,33 @@ const menuLevels = 16
 // macOS colors itself: closed and solid when every vault is locked, open and
 // filled to level (0 to 1) while one is open.
 func MenuIcon(open bool, level float64) string {
-	const head = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="-4 -8 72 72">`
-	loop := `<path d="` + menuLoop + `" fill="none" stroke="#000" stroke-width="6"/>`
 	if !open {
-		return head + loop + `<path d="` + menuBody + `" fill="#000"/></svg>`
+		return menuIcon(0, 0, 1)
 	}
+	return menuIcon(1, 1, level)
+}
+
+// MenuFrames is the short move played before the icon settles: the loop
+// swings open, or snaps shut.
+func MenuFrames(open bool, level float64) []string {
+	if open {
+		return []string{
+			menuIcon(0.5, 0, level), menuIcon(1.2, 0, level), menuIcon(1.2, 0.35, level), menuIcon(1, 0.8, level),
+			menuIcon(1, 1.2, level), menuIcon(1, 1.25, level), menuIcon(1, 1.1, level),
+		}
+	}
+	return []string{menuIcon(1, 0.5, 0), menuIcon(1, 0, 0), menuIcon(0.3, 0, 0)}
+}
+
+// menuIcon draws the lock with its loop lifted and swung by 0 (shut) to 1
+// (open), and a little past it while it moves.
+func menuIcon(lift, swing, level float64) string {
 	step := int(min(max(level, 0), 1)*menuLevels + 0.999)
 	y := 62.5 - 42*float64(step)/menuLevels
-	return head +
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="-4 -8 72 72">` +
 		`<defs><clipPath id="w"><rect x="0" y="` + fmt.Sprintf("%.1f", y) + `" width="64" height="64"/></clipPath></defs>` +
-		`<g transform="translate(0 -5) rotate(23 42 20)">` + loop + `</g>` +
+		`<g transform="` + fmt.Sprintf("translate(0 %.1f) rotate(%.1f 42 20)", -5*lift, 23*swing) + `">` +
+		`<path d="` + menuLoop + `" fill="none" stroke="#000" stroke-width="6"/></g>` +
 		`<path d="` + menuBody + `" fill="#000" fill-opacity="0.35"/>` +
 		`<path d="` + menuBody + `" fill="#000" clip-path="url(#w)"/></svg>`
 }

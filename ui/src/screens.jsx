@@ -23,7 +23,7 @@ import {
 } from "./format.js";
 import { FINGERPRINT_ERROR, keepOpenLabel, normalizeDuration, withStoredOption } from "./errors.js";
 import { href } from "./routes.js";
-import { Lock, toneColor, VaultLock } from "./lock.jsx";
+import { BrandLock, Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
   CopyButton,
   Empty,
@@ -39,7 +39,6 @@ import {
   vaultTabId,
 } from "./ui.jsx";
 import { VERSION_LABEL } from "./version.js";
-import appIconUrl from "./assets/app-icon-96.png";
 
 function pluginStatus(view) {
   try {
@@ -53,21 +52,6 @@ function pluginStatus(view) {
     /* ignore */
   }
   return null;
-}
-
-function SetupShield() {
-  return (
-    <svg class="setup-icon" viewBox="0 0 48 48" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M24 4.5 8 10.2v11.3c0 10.4 6.7 19.9 16 22.5 9.3-2.6 16-12.1 16-22.5V10.2L24 4.5zm0 4.2 12 4.3v8.5c0 8.1-5 15.6-12 17.8-7-2.2-12-9.7-12-17.8v-8.5l12-4.3z"
-      />
-      <path
-        fill="currentColor"
-        d="M24 18.2a4.2 4.2 0 0 0-4.2 4.2v1.4h-1.3c-.9 0-1.6.7-1.6 1.6v7.1c0 .9.7 1.6 1.6 1.6h11c.9 0 1.6-.7 1.6-1.6v-7.1c0-.9-.7-1.6-1.6-1.6h-1.3v-1.4A4.2 4.2 0 0 0 24 18.2zm-2.1 4.2a2.1 2.1 0 1 1 4.2 0v1.4h-4.2v-1.4z"
-      />
-    </svg>
-  );
 }
 
 /** What first-run setup says about Touch ID on this Mac, from the
@@ -193,7 +177,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
         {error ? <ErrorBox text={error} onDismiss={onDismissError} recovery={error === FINGERPRINT_ERROR} /> : null}
         {current === 0 ? (
           <div class="setup-body">
-            <SetupShield />
+            <Lock id="setup" size={72} tone="ok" intro solid />
             <h1 class="h">Keep your CLI logins sealed</h1>
             <p class="mut">A vault is a small encrypted space on this Mac for tools like the Azure CLI and kubectl. Their logins live inside it, and nothing can use them until you unlock it.</p>
             <ul class="setup-points">
@@ -309,6 +293,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
         ) : null}
         {current === 3 ? (
           <div class="setup-body">
+            <Lock id="setup-done" size={72} tone="ok" intro solid />
             <h1 class="h">You're set up</h1>
             <p class="mut">Create vaults whenever you need them.</p>
           </div>
@@ -361,6 +346,7 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
       {loading ? <Loading /> : null}
       {!loading && vaults.length === 0 ? (
         <div class="empty-first">
+          <Lock id="first" size={72} intro />
           <Empty text="No vaults yet. Create your first vault to keep credentials in a locked VM." />
           {onNew ? (
             <button type="button" class="btn p" onClick={onNew}>
@@ -1212,7 +1198,8 @@ export function InstallProgress({ progress, fallback }) {
     const done = Math.min(Number(p.done || 0), total || Infinity);
     return (
       <div class="install-progress" role="status">
-        <div>
+        <div class="with-lock">
+          <Lock id="install" size={28} busy calm />
           Downloading {p.item || "tools"} · {megabytes(done)}
           {total ? " of " + megabytes(total) : ""}
         </div>
@@ -1223,14 +1210,20 @@ export function InstallProgress({ progress, fallback }) {
   if (p.phase === "approve") {
     return (
       <div class="install-progress" role="status">
-        {"Downloads done and checked. " + waitingFor()}
+        <div class="with-lock">
+          <Lock id="install" size={28} waiting calm />
+          {"Downloads done and checked. " + waitingFor()}
+        </div>
       </div>
     );
   }
   if (p.phase === "transfer") {
     return (
       <div class="install-progress" role="status">
-        <div>Installing in the vault…</div>
+        <div class="with-lock">
+          <Lock id="install" size={28} busy calm />
+          Installing in the vault…
+        </div>
         <progress aria-label="Installing in the vault" />
       </div>
     );
@@ -1666,6 +1659,7 @@ function BuddyPreview({ now, keepOpenAdds }) {
 export function MainReminder({ name, time, onKeep, onLock }) {
   return (
     <div class="banner reminder-banner" role="alert">
+      <Lock id={"reminder " + name} open level={0.15} tone="soon" size={34} />
       <span class="banner-text">
         {name} locks in <span class="mono">{time}</span>. {reminderBody(name)}
       </span>
@@ -1683,8 +1677,11 @@ export function MainReminder({ name, time, onKeep, onLock }) {
 
 export function ApprovalBanner({ app, vault, reason }) {
   return (
-    <div class="banner" role="status">
-      {app} is asking to unlock {vault}: {reason}
+    <div class="banner ask-banner" role="status">
+      <Lock id={"ask " + vault} size={34} waiting calm />
+      <span>
+        {app} is asking to unlock {vault}: {reason}
+      </span>
     </div>
   );
 }
@@ -1844,7 +1841,7 @@ export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, re
       >
         {onOpen ? (
           <button type="button" class="bud-app" aria-label="Open the app" title="Open the app" onClick={onOpen}>
-            <img src={appIconUrl} alt="" width="34" height="34" draggable={false} />
+            <BrandLock vaults={vaults} now={now} size={44} waiting={!!ask} />
           </button>
         ) : null}
         {vaults.length === 0 ? <p class="empty">No vaults yet</p> : null}
@@ -2835,6 +2832,7 @@ export function SettingsAbout() {
       </div>
       <SettingsTabs screen="DSetAbout" />
       <TabPanel labelledBy={settingsTabId("DSetAbout")}>
+      <Lock id="about" size={72} tone="ok" intro solid />
       <p class="h">Credential Vault</p>
       <p class="mut">
         {VERSION_LABEL} · macOS
