@@ -1,4 +1,4 @@
-import { ChildProcess, spawn } from "node:child_process";
+import { ChildProcess, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -64,6 +64,19 @@ function uitestBin(): string {
   return bin;
 }
 
+/**
+ * An empty home inside dir: the app reads ~/.gitconfig, ~/.kube and the like,
+ * and a test must never see (or shoot) the developer's own. Go's caches live
+ * in the home too; the app builds plugins, so they stay where they are.
+ */
+export function emptyHome(dir: string): Record<string, string> {
+  const home = path.join(dir, "home");
+  fs.mkdirSync(home);
+  const go = ["GOPATH", "GOMODCACHE", "GOCACHE"];
+  const at = execFileSync("go", ["env", ...go], { encoding: "utf8" }).split(/\r?\n/);
+  return { HOME: home, ...Object.fromEntries(go.map((name, i) => [name, at[i]])) };
+}
+
 export async function startUitest(seed: Seed, testFile: string): Promise<UitestServer> {
   const ui = uiDirFor(testFile);
   if (!fs.existsSync(ui)) {
@@ -87,6 +100,7 @@ export async function startUitest(seed: Seed, testFile: string): Promise<UitestS
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      ...emptyHome(tmp),
       TMPDIR: tmp,
       TMP: tmp,
       TEMP: tmp,

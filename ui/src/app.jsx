@@ -285,7 +285,6 @@ export function App({ bridge }) {
           setSetupHold(v);
         }}
         pendingRef={setupPendingRef}
-        onTouchId={onTouchId}
         refreshVaults={refreshVaults}
         onOpenVaults={async () => {
           setSetupStep(0);

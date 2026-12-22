@@ -540,9 +540,9 @@ func TestGlobalRuleTwoMethodsAndSpare(t *testing.T) {
 
 // --- recovery ------------------------------------------------------------
 
-// No usable Touch ID (fingerprints changed): Recover re-enrols Touch ID and
-// keeps the person's rule as it was.
-func TestRecoverKeepsTheRule(t *testing.T) {
+// Recover makes the new method the only one: a richer rule and its other
+// methods are gone, and what they sealed no longer opens anything.
+func TestRecoverReplacesTheRule(t *testing.T) {
 	r := newRig(t)
 	r.setupV2()
 	r.create("dev")
@@ -552,42 +552,58 @@ func TestRecoverKeepsTheRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.enc.SimulateEnrollmentChange()
-	if _, err := r.unlock("dev"); !errors.Is(err, sealer.ErrKeyInvalidated) {
-		t.Fatalf("dead Touch ID: %v", err)
+	r.keys.plug("keyA", false) // gone too
+	if _, err := r.unlock("dev"); err == nil {
+		t.Fatal("opened with every method gone")
 	}
-	if err := r.m.Recover(ctxb, r.code); err != nil {
+	if err := r.m.Recover(ctxb, r.code, MethodTouchID); err != nil {
 		t.Fatal(err)
 	}
 	id := r.identity()
-	if id.Rule.K != 2 || describeRule(id.Rule.K, id.Rule.methodIDs()) != "k=2 touchid|keyA" {
-		t.Fatalf("recovery changed the rule: %s", describeRule(id.Rule.K, id.Rule.methodIDs()))
+	if got := describeRule(id.Rule.K, id.Rule.methodIDs()); got != "k=1 touchid" || len(id.Methods) != 1 {
+		t.Fatalf("rule %s, methods %+v", got, id.Methods)
+	}
+	f := r.lastAudit(AuditUnlockRuleReset)
+	if f["by"] != "recovery-code" || f["from"] != "k=2 touchid|keyA" || f["to"] != "k=1 touchid" {
+		t.Fatalf("audit: %v", f)
+	}
+	if r.enc.Keys() != 1 {
+		t.Fatalf("enclave keys %d: the old one was kept", r.enc.Keys())
 	}
 	if !bytes.Equal(r.mustUnlock("dev"), dev) {
 		t.Fatal("dev after recovery")
 	}
-	r.keys.plug("keyA", false)
-	if _, err := r.unlock("dev"); !errors.Is(err, ErrRuleNotMet) {
-		t.Fatal("recovery weakened the rule")
-	}
 }
 
-// A key that is only unplugged must not let the code bypass the rule, and
-// Recover is refused while Touch ID works whatever else is missing.
-func TestRecoverRefusedWhileTouchIDWorks(t *testing.T) {
-	r := newRig(t)
-	r.setupV2()
-	r.create("dev")
-	r.addKey("keyA")
-	if err := r.m.SetUnlockRule(ctxb, "require the key", 2, [][]string{{MethodTouchID}, {"keyA"}}); err != nil {
-		t.Fatal(err)
-	}
-	r.keys.plug("keyA", false)
-	before := r.read("identity.json")
-	if err := r.m.Recover(ctxb, r.code); !errors.Is(err, ErrSealerKeyUsable) {
-		t.Fatalf("recover with Touch ID working: %v", err)
-	}
-	if !bytes.Equal(r.read("identity.json"), before) {
-		t.Fatal("a refused recovery wrote identity.json")
+// The app cannot tell a lost method from one out of reach, so the person's
+// choice and the code are enough: Recover runs though Touch ID still works,
+// and the old key then opens nothing.
+func TestRecoverRunsWhileAnOldMethodWorks(t *testing.T) {
+	for _, v := range []string{"v1", "v2"} {
+		r := newRig(t)
+		if v == "v1" {
+			r.setupV1()
+		} else {
+			r.setupV2()
+		}
+		r.create("dev")
+		dev := r.mustUnlock("dev")
+		prompts := r.touch.count()
+		if err := r.m.Recover(ctxb, r.code, MethodTouchID); err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		if r.touch.count() != prompts+1 || r.touch.lastReason() != RecoverReason {
+			t.Fatalf("%s: prompts %d, reason %q", v, r.touch.count()-prompts, r.touch.lastReason())
+		}
+		if r.enc.Keys() != 1 || !r.identity().ruled() {
+			t.Fatalf("%s: keys %d, ruled %v", v, r.enc.Keys(), r.identity().ruled())
+		}
+		if f := r.lastAudit(AuditUnlockRuleReset); f["from"] != "k=1 touchid" || f["to"] != "k=1 touchid" {
+			t.Fatalf("%s: audit %v", v, f)
+		}
+		if !bytes.Equal(r.mustUnlock("dev"), dev) {
+			t.Fatalf("%s: dev after recovery", v)
+		}
 	}
 }
 
@@ -628,33 +644,6 @@ func TestLostKeyIsDroppedOnlyByAnExplicitReset(t *testing.T) {
 	}
 }
 
-// Touch ID dead and the key lost: Recover brings Touch ID back (rule kept),
-// then the person drops the key. Both steps with the same 12 words.
-func TestDeadTouchIDAndLostKey(t *testing.T) {
-	r := newRig(t)
-	r.setupV2()
-	r.create("dev")
-	dev := r.mustUnlock("dev")
-	r.addKey("keyA")
-	if err := r.m.SetUnlockRule(ctxb, "require the key", 2, [][]string{{MethodTouchID}, {"keyA"}}); err != nil {
-		t.Fatal(err)
-	}
-	r.enc.SimulateEnrollmentChange()
-	r.keys.plug("keyA", false)
-	if err := r.m.Recover(ctxb, r.code); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.unlock("dev"); !errors.Is(err, ErrRuleNotMet) {
-		t.Fatal("recovery alone dropped the key")
-	}
-	if err := r.m.ResetUnlockRule(ctxb, r.code, 1, touchIDOnly()); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(r.mustUnlock("dev"), dev) {
-		t.Fatal("dev after recovery and reset")
-	}
-}
-
 // A Mac without Touch ID whose rule uses another method: losing it is a
 // reset with the code to a method that still works. No Touch ID is needed.
 func TestNoTouchIDRuleOnOtherMethods(t *testing.T) {
@@ -685,9 +674,9 @@ func TestNoTouchIDRuleOnOtherMethods(t *testing.T) {
 	}
 }
 
-// Limitation, pinned: with no Touch ID and no other working method,
-// nothing can seal a new rule. The code still opens the master key, the
-// files are untouched, and adding a method (a later PR) is the way out.
+// With Touch ID chosen on a Mac that cannot make its key, nothing can seal a
+// new rule. The code still opens the master key, the files are untouched, and
+// another method that works here is the way out.
 func TestNoWorkingMethodAtAllIsRefusedWithoutDamage(t *testing.T) {
 	r := newRig(t)
 	r.setupV2()
@@ -695,7 +684,7 @@ func TestNoWorkingMethodAtAllIsRefusedWithoutDamage(t *testing.T) {
 	r.enc.SimulateEnrollmentChange()
 	r.enc.noCreate = true
 	before := r.read("identity.json")
-	if err := r.m.Recover(ctxb, r.code); err == nil {
+	if err := r.m.Recover(ctxb, r.code, MethodTouchID); err == nil {
 		t.Fatal("recovered without any way to make a Touch ID key")
 	}
 	if err := r.m.ResetUnlockRule(ctxb, r.code, 1, touchIDOnly()); err == nil {
@@ -728,7 +717,7 @@ func TestRecoveryPartialFailureKeepsEverything(t *testing.T) {
 	rec := r.identity().Recovery
 	keys := r.enc.Keys()
 	tried := r.failWrites(true)
-	if err := r.m.Recover(ctxb, r.code); !errors.Is(err, errWriteFailed) {
+	if err := r.m.Recover(ctxb, r.code, MethodTouchID); !errors.Is(err, errWriteFailed) {
 		t.Fatalf("recover did not hit the failed write: %v", err)
 	}
 	if err := r.m.ResetUnlockRule(ctxb, r.code, 1, [][]string{{"keyA"}}); !errors.Is(err, errWriteFailed) {
@@ -750,7 +739,7 @@ func TestRecoveryPartialFailureKeepsEverything(t *testing.T) {
 	if r.enc.Keys() != keys {
 		t.Fatalf("enclave keys %d -> %d: a failed recovery left its new key", keys, r.enc.Keys())
 	}
-	if err := r.m.Recover(ctxb, r.code); err != nil {
+	if err := r.m.Recover(ctxb, r.code, MethodTouchID); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if !bytes.Equal(r.mustUnlock("dev"), dev) {
@@ -843,7 +832,7 @@ func TestSetupWithoutTouchID(t *testing.T) {
 	r.create("dev")
 	dev := r.mustUnlock("dev")
 	r.enc.SimulateEnrollmentChange()
-	if err := r.m.Recover(ctxb, r.code); err != nil {
+	if err := r.m.Recover(ctxb, r.code, MethodTouchID); err != nil {
 		t.Fatalf("the code shown in the recovery step does not recover: %v", err)
 	}
 	if !bytes.Equal(r.mustUnlock("dev"), dev) {
@@ -879,8 +868,8 @@ func TestUnlockWhileTouchIDUnavailable(t *testing.T) {
 		if !errors.Is(err, sealer.ErrNoBiometry) || errors.Is(err, sealer.ErrNotApproved) {
 			t.Fatalf("%s unlock without Touch ID: %v", v, err)
 		}
-		// The key still works, so recovery does not start over it.
-		if err := r.m.Recover(ctxb, r.code); !errors.Is(err, ErrSealerKeyUsable) {
+		// Recovery to Touch ID needs Touch ID, and changes nothing without it.
+		if err := r.m.Recover(ctxb, r.code, MethodTouchID); !errors.Is(err, sealer.ErrNoBiometry) {
 			t.Fatalf("%s recover while Touch ID is only out of reach: %v", v, err)
 		}
 		if !bytes.Equal(r.read("identity.json"), before) {
@@ -895,10 +884,9 @@ func TestUnlockWhileTouchIDUnavailable(t *testing.T) {
 
 // The recovery boundary on a Mac where Touch ID is gone (the key was
 // invalidated) and cannot be set up again. The 12 words are right, but
-// with Touch ID the only method there is nothing to save a replacement to:
-// Recover and ResetUnlockRule fail with nothing written, and the vaults
-// stay closed. This is the limitation, not a restoration. Once Touch ID
-// can be set up again, the same words recover the same vaults.
+// recovering to Touch ID there fails with nothing written, and the vaults
+// stay closed. Once Touch ID can be set up again, the same words recover the
+// same vaults. (Recovering to another method: recover_internal_test.go.)
 func TestRecoveryWithoutTouchIDCannotFinish(t *testing.T) {
 	r := newRig(t)
 	r.setupV2()
@@ -909,7 +897,7 @@ func TestRecoveryWithoutTouchIDCannotFinish(t *testing.T) {
 	before := r.read("identity.json")
 	keys := r.enc.Keys()
 
-	if err := r.m.Recover(ctxb, r.code); !errors.Is(err, sealer.ErrNoBiometry) {
+	if err := r.m.Recover(ctxb, r.code, MethodTouchID); !errors.Is(err, sealer.ErrNoBiometry) {
 		t.Fatalf("recover without Touch ID: %v", err)
 	}
 	if err := r.m.ResetUnlockRule(ctxb, r.code, 1, touchIDOnly()); err == nil {
@@ -925,7 +913,7 @@ func TestRecoveryWithoutTouchIDCannotFinish(t *testing.T) {
 		t.Fatalf("enclave keys %d, want %d", r.enc.Keys(), keys)
 	}
 	r.enc.SimulateNoBiometry(false)
-	if err := r.m.Recover(ctxb, r.code); err != nil {
+	if err := r.m.Recover(ctxb, r.code, MethodTouchID); err != nil {
 		t.Fatalf("recover once Touch ID is back: %v", err)
 	}
 	if !bytes.Equal(r.mustUnlock("dev"), dev) {

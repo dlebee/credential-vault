@@ -33,7 +33,7 @@ type Core interface {
 	Lock(vault string) error
 	Destroy(ctx context.Context, vault, reason string) error
 	DestroyAll(ctx context.Context, reason string) error
-	Recover(ctx context.Context) (int, error)
+	Recover(ctx context.Context, method string) (int, error)
 	NewRecoveryCode(ctx context.Context, reason string) error
 	// UnlockSettings reports the global unlock rule; AdoptUnlockRule moves
 	// an installation from the earlier Touch ID format to it.

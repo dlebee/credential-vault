@@ -198,7 +198,10 @@ func TestSeedRecovery(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 	postJSON(t, f.URL()+"/__test/recovery", map[string]any{"code": string(codes[0])})
-	got = wsCall(t, f, "2", "vault.recover", "{}")
+	if err := h.scriptApprove(1); err != nil {
+		t.Fatal(err)
+	}
+	got = wsCall(t, f, "2", "vault.recover", `{"method":"touchid"}`)
 	if got["ok"] != true {
 		t.Fatalf("recover %v", got)
 	}

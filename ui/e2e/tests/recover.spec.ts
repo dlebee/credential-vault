@@ -13,7 +13,7 @@ test("recover vaults with the code from the native prompt", async ({ page, contr
     await main(page).getByRole("button", { name: "Lock", exact: true }).click();
   }
   await expect(main(page).getByText("locked", { exact: true })).toBeVisible();
-  await control.touchID("approve");
+  // The key is dead: this fails without a prompt.
   await main(page).getByRole("button", { name: "Unlock with Touch ID", exact: true }).click();
   await expect(main(page).getByText("locked", { exact: true })).toBeVisible();
   await expect(main(page).getByText(/open · \d+:\d{2} left/)).toHaveCount(0);
@@ -26,8 +26,20 @@ test("recover vaults with the code from the native prompt", async ({ page, contr
   const prompt = await control.prompt();
   expect(prompt.recoveryCodes.length).toBeGreaterThan(0);
   await main(page).getByRole("button", { name: "Recover vaults…", exact: true }).click();
+  await expect(main(page).getByText("It replaces what opens your vaults now: Touch ID.")).toBeVisible();
+  await shot(page, "recover-choose");
+
+  // Cancelled at the last step: nothing changes, and the choice is still there.
+  await main(page).getByRole("button", { name: "Use Touch ID", exact: true }).click();
   await control.recovery(prompt.recoveryCodes[0]);
-  await expect(main(page).getByRole("button", { name: "Recover vaults…", exact: true })).toBeVisible();
+  await control.touchID("cancel");
+  await expect(main(page).getByText("Not approved. Nothing was changed.")).toBeVisible();
+
+  await main(page).getByRole("button", { name: "Use Touch ID", exact: true }).click();
+  await control.recovery(prompt.recoveryCodes[0]);
+  await control.touchID("approve");
+  await expect(main(page).getByText(/^Recovered 2 vaults\. Touch ID is now the only way to unlock\./)).toBeVisible();
+  await shot(page, "recover-done");
   await expect(page.getByText("The recovery code is shown in a native sheet.", { exact: true })).toHaveCount(0);
 
   await page.getByRole("navigation", { name: "Vaults", exact: true }).getByRole("link", { name: "prod locked", exact: true }).click();
