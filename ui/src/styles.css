@@ -170,7 +170,7 @@ footer.app-foot .ver-block:hover { color: var(--ink); }
  * carry their own z-index; toasts (1000) stay on top. */
 .dialog-back { position: fixed; inset: 0; z-index: 900; background: rgba(5,7,9,.62); display: flex; justify-content: center; align-items: flex-start; padding-top: 120px; }
 .dialog { width: 460px; max-width: calc(100% - 32px); border-radius: 14px; background: var(--surface-raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow-1); padding: 22px; display: flex; flex-direction: column; gap: 14px; }
-.banner.reminder-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.banner.reminder-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--ink); background: var(--surface); border-color: color-mix(in srgb, var(--tone, var(--danger)) 55%, var(--line)); }
 .banner a { color: inherit; }
 .setting-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); }
 .setting-row .copy { flex: 1 1 300px; }
@@ -378,13 +378,13 @@ main.page { padding: 14px 20px; gap: 10px; }
 .buddy-shell .buddy-wrap.has-bubble { flex-direction: row; align-items: flex-start; gap: 0; }
 .buddy-shell .buddy-wrap.has-bubble.side-left { flex-direction: row-reverse; }
 .buddy-wrap.has-bubble .buddy.bud { flex: none; }
-.bud-bubble { order: 2; position: relative; width: 168px; margin: 10px 0 0 10px; padding: 9px 10px 10px; box-sizing: border-box; border-radius: 14px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--line)); color: var(--ink); font-size: 12px; line-height: 16px; animation: bub-in .22s ease-out; }
+.bud-bubble { order: 2; position: relative; width: 168px; margin: 10px 0 0 10px; padding: 9px 10px 10px; box-sizing: border-box; border-radius: 14px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--tone, var(--danger)) 55%, var(--line)); color: var(--ink); font-size: 12px; line-height: 16px; animation: bub-in .22s ease-out; }
 .side-left .bud-bubble { margin: 10px 10px 0 0; }
-.bud-bubble::before { content: ""; position: absolute; top: 22px; width: 10px; height: 10px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--line)); transform: rotate(45deg); }
+.bud-bubble::before { content: ""; position: absolute; top: 22px; width: 10px; height: 10px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--tone, var(--danger)) 55%, var(--line)); transform: rotate(45deg); }
 .bud-bubble.to-left::before { left: -6px; border-top: none; border-right: none; }
 .bud-bubble.to-right::before { right: -6px; border-bottom: none; border-left: none; }
 .bub-top { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; padding-right: 16px; }
-.bub-top .mono { color: var(--danger); }
+.bub-top .mono { color: var(--tone, var(--danger)); }
 .bud-note, .bud-note::before { border-color: var(--line); }
 .bub-x { all: unset; position: absolute; top: 5px; right: 7px; width: 16px; height: 16px; text-align: center; line-height: 16px; color: var(--ink-muted); cursor: pointer; border-radius: 4px; }
 .bub-x:hover { color: var(--ink); background: var(--surface-raised); }

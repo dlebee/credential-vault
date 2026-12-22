@@ -424,6 +424,8 @@ export function App({ bridge }) {
         {approval && route.screen !== "buddy" ? <ApprovalBanner app={approval.app || ""} vault={approval.vault || ""} reason={approval.reason || ""} /> : null}
         {reminderVault && route.screen !== "buddy" ? (
           <MainReminder
+            vault={reminderVault}
+            now={now}
             name={vaultLabel(reminderVault)}
             time={formatMSS(reminderLeft)}
             onKeep={keepReminder}

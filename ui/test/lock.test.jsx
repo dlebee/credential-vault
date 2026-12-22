@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
-import { lockTone, VaultLock } from "../src/lock.jsx";
+import { lockTone, toneColor, VaultLock } from "../src/lock.jsx";
+import { BuddyCard, MainReminder } from "../src/screens.jsx";
 
 const now = Date.parse("2026-12-22T12:00:00Z");
 let n = 0;
@@ -36,6 +37,20 @@ describe("lock", () => {
     expect(lockTone(vault("open", 1 * MIN), now)).toBe("soon");
     expect(lockTone(vault("locked"), now)).toBe("locked");
     expect(lockTone(undefined, now)).toBe("locked");
+  });
+
+  it("colors the reminders like the lock, on a short window too", () => {
+    for (const [left, tone] of [[29, "mid"], [20, "low"], [8, "soon"]]) {
+      const v = { ...vault("open", left * 1000), unlockFor: "1m0s" };
+      expect(lockTone(v, now)).toBe(tone);
+      act(() => render(<BuddyCard vaults={[v]} now={now} reminder />, root));
+      expect(root.querySelector(".dial .lk").classList.contains(tone)).toBe(true);
+      expect(root.querySelector(".bud-bubble").style.getPropertyValue("--tone")).toBe(toneColor(v, now));
+      act(() => render(<MainReminder vault={v} now={now} name="x" time="0:20" />, root));
+      expect(root.querySelector(".lk").classList.contains(tone)).toBe(true);
+      expect(root.querySelector(".reminder-banner").style.getPropertyValue("--tone")).toBe(toneColor(v, now));
+      render(null, root);
+    }
   });
 
   it("empties as the time runs out", () => {

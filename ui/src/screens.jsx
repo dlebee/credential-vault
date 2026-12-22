@@ -1656,12 +1656,16 @@ function BuddyPreview({ now, keepOpenAdds }) {
   );
 }
 
-export function MainReminder({ name, time, onKeep, onLock }) {
+export function MainReminder({ vault, now, name, time, onKeep, onLock }) {
   return (
-    <div class="banner reminder-banner" role="alert">
-      <Lock id={"reminder " + name} open level={0.15} tone="soon" size={34} />
+    <div class="banner reminder-banner" style={{ "--tone": toneColor(vault, now) }} role="alert">
+      <VaultLock vault={vault} now={now} size={34} />
       <span class="banner-text">
-        {name} locks in <span class="mono">{time}</span>. {reminderBody(name)}
+        {name} locks in{" "}
+        <span class="mono" style={{ color: "var(--tone)" }}>
+          {time}
+        </span>
+        . {reminderBody(name)}
       </span>
       <div class="row-actions">
         <button type="button" class="btn p s" onClick={onKeep}>
@@ -1752,7 +1756,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
 function BuddyBubble({ v, now, side, working, keepOpenAdds, onKeep, onDismiss }) {
   const name = vaultName(v);
   return (
-    <div class={"bud-bubble " + (side === "left" ? "to-right" : "to-left")} role="alert" aria-label={vaultLabel(v) + " locks soon"}>
+    <div class={"bud-bubble " + (side === "left" ? "to-right" : "to-left")} style={{ "--tone": toneColor(v, now) }} role="alert" aria-label={vaultLabel(v) + " locks soon"}>
       <div class="bub-top">
         <b>{vaultLabel(v)}</b> locks in <span class="mono">{formatMSS(remainingMs(pick(v, "openUntil", "OpenUntil"), now))}</span>
         {onDismiss ? (
