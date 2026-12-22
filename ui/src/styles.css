@@ -373,7 +373,7 @@ main.page { padding: 14px 20px; gap: 10px; }
 .bud-ib:hover { color: var(--ink); background: var(--surface-raised); }
 .bud-ib svg { width: 14px; height: 14px; }
 .bud-door { border-color: transparent; margin-bottom: -6px; }
-.bud-line { width: 44px; height: 1px; background: var(--line-strong); }
+.bud-line { align-self: stretch; height: 1px; background: var(--line); }
 
 /* The bubble beside the pill when a vault is about to lock. The pill stays
  * put; the bubble opens toward the side of the screen with room. */

@@ -201,7 +201,7 @@
 .bud-ib:hover { color: var(--ink); background: var(--surface-raised); }
 .bud-ib svg { width: 14px; height: 14px; }
 .bud-door { border-color: transparent; margin-bottom: -6px; }
-.bud-line { width: 44px; height: 1px; background: var(--line-strong); }
+.bud-line { align-self: stretch; height: 1px; background: var(--line); }
 .buddy.bud { background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-1); }
 .dial .mono, .bud-bubble .mono { font-family: var(--font-mono); }
 .bud-pair { display: flex; align-items: flex-start; }
