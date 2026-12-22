@@ -596,13 +596,14 @@ main.page.flow-page > .um-flow { width: 100%; max-width: 880px; }
 .starting { flex: 1; display: grid; place-items: center; min-height: 60vh; }
 .lk { display: block; flex: none; position: relative; overflow: visible; color: var(--ink-muted); transition: color .4s ease; }
 .lk.ok { color: var(--accent); }
+.lk.mid { color: var(--mid); }
 .lk.low { color: var(--low); }
 .lk.soon { color: var(--danger); }
 .lk svg { display: block; overflow: visible; fill: currentColor; }
 .lk circle, .lk-loop { transform-box: view-box; }
 .lk-all { position: absolute; left: 0; top: 0; width: 64px; height: 64px; transform-origin: 0 0; }
-.lk-move { display: block; transform-origin: 32px 41.5px; }
-.lk-over { position: absolute; inset: 0; }
+.lk-move { display: block; position: relative; width: 64px; height: 64px; transform-origin: 32px 41.5px; }
+.lk-art { position: absolute; left: -24px; top: -24px; pointer-events: none; }
 .lk-body { opacity: .28; }
 .lk.solid .lk-body { opacity: 1; }
 .lk-loop { transform-origin: 42px 20px; transition: transform .16s ease-in; }

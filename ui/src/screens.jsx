@@ -1716,7 +1716,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
   const busy = working === name;
   // One lock for every state, under the button, so it can move from one to
   // the next.
-  const lock = <VaultLock vault={v} now={now} soon={soon} size={50} waiting={asking || (busy && !open)} busy={busy && open} />;
+  const lock = <VaultLock vault={v} now={now} size={50} waiting={asking || (busy && !open)} busy={busy && open} />;
   return (
     <div class={"dial " + state} title={vaultLabel(v) + " · " + status}>
       <div class="dial-face">
@@ -1739,7 +1739,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
       <span class="dial-name" title="Double-click to open the app" onDblClick={() => onOpen && onOpen()}>
         {vaultLabel(v)}
       </span>
-      <span class="dial-time mono" style={{ color: toneColor(v, now, soon) }}>
+      <span class="dial-time mono" style={{ color: toneColor(v, now) }}>
         {asking ? "asking" : busy ? "waiting" : open ? left : "locked"}
       </span>
       <span class="sr-only">{status}</span>

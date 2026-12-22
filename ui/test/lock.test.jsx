@@ -29,9 +29,10 @@ describe("lock", () => {
     vi.useRealTimers();
   });
 
-  it("goes green, orange, red with the time left, and grey when locked", () => {
+  it("goes green, yellow, orange, red with the time left, and grey when locked", () => {
     expect(lockTone(vault("open", 9 * MIN), now)).toBe("ok");
-    expect(lockTone(vault("open", 4 * MIN), now)).toBe("low");
+    expect(lockTone(vault("open", 5 * MIN), now)).toBe("mid");
+    expect(lockTone(vault("open", 3 * MIN), now)).toBe("low");
     expect(lockTone(vault("open", 1 * MIN), now)).toBe("soon");
     expect(lockTone(vault("locked"), now)).toBe("locked");
     expect(lockTone(undefined, now)).toBe("locked");

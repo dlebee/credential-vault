@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { pick, ringFraction, vaultLockingSoon, vaultName, vaultState } from "./format.js";
+import { pick, ringFraction, vaultName, vaultState } from "./format.js";
 
 // The logo, in a 64 by 64 box: the loop, and the round body with C and V
 // cut out of it.
@@ -12,19 +12,21 @@ const EMPTY_Y = 64.5; // below the body
 const FULL_Y = 18; // above the body, waves included
 const STEP = 0.5; // half a unit: under half a pixel in every lock but the largest
 
-/** lockTone is the lock's color: grey locked, green, orange under half the
- * window, red once the vault locks soon. */
-export function lockTone(vault, now, soon) {
+/** lockTone is the lock's color: grey locked, then green, yellow, orange and
+ * red as the share of its window that is left runs down. */
+export function lockTone(vault, now) {
   if (!vault || vaultState(vault) !== "open") return "locked";
-  if (soon || vaultLockingSoon(vault, now)) return "soon";
-  return ringFraction(vault, now) < 0.5 ? "low" : "ok";
+  const left = ringFraction(vault, now);
+  if (left > 0.6) return "ok";
+  if (left > 0.4) return "mid";
+  return left > 0.2 ? "low" : "soon";
 }
 
-const TONE_COLOR = { locked: "var(--ink-muted)", ok: "var(--accent)", low: "var(--low)", soon: "var(--danger)" };
+const TONE_COLOR = { locked: "var(--ink-muted)", ok: "var(--accent)", mid: "var(--mid)", low: "var(--low)", soon: "var(--danger)" };
 
 /** toneColor is the color of the words beside a lock, the same as the lock. */
-export function toneColor(vault, now, soon) {
-  return TONE_COLOR[lockTone(vault, now, soon)];
+export function toneColor(vault, now) {
+  return TONE_COLOR[lockTone(vault, now)];
 }
 
 // What each lock last showed, so every copy of it plays the same moment
@@ -75,7 +77,9 @@ function useMoment(id, open, waiting, calm) {
 export function Lock({ id = "", open = false, level = 0, tone = "locked", size = 24, waiting = false, busy = false, intro = false, calm = false, solid = false }) {
   const key = useId();
   const moment = useMoment(id, open, waiting, calm);
-  // The clip in styles.css (.lk-tank) is BODY.
+  // The clip in styles.css (.lk-tank) is BODY. The drawings (.lk-art) reach 24
+  // units past the lock on every side: the app's web view cuts off what moves
+  // outside its own svg.
   const cls = ["lk", tone, open ? "open" : "shut", moment, waiting ? "waiting" : "", busy ? "busy" : "", solid ? "solid" : ""].filter(Boolean).join(" ");
   const y = EMPTY_Y - Math.round((Math.max(0, Math.min(1, level)) * (EMPTY_Y - FULL_Y)) / STEP) * STEP;
   const wave = WAVE(size < 40 ? 4.5 : 3.4);
@@ -83,15 +87,17 @@ export function Lock({ id = "", open = false, level = 0, tone = "locked", size =
     <span class={cls} style={{ width: size + "px", height: size + "px" }} aria-hidden="true">
       <span class="lk-all" style={{ transform: "scale(" + size / 64 + ")" }}>
         <span class="lk-move">
-          <svg width="64" height="64" viewBox="0 0 64 64">
-            {waiting ? (
-              <>
-                <circle class="lk-ring" cx="32" cy="41.5" r="21" />
-                <circle class="lk-ring two" cx="32" cy="41.5" r="21" />
-              </>
-            ) : null}
-            <path class="lk-loop" d={LOOP} />
-            <path class="lk-body" d={BODY} />
+          <svg class="lk-art" width="112" height="112" viewBox="0 0 112 112">
+            <g transform="translate(24 24)">
+              {waiting ? (
+                <>
+                  <circle class="lk-ring" cx="32" cy="41.5" r="21" />
+                  <circle class="lk-ring two" cx="32" cy="41.5" r="21" />
+                </>
+              ) : null}
+              <path class="lk-loop" d={LOOP} />
+              <path class="lk-body" d={BODY} />
+            </g>
           </svg>
           {open ? (
             <span class="lk-tank">
@@ -102,20 +108,22 @@ export function Lock({ id = "", open = false, level = 0, tone = "locked", size =
             </span>
           ) : null}
           {busy || intro ? (
-            <svg class="lk-over" width="64" height="64" viewBox="0 0 64 64">
-              {busy ? <circle class="lk-orbit" cx="32" cy="41.5" r="21" pathLength="100" /> : null}
-              {intro ? (
-                <>
-                  <mask id={key} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-                    <rect width="64" height="64" fill="#fff" />
-                    <path class="lk-cut-v" d="M23.5 35L32 50L40.5 35" pathLength="1" />
-                    <path class="lk-cut-c" d="M40 40.75H56" pathLength="1" />
-                  </mask>
-                  <g class="lk-cut" mask={"url(#" + key + ")"}>
-                    <circle cx="32" cy="41.5" r="21" />
-                  </g>
-                </>
-              ) : null}
+            <svg class="lk-art" width="112" height="112" viewBox="0 0 112 112">
+              <g transform="translate(24 24)">
+                {busy ? <circle class="lk-orbit" cx="32" cy="41.5" r="21" pathLength="100" /> : null}
+                {intro ? (
+                  <>
+                    <mask id={key} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                      <rect width="64" height="64" fill="#fff" />
+                      <path class="lk-cut-v" d="M23.5 35L32 50L40.5 35" pathLength="1" />
+                      <path class="lk-cut-c" d="M40 40.75H56" pathLength="1" />
+                    </mask>
+                    <g class="lk-cut" mask={"url(#" + key + ")"}>
+                      <circle cx="32" cy="41.5" r="21" />
+                    </g>
+                  </>
+                ) : null}
+              </g>
             </svg>
           ) : null}
         </span>
@@ -136,9 +144,9 @@ function Wave({ d, back }) {
 
 /** VaultLock is one vault's lock: closed and empty while locked, open and
  * filled to the time left while open. */
-export function VaultLock({ vault, now, soon, ...rest }) {
+export function VaultLock({ vault, now, ...rest }) {
   const open = vaultState(vault) === "open";
-  return <Lock id={vaultName(vault)} open={open} level={open ? ringFraction(vault, now) : 0} tone={lockTone(vault, now, soon)} {...rest} />;
+  return <Lock id={vaultName(vault)} open={open} level={open ? ringFraction(vault, now) : 0} tone={lockTone(vault, now)} {...rest} />;
 }
 
 /** BrandLock is the logo where it stands for the whole app, in the top bar:
