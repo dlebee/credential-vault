@@ -34,7 +34,8 @@ Build (needs mke2fs 1.47.1+ with -d, zstd for packaging, Go):
 
 A dev build uses the image installed this way. A release build gets it on
 first use (core/boximage): the "Open in a throwaway browser" button
-downloads release `loginbox/v<VERSION>` (arm64) from the official
+downloads release `loginbox/v<VERSION>` (Intel Macs:
+`loginbox-amd64/v<VERSION>`) from the official
 repository (its id pinned, the release immutable), shows the progress,
 checks every asset against `SHA256SUMS` and the joined, decompressed files
 against `loginbox.SHA256SUMS`, installs them into `<root>/loginbox` in one swap,
@@ -59,8 +60,7 @@ the old one is deleted once the new one is in place.
   `disk.img.zst.00`, `.01`, … (zstd -19, 200 MiB parts, under the 256 MiB
   asset cap) and `SHA256SUMS` over them. arm64 is release
   `loginbox/v<VERSION>`; amd64, the same layout, is
-  `loginbox-amd64/v<VERSION>` (the app does not fetch it yet: picking it
-  on an Intel Mac is a follow-up). About 340 MB to download, 1.1 GB
+  `loginbox-amd64/v<VERSION>` (what the app fetches on an Intel Mac). About 340 MB to download, 1.1 GB
   installed.
 - `.github/workflows/release-loginbox.yml` runs on a `loginbox/v*` tag, on
   Linux runners (e2fsprogs built from a pinned source release). It mirrors

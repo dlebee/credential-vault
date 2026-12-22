@@ -31,7 +31,7 @@ func (s *fakeSource) Latest(context.Context, releases.Repo) (releases.Release, e
 }
 
 func (s *fakeSource) Get(_ context.Context, repo releases.Repo, tag string) (releases.Release, error) {
-	if repo.Path != Path || tag != s.tag {
+	if !strings.HasPrefix(tag, repo.Path+"/v") || tag != s.tag {
 		return releases.Release{}, releases.ErrNotFound
 	}
 	rel := releases.Release{Tag: tag, RepoID: 1, Immutable: s.immutable}
@@ -79,7 +79,22 @@ func release(t *testing.T) (*fakeSource, map[string][]byte) {
 }
 
 func fetcher(t *testing.T, src releases.Source) *Fetcher {
-	return &Fetcher{Dir: filepath.Join(t.TempDir(), "loginbox"), Source: src, Repo: releases.Repo{Owner: "dlebee", Name: "credential-vault"}}
+	return &Fetcher{Dir: filepath.Join(t.TempDir(), "loginbox"), Source: src, Arch: "arm64", Repo: releases.Repo{Owner: "dlebee", Name: "credential-vault"}}
+}
+
+// Each Mac gets the image for its own processor, never the other one.
+func TestFetchPicksTheProcessor(t *testing.T) {
+	for arch, tag := range map[string]string{"arm64": "loginbox/v" + Version, "amd64": "loginbox-amd64/v" + Version} {
+		for _, served := range []string{"loginbox/v" + Version, "loginbox-amd64/v" + Version} {
+			src, _ := release(t)
+			src.tag = served
+			f := fetcher(t, src)
+			f.Arch = arch
+			if err := f.Fetch(context.Background(), nil); (err == nil) != (served == tag) {
+				t.Errorf("%s with only %s: %v", arch, served, err)
+			}
+		}
+	}
 }
 
 func TestFetchInstallsTheImage(t *testing.T) {

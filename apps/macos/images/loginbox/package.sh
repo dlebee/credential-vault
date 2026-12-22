@@ -1,6 +1,6 @@
 #!/bin/sh
 # Turns out/<arch>/ into the assets of that architecture's release:
-# loginbox/v<VERSION> for arm64 (what the app downloads),
+# loginbox/v<VERSION> for arm64,
 # loginbox-amd64/v<VERSION> for amd64. Both have the same layout:
 #   Image, initramfs.gz            as built
 #   loginbox.SHA256SUMS            out/<arch>/SHA256SUMS: what the app installs

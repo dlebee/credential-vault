@@ -24,7 +24,7 @@ make -C apps/macos/native fido2
 ```
 
 That downloads the three tarballs, checks their sha256 and builds them for
-arm64, macOS 13.3, into `libs/` (ignored by git). Without a network, copy
+this Mac's processor (`ARCH=arm64` or `amd64` picks one), macOS 13.3, into `libs/` (ignored by git). Without a network, copy
 prebuilt archives instead: `CV_FIDO2_FROM="<prefix> <prefix>" make ...`.
 `go build` without `libs/` fails at compile time with a message naming the target.
 On Linux the tests use the distribution's libfido2 through pkg-config.

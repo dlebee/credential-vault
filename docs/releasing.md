@@ -24,13 +24,16 @@ git tag macos/v0.7.0
 git push origin macos/v0.7.0
 ```
 
-The `release-macos` workflow, on one macOS runner:
+The `release-macos` workflow builds the app twice, side by side on macOS runners: for Apple Silicon (`arm64`) and for Intel (`amd64`). Each one:
 
 1. builds the vault images (kernel and initramfs, pinned downloads, no Docker), the UI and the engine with `make -C apps/macos/packaging app VERSION=<version>`, and checks that no plugins and no test hooks are in the bundle;
 2. signs it with the Developer ID, using the hardened runtime, a secure timestamp and `entitlements.release.plist` (virtualization, and the executable memory that compiled plugins need);
 3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
-4. packs it in a DMG (the app next to an Applications shortcut, window from `packaging/macos/dmg`), then signs, notarizes and staples the DMG too;
-5. publishes a GitHub Release with the `.dmg`, a `.zip`, and `SHA256SUMS`.
+4. packs it in a DMG (the app next to an Applications shortcut, window from `packaging/macos/dmg`), then signs, notarizes and staples the DMG too.
+
+When both pass, it publishes one GitHub Release with a `.dmg` and a `.zip` for each, and `SHA256SUMS`.
+
+To try a release first, push a tag like `macos/v0.11.0-rc.1`. It can point at a pull request's branch. It publishes the same files as a prerelease, which is never marked Latest.
 
 ## Checking the published plugins
 
