@@ -53,7 +53,7 @@ fetch "$ALPINE/main/aarch64/e2fsprogs-libs-1.47.4-r0.apk" aarch64/e2fsprogs-libs
 fetch "$ALPINE/main/aarch64/libcom_err-1.47.4-r0.apk" aarch64/libcom_err-1.47.4-r0.apk 423e33ca0772f9a0b889b3d566e5a4f197518580fe315b99e5d4ea4cd84ae266
 fetch "$ALPINE/main/aarch64/libeconf-0.8.8-r0.apk" aarch64/libeconf-0.8.8-r0.apk 9fc6f6a163a84104a09cea3bf2b482ccf011dd891ee181d5dba3d0288de50360
 fetch "$ALPINE/main/aarch64/musl-1.2.6-r7.apk" aarch64/musl-1.2.6-r7.apk 1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec
-fetch "$ALPINE/main/aarch64/busybox-static-1.38.0-r9.apk" aarch64/busybox-static-1.38.0-r9.apk f8bb13c6250b78d96be79ec5447fda1ef732513ea6ff6ce1a4a2d0938372e8bc
+fetch "$ALPINE/main/aarch64/busybox-static-1.38.0-r13.apk" aarch64/busybox-static-1.38.0-r13.apk 7b67f19e3bda637873475a1e7073c6f5e380ec34e12065865c58b9e308afdbcb
 
 fetch "$ALPINE/main/x86_64/linux-virt-$KVER-$KREL.apk" x86_64/linux-virt-$KVER-$KREL.apk 986dd04e86f2d05e089a704cf365baa657777340b3b0a931dbf4e41c4f35e11f
 fetch "$ALPINE/main/x86_64/cryptsetup-2.8.8-r0.apk" x86_64/cryptsetup-2.8.8-r0.apk 40d01818c32c96ca79f4dafc540a6fe45bb2f3324da759c1d682235ab699d3e8
@@ -132,7 +132,7 @@ build_arch() { # alpine-arch goarch kernel-out
     unpack_apk "$DL/$alpine/${apk}.apk" "$T/apk"
   done
   if [ "$alpine" = aarch64 ]; then
-    unpack_apk "$DL/$alpine/busybox-static-1.38.0-r9.apk" "$T/apk"
+    unpack_apk "$DL/$alpine/busybox-static-1.38.0-r13.apk" "$T/apk"
     cp -P "$T/apk/lib/ld-musl-aarch64.so.1" "$R/lib/"
     [ -e "$T/apk/lib/libc.musl-aarch64.so.1" ] && cp -P "$T/apk/lib/libc.musl-aarch64.so.1" "$R/lib/"
   else
