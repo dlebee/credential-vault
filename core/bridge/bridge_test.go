@@ -232,11 +232,11 @@ func TestDeveloperFolderNeedsApproval(t *testing.T) {
 
 func TestRecoverArgsHaveNoCode(t *testing.T) {
 	_, mem := startBridge(t, newStub())
-	got := call(t, mem, "r1", "vault.recover", `{"code":"AAAA-BBBB"}`)
+	got := call(t, mem, "r1", "vault.recover", `{"method":"touchid","code":"AAAA-BBBB"}`)
 	if got["ok"] != false {
 		t.Fatalf("code accepted: %v", got)
 	}
-	got = call(t, mem, "r2", "vault.recover", `{}`)
+	got = call(t, mem, "r2", "vault.recover", `{"method":"touchid"}`)
 	if got["ok"] != true {
 		t.Fatalf("recover %v", got)
 	}
@@ -379,7 +379,7 @@ func TestUserWaitHasNoTimeout(t *testing.T) {
 
 	done := make(chan map[string]any, 1)
 	go func() {
-		done <- callWait(t, mem, "r1", "vault.recover", "{}", 2*time.Second)
+		done <- callWait(t, mem, "r1", "vault.recover", `{"method":"touchid"}`, 2*time.Second)
 	}()
 	time.Sleep(200 * time.Millisecond)
 	select {

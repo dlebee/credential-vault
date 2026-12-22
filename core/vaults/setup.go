@@ -152,19 +152,8 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	// A security key's PIN is asked once for the whole setup.
 	ctx, forget := WithKeyPINMemo(ctx)
 	defer forget()
-	// Touch ID makes its enclave key here; any other built-in method that
-	// can register itself (Mac password, a security key, a passkey) is
-	// enrolled through its Enroller, the same as when added later.
-	var pw Enroller
-	if method != MethodTouchID {
-		e, ok := m.methods()[method].(Enroller)
-		if !ok {
-			return fmt.Errorf("%w (%q)", ErrMethodNotAvailable, method)
-		}
-		if err := e.Available(ctx); err != nil {
-			return fmt.Errorf("vaults: setup: %w", err)
-		}
-		pw = e
+	if err := m.CanEnrol(ctx, method); err != nil {
+		return fmt.Errorf("vaults: setup: %w", err)
 	}
 	release, err := m.claimSetup()
 	if err != nil {
@@ -185,70 +174,11 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 	}
 	master := p.master
 
-	var rec MethodRecord
-	if pw != nil {
-		label := "Credential Vault"
-		if method == MethodMacPassword {
-			label = ""
-		}
-		if method == MethodFIDO2 {
-			label = "Security key" // the name the person sees; Rename changes it
-			if err := awaitKey(ctx, StepSwap, m.secKeys, nil); err != nil {
-				return fmt.Errorf("vaults: setup: %w", err)
-			}
-		}
-		err = stepped(ctx, StepRegister, func() (e error) {
-			rec, e = pw.Enroll(ctx, method, label)
-			return e
-		})
-		if err != nil {
-			return fmt.Errorf("vaults: setup: %w", err)
-		}
-	} else {
-		ref, err := m.sealer.CreateKey(ctx, SealerLabel)
-		if err != nil {
-			return fmt.Errorf("vaults: setup: create sign-in key: %w", err)
-		}
-		rec = MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}
-	}
-	rollback := func() {
-		if pw == nil || method == MethodMacPassword {
-			m.abandonKey(rec.sealerRef()) // an enclave key of this Mac
-			return
-		}
-		_ = pw.Forget(context.Background(), rec)
-	}
-
 	// A new installation starts with the unlock rule "this method alone".
-	var stored *identityDisk
-	err = stepped(ctx, StepSeal, func() (e error) {
-		stored, e = m.ruleIdentity(ctx, identityDisk{Created: m.now(), Recovery: p.rec},
-			[]MethodRecord{rec}, master, 1, [][]string{{rec.ID}})
-		return e
-	})
+	stored, rollback, err := m.enrolAlone(ctx, identityDisk{Created: m.now(), Recovery: p.rec}, method, master, SetupFinishReason, "setup")
 	if err != nil {
-		rollback()
 		return fmt.Errorf("vaults: setup: %w", err)
 	}
-
-	var plain []byte
-	if pb, ok := m.methods()[method].(interface{ provenByWrap() bool }); ok && pb.provenByWrap() {
-		// Sealing just used the live method: no second approval.
-		plain = append([]byte(nil), master...)
-	} else {
-		plain, err = m.unwrapMaster(ctx, stored, SetupFinishReason)
-		if err != nil {
-			m.noteApproval(installLog, "", "setup", err)
-			rollback()
-			return fmt.Errorf("vaults: setup: %w", err)
-		}
-	}
-	if !bytes.Equal(plain, master) {
-		wipe(plain)
-		rollback()
-		return errors.New("vaults: setup: unwrapped master key did not match")
-	}
-	wipe(plain)
 	if deferred, _ := ctx.Value(deferredSetupKey{}).(bool); deferred {
 		// The wizard is not finished: keep everything in memory and write
 		// identity.json once, when its last step is done (CommitSetup).
@@ -260,6 +190,93 @@ func (m *Manager) FinishSetup(ctx context.Context, method string) error {
 		return nil
 	}
 	return m.finishWrite(stored, master, p, rollback)
+}
+
+// CanEnrol says, without a prompt, whether kind is a built-in method that can
+// be the installation's only one on this Mac. Touch ID is not checked here:
+// making its key says so ([sealer.ErrNoBiometry]).
+func (m *Manager) CanEnrol(ctx context.Context, kind string) error {
+	if kind == MethodTouchID {
+		return nil
+	}
+	e, ok := m.methods()[kind].(Enroller)
+	if !ok {
+		return fmt.Errorf("%w (%q)", ErrMethodNotAvailable, kind)
+	}
+	return e.Available(ctx)
+}
+
+// enrolAlone registers a new method of kind and returns base with that method
+// as its only one: the rule "this method alone" over master, proven to open it
+// with one approval that shows reason. Setup and recovery share it. Nothing is
+// written; the caller writes the result, or calls rollback to drop the new
+// key. On an error the new key is already dropped. action names the caller in
+// the audit when the approval is refused.
+func (m *Manager) enrolAlone(ctx context.Context, base identityDisk, kind string, master []byte, reason, action string) (stored *identityDisk, rollback func(), err error) {
+	// Touch ID makes its enclave key here; any other built-in method that
+	// can register itself (Mac password, a security key, a passkey) is
+	// enrolled through its Enroller, the same as when added later.
+	var rec MethodRecord
+	if kind == MethodTouchID {
+		ref, err := m.sealer.CreateKey(ctx, SealerLabel)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create sign-in key: %w", err)
+		}
+		rec = MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}
+	} else {
+		e, ok := m.methods()[kind].(Enroller)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w (%q)", ErrMethodNotAvailable, kind)
+		}
+		label := "Credential Vault"
+		if kind == MethodMacPassword {
+			label = ""
+		}
+		if kind == MethodFIDO2 {
+			label = "Security key" // the name the person sees; Rename changes it
+			if err := awaitKey(ctx, StepSwap, m.secKeys, nil); err != nil {
+				return nil, nil, err
+			}
+		}
+		if err := stepped(ctx, StepRegister, func() (err error) {
+			rec, err = e.Enroll(ctx, kind, label)
+			return err
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	rollback = func() {
+		if kind == MethodTouchID || kind == MethodMacPassword {
+			m.abandonKey(rec.sealerRef()) // an enclave key of this Mac
+			return
+		}
+		_ = m.methods()[kind].Forget(context.Background(), rec)
+	}
+
+	if err := stepped(ctx, StepSeal, func() (err error) {
+		stored, err = m.ruleIdentity(ctx, base, []MethodRecord{rec}, master, 1, [][]string{{rec.ID}})
+		return err
+	}); err != nil {
+		rollback()
+		return nil, nil, err
+	}
+
+	if pb, ok := m.methods()[kind].(interface{ provenByWrap() bool }); ok && pb.provenByWrap() {
+		// Sealing just used the live method: no second approval.
+		return stored, rollback, nil
+	}
+	plain, err := m.unwrapMaster(ctx, stored, reason)
+	if err != nil {
+		m.noteApproval(installLog, "", action, err)
+		rollback()
+		return nil, nil, err
+	}
+	defer wipe(plain)
+	if !bytes.Equal(plain, master) {
+		rollback()
+		return nil, nil, errors.New("unwrapped master key did not match")
+	}
+	return stored, rollback, nil
 }
 
 // finishWrite is the end of setup: the state key, identity.json, the audit

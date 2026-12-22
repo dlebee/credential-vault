@@ -40,7 +40,7 @@ err = m.Configure(ctx, "prod", vaults.ConfigureOpts{
 })
 err = m.SetMaxUnlock(time.Hour)            // 1h, 8h, or 24h; 0 uses 8h
 err = m.SetReminderLead(0)                 // 0 turns the reminder off
-err = m.Recover(ctx, code)                 // sealer key missing or ErrKeyInvalidated
+err = m.Recover(ctx, code, vaults.MethodMacPassword) // a new method replaces every old one
 err = m.NewRecoveryCode(ctx, reason, show, check) // show then check, then commit
 events := m.Events()                       // Unlocked, Reminder, Locked, Destroyed
 log, err := m.Log("prod")                  // the vault's audit log; share this pointer
@@ -68,7 +68,7 @@ Each vault then gets a random 32-byte disk key, sealed to the master key with AE
 
 `Unlock` unwraps the master key, opens that vault's disk key, and returns a copy. Wipe the copy. The manager does not keep it. The window runs from the clock supplied to `Open`.
 
-`Recover` runs only when the sealer key is gone (`ErrUnknownKey`) or invalidated (`ErrKeyInvalidated`). It probes with `Wrap`, which does not prompt. A key that still wraps returns `ErrSealerKeyUsable`. Otherwise the code opens the master key, a new sealer key wraps it, and every vault is available again without rewriting disk keys. Open windows are locked. The same code still works until `NewRecoveryCode`.
+`Recover` takes the code and the kind of a new unlock method the person chose. The code opens the master key before the new method asks anything; the new method registers, seals the master key and proves it opens it (`Recover your vaults`); then `identity.json` is written once with that method alone, and the old methods' keys are dropped. Every vault is available again without rewriting disk keys. Open windows are locked. A wrong code, a cancelled prompt or a failed write changes nothing; a wrong code and a method that was not set up are audited as `recovery.rejected`. The same code still works until `NewRecoveryCode`.
 
 `NewRecoveryCode` unwraps the master key (Touch ID), then calls `show(code)` and `check(code)`, matching Setup. The identity is rewritten only after both succeed. A cancel or a failed check leaves the previous code in place.
 
@@ -81,10 +81,10 @@ The unlock credential is global: one rule for the installation, not one per vaul
 Methods are built into the app (`Method` in `method.go`): Touch ID today, through the existing sealer port. Each method has its own `PromptOptions`; Touch ID keeps the password fallback off, as the native sheets do.
 
 - Setup is two steps, recovery code first. `BeginSetup` makes the master key and the recovery code, shows and checks the code, and keeps both in memory only (for `PendingSetupTTL`, 15 minutes): nothing is written and no key is made. `FinishSetup(method)` enrols the chosen method (Touch ID is the only one today; any other is `ErrMethodNotAvailable`), proves it opens the master key, then writes the rule format with the rule "Touch ID alone" in one write. A failed method writes nothing and keeps the code waiting. `Setup` is both at once. The engine refuses to begin on a Mac whose prompt-free check says Touch ID is not available, so no code is shown for a setup that could not finish.
-- `AdoptUnlockRule` moves an earlier installation (Touch ID wraps the master key) to the rule "Touch ID alone" with one Touch ID prompt. Only `identity.json` changes, in one atomic write, after a copy of it is kept as `identity.v1.json`. Vault files and the recovery record stay byte for byte. `RestoreTouchIDOnly` puts the copy back. The copy is dropped once the rule asks for more than Touch ID (it would open every vault with Touch ID alone) or when recovery replaces the Touch ID key. The engine offers the move at start; `CV_NO_MIGRATE` turns the offer and the move off.
+- `AdoptUnlockRule` moves an earlier installation (Touch ID wraps the master key) to the rule "Touch ID alone" with one Touch ID prompt. Only `identity.json` changes, in one atomic write, after a copy of it is kept as `identity.v1.json`. Vault files and the recovery record stay byte for byte. `RestoreTouchIDOnly` puts the copy back. The copy is dropped once the rule asks for more than Touch ID (it would open every vault with Touch ID alone) or when recovery replaces the methods. The engine offers the move at start; `CV_NO_MIGRATE` turns the offer and the move off.
 - `SetUnlockRule` replaces the rule after meeting the current one.
-- `Recover` runs only when the Touch ID key is gone for good (the Secure Enclave says so). It makes a new Touch ID key and rebuilds the person's rule as it was. It never changes the rule.
-- `ResetUnlockRule` replaces the rule with the recovery code as proof: the explicit, audited (`by=recovery-code`) way to drop a method that is lost for good. The app cannot tell a lost security key from an unplugged one, so it never decides that by itself.
+- `Recover` replaces the whole rule with "the new method alone", with the recovery code as proof. The app cannot tell a lost security key from an unplugged one, so it does not judge the old methods or keep any: the person chooses to recover, a lost or stolen key stops opening the vaults at once, and methods that still work are added again afterwards. It is audited as `unlock.rule-reset` (`by=recovery-code`) and `recovery.used`.
+- `ResetUnlockRule` replaces the rule with methods that are already registered, with the same proof and audit. The app does not offer it; `cv-fakekey` does.
 
 - `MethodsUsable` reports, per registered method, its own prompt-free check (`Method.Usable`): whether its key is still intact. It does not say whether a sensor can be used right now, and an unplugged key reports usable.
 
@@ -94,7 +94,7 @@ A Mac with no usable Touch ID (no sensor, none paired, no fingerprint enrolled) 
 
 The Mac password (`macpassword`, when `Config.MacPassword` is set) is a second Secure Enclave method: its key is approved with the login password in the system sheet, which shows the reason, so it approves actions without a confirmation window. It is not bound to the fingerprints. Setup can start with it (`FinishSetup(ctx, MethodMacPassword)`), so a Mac without Touch ID can finish setup, and it can be added, stopped and used again like the other methods. Anyone who knows the login password can meet a rule it is in, for every vault.
 
-Limitation: `Recover` only replaces a dead Touch ID key. A Mac where the Touch ID key is gone and no new one can be made, or an installation whose only method is a Mac password key that stopped working, cannot finish recovery in the app: the 12 words are still right, but nothing makes a replacement key and puts it in the rule. `ResetUnlockRule` could, after `EnrollMethod` registers a new key, but the app does not offer that yet. While a Mac password is in the rule beside Touch ID, either one still opens the vaults.
+`Recover` works whichever method was lost, as long as some method can be set up on this Mac. Limitation: on a Mac with no Touch ID, no login password and no security key at hand, the 12 words are still right but there is nothing to put in the rule, so recovery is refused with nothing changed.
 
 ## Recovery code
 
@@ -147,6 +147,6 @@ Audit kinds include `vault.created`, `vault.configured`, `vault.unlocked`, `vaul
 - HKDF is not a memory-hard KDF. Argon2id from the recovery-code lab needs `golang.org/x/crypto`, which this brief does not allow. The 128-bit code is the barrier.
 - Wiping key bytes is best-effort. `crypto/aes` and HKDF can retain copies.
 - A dropped `Events` send is silent. A UI that falls behind should also call `List`.
-- `Recover` deletes the old sealer key after the new identity is durable. A failed delete leaves an invalidated key the file no longer names (`cause=old-key-remains` on the audit record).
+- `Recover` deletes the old methods' keys after the new identity is durable. A failed delete leaves a key the file no longer names (`cause=old-key-remains` on the audit record).
 - If auditing Setup fails, the identity and the new sealer key are removed. The audit line for that attempt can remain.
 - Two `Manager` values on one root will break the audit log's single-writer rule.

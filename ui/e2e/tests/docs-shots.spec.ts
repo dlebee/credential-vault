@@ -50,10 +50,8 @@ test.describe("plugins and everyday screens", () => {
     await openVaultFromTable(page, "prod");
     await pluginTab(page, /^GitHub CLI\b/, /Signed in to GitHub as/);
     await shot(page, "docs-gh");
-    await pluginTab(page, /^Git\b/, "Signed in with");
+    await pluginTab(page, /^Git\b/, "git on this Mac goes through this vault");
     await shot(page, "docs-git-hosts");
-    await page.getByRole("tab", { name: "Setup", exact: true }).click();
-    await shot(page, "docs-git-setup");
     await pluginTab(page, /^Kubernetes\b/, "Try it");
     await shot(page, "docs-k8s");
     await main(page).getByRole("button", { name: "Add clusters", exact: true }).click();

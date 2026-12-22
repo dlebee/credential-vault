@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { emptyHome } from "./helpers/server";
 
 const seeds = ["empty", "two-vaults", "all-plugins", "recovery"] as const;
 
@@ -25,6 +26,7 @@ export default function globalSetup() {
       stdio: "inherit",
       env: {
         ...process.env,
+        ...emptyHome(seedTmp),
         TMPDIR: seedTmp,
         TMP: seedTmp,
         TEMP: seedTmp,

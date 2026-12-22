@@ -9,7 +9,7 @@ import { useStepFlow } from "../stepflow.jsx";
  * (shown and checked in native sheets), then the main unlock method. Nothing
  * is saved until the method is set up, so the method choice can be retried.
  */
-export function SetupContainer({ bridge, step, setStep, pending, setPending, pendingRef, onOpenVaults, onTouchId, refreshVaults, onHold }) {
+export function SetupContainer({ bridge, step, setStep, pending, setPending, pendingRef, onOpenVaults, refreshVaults, onHold }) {
   const screen = useScreenState();
   const [options, setOptions] = useState(null);
   const steps = useStepFlow(bridge);
@@ -137,16 +137,6 @@ export function SetupContainer({ bridge, step, setStep, pending, setPending, pen
       }}
       onCheckAgain={loadOptions}
       onOpenVaults={onOpenVaults}
-      onRecover={() =>
-        screen.run(
-          "recover",
-          async () => {
-            await bridge.call("vault.recover", {});
-            await refreshVaults();
-          },
-          { touchId: false, onTouchId }
-        )
-      }
     />
   );
 }

@@ -203,6 +203,14 @@ func (f *fix) unlock(name, reason string, d time.Duration) []byte {
 	return key
 }
 
+// recover sets Touch ID up again with code; proving it takes one more
+// approval.
+func (f *fix) recover(code string) error {
+	f.t.Helper()
+	f.script(biometric.Approved)
+	return f.m.Recover(context.Background(), code, vaults.MethodTouchID)
+}
+
 func take(t *testing.T, ch <-chan vaults.Event) vaults.Event {
 	t.Helper()
 	select {
@@ -799,7 +807,7 @@ func TestDestroyAll(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("installation ok %v err %v", ok, err)
 	}
-	if err := f.m.Recover(context.Background(), firstCode); !errors.Is(err, vaults.ErrNoInstallation) {
+	if err := f.m.Recover(context.Background(), firstCode, vaults.MethodTouchID); !errors.Is(err, vaults.ErrNoInstallation) {
 		t.Fatalf("recover after destroy all: %v", err)
 	}
 
@@ -810,10 +818,10 @@ func TestDestroyAll(t *testing.T) {
 		t.Fatal("fresh installation did not issue a new recovery code")
 	}
 	f.enc.SimulateEnrollmentChange()
-	if err := f.m.Recover(context.Background(), firstCode); !errors.Is(err, vaults.ErrWrongCode) {
+	if err := f.m.Recover(context.Background(), firstCode, vaults.MethodTouchID); !errors.Is(err, vaults.ErrWrongCode) {
 		t.Fatalf("old code: %v", err)
 	}
-	if err := f.m.Recover(context.Background(), secondCode); err != nil {
+	if err := f.recover(secondCode); err != nil {
 		t.Fatalf("new code: %v", err)
 	}
 }
@@ -852,11 +860,11 @@ func TestRecoverAfterEnrollmentChange(t *testing.T) {
 	}
 	shown := len(f.bio.Requests())
 	typed := strings.ToLower(strings.ReplaceAll(code, "-", " "))
-	if err := f.m.Recover(context.Background(), typed); err != nil {
+	if err := f.recover(typed); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.bio.Requests()) != shown {
-		t.Fatal("recover prompted")
+	if len(f.bio.Requests()) != shown+1 {
+		t.Fatal("recover did not prove the new key with one prompt")
 	}
 	list, err := f.m.List()
 	if err != nil || len(list) != 2 {
@@ -903,7 +911,7 @@ func TestWrongRecoveryCode(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := f.m.Recover(context.Background(), tc.code)
+			err := f.m.Recover(context.Background(), tc.code, vaults.MethodTouchID)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("error %v", err)
 			}
@@ -916,7 +924,7 @@ func TestWrongRecoveryCode(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Fatal("a rejected code changed identity.json")
 	}
-	if err := f.m.Recover(context.Background(), code); err != nil {
+	if err := f.recover(code); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -943,7 +951,7 @@ func TestNewRecoveryCode(t *testing.T) {
 		t.Fatalf("cancel error %v", err)
 	}
 	f.enc.SimulateEnrollmentChange()
-	if err := f.m.Recover(context.Background(), code1); err != nil {
+	if err := f.recover(code1); err != nil {
 		t.Fatalf("code still works after a cancelled rotation: %v", err)
 	}
 
@@ -966,44 +974,14 @@ func TestNewRecoveryCode(t *testing.T) {
 	assertNoSecret(t, f.root, code1, code2, strings.ReplaceAll(code2, "-", ""))
 
 	f.enc.SimulateEnrollmentChange()
-	if err := f.m.Recover(context.Background(), code1); !errors.Is(err, vaults.ErrWrongCode) {
+	if err := f.m.Recover(context.Background(), code1, vaults.MethodTouchID); !errors.Is(err, vaults.ErrWrongCode) {
 		t.Fatalf("retired code: %v", err)
 	}
-	if err := f.m.Recover(context.Background(), code2); err != nil {
+	if err := f.recover(code2); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(key, f.unlock("prod", "unlock prod", 0)) {
 		t.Fatal("disk key changed across recovery-code rotation")
-	}
-}
-
-func TestRecoverRefusedWhenKeyWorks(t *testing.T) {
-	t.Parallel()
-	f := newFix(t)
-	code := f.setup()
-	f.create("prod", vaults.Options{})
-	before, err := os.ReadFile(filepath.Join(f.root, "identity.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	shown := len(f.bio.Requests())
-	err = f.m.Recover(context.Background(), code)
-	if !errors.Is(err, vaults.ErrSealerKeyUsable) {
-		t.Fatalf("error %v", err)
-	}
-	if len(f.bio.Requests()) != shown {
-		t.Fatal("a live key prompted")
-	}
-	after, err := os.ReadFile(filepath.Join(f.root, "identity.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatal("refused recovery changed identity.json")
-	}
-	f.script(biometric.Approved)
-	if key := f.unlock("prod", "unlock prod", 0); len(key) != 32 {
-		t.Fatal("unlock after refused recovery failed")
 	}
 }
 
@@ -1387,7 +1365,7 @@ func TestNewRecoveryCodeCancelSheetKeepsOld(t *testing.T) {
 	}
 
 	f.enc.SimulateEnrollmentChange()
-	if err := f.m.Recover(context.Background(), code1); err != nil {
+	if err := f.recover(code1); err != nil {
 		t.Fatalf("old code after cancelled show: %v", err)
 	}
 }
@@ -1411,10 +1389,10 @@ func TestNewRecoveryCodeCheckCancelKeepsOld(t *testing.T) {
 	}
 
 	f.enc.SimulateEnrollmentChange()
-	if err := f.m.Recover(context.Background(), shown); !errors.Is(err, vaults.ErrWrongCode) {
+	if err := f.m.Recover(context.Background(), shown, vaults.MethodTouchID); !errors.Is(err, vaults.ErrWrongCode) {
 		t.Fatalf("uncommitted code recovered: %v", err)
 	}
-	if err := f.m.Recover(context.Background(), code1); err != nil {
+	if err := f.recover(code1); err != nil {
 		t.Fatalf("old code after cancelled check: %v", err)
 	}
 }

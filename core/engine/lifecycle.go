@@ -132,13 +132,8 @@ func (e *Engine) SetupFinish(ctx context.Context, method string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if method == vaults.MethodTouchID && e.TouchIDAvailability(ctx) == biometric.NotAvailable {
-		return fmt.Errorf("engine: setup: %w", sealer.ErrNoBiometry)
-	}
-	if method == vaults.MethodMacPassword {
-		if err := e.macPasswordAvailable(ctx); err != nil {
-			return fmt.Errorf("engine: setup: %w", err)
-		}
+	if err := e.canSetUp(ctx, method); err != nil {
+		return fmt.Errorf("engine: setup: %w", err)
 	}
 	ctx, doneFlow, err := e.beginUnlockFlow(ctx)
 	if err != nil {
@@ -153,6 +148,20 @@ func (e *Engine) SetupFinish(ctx context.Context, method string) error {
 		return nil
 	}
 	return e.finishSetupTail()
+}
+
+// canSetUp refuses, without a prompt, a method that cannot be used on this Mac
+// now, before setup or recovery makes a key or asks for anything.
+func (e *Engine) canSetUp(ctx context.Context, method string) error {
+	switch method {
+	case vaults.MethodTouchID:
+		if e.TouchIDAvailability(ctx) == biometric.NotAvailable {
+			return sealer.ErrNoBiometry
+		}
+	case vaults.MethodMacPassword:
+		return e.macPasswordAvailable(ctx)
+	}
+	return e.vaults.CanEnrol(ctx, method)
 }
 
 // SetupCommit writes the installation the wizard built, once, when its last
@@ -479,22 +488,39 @@ func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 	return e.vaults.DestroyAll(ctx, reason)
 }
 
-// Recover asks for the recovery code in a native prompt and restores vaults.
-// The code never crosses the UI bridge. The returned count is how many
-// vaults the installation holds after recovery.
-func (e *Engine) Recover(ctx context.Context) (int, error) {
+// Recover asks for the recovery code in a native prompt, then sets up method
+// as the only unlock method (see [vaults.Manager.Recover]). The code never
+// crosses the UI bridge. A method this Mac cannot use is refused before the
+// code is asked. Steps are published as [EventUnlockStep]: "approve" is the
+// code. The returned count is how many vaults the installation holds.
+func (e *Engine) Recover(ctx context.Context, method string) (int, error) {
 	if e == nil {
 		return 0, errors.New("engine: nil engine")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	code, err := e.prompt.AskRecoveryCode(ctx)
+	if done, err := e.SetupDone(); err != nil {
+		return 0, err
+	} else if !done {
+		return 0, fmt.Errorf("engine: recover: %w", vaults.ErrNoInstallation)
+	}
+	if err := e.canSetUp(ctx, method); err != nil {
+		return 0, fmt.Errorf("engine: recover: %w", err)
+	}
+	ctx, doneFlow, err := e.beginUnlockFlow(ctx)
 	if err != nil {
 		return 0, err
 	}
+	defer doneFlow()
+	e.emit(Event{Kind: EventUnlockStep, Reason: vaults.StepApprove, State: vaults.StateActive})
+	code, err := e.prompt.AskRecoveryCode(ctx)
+	if err != nil {
+		e.emit(Event{Kind: EventUnlockStep, Reason: vaults.StepApprove, State: vaults.StateFailed, Error: err.Error()})
+		return 0, err
+	}
 	defer wipe(code)
-	if err := e.vaults.Recover(ctx, string(code)); err != nil {
+	if err := e.vaults.Recover(ctx, string(code), method); err != nil {
 		return 0, err
 	}
 	list, err := e.vaults.List()

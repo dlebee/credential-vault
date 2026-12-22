@@ -733,16 +733,69 @@ describe("screens", () => {
     const rec = await mount("#/DSetRecovery", wrong);
     const recover = [...rec.root.querySelectorAll("button")].find((b) => b.textContent.includes("Recover vaults"));
     recover.click();
+    await waitFor(() => text(rec.root).includes("Choose a new way to unlock"));
+    [...rec.root.querySelectorAll("button")].find((b) => b.textContent === "Use Touch ID").click();
     await waitFor(() => text(rec.root).includes("That recovery code does not match this Mac."));
     expect(text(rec.root)).toContain("That recovery code does not match this Mac.");
   });
 
-  it("shows Recovered n vaults after recover", async () => {
-    const { root } = await mount("#/DSetRecovery");
-    const recover = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Recover vaults"));
-    recover.click();
+  const buttonOf = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+
+  it("recovers with the method the person picks, after saying what it replaces", async () => {
+    const bridge = createFakeBridge({ macPassword: "available" });
+    bridge.state.unlock.slots = [["touchid", "fido2"]];
+    bridge.state.unlock.methods.push({ id: "fido2", kind: "fido2", label: "Blue key", inRule: true, usable: true });
+    const asked = [];
+    const inner = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      if (cmd === "vault.recover") asked.push(args);
+      return inner(cmd, args);
+    };
+    const { root } = await mount("#/DSetRecovery", bridge);
+    buttonOf(root, "Recover vaults…").click();
+    await waitFor(() => text(root).includes("Choose a new way to unlock"));
+    expect(text(root)).toContain("It replaces what opens your vaults now: Touch ID, Blue key.");
+    expect(asked).toEqual([]);
+    // The Mac password warns first, as in setup.
+    buttonOf(root, "Use Mac password").click();
+    await waitFor(() => text(root).includes("Anyone who knows this Mac's login password"));
+    expect(asked).toEqual([]);
+    buttonOf(root, "Use Mac password").click();
     await waitFor(() => text(root).includes("Recovered 3 vaults"));
+    expect(asked).toEqual([{ method: "macpassword", paced: false }]);
+    expect(text(root)).toContain("Mac password is now the only way to unlock.");
+    expect(text(root)).not.toContain("Choose a new way to unlock");
+  });
+
+  it("recovers with a security key step by step, and says why a step failed", async () => {
+    const bridge = createFakeBridge({ securityKey: "available" });
+    const { root } = await mount("#/DSetRecovery", bridge);
+    buttonOf(root, "Recover vaults…").click();
+    await waitFor(() => buttonOf(root, "Use security key"));
+    buttonOf(root, "Use security key").click();
+    await waitFor(() => text(root).includes("Recover with a security key"));
+    const steps = [...root.querySelectorAll("ol li")].map((li) => li.querySelector(".lg-label").textContent);
+    expect(steps[0]).toBe("Enter your 12 recovery words");
+    expect(steps[1]).toBe("Plug in your security key");
+    bridge.state.fail["vault.recover"] = "That recovery code does not match this Mac.";
+    buttonOf(root, "Start").click();
+    await waitFor(() => buttonOf(root, "Try again"));
+    expect(text(root)).toContain("That recovery code does not match this Mac.");
+    delete bridge.state.fail["vault.recover"];
+    buttonOf(root, "Try again").click();
+    await waitFor(() => text(root).includes("Vaults recovered"));
+    expect(text(root)).toContain("Recovered 3 vaults. Security key is now the only way to unlock.");
+    buttonOf(root, "Finish").click();
+    await waitFor(() => !root.querySelector(".um-flow"));
     expect(text(root)).toContain("Recovered 3 vaults");
+  });
+
+  it("says on first run that there is nothing to recover yet", async () => {
+    const bridge = createFakeBridge({ setup: false, vaults: [] });
+    const { root } = await mount("#/DVaults", bridge);
+    buttonOf(root, "Recover vaults…").click();
+    await waitFor(() => text(root).includes("Nothing to recover on this Mac yet"));
+    expect(text(root)).toContain("Copy the .cv folder from your old Mac's home folder first, then open the app again.");
   });
 
   it("pairs and unpairs an MCP app", async () => {

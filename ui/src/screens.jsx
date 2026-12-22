@@ -121,32 +121,24 @@ function StartOver({ onConfirm }) {
   );
 }
 
-export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onRecover, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, onStartOver }) {
-  const current = step;
+/** methodRows is what the core's setup options say about each method: one row
+ * per method, built the same way as "Add a method" on the Unlock methods
+ * screen. Every method's name comes from the core (the method itself). */
+function methodRows(options) {
   const methods = asArray(pick(options, "methods", "Methods"));
-  const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
-  const touch = methods.find((m) => pick(m, "kind", "Kind") === "touchid");
-  // Every method's name comes from the core (the method itself).
-  const nameOf = (kind) => {
-    const m = methods.find((x) => pick(x, "kind", "Kind") === kind);
-    return (m && pick(m, "name", "Name")) || kind;
-  };
-  const touchState = touchIdNow(touch ? pick(touch, "availability", "Availability") : "");
-  const pw = methods.find((m) => pick(m, "kind", "Kind") === "macpassword" && pick(m, "built", "Built"));
-  // One row per method, built the same way as "Add a method" on the Unlock
-  // methods screen: a one-line summary, the same button for every method
-  // that can be used, a plain reason or "Coming soon" otherwise.
-  const rows = ["touchid", "macpassword", "fido2", "passkey"]
+  return ["touchid", "macpassword", "fido2", "passkey"]
     .map((kind) => methods.find((m) => pick(m, "kind", "Kind") === kind))
     .filter(Boolean)
     .map((m) => {
       const kind = pick(m, "kind", "Kind");
+      const plain = pick(m, "name", "Name") || kind;
       const built = !!pick(m, "built", "Built");
       const avail = pick(m, "availability", "Availability");
       let ok = built && avail === "available";
       let reason = "";
       let note = "";
       if (kind === "touchid") {
+        const touchState = touchIdNow(avail);
         ok = built && touchState.ok;
         if (avail === "not-available") reason = "No Touch ID on this Mac";
         if (avail === "locked-out") note = "Touch ID is locked after too many tries; unlock your Mac with its password first.";
@@ -156,9 +148,14 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
       } else if (built && !ok) {
         reason = pick(m, "reason", "Reason") || "Can't be used right now";
       }
-      return { kind, name: title(nameOf(kind)), built, ok, reason, note, detail: pick(m, "detail", "Detail") || "" };
+      return { kind, plain, name: title(plain), built, ok, reason, note, detail: pick(m, "detail", "Detail") || "" };
     });
-  const anyOk = rows.some((r) => r.ok);
+}
+
+/** MethodChoices lists the methods to start with, for setup and recovery: a
+ * one-line summary, the same button for every method that can be used, a plain
+ * reason or "Coming soon" otherwise. */
+function MethodChoices({ rows, pending, onChoose }) {
   const [chosen, setChosen] = useState("");
   const [confirm, setConfirm] = useState("");
   const choose = (kind) => {
@@ -166,6 +163,68 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
     setChosen(kind);
     onChoose(kind);
   };
+  return (
+    <ul class="um-list setup-methods" role="list" aria-label="Unlock methods">
+      {rows.map((r) => {
+        const warning = addWarning(r.kind);
+        const asking = confirm === r.kind && r.ok;
+        return (
+          <li key={r.kind} class="um-row" role="listitem" aria-label={r.name} aria-disabled={r.ok ? undefined : "true"} data-state={r.ok ? "ready" : r.built ? "unavailable" : "soon"}>
+            <span class="um-name">
+              <span class="body-strong">{r.name}</span>
+              {r.kind === "touchid" && r.ok ? <span class="badge um-rec">Recommended</span> : null}
+              <InfoToggle label={"About " + r.name}>
+                <MethodNotes kind={r.kind} />
+                {warning && r.kind !== "passkey" ? <span class="info-line">{warning}</span> : null}
+                {r.note ? <span class="info-line">{r.note}</span> : null}
+                {!r.built ? <span class="info-line">Not in this build of Credential Vault yet.</span> : null}
+                {r.detail ? <span class="info-line">Details: {r.detail}</span> : null}
+                <span class="info-line">You can add more methods later, on Unlock methods.</span>
+              </InfoToggle>
+            </span>
+            <span class="um-state small mut">{!r.built ? "" : r.ok ? METHOD_SUMMARY[r.kind] : r.reason}</span>
+            <span class="um-actions">
+              {asking ? (
+                <>
+                  <button type="button" class="btn q s" onClick={() => setConfirm("")} disabled={pending}>
+                    Cancel
+                  </button>
+                  <button type="button" class="btn p s" onClick={() => choose(r.kind)} disabled={pending}>
+                    {"Use " + r.plain}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  class={r.ok ? "btn p s" : "btn s um-off"}
+                  onClick={() => (warning ? setConfirm(r.kind) : choose(r.kind))}
+                  disabled={pending || !r.ok}
+                >
+                  {pending && chosen === r.kind ? waitingFor(r.plain) : !r.built ? "Coming soon" : "Use " + r.plain}
+                </button>
+              )}
+            </span>
+            {asking ? (
+              <span class="um-confirm small" role="note">
+                {warning}
+              </span>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function SetupScreen({ step, pending, options, error, onStart, onChoose, onCheckAgain, onOpenVaults, onDismissError, flow, flowKeys, onFlowStart, onFlowBack, onFlowCancel, onFlowFinish, onFlowAnother, onFlowGo, onStartOver }) {
+  const current = step;
+  // This screen only shows when this Mac has no installation to recover.
+  const [noData, setNoData] = useState(false);
+  const methods = asArray(pick(options, "methods", "Methods"));
+  const canFinish = options ? !!pick(options, "canFinish", "CanFinish") : true;
+  const pw = methods.find((m) => pick(m, "kind", "Kind") === "macpassword" && pick(m, "built", "Built"));
+  const rows = methodRows(options);
+  const anyOk = rows.some((r) => r.ok);
   return (
     <main class="page setup-page">
       <div class={"setup-card" + (current === 2 && flow ? " wide" : "")}>
@@ -233,55 +292,7 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
               Pick the main way to open your vaults. It is one setting for the whole app, and every vault still keeps its own key and its own lock. Your
               recovery code always works too.
             </p>
-            <ul class="um-list setup-methods" role="list" aria-label="Unlock methods">
-              {rows.map((r) => {
-                const warning = addWarning(r.kind);
-                const asking = confirm === r.kind && r.ok;
-                return (
-                  <li key={r.kind} class="um-row" role="listitem" aria-label={r.name} aria-disabled={r.ok ? undefined : "true"} data-state={r.ok ? "ready" : r.built ? "unavailable" : "soon"}>
-                    <span class="um-name">
-                      <span class="body-strong">{r.name}</span>
-                      {r.kind === "touchid" && r.ok ? <span class="badge um-rec">Recommended</span> : null}
-                      <InfoToggle label={"About " + r.name}>
-                        <MethodNotes kind={r.kind} />
-                        {warning && r.kind !== "passkey" ? <span class="info-line">{warning}</span> : null}
-                        {r.note ? <span class="info-line">{r.note}</span> : null}
-                        {!r.built ? <span class="info-line">Not in this build of Credential Vault yet.</span> : null}
-                        {r.detail ? <span class="info-line">Details: {r.detail}</span> : null}
-                        <span class="info-line">You can add more methods later, on Unlock methods.</span>
-                      </InfoToggle>
-                    </span>
-                    <span class="um-state small mut">{!r.built ? "" : r.ok ? METHOD_SUMMARY[r.kind] : r.reason}</span>
-                    <span class="um-actions">
-                      {asking ? (
-                        <>
-                          <button type="button" class="btn q s" onClick={() => setConfirm("")} disabled={pending}>
-                            Cancel
-                          </button>
-                          <button type="button" class="btn p s" onClick={() => choose(r.kind)} disabled={pending}>
-                            {"Use " + nameOf(r.kind)}
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          class={r.ok ? "btn p s" : "btn s um-off"}
-                          onClick={() => (warning ? setConfirm(r.kind) : choose(r.kind))}
-                          disabled={pending || !r.ok}
-                        >
-                          {pending && chosen === r.kind ? waitingFor(nameOf(r.kind)) : !r.built ? "Coming soon" : "Use " + nameOf(r.kind)}
-                        </button>
-                      )}
-                    </span>
-                    {asking ? (
-                      <span class="um-confirm small" role="note">
-                        {warning}
-                      </span>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
+            <MethodChoices rows={rows} pending={pending} onChoose={onChoose} />
             <p class="mut small">You can add more methods later, on Unlock methods.</p>
             {!anyOk ? (
               <p class="mut small" role="note">
@@ -303,10 +314,15 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
             <button type="button" class="btn p" onClick={onStart} disabled={pending || !canFinish}>
               Get started
             </button>
-            <button type="button" class="btn q" onClick={onRecover}>
+            <button type="button" class="btn q" onClick={() => setNoData(true)}>
               Recover vaults…
             </button>
           </div>
+        ) : null}
+        {current === 0 && noData ? (
+          <p class="small" role="status">
+            Nothing to recover on this Mac yet. Copy the .cv folder from your old Mac's home folder first, then open the app again.
+          </p>
         ) : null}
         {current === 2 && !anyOk ? (
           <div class="setup-actions">
@@ -2726,7 +2742,51 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimar
   );
 }
 
-export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onConfirmTrust, onCancelTrust, refused, onDestroyAll, error, onDismissError, recovered, trusted }) {
+const RECOVERY_WORDS_STEP = ["Enter your 12 recovery words", "Type them in the window that opened.", "They prove these vaults are yours."];
+
+/** RecoverPanel: pick the new unlock method, then the 12 words (in a native
+ * window), then the new method proves itself. It replaces the old methods. */
+function RecoverPanel({ options, old, pending, flow, recoveredText, onChoose, onCancel, onFlowStart, onFlowBack, onFlowCancel, onFlowGo, onFlowFinish }) {
+  if (flow) {
+    return (
+      <StepFlow
+        name="security key"
+        kind={flow.kind}
+        approveWords={RECOVERY_WORDS_STEP}
+        heading={flow.phase === "done" ? "Vaults recovered" : "Recover with a security key"}
+        intro={flow.phase === "ready" ? "Nothing changes until the last step. You can go back and pick another method, or cancel, at any point." : ""}
+        steps={flow.steps}
+        phase={flow.phase}
+        error={flow.error}
+        doneText={recoveredText}
+        onGo={onFlowGo}
+        onStart={onFlowStart}
+        onBack={onFlowBack}
+        onCancel={onFlowCancel}
+        onFinish={onFlowFinish}
+      />
+    );
+  }
+  return (
+    <section class="um-flow" aria-label="Recover vaults">
+      <h2 class="um-h">Choose a new way to unlock</h2>
+      <p class="small">
+        {old.length ? "It replaces what opens your vaults now: " + old.join(", ") + "." : "It replaces every method that opens your vaults now."} You can add
+        more methods afterwards, on Unlock methods.
+      </p>
+      <p class="mut small">You need your 12 recovery words. Nothing changes until the new method works.</p>
+      <MethodChoices rows={methodRows(options)} pending={pending} onChoose={onChoose} />
+      {pending ? <p class="small" role="status">Continue in the window that opened.</p> : null}
+      <div class="um-flow-actions">
+        <button type="button" class="btn q s" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </section>
+  );
+}
+
+export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, onTrust, onConfirmTrust, onCancelTrust, refused, onDestroyAll, error, onDismissError, recovered, trusted, recover }) {
   return (
     <main class="page">
       <div class="page-head">
@@ -2744,12 +2804,13 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
       {shown ? (
         <p role="status">The recovery code is shown in a native sheet.</p>
       ) : null}
-      {recovered != null ? (
-        <p role="status">Recovered {recovered} vaults</p>
+      {recovered != null && !recover ? (
+        <p role="status">{recovered}</p>
       ) : null}
       {trusted != null ? (
         <p role="status">Trusted {trusted} files as they are now</p>
       ) : null}
+      {recover ? <RecoverPanel {...recover} pending={pending === "recover"} /> : null}
 
       <section>
         <h2 class="h" style={{ fontSize: "16px" }}>
@@ -2758,9 +2819,9 @@ export function SettingsRecovery({ pending, shown, setup, onRecover, onNewCode, 
         <div class="setting-row">
           <div class="copy">
             <div class="body-strong">Recover vaults</div>
-            <div class="mut small">If your unlock methods no longer open them (a new Mac, changed fingerprints, a lost key), this brings every vault back at once with your recovery code.</div>
+            <div class="mut small">If you can't unlock any more (changed fingerprints, a lost key, a new Mac with your .cv folder copied over), your recovery code sets up a new unlock method and brings every vault back. It replaces the methods you have now.</div>
           </div>
-          <button type="button" class="btn s" onClick={onRecover}>
+          <button type="button" class="btn s" onClick={onRecover} disabled={!!pending || !!recover}>
             Recover vaults…
           </button>
         </div>
