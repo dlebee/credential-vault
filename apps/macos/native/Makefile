@@ -13,7 +13,8 @@ ARCH ?= $(shell uname -m | sed s/x86_64/amd64/)
 ifeq ($(filter $(ARCH),arm64 amd64),)
 $(error ARCH must be arm64 or amd64)
 endif
-SWIFT_TARGET := $(if $(filter amd64,$(ARCH)),-target x86_64-apple-macos14.0)
+# macOS 14 is the oldest the app supports (Info.plist): newer calls need #available.
+SWIFT_TARGET := -target $(if $(filter amd64,$(ARCH)),x86_64,arm64)-apple-macos14.0
 SWIFTC := swiftc -O -parse-as-library -emit-library -static $(SWIFT_TARGET)
 # Switching ARCH rebuilds every library.
 STAMP := $(NATIVE).arch-$(ARCH)
