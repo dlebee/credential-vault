@@ -27,7 +27,7 @@ git push origin macos/v0.7.0
 The `release-macos` workflow, on one macOS runner:
 
 1. builds the vault images (kernel and initramfs, pinned downloads, no Docker), the UI and the engine with `make -C apps/macos/packaging app VERSION=<version>`, and checks that no plugins and no test hooks are in the bundle;
-2. signs it with the Developer ID, using the hardened runtime, a secure timestamp and `entitlements.release.plist` (virtualization);
+2. signs it with the Developer ID, using the hardened runtime, a secure timestamp and `entitlements.release.plist` (virtualization, and the executable memory that compiled plugins need);
 3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
 4. packs it in a DMG (the app next to an Applications shortcut, window from `packaging/macos/dmg`), then signs, notarizes and staples the DMG too;
 5. publishes a GitHub Release with the `.dmg`, a `.zip`, and `SHA256SUMS`.
