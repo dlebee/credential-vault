@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { text } from "./helpers.jsx";
 
@@ -61,6 +62,23 @@ describe("throwaway login box button", () => {
     button().click();
     await settle();
     expect(calls).toEqual(["get"]);
+  });
+
+  it("puts the failure on its own line, and never shrinks the code", async () => {
+    const { root, show, button } = await setup();
+    const why = "GitHub is limiting requests from your network. Try again after 8:02 PM.";
+    show({ available: false, open: false, canGet: true, getError: why, get: async () => {} });
+    const row = root.querySelector(".cv-device > .code-row");
+    const alert = row.querySelector("[role=alert]");
+    expect(alert.textContent).toBe(why);
+    expect([...row.children].map((n) => n.className)).toEqual(["code-large", "btn q s", "btn q s", "cv-text error"]);
+    expect(button().disabled).toBe(false);
+    // happy-dom has no layout engine, so check the rules that place them.
+    const css = readFileSync(process.cwd() + "/src/styles.css", "utf8");
+    expect(css).toMatch(/\.cv-device \.code-row \{[^}]*flex-wrap: wrap;/);
+    expect(css).toMatch(/\.cv-device \.code-row > \.code-large \{[^}]*flex: none;/);
+    expect(css).toMatch(/\.cv-device \.code-row > \.btn \{[^}]*flex: none;/);
+    expect(css).toMatch(/\.cv-device \.code-row > \.cv-text \{[^}]*flex: 0 0 100%;/);
   });
 
   it("in a dev build without a local image, says how to build it", async () => {

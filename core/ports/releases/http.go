@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 func (g *GitHub) getJSON(ctx context.Context, base *url.URL, raw string, dest any) error {
@@ -68,6 +69,10 @@ func (g *GitHub) getStream(ctx context.Context, base *url.URL, raw string, limit
 	if resp.StatusCode == http.StatusNotFound {
 		discard(resp)
 		return nil, resp.Header, fmt.Errorf("releases: GET %s: %w", raw, ErrNotFound)
+	}
+	if limit := rateLimit(resp.StatusCode, resp.Header, time.Now()); limit != nil {
+		discard(resp)
+		return nil, resp.Header, fmt.Errorf("releases: GET %s: %w", raw, limit)
 	}
 	if resp.StatusCode != http.StatusOK {
 		slurp, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
