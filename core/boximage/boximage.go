@@ -1,8 +1,9 @@
 // Package boximage gets the throwaway login box's image: on first use the
 // app downloads it from the official repository's release
 // loginbox/v<Version>, checks it, and installs it into <root>/loginbox.
-// Once it is there it stays; a new app version that names a new image
-// version fetches that one.
+// The installed folder records its version. An app that uses another version
+// counts it as not installed, fetches its own on the next use, and deletes
+// the old one once the new one is in place.
 //
 // The checks are those of plugin releases: the repository id is pinned by
 // the release source, the release must be immutable, and every asset must
@@ -50,6 +51,8 @@ const (
 	diskFile      = "disk.img"
 	sumsFile      = "SHA256SUMS"
 	installedSums = "loginbox.SHA256SUMS"
+	versionFile   = "VERSION"
+	tmpPrefix     = ".loginbox-get-"
 	partPrefix    = "disk.img.zst."
 	// maxSums bounds the checksum files read into memory.
 	maxSums = 64 << 10
@@ -94,9 +97,14 @@ type Fetcher struct {
 	running bool
 }
 
-// Installed reports whether an image is in Dir (the three files the box
-// boots). It does not hash them: they were checked when installed.
+// Installed reports whether this app's image version is in Dir: the three
+// files the box boots and a matching VERSION. It does not hash them: they
+// were checked when installed.
 func (f *Fetcher) Installed() bool {
+	v, err := os.ReadFile(filepath.Join(f.Dir, versionFile))
+	if err != nil || strings.TrimSpace(string(v)) != f.version() {
+		return false
+	}
 	for _, n := range []string{kernelFile, initrdFile, diskFile} {
 		st, err := os.Stat(filepath.Join(f.Dir, n))
 		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
@@ -104,6 +112,38 @@ func (f *Fetcher) Installed() bool {
 		}
 	}
 	return true
+}
+
+// Clean removes what an interrupted fetch left next to Dir. Call it at
+// start, before any fetch. An image moved aside by a swap that did not
+// finish is put back.
+func (f *Fetcher) Clean() error {
+	if f.Dir == "" {
+		return nil
+	}
+	parent := filepath.Dir(f.Dir)
+	ents, err := os.ReadDir(parent)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		if e.IsDir() && strings.HasPrefix(e.Name(), tmpPrefix) {
+			errs = append(errs, os.RemoveAll(filepath.Join(parent, e.Name())))
+		}
+	}
+	old := f.Dir + oldSuffix
+	if _, err := os.Lstat(old); err == nil {
+		if _, err := os.Lstat(f.Dir); errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, os.Rename(old, f.Dir))
+		} else {
+			errs = append(errs, os.RemoveAll(old))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (f *Fetcher) version() string {
@@ -172,7 +212,7 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(parent, ".loginbox-get-")
+	tmp, err := os.MkdirTemp(parent, tmpPrefix)
 	if err != nil {
 		return err
 	}
@@ -214,7 +254,7 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 			return err
 		}
 	}
-	// The installed folder: the three files and their sums.
+	// The installed folder: the three files, their sums and the version.
 	out := filepath.Join(tmp, "ready") // not "image": APFS is case-insensitive and "Image" is a file here
 	if err := os.Mkdir(out, 0o755); err != nil {
 		return err
@@ -225,6 +265,9 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 		}
 	}
 	if err := os.WriteFile(filepath.Join(out, sumsFile), inst, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, versionFile), []byte(f.version()+"\n"), 0o644); err != nil {
 		return err
 	}
 	return swapIn(out, f.Dir)
@@ -388,10 +431,14 @@ func matchDigest(name string, h hash.Hash, digest string) error {
 	return nil
 }
 
+// oldSuffix names the previous image while a swap runs.
+const oldSuffix = ".old"
+
 // swapIn replaces dst with src in one rename, keeping the old folder until
-// the new one is in place.
+// the new one is in place. A box still running from the old one is not
+// disturbed: it holds the disk open, and an open file outlives its name.
 func swapIn(src, dst string) error {
-	old := dst + ".old"
+	old := dst + oldSuffix
 	os.RemoveAll(old)
 	if _, err := os.Stat(dst); err == nil {
 		if err := os.Rename(dst, old); err != nil {

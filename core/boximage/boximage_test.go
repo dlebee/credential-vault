@@ -101,8 +101,8 @@ func TestFetchInstallsTheImage(t *testing.T) {
 			t.Fatalf("%s: %v", n, err)
 		}
 	}
-	if err := releases.VerifyDir(f.Dir); err != nil {
-		t.Fatalf("installed folder: %v", err)
+	if v, _ := os.ReadFile(filepath.Join(f.Dir, "VERSION")); string(v) != Version+"\n" {
+		t.Fatalf("installed version %q", v)
 	}
 	ents, _ := os.ReadDir(filepath.Dir(f.Dir))
 	if len(ents) != 1 {

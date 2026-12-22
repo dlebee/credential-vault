@@ -22,7 +22,7 @@ func TestCmdline(t *testing.T) {
 
 func TestAvailable(t *testing.T) {
 	dir := t.TempDir()
-	if available(dir) || available("") {
+	if available(dir, nil) || available("", nil) {
 		t.Fatal("an empty directory is available")
 	}
 	for _, f := range []string{kernelFile, initrdFile} {
@@ -30,20 +30,24 @@ func TestAvailable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if available(dir) {
+	if available(dir, nil) {
 		t.Fatal("available without the disk")
 	}
 	if err := os.WriteFile(filepath.Join(dir, diskFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if available(dir) {
+	if available(dir, nil) {
 		t.Fatal("available with an empty disk")
 	}
 	if err := os.WriteFile(filepath.Join(dir, diskFile), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !available(dir) {
+	if !available(dir, nil) {
 		t.Fatal("not available with all files")
+	}
+	// An image of another version is there, but not ready.
+	if available(dir, func() bool { return false }) || !available(dir, func() bool { return true }) {
+		t.Fatal("the version check is not used")
 	}
 }
 

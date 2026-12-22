@@ -127,19 +127,25 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// Dev builds only: every vault is locked at start, so its plugins can be
 	// brought up to the bundled build.
 	syncDevPlugins(root, lay)
+	// Release lookups may borrow an open vault's GitHub sign-in when GitHub
+	// limits anonymous requests.
+	vaultGh := &vaultGitHub{root: root}
 	// The throwaway login box. Its image lives in <root>/loginbox
 	// (apps/macos/images/loginbox, make install ROOT=<root>); without it
 	// neither the device-code component nor the token prompt offers it.
-	box := loginbox.New(loginbox.Config{Dir: filepath.Join(root, "loginbox"), Logf: log.Printf})
+	// A release build also wants the image version this app uses.
+	image := boxImage(root, vaultGh.routes)
+	boxCfg := loginbox.Config{Dir: filepath.Join(root, "loginbox"), Logf: log.Printf}
+	if image != nil {
+		boxCfg.Ready = image.Installed
+	}
+	box := loginbox.New(boxCfg)
 	// Dev builds only: installed plugin files that equal the bundled build
 	// are accepted (and recorded) even though they differ from the record.
 	bundled := ""
 	if appVersion == "dev" && lay.Resources != "" {
 		bundled = filepath.Join(lay.Resources, "dev-plugins")
 	}
-	// Release lookups may borrow an open vault's GitHub sign-in when GitHub
-	// limits anonymous requests.
-	vaultGh := &vaultGitHub{root: root}
 	eng, err := engine.New(engine.Config{
 		Root:      root,
 		Approver:  approver,
@@ -209,7 +215,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// ~/.config/gh link so it follows unlock and lock at once.
 	ghNudge := make(chan struct{}, 1)
 	tee := newEventTee(eng, ghNudge)
-	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box, BoxImage: boxImage(root, vaultGh.routes)}
+	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box, BoxImage: image}
 	if adder, cmd, ok := claudeCodeHooks(helper); ok {
 		bcfg.ClaudeCode, bcfg.ClaudeCodeCommand = adder, cmd
 	}
@@ -340,9 +346,13 @@ func boxImage(root string, signedIn func() []http.RoundTripper) bridge.BoxImage 
 	if appVersion == "dev" {
 		return nil
 	}
-	return &boximage.Fetcher{
+	f := &boximage.Fetcher{
 		Dir:    filepath.Join(root, "loginbox"),
 		Source: officialGitHub(signedIn),
 		Repo:   releases.Repo{Owner: officialOwner, Name: officialName},
 	}
+	if err := f.Clean(); err != nil {
+		log.Printf("throwaway browser: clean up: %v", err)
+	}
+	return f
 }

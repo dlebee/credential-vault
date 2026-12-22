@@ -41,7 +41,9 @@ against `loginbox.SHA256SUMS`, installs them into `<root>/loginbox` in one swap,
 and then opens the box. A failed download installs nothing and can be
 retried. The app names the image version it uses (`VERSION` here equals
 `core/boximage.Version`, checked by a test), so an app update can move to
-a new image.
+a new image: the installed folder records its version in a `VERSION` file, an
+image of another version (or with no `VERSION`) counts as not installed, and
+the old one is deleted once the new one is in place.
 
 ## Reproducible build and release
 

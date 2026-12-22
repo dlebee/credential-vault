@@ -33,6 +33,9 @@ import (
 type Config struct {
 	// Dir holds the image: Image, initramfs.gz and disk.img.
 	Dir string
+	// Ready, when set, must also hold for the image to count as installed
+	// (the app checks its version).
+	Ready func() bool
 	// MemoryMB is the box's memory. Zero uses 2048.
 	MemoryMB uint64
 	// Limit closes the box after this long. Zero uses 15 minutes.
@@ -91,8 +94,9 @@ func New(cfg Config) *Box {
 	return &Box{cfg: cfg}
 }
 
-// Available reports whether the image is installed.
-func (b *Box) Available() bool { return available(b.cfg.Dir) }
+// Available reports whether the image is installed, in the version this
+// app uses when Config.Ready checks it.
+func (b *Box) Available() bool { return available(b.cfg.Dir, b.cfg.Ready) }
 
 // Open closes any open box and starts a new one on req.URL.
 func (b *Box) Open(req port.Request, closed func()) error {
