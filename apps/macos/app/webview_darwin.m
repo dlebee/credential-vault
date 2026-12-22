@@ -81,6 +81,43 @@ static IMP replaceMethod(Class cls, SEL sel, IMP imp) {
     return old;
 }
 
+// rulesHold reports whether nav and ui, a web view's two delegates, answer
+// with the rules above. Having some method there is not enough: a later Wails
+// could give its web views another delegate with rules of its own.
+static BOOL rulesHold(id nav, id ui) {
+    SEL navSel = @selector(webView:decidePolicyForNavigationAction:decisionHandler:);
+    SEL winSel = @selector(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:);
+    // WebKit asks this longer form instead of ours when there is one.
+    if ([nav respondsToSelector:@selector(webView:decidePolicyForNavigationAction:preferences:decisionHandler:)]) return NO;
+    return [nav respondsToSelector:navSel] && [nav methodForSelector:navSel] == (IMP)guardNavigation &&
+           [ui respondsToSelector:winSel] && [ui methodForSelector:winSel] == (IMP)guardNewWindow;
+}
+
+static void allowAll(id self, SEL _cmd, WKWebView *wv, WKNavigationAction *a,
+                     void (^decide)(WKNavigationActionPolicy)) {
+    decide(WKNavigationActionPolicyAllow);
+}
+
+// checkRuleCheck proves rulesHold tells the delegates apart: Wails' own passes,
+// and one with other navigation rules, or none, does not.
+static const char *checkRuleCheck(Class wails) {
+    id ours = [wails new];
+    if (!rulesHold(ours, ours)) return "the rules are not on the Wails window class";
+    static Class other;
+    if (!other) {
+        other = objc_allocateClassPair([NSObject class], "CVOtherRulesProbe", 0);
+        if (!other) return "the rule check could not be tested";
+        class_addMethod(other, @selector(webView:decidePolicyForNavigationAction:decisionHandler:),
+                        (IMP)allowAll, "v@:@@@?");
+        objc_registerClassPair(other);
+    }
+    id theirs = [other new];
+    if (rulesHold(theirs, ours) || rulesHold(ours, theirs) || rulesHold(nil, nil)) {
+        return "the rule check accepts a delegate that is not ours";
+    }
+    return NULL;
+}
+
 const char *cv_install_guards(void) {
     static BOOL done = NO;
     if (done) return NULL;
@@ -101,18 +138,20 @@ const char *cv_install_guards(void) {
     gOrigFirstMouse = (BOOL (*)(id, SEL, NSEvent *))replaceMethod(
         [WKWebView class], @selector(acceptsFirstMouse:), (IMP)guardFirstMouse);
     if (!gOrigSetScheme || !gOrigFirstMouse) return "WebKit changed";
+    const char *err = checkRuleCheck(wails);
+    if (err) return err;
     done = YES;
     return NULL;
 }
 
-// viewOf returns the web view of a Wails window once the rules above are
+// cvViewOf returns the web view of a Wails window once the rules above are
 // known to hold for it, or nil.
-static WKWebView *viewOf(NSWindow *w) {
+WKWebView *cvViewOf(NSWindow *w) {
     if (![w respondsToSelector:@selector(webView)]) return nil;
     WKWebView *v = [(id)w webView];
     if (![v isKindOfClass:[WKWebView class]]) return nil;
     if (v.configuration.websiteDataStore.persistent) return nil;
-    if (![v.navigationDelegate respondsToSelector:@selector(webView:decidePolicyForNavigationAction:decisionHandler:)]) return nil;
+    if (!rulesHold(v.navigationDelegate, v.UIDelegate)) return nil;
     if (@available(macOS 13.3, *)) v.inspectable = NO; // Wails turns it on unless built with -tags production
     v.frame = v.superview.bounds; // Wails makes it one point larger than the window
     return v;
@@ -488,8 +527,8 @@ const char *cv_adopt(void *mainWindow, void *buddyPanel) {
     NSWindow *b = (__bridge NSWindow *)buddyPanel;
     if (!gMainWindow || ![b isKindOfClass:[NSPanel class]]) return "a window is missing";
     gBuddyPanel = (NSPanel *)b;
-    gMainView = viewOf(gMainWindow);
-    gBuddyView = viewOf(gBuddyPanel);
+    gMainView = cvViewOf(gMainWindow);
+    gBuddyView = cvViewOf(gBuddyPanel);
     if (!gMainView || !gBuddyView) return "a window does not follow the web view rules";
     setUpMain();
     setUpBuddy();

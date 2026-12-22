@@ -82,6 +82,7 @@ sign:
 check:
 	sh ./check-nofakes.sh "$(MACOS)/CredentialVault" "$(MACOS)/cv"
 	sh ./check-nodevtools.sh "$(MACOS)/CredentialVault"
+	sh "$(ROOT)/third_party/vz/check.sh"
 	sh ./check-entitlements.sh "$(MACOS)/CredentialVault" "$(MACOS)/cv" "$(APP)"
 
 # Documents Developer ID signing and notarization. Does not run them.
