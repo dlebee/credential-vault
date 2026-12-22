@@ -1,7 +1,7 @@
 # macOS app
 
-One process: the Go core with a thin AppKit layer. The Preact UI loads in
-WKWebView from `cv://app/`. There is no local HTTP server and no listening
+One process: the Go core in a Wails v3 app. The Preact UI loads in Wails'
+windows (WKWebView) from `wails://localhost/`. There is no local HTTP server and no listening
 port for the UI (lab e22).
 
 The helper socket is `~/.cv/run/app.sock`. The Claude Desktop extension
@@ -64,17 +64,30 @@ make -C apps/macos/packaging app
   because `vaults.Open` treats a zero lead as the 2 minute default.
 - `mcp.OpenPairings` and `bridge.New` with a file settings store under
   `~/.cv`, the pairings, and the native prompt.
-- WKWebView transport: `WKScriptMessageHandler` named `cv` calls
-  `bridge.Receive`. App-to-UI messages use
-  `evaluateJavaScript("window.cvReceive(...)")` with a JSON string
-  literal. Only `cv://app` main-frame messages are accepted.
+- Page messages: Wails' `RawMessageHandler` is the only way in, and only
+  for main-frame messages from `wails://localhost`. JSON goes to
+  `bridge.Receive`; the rest must be one of the window commands in
+  `wincmd.go`. Messages are numbered by the page and put back in order
+  (`inorder.go`), since Wails handles each on its own goroutine.
+  App-to-UI messages use `ExecJS("window.cvReceive(...)")` with a JSON
+  string literal.
+- Wails' own runtime is shut: no services or bindings, a transport that
+  does nothing, and our page handler in front of Wails' asset server, so
+  `/wails/*` is not served.
+- `webview_darwin.m` holds what Wails has no option for: blocked
+  navigation, web data kept in memory only, the title bar, the buddy's
+  place, the menu bar item, start at login and the locked-screen notice.
+  The app does not start if those web view rules cannot be added.
+- Release builds use `-tags production`, which leaves out Wails'
+  web inspection. `packaging/check-nodevtools.sh` checks the binary.
 - Scheme handler serves files inside the bundled UI directory. Every
   response carries
   `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'`.
   After joining the request path, the handler resolves the result with
   `filepath.EvalSymlinks` and refuses anything that lands outside the
   resolved UI directory.
-- Main window loads `cv://app/`. The buddy panel loads `cv://app/#/buddy`.
+- Main window loads `wails://localhost/`. The buddy panel loads
+  `wails://localhost/#/buddy`.
 - Menu bar item: SF Symbol `lock.fill` / `lock.open.fill`, soonest
   remaining time as `m:ss` when a vault is open, a count line, one
   enabled row per vault with Unlock or Lock, Open, Settings…, Lock all,
@@ -84,7 +97,7 @@ make -C apps/macos/packaging app
   to Front). Settings… sets the main window hash to `#/DSettings`.
 - Dock reopen (`applicationShouldHandleReopen:hasVisibleWindows:`)
   brings the main window forward.
-- Navigation stays on `cv:` and `about:blank`. A user-activated `http`
+- Navigation stays on `wails://localhost` and `about:blank`. A user-activated `http`
   or `https` link, and `target=_blank`, open in the default browser.
   Other schemes are cancelled.
 - `<input type=file>` uses `NSOpenPanel` (files only; multiple selection
@@ -144,7 +157,7 @@ the setting unsaved in System Settings. That error is never fatal.
 - The UI talks with `postMessage` and `window.cvReceive`, matching
   `ui/src/bridge.js`. Lab e22 used a reply handler; this app does not,
   because the UI does not wait on the WebKit reply.
-- `'self'` in the CSP is the `cv://app` origin. The policy string is the
+- `'self'` in the CSP is the `wails://localhost` origin. The policy string is the
   one the brief names.
 - Scheme serving is pure Go so path, traversal, MIME, CSP, and symlink
   tests do not need a window.

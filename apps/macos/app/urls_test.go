@@ -4,9 +4,9 @@ import "testing"
 
 func TestAllowInAppNavigation(t *testing.T) {
 	allow := []string{
-		"cv://app/",
-		"cv://app/#/DSettings",
-		"cv://app/index.html",
+		"wails://localhost/",
+		"wails://localhost/#/DSettings",
+		"wails://localhost/index.html",
 		"about:blank",
 		"ABOUT:BLANK",
 	}
@@ -45,7 +45,7 @@ func TestShouldOpenExternal(t *testing.T) {
 	}
 	no := []string{
 		"",
-		"cv://app/",
+		"wails://localhost/",
 		"file:///tmp/x",
 		"javascript:alert(1)",
 		"https://",
@@ -71,7 +71,7 @@ func TestOpenExternalOnLink(t *testing.T) {
 	if OpenExternalOnLink("javascript:alert(1)", true) {
 		t.Fatal("javascript must not open")
 	}
-	if OpenExternalOnLink("cv://app/", true) {
-		t.Fatal("cv: stays in the app")
+	if OpenExternalOnLink("wails://localhost/", true) {
+		t.Fatal("the page stays in the app")
 	}
 }

@@ -221,7 +221,7 @@ svg.edges path.hi{stroke:var(--green);stroke-width:2.2}
 <tr><td><b>e22 · Web view, no port</b><br><span style="color:var(--soft)">unblocks Preact UI, macOS app</span></td>
 <td>Can the macOS app show the Preact UI with no listening socket at all?</td>
 <td><ul style="margin:0;padding-left:1.1em">
-<li>WKWebView loads the bundled UI through a custom scheme (<code>cv://app/</code>).</li>
+<li>Wails windows (WKWebView) load the bundled UI from <code>wails://localhost/</code>.</li>
 <li>Page to Go core and back through the web view's message handler, with replies.</li>
 <li><code>lsof</code> shows no TCP or unix listener for the UI.</li>
 <li>The content policy blocks remote scripts and <code>eval</code>; nothing outside the window reaches the bridge.</li>

@@ -29,12 +29,12 @@ func TestServeUIIndexAndAssets(t *testing.T) {
 		mime string
 		want string
 	}{
-		{"cv://app/", "text/html; charset=utf-8", "<div id=\"app\">"},
-		{"cv://app/#/buddy", "text/html; charset=utf-8", "<div id=\"app\">"},
-		{"cv://app/index.html", "text/html; charset=utf-8", "app.js"},
-		{"cv://app/app.js", "text/javascript; charset=utf-8", "cvReceive"},
-		{"cv://app/app.css", "text/css; charset=utf-8", "margin"},
-		{"cv://app/assets/app-icon.png", "image/png", "PNG"},
+		{"wails://localhost/", "text/html; charset=utf-8", "<div id=\"app\">"},
+		{"wails://localhost/#/buddy", "text/html; charset=utf-8", "<div id=\"app\">"},
+		{"wails://localhost/index.html", "text/html; charset=utf-8", "app.js"},
+		{"wails://localhost/app.js", "text/javascript; charset=utf-8", "cvReceive"},
+		{"wails://localhost/app.css", "text/css; charset=utf-8", "margin"},
+		{"wails://localhost/assets/app-icon.png", "image/png", "PNG"},
 	}
 	for _, tc := range cases {
 		got := ServeUI(root, tc.url)
@@ -66,14 +66,14 @@ func TestServeUITraversalAndHost(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(secret) })
 
 	bad := []string{
-		"cv://app/../secret.txt",
-		"cv://app/..%2fsecret.txt",
-		"cv://app/%2e%2e/secret.txt",
-		"cv://app/assets/../../secret.txt",
-		"cv://evil/index.html",
+		"wails://localhost/../secret.txt",
+		"wails://localhost/..%2fsecret.txt",
+		"wails://localhost/%2e%2e/secret.txt",
+		"wails://localhost/assets/../../secret.txt",
+		"wails://evil/index.html",
 		"https://app/index.html",
-		"cv://app/missing.js",
-		"cv://app/assets",
+		"wails://localhost/missing.js",
+		"wails://localhost/assets",
 	}
 	for _, u := range bad {
 		got := ServeUI(root, u)
@@ -106,7 +106,7 @@ func TestServeUIRefusesSymlinkedDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := ServeUI(abs, "cv://app/leak/secret.txt")
+	got := ServeUI(abs, "wails://localhost/leak/secret.txt")
 	if got.Status == 200 {
 		t.Fatal("symlinked directory served a file outside the UI dir")
 	}
@@ -124,14 +124,14 @@ func TestServeUIRefusesSymlinkedDirectory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(inside, "note.txt"), []byte("inside-ok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ok := ServeUI(abs, "cv://app/ok/note.txt")
+	ok := ServeUI(abs, "wails://localhost/ok/note.txt")
 	if ok.Status != 200 || !strings.Contains(string(ok.Body), "inside-ok") {
 		t.Fatalf("regular nested file: status %d body %q", ok.Status, ok.Body)
 	}
 }
 
 func TestServeUIRejectsRelativeRoot(t *testing.T) {
-	got := ServeUI("testdata/ui", "cv://app/")
+	got := ServeUI("testdata/ui", "wails://localhost/")
 	if got.Status == 200 {
 		t.Fatal("relative UI dir must be refused")
 	}
@@ -146,15 +146,15 @@ func TestServeUIBuiltDist(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dist, "index.html")); err != nil {
 		t.Skip("ui/dist is not built")
 	}
-	got := ServeUI(dist, "cv://app/")
+	got := ServeUI(dist, "wails://localhost/")
 	if got.Status != 200 || got.MIME != "text/html; charset=utf-8" {
 		t.Fatalf("index: status %d mime %s", got.Status, got.MIME)
 	}
-	js := ServeUI(dist, "cv://app/app.js")
+	js := ServeUI(dist, "wails://localhost/app.js")
 	if js.Status != 200 || js.MIME != "text/javascript; charset=utf-8" {
 		t.Fatalf("app.js: status %d mime %s", js.Status, js.MIME)
 	}
-	css := ServeUI(dist, "cv://app/app.css")
+	css := ServeUI(dist, "wails://localhost/app.css")
 	if css.Status != 200 || css.MIME != "text/css; charset=utf-8" {
 		t.Fatalf("app.css: status %d mime %s", css.Status, css.MIME)
 	}

@@ -3,10 +3,11 @@ import { pick, vaultName, vaultState } from "../format.js";
 import { keepOpenAdds } from "../errors.js";
 import { BuddyCard } from "../screens.jsx";
 import { useScreenState } from "./state.js";
+import { shellPost } from "../shell.js";
 
 function postWin(msg) {
-  const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cvwin;
-  if (h) h.postMessage(msg);
+  const post = shellPost();
+  if (post) post(msg);
 }
 
 function openMainWindow() {

@@ -1,8 +1,8 @@
 # bridge
 
 UI bridge between the Preact UI and `core/engine`. The shipped macOS app
-loads the UI in WKWebView and carries these messages through a WebKit
-message handler (lab e22: no local web server, no ports). This package is
+shows the UI in Wails windows and carries these messages as Wails raw
+messages (lab e22: no local web server, no ports). This package is
 the transport-independent part.
 
 ```bash

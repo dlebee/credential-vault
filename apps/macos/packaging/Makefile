@@ -35,7 +35,8 @@ native:
 
 bins:
 	@mkdir -p "$(OUT)"
-	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags "-X main.appVersion=$(VERSION)" -o "$(OUT)/CredentialVault" ./apps/macos/app
+	# production: Wails leaves out web inspection and its development server.
+	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags production -ldflags "-X main.appVersion=$(VERSION)" -o "$(OUT)/CredentialVault" ./apps/macos/app
 	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -o "$(OUT)/cv" ./cmd/cv
 
 devplugins:
@@ -80,6 +81,7 @@ sign:
 
 check:
 	sh ./check-nofakes.sh "$(MACOS)/CredentialVault" "$(MACOS)/cv"
+	sh ./check-nodevtools.sh "$(MACOS)/CredentialVault"
 	sh ./check-entitlements.sh "$(MACOS)/CredentialVault" "$(MACOS)/cv" "$(APP)"
 
 # Documents Developer ID signing and notarization. Does not run them.

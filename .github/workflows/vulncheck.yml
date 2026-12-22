@@ -8,12 +8,15 @@
 #
 # Scanned, from Linux and without cgo:
 #   - the root module as linux/arm64 (guest side) and darwin/arm64 (app, cv)
+#   - the Wails window library as darwin/arm64, whole: the app's own window code
+#     needs cgo, so what it calls there is not known here (purego is Wails
+#     without cgo)
 #   - every plugin as linux/arm64 (daemons) and wasip1/wasm (plugin.wasm)
 #
 # Not covered, because it needs cgo with the macOS SDK:
 #   - files built only with `darwin && cgo`: the Virtualization.framework
-#     backend and the Touch ID, sealer, prompt, passkey and security key
-#     bindings
+#     backend, the app's windows and the Touch ID, sealer, prompt, passkey and
+#     security key bindings
 #   - src/cmd/cv, src/platform and src/macos as darwin (the first engine; the
 #     app does not import them)
 # govulncheck reads Go only: libfido2, libcbor and OpenSSL are not checked.
@@ -61,6 +64,7 @@ jobs:
           darwin=$(GOOS=darwin GOARCH=arm64 go list -e ./... | grep -vE '/credential-vault/src/(cmd/cv|platform|macos)(/|$)')
           # shellcheck disable=SC2086 # one argument per package
           scan . darwin arm64 $darwin
+          scan . darwin arm64 -tags purego github.com/wailsapp/wails/v3/pkg/application
           for mod in plugins/*/go.mod; do
             scan "${mod%/go.mod}" linux arm64 ./...
             scan "${mod%/go.mod}" wasip1 wasm ./...

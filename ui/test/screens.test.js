@@ -3,6 +3,7 @@ import { describe, expect, it, beforeEach } from "vitest";
 import { mount, text, waitFor } from "./helpers.jsx";
 import { createFakeBridge } from "./fake-bridge.js";
 import { resetEngineClock } from "../src/format.js";
+import { body } from "./shell.js";
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -1167,7 +1168,7 @@ describe("buddy dials", () => {
 
   it("pops a bubble with Keep open for the vault about to lock, and × waves it off", async () => {
     const posted = [];
-    window.webkit = { messageHandlers: { cvwin: { postMessage: (m) => posted.push(m) } } };
+    window.webkit = { messageHandlers: { external: { postMessage: (m) => posted.push(body(m)) } } };
     try {
       const { root, bridge } = await mount("#/buddy");
       bridge.emit("vault.reminder", { vault: "git" });
@@ -1191,7 +1192,7 @@ describe("buddy dials", () => {
 
   it("hides on right-click", async () => {
     const posted = [];
-    window.webkit = { messageHandlers: { cvwin: { postMessage: (m) => posted.push(m) } } };
+    window.webkit = { messageHandlers: { external: { postMessage: (m) => posted.push(body(m)) } } };
     try {
       const { root } = await mount("#/buddy");
       const card = root.querySelector(".buddy.bud");

@@ -1,5 +1,7 @@
 /** UI bridge client for protocol cv.ui.v1. */
 
+import { shellPost } from "./shell.js";
+
 const DEFAULT_TIMEOUT_MS = 30000;
 // Commands that wait for the person (Touch ID, a native sheet) have no
 // timeout here: writing down a recovery code can take minutes, and the
@@ -49,8 +51,7 @@ function timeoutFor(cmd) {
 }
 
 export function chooseTransport(win = window) {
-  const handler = win.webkit && win.webkit.messageHandlers && win.webkit.messageHandlers.cv;
-  if (handler && typeof handler.postMessage === "function") return "webkit";
+  if (shellPost(win)) return "webkit";
   const loc = win.location || {};
   const host = String(loc.hostname || "");
   const proto = String(loc.protocol || "");
@@ -115,12 +116,15 @@ export function createBridge(options = {}) {
 
   function attachWebkit() {
     win.cvReceive = (json) => receive(json);
+    const post = shellPost(win);
     transport = {
       send(obj) {
-        win.webkit.messageHandlers.cv.postMessage(obj);
+        post(JSON.stringify(obj));
       },
       close() {},
     };
+    // Wails holds back messages for the page until the page says this.
+    post("wails:runtime:ready");
   }
 
   function attachSocket() {

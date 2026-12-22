@@ -1,13 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
 import { chooseTransport, createBridge } from "../src/bridge.js";
+import { shellPost } from "../src/shell.js";
+import { body } from "./shell.js";
 
 describe("bridge client", () => {
   it("chooses webkit when the message handler exists", () => {
     const win = {
-      webkit: { messageHandlers: { cv: { postMessage() {} } } },
-      location: { protocol: "cv:", hostname: "app" },
+      webkit: { messageHandlers: { external: { postMessage() {} } } },
+      location: { protocol: "wails:", hostname: "localhost" },
     };
     expect(chooseTransport(win)).toBe("webkit");
+  });
+
+  it("numbers its messages, and leaves Wails' own alone", () => {
+    const raw = [];
+    const post = shellPost({ webkit: { messageHandlers: { external: { postMessage: (m) => raw.push(m) } } } });
+    post("openMain");
+    post("wails:drag");
+    post('{"id":"1"}');
+    const [a, b] = [raw[0].split(":"), raw[2].split(":")];
+    expect(a[0]).toMatch(/^[0-9a-z]+$/);
+    expect(b[0]).toBe(a[0]);
+    expect(Number(b[1])).toBe(Number(a[1]) + 1);
+    expect(raw[1]).toBe("wails:drag");
+    expect(raw.map(body)).toEqual(["openMain", "wails:drag", '{"id":"1"}']);
+    expect(shellPost({})).toBe(null);
   });
 
   it("chooses websocket on http 127.0.0.1", () => {
@@ -17,21 +34,29 @@ describe("bridge client", () => {
 
   it("calls through a fake webkit handler and receives cvReceive", async () => {
     const sent = [];
+    const ready = [];
     const win = {
       webkit: {
         messageHandlers: {
-          cv: {
-            postMessage(obj) {
+          external: {
+            postMessage(raw) {
+              if (raw === "wails:runtime:ready") {
+                ready.push(typeof win.cvReceive);
+                return;
+              }
+              const obj = JSON.parse(body(raw));
               sent.push(obj);
               queueMicrotask(() => win.cvReceive(JSON.stringify({ id: obj.id, ok: true, result: { vaults: [] } })));
             },
           },
         },
       },
-      location: { protocol: "cv:", hostname: "app" },
+      location: { protocol: "wails:", hostname: "localhost" },
     };
     const bridge = createBridge({ window: win, transport: "webkit", timeoutMs: 500 });
     const result = await bridge.call("vault.list", {});
+    // The page says it is ready once, and only when it can receive.
+    expect(ready).toEqual(["function"]);
     expect(sent[0].cmd).toBe("vault.list");
     expect(result).toEqual({ vaults: [] });
     let seen = null;
@@ -78,8 +103,8 @@ describe("bridge client", () => {
 
   it("times out and reports a gone bridge", async () => {
     const win = {
-      webkit: { messageHandlers: { cv: { postMessage() {} } } },
-      location: { protocol: "cv:", hostname: "app" },
+      webkit: { messageHandlers: { external: { postMessage() {} } } },
+      location: { protocol: "wails:", hostname: "localhost" },
     };
     const bridge = createBridge({ window: win, transport: "webkit", timeoutMs: 30 });
     await expect(bridge.call("vault.list", {})).rejects.toThrow(/timed out/);
@@ -92,8 +117,8 @@ describe("bridge client", () => {
     try {
       const sent = [];
       const win = {
-        webkit: { messageHandlers: { cv: { postMessage(obj) { sent.push(obj.id); } } } },
-        location: { protocol: "cv:", hostname: "app" },
+        webkit: { messageHandlers: { external: { postMessage(raw) { if (!raw.startsWith("wails:")) sent.push(JSON.parse(body(raw)).id); } } } },
+        location: { protocol: "wails:", hostname: "localhost" },
       };
       const bridge = createBridge({ window: win, transport: "webkit" });
       // plugin.event has the 30 s limit; this one prompts (kubelogin, add clusters).
@@ -119,8 +144,8 @@ describe("bridge client", () => {
     try {
       let sentId = null;
       const win = {
-        webkit: { messageHandlers: { cv: { postMessage(obj) { sentId = obj.id; } } } },
-        location: { protocol: "cv:", hostname: "app" },
+        webkit: { messageHandlers: { external: { postMessage(raw) { if (!raw.startsWith("wails:")) sentId = JSON.parse(body(raw)).id; } } } },
+        location: { protocol: "wails:", hostname: "localhost" },
       };
       const bridge = createBridge({ window: win, transport: "webkit" });
       let settled = false;
