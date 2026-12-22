@@ -425,6 +425,8 @@ export function createFakeBridge(overrides = {}) {
         return { vault: args.vault || "research", plugin: "git" };
       case "plugin.remove":
         return { vault: args.vault, plugin: args.plugin };
+      case "plugin.checkUpdate":
+        return { update: !!state.newerRelease };
       case "plugin.update": {
         const asks = state.updateAsks || { newHosts: [], newTools: [] };
         state.updated = (state.updated || []).concat(args.vault + "/" + args.plugin);

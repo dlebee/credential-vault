@@ -34,8 +34,17 @@ type stubCore struct {
 	// planPrompt makes Plan "ask the person" (waiting.Notify) and wait
 	// for the channel to close, as a plugin call that prompts does.
 	planPrompt <-chan struct{}
-	inUnlock   int
-	maxUnlock  int
+	// installed is what Installed lists; newest and newestErr are what
+	// NewestVersion answers, newestReads how often it was asked.
+	installed   []installer.Record
+	newest      string
+	newestErr   error
+	newestReads int
+	// updateHold makes Update send on updateStarted and wait for it to close.
+	updateHold    chan struct{}
+	updateStarted chan struct{}
+	inUnlock      int
+	maxUnlock     int
 }
 
 func newStub() *stubCore {
@@ -122,7 +131,17 @@ func (s *stubCore) Configure(context.Context, string, vaults.ConfigureOpts) erro
 	return nil
 }
 func (s *stubCore) SetUnlockLimits(time.Duration, time.Duration) error { return nil }
+func (s *stubCore) NewestVersion(context.Context, string, string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.newestReads++
+	return s.newest, s.newestErr
+}
 func (s *stubCore) Update(context.Context, string, string) (installer.Update, error) {
+	if s.updateHold != nil {
+		s.updateStarted <- struct{}{}
+		<-s.updateHold
+	}
 	return installer.Update{}, nil
 }
 func (s *stubCore) Approve(context.Context, string, string) error {
@@ -132,7 +151,7 @@ func (s *stubCore) SetShells(context.Context, string, bool) error { return nil }
 func (s *stubCore) OpenShell(context.Context, string, int, int, engine.ShellSink) (*engine.Shell, error) {
 	return nil, engine.ErrShellsOff
 }
-func (s *stubCore) Installed(string) ([]installer.Record, error) { return nil, nil }
+func (s *stubCore) Installed(string) ([]installer.Record, error) { return s.installed, nil }
 func (s *stubCore) Plan(ctx context.Context, _ installer.Source, vault string, _ map[string][]string) (installer.InstallPlan, error) {
 	s.mu.Lock()
 	hold := s.planHold

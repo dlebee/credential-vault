@@ -92,6 +92,14 @@ func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choice
 	return nil
 }
 
+// NewestVersion passes through to the installer.
+func (e *Engine) NewestVersion(ctx context.Context, vault, id string) (string, error) {
+	if e == nil {
+		return "", errors.New("engine: nil engine")
+	}
+	return e.installer.Newest(ctx, vault, id)
+}
+
 // Update passes through to the installer.
 func (e *Engine) Update(ctx context.Context, vault, id string) (installer.Update, error) {
 	if e == nil {
