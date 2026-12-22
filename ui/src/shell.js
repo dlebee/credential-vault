@@ -7,7 +7,7 @@
 // Wails may hand a quick burst of messages over in another order. Each one
 // carries this page load and its number, so the app can put them back. The
 // page load's name is random: two loads never share one, whatever the clock.
-const page = Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join("");
+export const page = Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join("");
 let sent = 0;
 
 /**

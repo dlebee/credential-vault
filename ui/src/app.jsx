@@ -76,15 +76,36 @@ export function App({ bridge }) {
     }
   }
 
+  // Lists are asked for often and may answer out of order. A list asked for
+  // before the newest one shown, or before a vault.changed, is out of date.
+  const listAsked = useRef(0);
+  const listShown = useRef(0);
+  const [listed, setListed] = useState(false);
+
+  /** showChange shows a vault opening or locking at once, from the event
+   * itself; the full list follows. */
+  function showChange(data) {
+    if (!data || (data.state !== "open" && data.state !== "locked")) return;
+    if (data.state === "open" && !data.until) return;
+    listShown.current = ++listAsked.current;
+    setVaults((list) => list.map((v) => (vaultName(v) === data.vault ? { ...v, state: data.state, openUntil: data.state === "open" ? data.until : "" } : v)));
+  }
+
   async function refreshVaults() {
     refreshAuthName();
+    const asked = ++listAsked.current;
     const res = await bridge.call("vault.list", {});
     const list = asArray(pick(res, "vaults", "Vaults"));
+    if (asked < listShown.current) return list;
+    listShown.current = asked;
+    setListed(true);
     setShellVaults(list.filter((v) => pick(v, "shells", "Shells")).map((v) => vaultName(v)));
     setVaults(list);
     const setup = pick(res, "setup", "Setup");
     setSetupDone(setup !== false);
     if (setup === false && !setupPendingRef.current && !setupHoldRef.current) setSetupStep(0);
+    // The buddy shows neither plugins nor rules.
+    if (routeRef.current.screen === "buddy") return list;
     const plugs = {};
     const rules = {};
     for (const v of list) {
@@ -146,6 +167,7 @@ export function App({ bridge }) {
       if (data && data.state && data.state !== "open") {
         setReminder((r) => (r && vaultName(r) === data.vault ? null : r));
       }
+      showChange(data);
       refreshVaults().catch(() => {});
     });
     const offView = bridge.on("plugin.view", (data) => {
@@ -356,6 +378,7 @@ export function App({ bridge }) {
     page = (
       <BuddyContainer
         vaults={vaults}
+        listed={listed}
         now={now}
         settings={settings}
         reminder={reminderVault}

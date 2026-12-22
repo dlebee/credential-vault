@@ -560,6 +560,34 @@ describe("screens", () => {
     expect(text(root)).toMatch(/kubectl 1\.39\.2|Signed in to Azure/);
   });
 
+  it("shows a lock in the buddy at once, and no older list after it", async () => {
+    const bridge = createFakeBridge();
+    const call = bridge.call.bind(bridge);
+    const waiting = [];
+    let hold = false;
+    bridge.call = async (cmd, args) => {
+      const res = await call(cmd, args);
+      if (hold && cmd === "vault.list") {
+        const old = JSON.parse(JSON.stringify(res));
+        return new Promise((resolve) => waiting.push(() => resolve(old)));
+      }
+      return res;
+    };
+    const { root } = await mount("#/buddy", bridge);
+    const open = () => root.querySelectorAll(".dial:not(.locked)").length;
+    await waitFor(() => open() > 0);
+    const before = open();
+    const name = bridge.state.vaults.find((v) => v.state === "open").name;
+    hold = true;
+    window.dispatchEvent(new Event("focus")); // asks for a list, answered late
+    await waitFor(() => waiting.length === 1);
+    bridge.emit("vault.changed", { vault: name, state: "locked" });
+    await waitFor(() => open() === before - 1);
+    waiting[0](); // still says open
+    await new Promise((r) => setTimeout(r, 30));
+    expect(open()).toBe(before - 1);
+  });
+
   it("shows the DSetBuddy reminder sample", async () => {
     const { root } = await mount("#/DSetBuddy");
     expect(text(root)).toContain("git locks in");

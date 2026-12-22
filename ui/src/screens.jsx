@@ -1797,7 +1797,7 @@ function AskBubble({ approval, side }) {
   );
 }
 
-export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote, approval }) {
+export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote, approval }) {
   const anyOpen = vaults.some((v) => vaultState(v) === "open");
   const soonOf = (v) => {
     const open = vaultState(v) === "open";
@@ -1843,7 +1843,7 @@ export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, re
           onHide();
         }}
       >
-        {vaults.length === 0 ? <p class="empty">No vaults yet</p> : null}
+        {vaults.length === 0 && none ? <p class="empty">{none}</p> : null}
         {vaults.map((v) => {
           const name = vaultName(v);
           const soon = soonOf(v);

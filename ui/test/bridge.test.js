@@ -112,6 +112,29 @@ describe("bridge client", () => {
     await expect(bridge.call("vault.list", {})).rejects.toThrow(/gone/);
   });
 
+  it("never takes the other window's answer for its own", async () => {
+    // The app sends every answer to both windows.
+    const wins = [];
+    const open = (page) => {
+      const sent = [];
+      const win = {
+        webkit: { messageHandlers: { external: { postMessage(raw) { if (!raw.startsWith("wails:")) sent.push(JSON.parse(body(raw))); } } } },
+        location: { protocol: "wails:", hostname: "localhost" },
+      };
+      wins.push(win);
+      return { sent, bridge: createBridge({ window: win, transport: "webkit", page }) };
+    };
+    const answer = (req, result) => wins.forEach((w) => w.cvReceive({ id: req.id, ok: true, result }));
+    const main = open("main");
+    const buddy = open("buddy");
+    const plugins = main.bridge.call("plugin.installed", {});
+    const list = buddy.bridge.call("vault.list", {});
+    answer(main.sent[0], { plugins: [] });
+    answer(buddy.sent[0], { vaults: ["prod"] });
+    expect(await plugins).toEqual({ plugins: [] });
+    expect(await list).toEqual({ vaults: ["prod"] });
+  });
+
   it("stops a command's timeout once the app says it is asking the person", async () => {
     vi.useFakeTimers();
     try {

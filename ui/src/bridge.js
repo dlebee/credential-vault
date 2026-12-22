@@ -1,6 +1,6 @@
 /** UI bridge client for protocol cv.ui.v1. */
 
-import { shellPost } from "./shell.js";
+import { page, shellPost } from "./shell.js";
 
 const DEFAULT_TIMEOUT_MS = 30000;
 // Commands that wait for the person (Touch ID, a native sheet) have no
@@ -157,7 +157,9 @@ export function createBridge(options = {}) {
     if (gone || !transport) {
       return Promise.reject(new BridgeError(goneReason || "The bridge is gone"));
     }
-    const id = String(nextId++);
+    // The app sends every answer to both windows, so a number alone would
+    // let one window take the other's answer for its own.
+    const id = (options.page || page) + "-" + nextId++;
     const payload = { id, cmd, args: args && typeof args === "object" ? args : {} };
     return new Promise((resolve, reject) => {
       const wait = timeoutMs != null ? timeoutMs : timeoutFor(cmd);
