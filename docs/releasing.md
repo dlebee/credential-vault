@@ -31,7 +31,7 @@ The `release-macos` workflow builds the app twice, side by side on macOS runners
 3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
 4. packs it in a DMG (the app next to an Applications shortcut, window from `packaging/macos/dmg`), then signs, notarizes and staples the DMG too.
 
-When both pass, it publishes one GitHub Release with a `.dmg` and a `.zip` for each, and `SHA256SUMS`.
+When both pass, it publishes one GitHub Release with a `.dmg` and a `.zip` for each, and `SHA256SUMS`. Its notes list the pull requests merged since the last app release, by title, so give pull requests clear titles.
 
 To try a release first, push a tag like `macos/v0.11.0-rc.1`. It can point at a pull request's branch. It publishes the same files as a prerelease, which is never marked Latest.
 

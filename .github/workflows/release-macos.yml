@@ -184,6 +184,17 @@ jobs:
             for x in dmg zip; do test -s "credential-vault-$version-macos-$a.$x"; done
           done
           sha256sum -- *.dmg *.zip > SHA256SUMS
+          # What changed: the PRs merged since the last app release. Latest is
+          # always the app, never a plugin or a prerelease.
+          previous="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$GITHUB_REF_NAME" -f previous_tag_name="$previous" --jq .body > "$RUNNER_TEMP/notes.md"
+          cat >> "$RUNNER_TEMP/notes.md" <<'EOF'
+
+          ## Download
+
+          Download the .dmg for your Mac: macos-arm64 for Apple Silicon, macos-amd64 for Intel. Open it and drag credential-vault to Applications. Signed with Developer ID and notarized by Apple. macOS 14 or later. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md.
+          EOF
           gh release create "$GITHUB_REF_NAME" ./*.dmg ./*.zip SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
             --title "credential-vault $version for macOS" \
-            --notes "Download the .dmg for your Mac: macos-arm64 for Apple Silicon, macos-amd64 for Intel. Open it and drag credential-vault to Applications. Signed with Developer ID and notarized by Apple. macOS 14 or later. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md."
+            --notes-file "$RUNNER_TEMP/notes.md"
