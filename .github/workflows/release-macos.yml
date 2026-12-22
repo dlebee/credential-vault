@@ -33,7 +33,10 @@ jobs:
     strategy:
       matrix:
         arch: [arm64, amd64]
-    runs-on: macos-26 # Swift 6.2: SwiftTerm needs swift-tools 6.2
+    # Our own Mac runners: a macOS 26 VM with one runner per user account, so
+    # the two builds share no files or keychain. Only this tag-triggered
+    # workflow may name this label; never use it for pull requests.
+    runs-on: [self-hosted, macOS, ARM64, cv-release]
     environment: release # signing secrets live here, readable only by release jobs
     env:
       ARCH: ${{ matrix.arch }}
@@ -44,13 +47,11 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
-      - name: Use the newest Xcode
+      - name: Show the build tools # Swift 6.2 or later, macOS 26 SDK
         run: |
           set -euo pipefail
-          xc="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
-          [ -n "$xc" ] && sudo xcode-select -s "$xc"
-          xcodebuild -version
           swift --version
+          xcrun --show-sdk-version
 
       - name: Version from tag
         id: v
@@ -185,4 +186,4 @@ jobs:
           sha256sum -- *.dmg *.zip > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" ./*.dmg ./*.zip SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
             --title "credential-vault $version for macOS" \
-            --notes "Download the .dmg for your Mac: macos-arm64 for Apple Silicon, macos-amd64 for Intel. Open it and drag credential-vault to Applications. Signed with Developer ID and notarized by Apple. macOS 14 or later. The Intel build has not been tried on an Intel Mac yet: please report problems. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md."
+            --notes "Download the .dmg for your Mac: macos-arm64 for Apple Silicon, macos-amd64 for Intel. Open it and drag credential-vault to Applications. Signed with Developer ID and notarized by Apple. macOS 14 or later. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md."
