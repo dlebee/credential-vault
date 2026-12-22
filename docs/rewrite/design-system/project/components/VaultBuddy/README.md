@@ -4,10 +4,10 @@ It belongs to our app, not to plugins: no plugin can draw it or change it.
 
 ## The column
 
-80 px wide. Each vault is one 50 px `Lock`, with its name and its time (or "locked") below. At the bottom, one round button locks every vault.
+80 px wide. Each vault is one 50 px `Lock`, with its name and its time (or "locked") below. On top, a small door opens the Credential Vault window. At the bottom, a key button locks every vault. A thin line sets each apart from the vaults.
 
 - **Press a lock** to lock or unlock that vault.
-- **Double-click a name** to open the Credential Vault window.
+- **Press the door**, or double-click a name, to open the Credential Vault window.
 - Drag it to any corner; it remembers where.
 - There is no logo on top: every lock already is the logo.
 

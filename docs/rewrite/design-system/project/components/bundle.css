@@ -176,7 +176,7 @@
   .lk-ring.two, .lk-cut { display: none; }
 }
 /* vault buddy (app-owned, floats above other windows) */
-.buddy.bud { width: 80px; border-radius: 40px; padding: 14px 0 8px; display: flex; flex-direction: column; align-items: center; gap: 12px; overflow: visible; }
+.buddy.bud { width: 80px; border-radius: 40px; padding: 8px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; overflow: visible; }
 .buddy.bud.drag { cursor: grab; user-select: none; -webkit-user-select: none; }
 .buddy.bud .empty { font-size: 11px; text-align: center; margin: 0 6px; }
 .dial { display: flex; flex-direction: column; align-items: center; gap: 2px; }
@@ -200,11 +200,13 @@
 .bud-ib { all: unset; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); display: grid; place-items: center; color: var(--ink-muted); cursor: pointer; box-sizing: border-box; }
 .bud-ib:hover { color: var(--ink); background: var(--surface-raised); }
 .bud-ib svg { width: 14px; height: 14px; }
+.bud-door { border-color: transparent; margin-bottom: -6px; }
+.bud-line { width: 44px; height: 1px; background: var(--line-strong); }
 .buddy.bud { background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-1); }
 .dial .mono, .bud-bubble .mono { font-family: var(--font-mono); }
 .bud-pair { display: flex; align-items: flex-start; }
-.bud-bubble { order: 2; position: relative; width: 168px; margin: 10px 0 0 10px; padding: 9px 10px 10px; box-sizing: border-box; border-radius: 14px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--tone, var(--danger)) 55%, var(--line)); color: var(--ink); font-size: 12px; line-height: 16px; }
-.side-left .bud-bubble { margin: 10px 10px 0 0; }
+.bud-bubble { order: 2; position: relative; width: 168px; margin: 47px 0 0 10px; padding: 9px 10px 10px; box-sizing: border-box; border-radius: 14px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--tone, var(--danger)) 55%, var(--line)); color: var(--ink); font-size: 12px; line-height: 16px; }
+.side-left .bud-bubble { margin: 47px 10px 0 0; }
 .bud-bubble::before { content: ""; position: absolute; top: 22px; width: 10px; height: 10px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--tone, var(--danger)) 55%, var(--line)); transform: rotate(45deg); }
 .bud-bubble.to-left::before { left: -6px; border-top: none; border-right: none; }
 .bud-bubble.to-right::before { right: -6px; border-bottom: none; border-left: none; }
