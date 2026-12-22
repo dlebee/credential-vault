@@ -35,14 +35,21 @@ Credential Vault keeps cloud, cluster and git credentials inside a locked vault 
 
 Plugins never ship UI code. They return a tree of the 24 components in this system and our app draws it, so every plugin tab looks and behaves the same. Every tab starts with one `status` line. Plugin buttons are always the plain style; the filled green button belongs to our app (form submit, Touch ID approvals). There are no toggles or checkboxes: on/off choices are a `select`, and picking several rows is done by clicking them.
 
+## The logo and the lock
+
+The logo is a round padlock with a V and a C cut out of it. The same drawing is alive in the app: a vault's lock is shut and empty while locked, and open and filled to the time left while open. See `Lock` for its states and moves, and the Logos assets for the files, still and animated.
+
+- Its colour follows the share of the window left: `accent` over 60%, `mid` to 40%, `low` to 20%, then `danger`. The words beside it match.
+- Use `assets/Logos/logo.svg` on dark grounds and `logo-charcoal.svg` on light or green ones. The app icon is for the Dock and installers.
+
 ## The vault buddy
 
-A small floating bubble that shows how long the open vault stays open, as a ring and `m:ss`. Click it for every vault; 2 minutes before a vault locks it reminds you and offers to keep it open with Touch ID. It is our app's, never a plugin's. See `VaultBuddy`.
+A slim column that floats above other apps, with one lock per vault and its name and time below. Before a vault locks, a bubble offers to keep it open. It is our app's, never a plugin's. See `VaultBuddy`.
 
 ## Iconography
 
-There's no icon set yet. Status uses three shapes (disc, triangle, square); everything else is a word. The padlock appears only as the app icon (`assets/Logos/app-icon.png`).
+There's no icon set yet. Status uses three shapes (disc, triangle, square); everything else is a word or the lock. The lock means a vault or the app itself; don't use it for anything else.
 
 ## Motion
 
-Almost none: hover and selection change at once. Nothing moves by itself, and nothing moves under Reduce Motion.
+Only the lock moves, and only to show something real: a vault opens, runs down, shuts, asks, is refused, or the app is working. Moves take under a second, and nothing waits for them. Everything else changes at once. Under Reduce Motion nothing moves.
