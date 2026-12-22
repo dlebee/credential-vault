@@ -35,7 +35,11 @@ func TestOfficialPlugins(t *testing.T) {
 			h.CreateVault(vault)
 			assertEmptyDisk(t, h.Root, vault)
 			h.Unlock(vault, "unlock "+vault)
-			h.InstallPlugin(vault, id)
+			if id == "kubernetes" {
+				h.InstallPlugin(vault, id, "k9s") // so its check runs below
+			} else {
+				h.InstallPlugin(vault, id)
+			}
 			m := loadPluginManifest(t, id)
 			checks := toolChecks(t, m)
 			h.runChecks(vault, checks)

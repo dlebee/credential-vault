@@ -224,7 +224,9 @@ func pluginVars(id string) map[string][]string {
 	return nil
 }
 
-func (h *Harness) InstallPlugin(vault, id string) {
+// InstallPlugin adds a plugin and the named optional tools, which are
+// otherwise left out. Azure CLI always comes with kubelogin here.
+func (h *Harness) InstallPlugin(vault, id string, optional ...string) {
 	h.T.Helper()
 	dir := pluginDist(h.T, id)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -233,9 +235,12 @@ func (h *Harness) InstallPlugin(vault, id string) {
 	if err != nil {
 		h.T.Fatalf("plan %s: %v", id, err)
 	}
-	choices := installer.Choices{}
 	if id == "azure-cli" {
-		choices.Optional = map[string]bool{"kubelogin": true}
+		optional = append(optional, "kubelogin")
+	}
+	choices := installer.Choices{Optional: map[string]bool{}}
+	for _, tool := range optional {
+		choices.Optional[tool] = true
 	}
 	h.Approve(1)
 	if err := h.Engine.Install(ctx, plan, choices, "Add "+id+" to vault "+vault+"."); err != nil {

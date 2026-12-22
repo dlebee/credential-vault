@@ -62,8 +62,8 @@ test("approved Docker-style and plugin screens have UI screenshots", async ({ pa
   await shot(page, "DP_git");
   await page.getByRole("tab", { name: "Signing keys", exact: true }).click();
   await shot(page, "DP_git_keys");
-  await page.getByRole("tab", { name: "Setup", exact: true }).click();
-  await shot(page, "DP_git_setup");
+  // Git has no Setup tab: the git-on-this-Mac switch is on the Hosts tab.
+  await expect(page.getByRole("tab", { name: "Setup", exact: true })).toHaveCount(0);
 
   await page.goto(page.url().split("#")[0] + "#/DP_do/prod");
   await expect(page.getByRole("heading", { name: "DigitalOcean", exact: true })).toBeVisible();
