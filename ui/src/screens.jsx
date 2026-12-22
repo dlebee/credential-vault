@@ -23,7 +23,7 @@ import {
 } from "./format.js";
 import { FINGERPRINT_ERROR, keepOpenLabel, normalizeDuration, withStoredOption } from "./errors.js";
 import { href } from "./routes.js";
-import { BrandLock, Lock, toneColor, VaultLock } from "./lock.jsx";
+import { Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
   CopyButton,
   Empty,
@@ -1719,9 +1719,6 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
   const lock = <VaultLock vault={v} now={now} soon={soon} size={50} waiting={asking || (busy && !open)} busy={busy && open} />;
   return (
     <div class={"dial " + state} title={vaultLabel(v) + " · " + status}>
-      <span class="dial-name" onDblClick={() => onOpen && onOpen()}>
-        {vaultLabel(v)}
-      </span>
       <div class="dial-face">
         {lock}
         {asking || busy ? (
@@ -1739,6 +1736,9 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
           </button>
         ) : null}
       </div>
+      <span class="dial-name" title="Double-click to open the app" onDblClick={() => onOpen && onOpen()}>
+        {vaultLabel(v)}
+      </span>
       <span class="dial-time mono" style={{ color: toneColor(v, now, soon) }}>
         {asking ? "asking" : busy ? "waiting" : open ? left : "locked"}
       </span>
@@ -1839,11 +1839,6 @@ export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, re
           onHide();
         }}
       >
-        {onOpen ? (
-          <button type="button" class="bud-app" aria-label="Open the app" title="Open the app" onClick={onOpen}>
-            <BrandLock vaults={vaults} now={now} size={44} waiting={!!ask} />
-          </button>
-        ) : null}
         {vaults.length === 0 ? <p class="empty">No vaults yet</p> : null}
         {vaults.map((v) => {
           const name = vaultName(v);

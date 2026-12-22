@@ -141,8 +141,8 @@ export function VaultLock({ vault, now, soon, ...rest }) {
   return <Lock id={vaultName(vault)} open={open} level={open ? ringFraction(vault, now) : 0} tone={lockTone(vault, now, soon)} {...rest} />;
 }
 
-/** BrandLock is the logo where it stands for the whole app (the top bar, the
- * top of the buddy): it shows the open vault that locks first, the same as
+/** BrandLock is the logo where it stands for the whole app, in the top bar:
+ * it shows the open vault that locks first, the same as
  * the menu bar. With none open it is a closed lock. */
 export function BrandLock({ vaults, now, ...rest }) {
   const until = (v) => Date.parse(pick(v, "openUntil", "OpenUntil")) || 0;

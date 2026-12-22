@@ -403,10 +403,10 @@ describe("screens", () => {
 
   it("renders the buddy route", async () => {
     const { root } = await mount("#/buddy");
-    // One dial per vault, its name above, plus Open the app and Lock all.
+    // One dial per vault, its name and time below, plus Lock all.
     expect(root.querySelectorAll(".dial").length).toBeGreaterThan(1);
     expect(root.querySelector('[aria-label="Lock all"]')).toBeTruthy();
-    expect(root.querySelector('[aria-label="Open the app"]')).toBeTruthy();
+    expect(root.querySelector('[aria-label="Open the app"]')).toBeNull();
     expect(text(root)).toContain("prod");
     expect(root.querySelector(".buddy-x")).toBeFalsy();
   });
