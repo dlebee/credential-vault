@@ -26,6 +26,14 @@ Plugins describe it in their screen tree as `button`; our app draws it. Plugins 
 
 Sends `On click: {"kind":"click","id"}`.
 
+## Kinds
+
+- **Filled green** (`primary`): the one main action. Our app's own.
+- **Filled gray**: a normal action, and every plugin button.
+- **Outline** (`quiet`): a lighter action beside another, such as Copy, Cancel or Back. Our app's own.
+
+Every button has a border or a fill, and its text is `ink` (`on-accent` on green). Never show a button as bare text.
+
 ## Use
 
 - Use the classes `cv-button` and friends from `components/bundle.css`; every value comes from tokens.

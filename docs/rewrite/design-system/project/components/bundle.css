@@ -100,8 +100,8 @@
 .cv-btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .cv-btn.primary:hover{filter:brightness(1.06)}
 .cv-btn.small{height:28px;padding:0 10px;font-size:13px}
-.cv-btn.quiet{background:transparent;border-color:transparent;color:var(--ink-muted)}
-.cv-btn.quiet:hover{color:var(--ink);background:var(--surface-raised)}
+.cv-btn.quiet{background:transparent}
+.cv-btn.quiet:hover{background:var(--surface-raised)}
 .cv-btn[disabled]{opacity:.45;cursor:not-allowed}
 /* special */
 .cv-device{display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-4);border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surface)}

@@ -62,7 +62,8 @@ footer.app-foot .ver-block:hover { color: var(--ink); }
 
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--surface-raised); color: var(--ink); font: 500 14px/20px var(--font-sans); cursor: pointer; white-space: nowrap; text-decoration: none; }
 .btn.p { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.btn.q { background: transparent; border-color: transparent; color: var(--ink-muted); }
+.btn.q { background: transparent; }
+.btn.q:hover:not([disabled]) { background: var(--surface-raised); border-color: var(--ink-muted); }
 .btn.s { min-height: 28px; padding: 0 10px; font-size: 13px; }
 .btn[disabled] { opacity: .45; cursor: not-allowed; }
 .btn.d { color: var(--danger); border-color: var(--danger-line); background: var(--danger-soft); }
