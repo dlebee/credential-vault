@@ -2,7 +2,8 @@
 # Builds the files every vault boots from, into apps/macos/images/out/:
 #   arm64/Image, arm64/initramfs.gz     Apple silicon (required)
 #   amd64/vmlinuz, amd64/initramfs.gz   Intel, when the packages unpack
-#   Image, initramfs.gz                copies of the host architecture
+#   Image or vmlinuz, initramfs.gz      copies for the Mac it is for: ARCH=arm64
+#                                      or amd64, default this Mac's
 #
 # There is no base image (lab e16): a vault is the kernel, this initramfs
 # and its encrypted LUKS2 disk. /init is apps/macos/images/init, which
@@ -177,8 +178,8 @@ PY
 build_arch aarch64 arm64 Image
 build_arch x86_64 amd64 vmlinuz
 
-HOST=$(uname -m)
-case "$HOST" in
+rm -f "$OUT/Image" "$OUT/vmlinuz" "$OUT/initramfs.gz"
+case "${ARCH:-$(uname -m)}" in
   arm64|aarch64)
     cp "$OUT/arm64/Image" "$OUT/Image"
     cp "$OUT/arm64/initramfs.gz" "$OUT/initramfs.gz"
@@ -187,6 +188,7 @@ case "$HOST" in
     cp "$OUT/amd64/vmlinuz" "$OUT/vmlinuz"
     cp "$OUT/amd64/initramfs.gz" "$OUT/initramfs.gz"
     ;;
+  *) echo "ARCH must be arm64 or amd64" >&2; exit 1 ;;
 esac
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256) > "$OUT/SHA256SUMS"
 ls -lh "$OUT" "$OUT/arm64" "$OUT/amd64"

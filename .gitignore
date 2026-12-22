@@ -7,5 +7,6 @@
 /bin/
 src/macos/enclave/libcvenclave.a
 apps/macos/native/**/lib*.a
+apps/macos/native/.arch-*
 /build/
 src/macos/app/.build/

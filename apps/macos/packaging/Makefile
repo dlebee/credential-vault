@@ -1,4 +1,6 @@
 # Builds Credential Vault.app into out/. Never launches the app.
+#   make app              for this Mac
+#   make app ARCH=amd64   for Intel Macs (arm64: Apple silicon)
 
 ROOT := $(abspath ../../..)
 OUT := $(abspath out)
@@ -6,8 +8,12 @@ APP := $(OUT)/Credential Vault.app
 MACOS := $(APP)/Contents/MacOS
 RES := $(APP)/Contents/Resources
 VERSION ?= dev
-# Info.plist needs a numeric version; a dev build reports the next release.
-PLIST_VERSION := $(if $(filter dev,$(VERSION)),0.2.0,$(VERSION))
+# The vault images and native libraries read it too.
+ARCH ?= $(shell uname -m | sed s/x86_64/amd64/)
+export ARCH
+# Info.plist needs a numeric version; a dev build reports the next release,
+# and 0.11.0-rc.1 reports 0.11.0.
+PLIST_VERSION := $(if $(filter dev,$(VERSION)),0.2.0,$(firstword $(subst -, ,$(VERSION))))
 BUILD_NUMBER ?= 1
 
 # Official catalog plugins. A dev build bundles them, built from this
@@ -36,8 +42,8 @@ native:
 bins:
 	@mkdir -p "$(OUT)"
 	# production: Wails leaves out web inspection and its development server.
-	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags production -ldflags "-X main.appVersion=$(VERSION)" -o "$(OUT)/CredentialVault" ./apps/macos/app
-	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -o "$(OUT)/cv" ./cmd/cv
+	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=$(ARCH) go build -tags production -ldflags "-X main.appVersion=$(VERSION)" -o "$(OUT)/CredentialVault" ./apps/macos/app
+	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=$(ARCH) go build -o "$(OUT)/cv" ./cmd/cv
 
 devplugins:
 	@rm -rf "$(OUT)/dev-plugins"

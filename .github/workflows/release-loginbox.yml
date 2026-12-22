@@ -200,7 +200,7 @@ jobs:
           VERSION: ${{ needs.packages.outputs.version }}
         run: |
           set -euo pipefail
-          # amd64 first: no app downloads it yet. --latest=false: the
+          # --latest=false: the
           # repository's Latest release stays the app.
           gh release create "loginbox-amd64/v$VERSION" rel-amd64/* -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \

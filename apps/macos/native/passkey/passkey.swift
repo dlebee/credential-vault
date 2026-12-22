@@ -68,6 +68,13 @@ private final class Run: NSObject, ASAuthorizationControllerDelegate, ASAuthoriz
     }
 
     func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization a: ASAuthorization) {
+        // Register and assert refuse to start on older systems.
+        guard #available(macOS 15.0, *) else {
+            code = 6
+            detail = "macOS 15 or later"
+            sem.signal()
+            return
+        }
         if let r = a.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
             credentialID = r.credentialID
             prfSupported = r.prf?.isSupported ?? false

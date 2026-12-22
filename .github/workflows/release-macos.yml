@@ -1,5 +1,7 @@
-# Release the macOS app: push a tag like macos/v0.7.0.
-# One job on macOS (arm64):
+# Release the macOS app: push a tag like macos/v0.7.0. A tag like
+# macos/v0.7.0-rc.1, also on a pull request's branch, publishes a prerelease.
+# One job per processor, side by side: arm64 (Apple silicon) and amd64 (Intel,
+# cross-built on the same runner):
 #   1. vault images: kernel and initramfs (apps/macos/images, pinned
 #      downloads, no Docker)
 #   2. the app: make -C apps/macos/packaging app VERSION=<version>. A
@@ -7,7 +9,8 @@
 #      plugins from their own releases (plugins/<id>/v<version>, see
 #      release-plugin.yml), so publish those first.
 #   3. re-sign with Developer ID (hardened runtime, timestamp,
-#      entitlements.release.plist), notarize, staple, DMG, GitHub Release
+#      entitlements.release.plist), notarize, staple, DMG
+# Then one job publishes a GitHub Release with both, only if both passed.
 # Same signing setup as dlebee/k8s-buddy (see docs/releasing.md):
 #   environment "release" secrets: MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD,
 #                                  AC_APPLE_ID, AC_APP_PASSWORD
@@ -27,11 +30,13 @@ concurrency:
 
 jobs:
   app:
+    strategy:
+      matrix:
+        arch: [arm64, amd64]
     runs-on: macos-26 # Swift 6.2: SwiftTerm needs swift-tools 6.2
     environment: release # signing secrets live here, readable only by release jobs
-    permissions:
-      contents: write # create the release
     env:
+      ARCH: ${{ matrix.arch }}
       MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
       AC_TEAM_ID: ${{ vars.AC_TEAM_ID }}
     steps:
@@ -81,7 +86,12 @@ jobs:
           make -C apps/macos/packaging app VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER"
           # A release build carries no bundled plugins and no test hooks.
           test ! -e "apps/macos/packaging/out/Credential Vault.app/Contents/Resources/dev-plugins"
-          test -s "apps/macos/packaging/out/Credential Vault.app/Contents/Resources/images/Image"
+          RES="apps/macos/packaging/out/Credential Vault.app/Contents/Resources/images"
+          case "$ARCH" in arm64) want=arm64 kernel=Image ;; amd64) want=x86_64 kernel=vmlinuz ;; esac
+          test -s "$RES/$kernel"
+          for b in CredentialVault cv; do
+            test "$(lipo -archs "apps/macos/packaging/out/Credential Vault.app/Contents/MacOS/$b")" = "$want"
+          done
           mkdir -p build
           rm -rf build/credential-vault.app
           ditto "apps/macos/packaging/out/Credential Vault.app" build/credential-vault.app
@@ -120,7 +130,7 @@ jobs:
         id: pkg
         run: |
           set -euo pipefail
-          base="credential-vault-${{ steps.v.outputs.version }}-macos-arm64"
+          base="credential-vault-${{ steps.v.outputs.version }}-macos-${{ matrix.arch }}"
           mkdir -p dist
           packaging/macos/build-dmg.sh build/credential-vault.app "dist/$base.dmg"
           ditto -c -k --keepParent build/credential-vault.app "dist/$base.zip"
@@ -138,17 +148,41 @@ jobs:
             --team-id "$AC_TEAM_ID" --wait --timeout 60m
           xcrun stapler staple "$DMG"
           spctl --assess --type open --context context:primary-signature -vv "$DMG"
-          (cd dist && shasum -a 256 *.dmg *.zip > SHA256SUMS)
 
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          base="${{ steps.pkg.outputs.base }}"
-          gh release create "$GITHUB_REF_NAME" "dist/$base.dmg" "dist/$base.zip" dist/SHA256SUMS \
-            --title "credential-vault ${{ steps.v.outputs.version }} for macOS" \
-            --notes "Download the .dmg, open it and drag credential-vault to Applications. Signed with Developer ID and notarized by Apple. Apple Silicon, macOS 14 or later. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-${{ matrix.arch }}
+          path: dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
       - name: Remove temporary keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true
+
+  publish:
+    needs: app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {pattern: app-*, merge-multiple: true, path: dist}
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#macos/v}"
+          # Only macos/v1.2.3-something is a prerelease; it is never Latest.
+          case "$version" in *-*) flags=(--prerelease --latest=false) ;; *) flags=() ;; esac
+          cd dist
+          for a in arm64 amd64; do
+            for x in dmg zip; do test -s "credential-vault-$version-macos-$a.$x"; done
+          done
+          sha256sum -- *.dmg *.zip > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" ./*.dmg ./*.zip SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
+            --title "credential-vault $version for macOS" \
+            --notes "Download the .dmg for your Mac: macos-arm64 for Apple Silicon, macos-amd64 for Intel. Open it and drag credential-vault to Applications. Signed with Developer ID and notarized by Apple. macOS 14 or later. The Intel build has not been tried on an Intel Mac yet: please report problems. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md."

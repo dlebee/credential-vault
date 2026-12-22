@@ -338,8 +338,8 @@ func securityKeyPort(root string) fido2port.Token {
 }
 
 // boxImage gets the login box's image on first use: release builds download
-// loginbox/v<boximage.Version> from the official repository (its id
-// pinned, the release immutable, every file checked). A dev build uses a
+// loginbox/v<boximage.Version> (Intel: loginbox-amd64/v...) from the
+// official repository (its id pinned, the release immutable, every file checked). A dev build uses a
 // locally built image (make -C apps/macos/images/loginbox install) and
 // downloads nothing.
 func boxImage(root string, signedIn func() []http.RoundTripper) bridge.BoxImage {

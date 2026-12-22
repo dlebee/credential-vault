@@ -48,7 +48,7 @@ An MCP server lets an AI agent *ask* for an unlock. The agent gives a reason, an
 
 ## Requirements (planned)
 
-macOS on Apple Silicon with Touch ID, and Apple's Virtualization.framework. Linux guests have no per-host VM limit beyond RAM and CPU.
+macOS on Apple Silicon or Intel with Touch ID, and Apple's Virtualization.framework. Linux guests have no per-host VM limit beyond RAM and CPU.
 
 ## Known limits
 

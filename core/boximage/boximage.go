@@ -1,6 +1,7 @@
 // Package boximage gets the throwaway login box's image: on first use the
 // app downloads it from the official repository's release
-// loginbox/v<Version>, checks it, and installs it into <root>/loginbox.
+// loginbox/v<Version> (Intel Macs: loginbox-amd64/v<Version>), checks it,
+// and installs it into <root>/loginbox.
 // The installed folder records its version. An app that uses another version
 // counts it as not installed, fetches its own on the next use, and deletes
 // the old one once the new one is in place.
@@ -28,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -41,8 +43,12 @@ import (
 // apps/macos/images/loginbox (a test checks it).
 const Version = "0.1.0"
 
-// Path is the release path: tags are loginbox/v<version>.
-const Path = "loginbox"
+// Path is the release path on Apple silicon: tags are loginbox/v<version>.
+// PathAMD64 is the one on Intel Macs, with the same layout.
+const (
+	Path      = "loginbox"
+	PathAMD64 = "loginbox-amd64"
+)
 
 // The files the box boots, and the checksum lists.
 const (
@@ -85,10 +91,12 @@ type Fetcher struct {
 	Dir string
 	// Source reads releases; for the official repository its id is pinned.
 	Source releases.Source
-	// Repo is the official repository; Path is set to "loginbox".
+	// Repo is the official repository; Path is set from Arch.
 	Repo releases.Repo
 	// Version is the image version; "" means [Version].
 	Version string
+	// Arch is the Mac's processor, "arm64" or "amd64"; "" means this Mac's.
+	Arch string
 	// AllowMutable accepts a release that is not immutable (tests and local
 	// folders only).
 	AllowMutable bool
@@ -153,6 +161,17 @@ func (f *Fetcher) version() string {
 	return Version
 }
 
+func (f *Fetcher) path() string {
+	arch := f.Arch
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	if arch == "amd64" {
+		return PathAMD64
+	}
+	return Path
+}
+
 // Fetch downloads, checks and installs the image. progress, if set, is
 // called as bytes arrive. Only one fetch runs at a time.
 func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
@@ -172,10 +191,10 @@ func (f *Fetcher) Fetch(ctx context.Context, progress func(Progress)) error {
 		return errors.New("boximage: not configured")
 	}
 	repo := f.Repo
-	repo.Path = Path
-	rel, err := f.Source.Get(ctx, repo, Path+"/v"+f.version())
+	repo.Path = f.path()
+	rel, err := f.Source.Get(ctx, repo, repo.Path+"/v"+f.version())
 	if err != nil {
-		return fmt.Errorf("boximage: release %s/v%s: %w", Path, f.version(), err)
+		return fmt.Errorf("boximage: release %s/v%s: %w", repo.Path, f.version(), err)
 	}
 	if !rel.Immutable && !f.AllowMutable {
 		return ErrMutable

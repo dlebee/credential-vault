@@ -17,7 +17,8 @@ That target:
 2. `make -C apps/macos/images` when that directory exists; otherwise it
    prints a note and continues.
 3. `make -C apps/macos/native` so the Swift static libraries exist.
-4. Builds `./apps/macos/app` and `./cmd/cv` for `darwin/arm64`.
+4. Builds `./apps/macos/app` and `./cmd/cv` for this Mac, or for the
+   one `ARCH=arm64` (Apple silicon) or `ARCH=amd64` (Intel) names.
 5. Assembles `out/Credential Vault.app`:
    - `Contents/MacOS/CredentialVault` — the app
    - `Contents/MacOS/cv` — the helper the Claude Desktop extension runs
