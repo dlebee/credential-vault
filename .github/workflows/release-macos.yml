@@ -99,6 +99,10 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           sh apps/macos/packaging/check-nofakes.sh "$APP/Contents/MacOS/CredentialVault" "$APP/Contents/MacOS/cv"
           sh apps/macos/packaging/check-entitlements.sh "$APP/Contents/MacOS/CredentialVault" "$APP/Contents/MacOS/cv" "$APP"
+          # wazero compiles plugins to machine code in memory without MAP_JIT.
+          # The hardened runtime kills the app for that without this entitlement.
+          codesign -d --entitlements - --xml "$APP/Contents/MacOS/CredentialVault" 2>/dev/null > "$RUNNER_TEMP/signed.plist"
+          test "$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.cs.allow-unsigned-executable-memory" "$RUNNER_TEMP/signed.plist")" = true
 
       - name: Notarize and staple
         env:
