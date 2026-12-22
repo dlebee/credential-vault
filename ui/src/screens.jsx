@@ -20,16 +20,15 @@ import {
   vaultState, vaultLockingSoon,
   formatMSS,
   remainingMs,
-  ringFraction,
 } from "./format.js";
 import { FINGERPRINT_ERROR, keepOpenLabel, normalizeDuration, withStoredOption } from "./errors.js";
 import { href } from "./routes.js";
+import { Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
   CopyButton,
   Empty,
   ErrorBox,
   Loading,
-  Ring,
   SettingSelect,
   SettingsTabs,
   StatusDot,
@@ -380,10 +379,10 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
             const busy = unlocking === name;
             return (
               <li class="vrow" key={name}>
-                <Ring vault={v} size={24} now={now} />
+                <VaultLock vault={v} size={34} now={now} waiting={busy} />
                 <a class="vrow-name" href={href("DVault", name)} aria-label={vaultLabel(v)}>
                   <span>{vaultLabel(v)}</span>
-                  <small class="mono" style={{ color: !open ? "var(--ink-muted)" : soon ? "var(--warning)" : "var(--accent)" }}>
+                  <small class="mono" style={{ color: toneColor(v, now) }}>
                     {!open ? "locked" : soon ? sidebarSoon(v, now) : openText(v, now)}
                   </small>
                 </a>
@@ -436,18 +435,6 @@ function openText(v, now) {
   return "open · " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + " left";
 }
 
-function FingerprintIcon() {
-  return (
-    <svg viewBox="0 0 48 48" width="46" height="46" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
-      <path d="M13 14.5C16 11.7 19.8 10 24 10s8 1.700 11 4.500" />
-      <path d="M9.500 24c0-2 .4-3.900 1.100-5.600M37.400 18.400c.700 1.700 1.100 3.600 1.100 5.600 0 4.200-.5 8-1.500 11.200" />
-      <path d="M15 31.500c.6-2.300 1-4.800 1-7.500a8 8 0 0 1 16 0c0 2.300-.1 4.500-.4 6.500" />
-      <path d="M17 38.500c1.700-4.200 2.500-9 2.500-14.500a4.500 4.500 0 0 1 9 0c0 6.200-.8 11.300-2.500 16" />
-      <path d="M24 24c0 6.500-1 11.800-3.200 16.500" />
-    </svg>
-  );
-}
-
 /**
  * UnlockChoices is the unlock settings a locked vault's card needs: the
  * primary method and the rule's methods ({ primary, methods: [{ id, kind }] }).
@@ -474,7 +461,7 @@ export function UnlockCard({ vault, pending, onUnlock }) {
     <div class={"unlock-card" + (pending ? " waiting" : "")}>
       <button type="button" class="unlock-big" onClick={() => unlock("")} disabled={pending} aria-label={primaryName ? "Unlock with " + primaryName : "Unlock"}>
         <span class="unlock-ring">
-          <FingerprintIcon />
+          <VaultLock vault={vault} size={112} waiting={!!pending} />
         </span>
         <span class="unlock-label">{primaryName ? "Unlock with " + primaryName : "Unlock"}</span>
       </button>
@@ -1703,20 +1690,9 @@ export function ApprovalBanner({ app, vault, reason }) {
 }
 
 const BI = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" };
-const IconLock = () => (
-  <svg {...BI}>
-    <rect x="5" y="11" width="14" height="10" rx="2" />
-    <path d="M8 11V8a4 4 0 0 1 8 0v3" />
-  </svg>
-);
 const IconPlus = () => (
   <svg {...BI}>
     <path d="M12 6v12M6 12h12" />
-  </svg>
-);
-const IconFinger = () => (
-  <svg {...BI}>
-    <path d="M7 10a5 5 0 0 1 10 0M8.5 15a5 5 0 0 1-1-3M16.8 11c0 3-.6 5.6-1.8 8M12 10c0 4-.8 7.3-2.4 10M9.8 12c0 2.4-.4 4.4-1.2 6" />
   </svg>
 );
 const IconAsk = () => (
@@ -1731,60 +1707,44 @@ const IconKey = () => (
     <path d="M10.8 12.2 20 3M16 7l3 3M18 5l2 2" />
   </svg>
 );
-/** BuddyDial is one vault: its name above, a ring that drains with the
- * time left, and the action inside. Locking soon splits the inside into
- * Keep open (left) and Lock (right). */
+/** BuddyDial is one vault: its name above, and its lock, which empties with
+ * the time left. A press unlocks or locks it. Locking soon adds a small Keep
+ * open button at its side. */
 function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, onOpen }) {
   const name = vaultName(v);
   const open = vaultState(v) === "open";
-  const size = 56;
-  const r = 24;
-  const c = 2 * Math.PI * r;
-  const frac = open ? ringFraction(v, now) : 0;
   const state = !open ? "locked" : soon ? "soon" : "open";
   const left = open ? formatMSS(remainingMs(pick(v, "openUntil", "OpenUntil"), now)) : "";
   const status = !open ? "locked" : soon ? sidebarSoon(v, now) : openText(v, now);
   const busy = working === name;
+  // One lock for every state, under the button, so it can move from one to
+  // the next.
+  const lock = <VaultLock vault={v} now={now} soon={soon} size={50} waiting={asking || (busy && !open)} busy={busy && open} />;
   return (
     <div class={"dial " + state} title={vaultLabel(v) + " · " + status}>
       <span class="dial-name" onDblClick={() => onOpen && onOpen()}>
         {vaultLabel(v)}
       </span>
       <div class="dial-face">
-        <svg class="dial-ring" width={size} height={size} viewBox="0 0 56 56" aria-hidden="true">
-          <circle cx="28" cy="28" r={r} fill="none" class="track" stroke-width="4" />
-          {open ? (
-            <circle cx="28" cy="28" r={r} fill="none" class="fill" stroke-width="4" stroke-linecap="round" stroke-dasharray={frac * c + " " + c} transform="rotate(-90 28 28)" />
-          ) : null}
-        </svg>
+        {lock}
+        {asking || busy ? (
+          <span class={"dial-in " + (asking ? "ask" : "wait")} role="status" aria-label={(asking ? "Asking to unlock " : "Waiting for ") + name} title={asking ? waitingFor() : undefined} />
+        ) : (
+          <button type="button" class="dial-in" aria-label={open ? "Lock" : "Unlock"} title={(open ? "Lock " : "Unlock ") + name} disabled={!!working} onClick={() => (open ? onLock(name) : onUnlock(name))} />
+        )}
         {asking ? (
-          <span class="dial-in ask" role="status" aria-label={"Asking to unlock " + name} title={waitingFor()}>
+          <span class="dial-q" aria-hidden="true">
             <IconAsk />
           </span>
-        ) : busy ? (
-          <span class="dial-in wait" role="status" aria-label={"Waiting for " + name}>
-            …
-          </span>
-        ) : state === "soon" ? (
-          <span class="dial-in split">
-            <button type="button" class="half l" aria-label="Keep open" title={"Keep " + name + " open"} disabled={!!working} onClick={() => onKeep(name)}>
-              <IconPlus />
-            </button>
-            <button type="button" class="half r" aria-label="Lock" title={"Lock " + name} disabled={!!working} onClick={() => onLock(name)}>
-              <IconLock />
-            </button>
-          </span>
-        ) : open ? (
-          <button type="button" class="dial-in" aria-label="Lock" title={"Lock " + name} disabled={!!working} onClick={() => onLock(name)}>
-            <IconLock />
+        ) : state === "soon" && !busy ? (
+          <button type="button" class="dial-keep" aria-label="Keep open" title={"Keep " + name + " open"} disabled={!!working} onClick={() => onKeep(name)}>
+            <IconPlus />
           </button>
-        ) : (
-          <button type="button" class="dial-in" aria-label="Unlock" title={"Unlock " + name} disabled={!!working} onClick={() => onUnlock(name)}>
-            <IconFinger />
-          </button>
-        )}
+        ) : null}
       </div>
-      <span class="dial-time mono">{asking ? "asking" : busy ? "waiting" : open ? left : "locked"}</span>
+      <span class="dial-time mono" style={{ color: toneColor(v, now, soon) }}>
+        {asking ? "asking" : busy ? "waiting" : open ? left : "locked"}
+      </span>
       <span class="sr-only">{status}</span>
     </div>
   );
@@ -1884,7 +1844,7 @@ export function BuddyCard({ vaults, now, onLock, onLockAll, onUnlock, onKeep, re
       >
         {onOpen ? (
           <button type="button" class="bud-app" aria-label="Open the app" title="Open the app" onClick={onOpen}>
-            <img src={appIconUrl} alt="" width="30" height="30" draggable={false} />
+            <img src={appIconUrl} alt="" width="34" height="34" draggable={false} />
           </button>
         ) : null}
         {vaults.length === 0 ? <p class="empty">No vaults yet</p> : null}
@@ -2156,7 +2116,7 @@ export function UnlockMoveHero({ pending, onMove, error, onDismissError }) {
       <div class={"unlock-card" + (pending ? " waiting" : "")} role="region" aria-label="New unlock settings">
         <button type="button" class="unlock-big" onClick={onMove} disabled={pending} aria-label={label}>
           <span class="unlock-ring">
-            <FingerprintIcon />
+            <Lock id="move" size={112} waiting={!!pending} />
           </span>
           <span class="unlock-label">{label}</span>
         </button>

@@ -4,7 +4,7 @@ import { applyAppearance } from "./errors.js";
 import { setAuthName } from "./authname.js";
 import { href, parseRoute } from "./routes.js";
 import { ApprovalBanner, MainReminder, MissingVault, NewVaultDialog, UnlockMoveHero } from "./screens.jsx";
-import { ErrorBox, Loading, setShellVaults, Shell, titlebarMouseDown } from "./ui.jsx";
+import { ErrorBox, setShellVaults, Starting, Shell, titlebarMouseDown } from "./ui.jsx";
 import { BuddyContainer } from "./containers/buddy.jsx";
 import { CatalogContainer } from "./containers/catalog.jsx";
 import { UnlockContainer } from "./containers/unlock.jsx";
@@ -269,7 +269,7 @@ export function App({ bridge }) {
   } else if ((loading || setupDone === null) && route.screen !== "buddy") {
     page = (
       <main class="page">
-        <Loading />
+        <Starting />
       </main>
     );
   } else if ((setupDone === false || setupHold) && route.screen !== "buddy") {

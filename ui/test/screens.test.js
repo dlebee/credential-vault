@@ -525,9 +525,10 @@ describe("screens", () => {
     const row = root.querySelector(".dial.soon");
     expect(row?.textContent).toContain("git");
     expect(row?.textContent).toContain("locks in");
-    // Locking soon splits the dial: Keep open on the left, Lock on the right.
-    expect(row?.querySelector('.half.l[aria-label="Keep open"]')).toBeTruthy();
-    expect(row?.querySelector('.half.r[aria-label="Lock"]')).toBeTruthy();
+    // Locking soon adds Keep open beside the lock, which still locks.
+    expect(row?.querySelector('.dial-keep[aria-label="Keep open"]')).toBeTruthy();
+    expect(row?.querySelector('.dial-in[aria-label="Lock"]')).toBeTruthy();
+    expect(row?.querySelector(".lk.open.soon")).toBeTruthy();
     expect(text(root)).not.toContain("Let it lock");
     expect(text(root)).not.toContain("NaN");
     // The reminder ends when the vault locks.

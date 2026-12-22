@@ -8,8 +8,6 @@ import (
 )
 
 const (
-	symbolLocked = "lock.fill"
-	symbolOpen   = "lock.open.fill"
 	actionLock   = "lock"
 	actionUnlock = "unlock"
 )
@@ -29,7 +27,7 @@ type MenuModel struct {
 	CountLine string      `json:"countLine"`
 	Soonest   string      `json:"soonest"`
 	AnyOpen   bool        `json:"anyOpen"`
-	Symbol    string      `json:"symbol"`
+	Icon      string      `json:"icon"` // SVG, see MenuIcon
 	MenuBar   bool        `json:"menuBar"`
 	OpenCount int         `json:"openCount"`
 	LockCount int         `json:"lockCount"`
@@ -50,9 +48,10 @@ func BuildMenu(vaults []engine.Vault, now time.Time, menuBar bool) MenuModel {
 	out := MenuModel{
 		Vaults:  make([]MenuVault, 0, len(vaults)),
 		MenuBar: menuBar,
-		Symbol:  symbolLocked,
+		Icon:    MenuIcon(false, 0),
 	}
 	var soonest time.Duration
+	level := 1.0
 	haveSoonest := false
 	for _, v := range vaults {
 		state := v.State
@@ -79,6 +78,10 @@ func BuildMenu(vaults []engine.Vault, now time.Time, menuBar bool) MenuModel {
 			if !haveSoonest || left < soonest {
 				soonest = left
 				haveSoonest = true
+				level = 1
+				if v.UnlockFor > 0 {
+					level = float64(left) / float64(v.UnlockFor)
+				}
 			}
 		} else {
 			out.LockCount++
@@ -89,7 +92,7 @@ func BuildMenu(vaults []engine.Vault, now time.Time, menuBar bool) MenuModel {
 	}
 	out.CountLine = fmt.Sprintf("%d open · %d locked", out.OpenCount, out.LockCount)
 	if out.AnyOpen {
-		out.Symbol = symbolOpen
+		out.Icon = MenuIcon(true, level)
 		if haveSoonest {
 			out.Soonest = FormatMSS(soonest)
 		}

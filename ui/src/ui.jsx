@@ -4,6 +4,7 @@ import { useContext, useState } from "preact/hooks";
 import { VERSION_LABEL } from "./version.js";
 import { href } from "./routes.js";
 import { shellPost } from "./shell.js";
+import { Lock, lockTone, toneColor, VaultLock } from "./lock.jsx";
 import {
   formatMemory,
   lockingSoon,
@@ -13,34 +14,13 @@ import {
   vaultLabel,
   vaultName,
   vaultState,
-  vaultStatusText, ringFraction, vaultLockingSoon } from "./format.js";
+  vaultStatusText, ringFraction } from "./format.js";
 
-export function Ring({ vault, size = 22, now }) {
-  const state = vaultState(vault);
-  const left = remainingMs(pick(vault, "openUntil", "OpenUntil"), now);
-  const soon = vaultLockingSoon(vault, now);
-  const color = state !== "open" ? "var(--line-strong)" : soon ? "var(--warning)" : "var(--accent)";
-  const r = size / 2 - 2;
-  const c = 2 * Math.PI * r;
-  const frac = ringFraction(vault, now);
-  return (
-    <svg class="ring" width={size} height={size} viewBox={"0 0 " + size + " " + size} aria-hidden="true">
-      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--line)" stroke-width="2.5" />
-      {state === "open" ? (
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          stroke={color}
-          stroke-width="2.5"
-          stroke-linecap="round"
-          stroke-dasharray={frac * c + " " + c}
-          transform={"rotate(-90 " + size / 2 + " " + size / 2 + ")"}
-        />
-      ) : null}
-    </svg>
-  );
+/** brandVault is the vault the logo in the top bar stands for: the open one
+ * that locks first, the same as the menu bar. None open: a closed lock. */
+function brandVault(vaults) {
+  const until = (v) => Date.parse(pick(v, "openUntil", "OpenUntil")) || 0;
+  return vaults.filter((v) => vaultState(v) === "open").sort((a, b) => until(a) - until(b))[0];
 }
 
 export function StatusDot({ level }) {
@@ -141,6 +121,7 @@ export function titlebarMouseDown(e) {
 
 export function Shell({ route, vaults, now, children, buddy, onNewVault, touchIdWaiting }) {
   const openCount = vaults.filter((v) => vaultState(v) === "open").length;
+  const first = brandVault(vaults);
   if (buddy) {
     return <div class="app-shell buddy-shell">{children}</div>;
   }
@@ -148,7 +129,7 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
     <div class="app-shell">
       <header class="topbar" onMouseDown={titlebarMouseDown}>
         <a class="brand" href={href("DVaults")}>
-          <img src="assets/app-icon.png" alt="" width="24" height="24" />
+          <Lock id="*" open={!!first} level={first ? ringFraction(first, now) : 0} tone={lockTone(first, now)} size={30} waiting={!!touchIdWaiting} calm intro />
           <span>Credential Vault</span>
         </a>
         <a
@@ -178,11 +159,10 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
             const name = vaultName(v);
             const on = route.vault === name;
             const text = sidebarStatusText(v, now);
-            const color =
-              vaultState(v) !== "open" ? "var(--ink-muted)" : vaultLockingSoon(v, now) ? "var(--warning)" : "var(--accent)";
+            const color = toneColor(v, now);
             return (
               <a key={name} href={href("DVault", name)} class={on ? "on" : ""}>
-                <Ring vault={v} now={now} />
+                <VaultLock vault={v} now={now} size={26} />
                 <span class="vault-meta">
                   <span>{vaultLabel(v)}</span>
                   <small style={{ color }}>{text}</small>
@@ -255,13 +235,13 @@ export function VaultHeader({ vault, now, onKeep, onLock, pending }) {
     <ServiceBanner vault={name} problem={problem} />
     <div class="page-head">
       <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-        <Ring vault={vault} size={30} now={now} />
+        <VaultLock vault={vault} size={44} now={now} waiting={!!pending && vaultState(vault) !== "open"} />
         <div>
           <h1 class="h">
             {vaultLabel(vault)}
             {vaultLabel(vault) !== name ? <span class="vault-key mono" title="The vault's key: its files, exports and commands use it. It never changes.">{name}</span> : null}
           </h1>
-          <span class="mono" style={{ fontSize: "13px", color: vaultState(vault) === "open" ? "var(--accent)" : "var(--ink-muted)" }}>
+          <span class="mono" style={{ fontSize: "13px", color: toneColor(vault, now) }}>
             {vaultStatusText(vault, now)}
           </span>
         </div>
@@ -370,6 +350,16 @@ export function SettingsTabs({ screen }) {
 
 function settingsTabOn(screen, id) {
   return screen === id || (id === "DSetPaired" && screen === "DSetPairedApps");
+}
+
+/** Starting is the first thing the window shows, until the app answers. */
+export function Starting() {
+  return (
+    <div class="starting" role="status">
+      <Lock id="start" size={96} busy intro />
+      <span class="sr-only">Loading…</span>
+    </div>
+  );
 }
 
 export function Loading({ text = "Loading…" }) {

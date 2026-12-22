@@ -184,10 +184,21 @@ WKWebView *cvViewOf(NSWindow *w) {
 
 static CVStatusTarget *gDelegate;
 
-static void applyStatusImage(BOOL anyOpen) {
+// applyStatusImage shows svg, the logo as MenuIcon drew it. If it cannot be
+// read, the system's padlocks stand in, so the state always shows.
+static void applyStatusImage(BOOL anyOpen, NSString *svg) {
+    static NSString *shown = nil;
     if (!gStatus || !gStatus.button) return;
-    NSString *sym = anyOpen ? @"lock.open.fill" : @"lock.fill";
-    NSImage *img = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:anyOpen ? @"A vault is open" : @"Vaults locked"];
+    if (svg.length > 0 && [svg isEqualToString:shown]) return;
+    shown = [svg copy];
+    NSString *says = anyOpen ? @"A vault is open" : @"Vaults locked";
+    NSImage *img = svg.length > 0 ? [[NSImage alloc] initWithData:[svg dataUsingEncoding:NSUTF8StringEncoding]] : nil;
+    if (img.valid && img.size.width > 0) {
+        img.size = NSMakeSize(18, 18);
+        img.accessibilityDescription = says;
+    } else {
+        img = [NSImage imageWithSystemSymbolName:anyOpen ? @"lock.open.fill" : @"lock.fill" accessibilityDescription:says];
+    }
     if (img) {
         img.template = YES;
         gStatus.button.image = img;
@@ -205,7 +216,7 @@ static void rebuildMenu(NSString *json) {
     if (gStatus) gStatus.visible = menuBar;
 
     BOOL anyOpen = [root[@"anyOpen"] boolValue];
-    applyStatusImage(anyOpen);
+    applyStatusImage(anyOpen, [root[@"icon"] isKindOfClass:[NSString class]] ? root[@"icon"] : @"");
     NSString *soonest = [root[@"soonest"] isKindOfClass:[NSString class]] ? root[@"soonest"] : @"";
     if (gStatus.button) {
         gStatus.button.title = soonest;
