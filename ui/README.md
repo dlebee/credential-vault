@@ -1,6 +1,6 @@
 # ui
 
-Preact UI for credential-vault. The macOS app loads `dist/` in WKWebView from a custom scheme. The page talks to the engine only through the bridge protocol `cv.ui.v1`.
+Preact UI for credential-vault. The macOS app shows `dist/` in Wails windows (WKWebView, `wails://localhost`). The page talks to the engine only through the bridge protocol `cv.ui.v1`.
 
 ## Build and test
 
@@ -58,7 +58,7 @@ A locked vault shows the unlock card. Unlock, install, unblock, and similar comm
 
 Two transports, chosen at start:
 
-- The app: `window.webkit.messageHandlers.cv.postMessage` for UI to app, and `window.cvReceive(json)` for app to UI.
+- The app: Wails raw messages (`src/shell.js`) for UI to app, and `window.cvReceive(json)` for app to UI.
 - Tests only: a WebSocket to `ws://<page host>/bridge` when the page is served over `http` from `127.0.0.1` or `localhost` (`core/bridge/wstest`).
 
 The same JSON envelopes go both ways: `{id, cmd, args}`, `{id, ok, result|error}`, `{event, data}`. Commands time out after 30 seconds, or 120 seconds for Touch ID commands. If the bridge is gone, the UI shows **The bridge is gone**.

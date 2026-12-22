@@ -22,6 +22,7 @@ import (
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -483,7 +484,8 @@ func TestScenarioRecovery(t *testing.T) {
 	if err := h.Prompt.ScriptRecovery(promptfakeAnswer(code)); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := h.Engine.Recover(context.Background()); err != nil {
+	h.Approve(1) // the new Touch ID key proves itself
+	if n, err := h.Engine.Recover(context.Background(), vaults.MethodTouchID); err != nil {
 		t.Fatal(err)
 	} else if n != 2 {
 		t.Fatalf("recovered %d vaults", n)
@@ -663,7 +665,8 @@ func TestScenarioBridgeParity(t *testing.T) {
 	if err := h.Prompt.ScriptRecovery(promptfakeAnswer(old)); err != nil {
 		t.Fatal(err)
 	}
-	got = bridgeCall(t, mem, "r1", "vault.recover", `{}`)
+	h.Approve(1) // the new Touch ID key proves itself
+	got = bridgeCall(t, mem, "r1", "vault.recover", `{"method":"touchid"}`)
 	if got["ok"] != true {
 		t.Fatalf("old code after cancelled sheet: %v", got)
 	}
@@ -689,7 +692,7 @@ func TestScenarioBridgeParity(t *testing.T) {
 	if err := h.Prompt.ScriptRecovery(promptfakeAnswer(wrong[0])); err != nil {
 		t.Fatal(err)
 	}
-	got = bridgeCall(t, mem, "r2", "vault.recover", `{}`)
+	got = bridgeCall(t, mem, "r2", "vault.recover", `{"method":"touchid"}`)
 	if got["ok"] != false || got["error"] != "That recovery code does not match this Mac." {
 		t.Fatalf("wrong code %v", got)
 	}
@@ -697,7 +700,8 @@ func TestScenarioBridgeParity(t *testing.T) {
 	if err := h.Prompt.ScriptRecovery(promptfakeAnswer(old)); err != nil {
 		t.Fatal(err)
 	}
-	got = bridgeCall(t, mem, "r3", "vault.recover", `{}`)
+	h.Approve(1) // the new Touch ID key proves itself
+	got = bridgeCall(t, mem, "r3", "vault.recover", `{"method":"touchid"}`)
 	if got["ok"] != true {
 		t.Fatalf("recover again %v", got)
 	}
@@ -909,7 +913,7 @@ var planScenarios = []planRow{
 	{"Lock while a channel is open: the pipe is cut, the audit line is written.", TestScenarioLockChannel},
 	{"Update a plugin whose new release adds a host: the prompt shows only the new host; cancelling keeps the old version.", TestScenarioUpdateHost},
 	{"Remove a plugin: its tools, sign-ins, exports and rules are gone.", TestScenarioRemovePlugin},
-	{"Azure CLI: device-code sign-in against fake Entra; list AKS across fake subscriptions; add kubelogin from the tab.", TestScenarioAzureCLI},
+	{"Azure CLI: device-code sign-in against fake Entra; list AKS across fake subscriptions; add and remove kubelogin from the tab.", TestScenarioAzureCLI},
 	{"Kubernetes: add a cluster from fake ARM; approve its host (fake Touch ID); kubectl through the channel to a fake API server that only accepts the vault's token; exec and watch streams.", TestScenarioKubernetes},
 	{"Git: push and pull through the proxy to a fake GitHub smart-HTTP server; token only to matching hosts; 401 becomes 403.", TestScenarioGit},
 	{"GitHub CLI: device-code sign-in against fake GitHub; Git then gets its token from GitHub CLI inside the same vault.", TestScenarioGitHubCLI},

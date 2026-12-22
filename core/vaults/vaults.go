@@ -110,7 +110,6 @@ const (
 	AuditRecoveryRotated  = "recovery.rotated"
 	AuditRecoveryUsed     = "recovery.used"
 	AuditRecoveryRejected = "recovery.rejected"
-	AuditRecoveryRefused  = "recovery.refused"
 	AuditRecovered        = "vault.recovered"
 	AuditConfigured       = "vault.configured"
 	// AuditWindowShortened: a shorter unlock window brought an open vault's
@@ -152,9 +151,6 @@ var (
 	ErrWrongCode = errors.New("recovery code is not the one for this Mac")
 	// ErrSealed means a wrapped key failed authentication.
 	ErrSealed = errors.New("sealed data rejected")
-	// ErrSealerKeyUsable means Recover was asked while the sign-in key
-	// can still wrap. Recovery is only for a missing or invalidated key.
-	ErrSealerKeyUsable = errors.New("sign-in key still works")
 	// ErrNoInstallation means there is no sign-in to recover or destroy.
 	ErrNoInstallation = errors.New("there is no installation")
 	// ErrNoSetup means Create was asked before Setup saved the recovery code.

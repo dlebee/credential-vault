@@ -10,9 +10,11 @@ import {
   SettingsGeneral,
   SettingsPaired,
   SettingsRecovery,
+  title,
 } from "../screens.jsx";
 import { useScreenState } from "./state.js";
 import { FileLimitSection } from "../filelimit.jsx";
+import { useStepFlow } from "../stepflow.jsx";
 
 export function SettingsGeneralContainer({ settings, setSettings, bridge }) {
   const screen = useScreenState();
@@ -269,6 +271,21 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
   // The files Trust changed files would trust, shown before Touch ID. Null
   // until the person asks.
   const [refused, setRefused] = useState(null);
+  // Recover vaults: the methods to choose from and the ones it replaces. Null
+  // until the person asks.
+  const [choices, setChoices] = useState(null);
+  const steps = useStepFlow(bridge);
+
+  // recover runs the whole recovery with the chosen method. The words are typed
+  // in a native window; nothing is written unless the new method works.
+  const recover = async (method, paced) => {
+    const res = await bridge.call("vault.recover", { method, paced });
+    const n = pick(res, "vaults", "Vaults") || 0;
+    const m = asArray(pick(choices.options, "methods", "Methods")).find((x) => pick(x, "kind", "Kind") === method);
+    const name = (m && pick(m, "name", "Name")) || method;
+    setRecovered("Recovered " + n + (n === 1 ? " vault. " : " vaults. ") + title(name) + " is now the only way to unlock. Add another on Unlock methods, so losing it never leaves you with only the recovery code.");
+    await refreshVaults().catch(() => {});
+  };
 
   return (
     <SettingsRecovery
@@ -283,11 +300,47 @@ export function SettingsRecoveryContainer({ bridge, setupDone, refreshVaults, on
       onDismissError={screen.dismiss}
       onRecover={() =>
         screen.run("recover", async () => {
-          const res = await bridge.call("vault.recover", {});
-          const n = pick(res, "vaults", "Vaults");
-          await refreshVaults();
-          setRecovered(typeof n === "number" ? n : 0);
+          setRecovered(null);
+          const options = await bridge.call("setup.methods", {});
+          // Which methods it replaces is a help, not a condition.
+          const unlock = await bridge.call("unlock.settings", {}).catch(() => null);
+          const old = asArray(pick(unlock, "methods", "Methods")).map((m) => pick(m, "label", "Label") || title(pick(m, "name", "Name") || pick(m, "kind", "Kind")));
+          setChoices({ options, old });
         })
+      }
+      recover={
+        choices && {
+          ...choices,
+          flow: steps.flow,
+          recoveredText: recovered,
+          onChoose: (method) => {
+            // A security key is several steps: show them.
+            if (method === "fido2") {
+              screen.dismiss();
+              steps.open("fido2");
+              return;
+            }
+            screen.run("recover", async () => {
+              await recover(method, false);
+              setChoices(null);
+            });
+          },
+          onCancel: async () => {
+            if (screen.busy === "recover") await steps.cancel();
+            setChoices(null);
+          },
+          onFlowStart: () => steps.start(() => recover("fido2", true)),
+          onFlowGo: (step) => steps.go(step),
+          onFlowCancel: () => steps.cancel(),
+          onFlowBack: async () => {
+            if (steps.flow && steps.flow.phase === "running") await steps.cancel();
+            steps.close();
+          },
+          onFlowFinish: () => {
+            steps.close();
+            setChoices(null);
+          },
+        }
       }
       onNewCode={() =>
         screen.run(

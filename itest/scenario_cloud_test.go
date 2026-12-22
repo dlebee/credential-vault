@@ -69,22 +69,27 @@ func TestScenarioAzureCLI(t *testing.T) {
 
 	h.Approve(1)
 	view = h.Click("prod", "azure-cli", "add-kubelogin")
-	recs, err := h.Engine.Installed("prod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, rec := range recs {
-		if rec.ID == "azure-cli" {
-			for _, name := range rec.Optional {
-				if name == "kubelogin" {
-					found = true
-				}
+	recorded := func() bool {
+		recs, err := h.Engine.Installed("prod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rec := range recs {
+			if rec.ID == "azure-cli" {
+				return slices.Contains(rec.Optional, "kubelogin")
 			}
 		}
+		t.Fatal("azure-cli is not installed")
+		return false
 	}
-	if !found {
-		t.Fatalf("kubelogin not recorded: %+v view %s", recs, view)
+	if !recorded() {
+		t.Fatalf("kubelogin not recorded: view %s", view)
+	}
+
+	h.Approve(1)
+	view = h.Click("prod", "azure-cli", "remove-kubelogin")
+	if recorded() {
+		t.Fatalf("kubelogin still recorded after removing: view %s", view)
 	}
 }
 

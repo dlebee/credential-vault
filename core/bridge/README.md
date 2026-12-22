@@ -1,8 +1,8 @@
 # bridge
 
 UI bridge between the Preact UI and `core/engine`. The shipped macOS app
-loads the UI in WKWebView and carries these messages through a WebKit
-message handler (lab e22: no local web server, no ports). This package is
+shows the UI in Wails windows and carries these messages as Wails raw
+messages (lab e22: no local web server, no ports). This package is
 the transport-independent part.
 
 ```bash
@@ -48,7 +48,7 @@ App → UI, push:
 | `vault.lock` | `Lock` | `vault` |
 | `vault.destroy` | `Destroy` | `vault`, optional `reason` |
 | `vault.destroyAll` | `DestroyAll` | optional `reason` |
-| `vault.recover` | `Recover` | `{}` (the code is typed in a native prompt); result `{recovered: true, vaults: n}` |
+| `vault.recover` | `Recover` | `{method, paced?}`: the new unlock method, which replaces every current one (the code is typed in a native prompt; steps arrive as `unlock.step`, with `approve` for the code); result `{recovered: true, vaults: n}` |
 | `vault.newRecoveryCode` | `NewRecoveryCode` | optional `reason` (show and check in native sheets) |
 | `vault.configure` | `Configure` | `vault`, optional `unlockFor` (`1m`/`4m`/`15m`/`1h`/`8h`), `memoryMB`, `cpus` |
 | `plugin.catalog` | built-in official list | `{}` |

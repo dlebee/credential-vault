@@ -1,6 +1,7 @@
 package vaults
 
 import (
+	"bytes"
 	"context"
 	"crypto/hkdf"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
 )
 
@@ -219,46 +221,53 @@ func bytesHasMagic(b []byte) bool {
 	return len(b) >= magicLen && string(b[:magicLen]) == string(magic)
 }
 
-// Recover rebuilds the sign-in key from code and leaves every vault locked
-// but available. It succeeds only when the current sign-in key is missing
-// or returns [sealer.ErrKeyInvalidated]. A key that still wraps is
-// [ErrSealerKeyUsable]: Touch ID can still open the vaults, so the code
-// must not bypass it.
+// RecoverReason is the sentence Recover uses to prove the new method.
+const RecoverReason = "Recover your vaults"
+
+// Recover sets up a new unlock method of kind method with the recovery code as
+// proof, makes it the only one, and leaves every vault locked but available.
+// The methods from before stop opening the vaults: the app cannot tell a lost
+// security key from an unplugged one, so it does not judge them, and a key
+// that was lost or stolen must not stay in the rule. The person chose this and
+// can add the others again afterwards. The code already opens every vault on
+// its own, so this grants nothing new, and it does not matter whether an old
+// method still works.
+//
+// The code is checked before the new method asks anything. The new method must
+// then open the master key before identity.json is written, once. A wrong
+// code, a cancelled prompt or a failed write leaves the methods, the rule and
+// the code as they were, and drops the new key.
 //
 // code is the 12 words from [Manager.Setup] or [Manager.NewRecoveryCode].
 // Separators, numbering and letter case do not matter, and each word may
 // be cut to its first four letters. The code is not replaced; call
 // NewRecoveryCode to retire it.
-func (m *Manager) Recover(ctx context.Context, code string) error {
+func (m *Manager) Recover(ctx context.Context, code, method string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
+	// Changing who can open the vaults always asks for the key's PIN, once.
+	ctx, forgetPIN := WithKeyPINMemo(fido2.WithFreshPIN(ctx))
+	defer forgetPIN()
 	m.mu.Lock()
 	id, err := loadIdentity(m.root)
+	m.mu.Unlock()
 	if err != nil {
-		m.mu.Unlock()
 		return err
 	}
 	if id == nil {
-		m.mu.Unlock()
 		return fmt.Errorf("vaults: recover: %w", ErrNoInstallation)
 	}
 	saved := *id
-	names, err := listNames(m.root)
-	if err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	m.mu.Unlock()
-
-	if err := m.recoveryAllowed(ctx, &saved); err != nil {
-		if errors.Is(err, ErrSealerKeyUsable) {
-			_ = m.note(installLog, "", AuditRecoveryRefused, map[string]string{"cause": "key-usable"})
-		}
+	if err := m.CanEnrol(ctx, method); err != nil {
 		return fmt.Errorf("vaults: recover: %w", err)
 	}
-	master, err := openRecovery(code, saved.Recovery)
-	if err != nil {
+
+	var master []byte
+	if err := stepped(ctx, StepApprove, func() (err error) {
+		master, err = openRecovery(code, saved.Recovery)
+		return err
+	}); err != nil {
 		cause := "mismatch"
 		if errors.Is(err, ErrMalformedCode) {
 			cause = "malformed"
@@ -267,73 +276,55 @@ func (m *Manager) Recover(ctx context.Context, code string) error {
 		return fmt.Errorf("vaults: recover: %w", err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
 
-	ref, err := m.sealer.CreateKey(ctx, SealerLabel)
+	next, rollback, err := m.enrolAlone(ctx, saved, method, master, RecoverReason, "recover")
 	if err != nil {
-		return fmt.Errorf("vaults: recover: create sign-in key: %w", err)
+		// The words were right: every attempt that gets this far is audited.
+		_ = m.note(installLog, "", AuditRecoveryRejected, map[string]string{"cause": "method-not-set-up", "method": method})
+		return fmt.Errorf("vaults: recover: %w", err)
 	}
-	newKey := keyRefDisk{ID: ref.ID, Label: ref.Label}
-
-	// Version 1: the new key wraps the master key. Version 2: the new key
-	// replaces only the dead Touch ID method's key, and the person's rule
-	// is rebuilt as it was (same slots, same k) over the same master key.
-	// Recovery never changes the rule: if it still cannot be met (another
-	// method is gone too), changing it is the separate, audited
-	// ResetUnlockRule.
-	var next *identityDisk
-	var gone []MethodRecord
-	if saved.ruled() {
-		recs := append([]MethodRecord(nil), saved.Methods...)
-		for i, r := range recs {
-			if r.ID == MethodTouchID {
-				gone = append(gone, r)
-				recs[i].Key = newKey
-			}
-		}
-		next, err = m.ruleIdentity(ctx, saved, recs, master, saved.Rule.K, saved.Rule.methodIDs())
-		if err != nil {
-			m.abandonKey(ref)
-			return fmt.Errorf("vaults: recover: %w", err)
-		}
-	} else {
-		wrapped, err := m.sealer.Wrap(ctx, ref, master)
-		if err != nil {
-			m.abandonKey(ref)
-			return fmt.Errorf("vaults: recover: wrap master key: %w", err)
-		}
-		copied := saved
-		copied.Sealer, copied.Master = newKey, wrapped
-		next = &copied
-		if saved.Sealer.ID != "" {
-			gone = append(gone, MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: saved.Sealer})
-		}
-	}
+	next.Methods[0].Added = m.now().UTC().Format(time.RFC3339)
+	next.PreferredKey = ""
+	// Before taking m.mu: keepMaster reads identity.json under it.
+	m.keepMaster(master)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur, err := loadIdentity(m.root)
 	if err != nil {
-		m.abandonKey(ref)
+		rollback()
 		return err
 	}
-	if !sameInstallation(cur, &saved) {
-		m.abandonKey(ref)
+	// A code replaced meanwhile retired the one typed here.
+	if !sameInstallation(cur, &saved) || !bytes.Equal(cur.Recovery.Blob, saved.Recovery.Blob) {
+		rollback()
 		return errors.New("vaults: recover: installation changed")
+	}
+	names, err := listNames(m.root)
+	if err != nil {
+		rollback()
+		return err
 	}
 	// Keep what changed meanwhile outside the keys (the adopted mark).
 	next.StateMark = cur.StateMark
 	if err := m.writeIdentity(next); err != nil {
-		m.abandonKey(ref)
+		rollback()
 		return err
 	}
-	// A kept version-1 copy names the Touch ID key that just died.
+	// A kept version-1 copy names a Touch ID key that no longer counts.
 	m.dropBackup()
-	fields := map[string]string{"vaults": fmt.Sprintf("%d", len(names))}
+
+	old, from := saved.Methods, describeRule(1, touchIDOnly())
+	if saved.ruled() {
+		from = describeRule(saved.Rule.K, saved.Rule.methodIDs())
+	} else {
+		old = []MethodRecord{{ID: MethodTouchID, Kind: MethodTouchID, Key: saved.Sealer}}
+	}
+	fields := map[string]string{"vaults": fmt.Sprintf("%d", len(names)), "method": method}
 	impl := m.methods()
-	for _, r := range gone {
+	for _, r := range old {
 		// Background: the new key is already durable. A cancelled ctx must
-		// not skip dropping the key the installation no longer names.
+		// not skip dropping the keys the installation no longer names.
 		if meth, ok := impl[r.Kind]; ok {
 			if err := meth.Forget(context.Background(), r); err != nil {
 				fields["cause"] = "old-key-remains"
@@ -347,6 +338,13 @@ func (m *Manager) Recover(ctx context.Context, code string) error {
 		if err := m.audit(name, name, AuditRecovered, nil); err != nil {
 			return err
 		}
+	}
+	if err := m.audit(installLog, "", AuditUnlockRuleReset, map[string]string{
+		"from": from,
+		"to":   describeRule(next.Rule.K, next.Rule.methodIDs()),
+		"by":   "recovery-code",
+	}); err != nil {
+		return err
 	}
 	return m.audit(installLog, "", AuditRecoveryUsed, fields)
 }
@@ -431,38 +429,4 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 		return err
 	}
 	return nil
-}
-
-// recoveryAllowed reports nil when Recover may re-enrol Touch ID: the
-// Touch ID key is gone for good (fingerprints changed, or the key was
-// deleted), which the Secure Enclave reports without guessing. A key that
-// still works must not be bypassed. Other methods are never judged here:
-// whether a security key is lost or just unplugged cannot be told, so
-// changing the rule around one is ResetUnlockRule, the person's choice.
-func (m *Manager) recoveryAllowed(ctx context.Context, id *identityDisk) error {
-	if !id.ruled() {
-		return m.ensureUnusable(ctx, id.Sealer)
-	}
-	r, ok := findMethod(id.Methods, MethodTouchID)
-	if !ok || m.methods()[MethodTouchID].Usable(ctx, r) {
-		return ErrSealerKeyUsable
-	}
-	return nil
-}
-
-// ensureUnusable reports nil when ref cannot wrap, which is the only
-// time recovery may run. A successful Wrap means Touch ID still works.
-// The probe ciphertext is discarded.
-func (m *Manager) ensureUnusable(ctx context.Context, ref keyRefDisk) error {
-	if ref.ID == "" {
-		return nil
-	}
-	key := sealer.KeyRef{ID: ref.ID, Label: ref.Label}
-	if _, err := m.sealer.Wrap(ctx, key, []byte{0}); err != nil {
-		if errors.Is(err, sealer.ErrKeyInvalidated) || errors.Is(err, sealer.ErrUnknownKey) {
-			return nil
-		}
-		return err
-	}
-	return ErrSealerKeyUsable
 }

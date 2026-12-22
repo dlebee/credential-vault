@@ -8,12 +8,13 @@ import (
 	"strings"
 )
 
-// CSP is sent on every cv: response. The brief names this exact policy.
+// CSP is sent on every page response. The brief names this exact policy.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'"
 
 const (
-	schemeName = "cv"
-	schemeHost = "app"
+	// The origin Wails gives every window on macOS.
+	schemeName = "wails"
+	schemeHost = "localhost"
 	maxUIFile  = 32 << 20
 )
 
@@ -49,8 +50,8 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-// ServeUI maps a cv: URL onto a file inside uiDir. Only host "app" is
-// served. Path traversal, encoded dots, and any path that resolves
+// ServeUI maps a page URL onto a file inside uiDir. Only wails://localhost
+// is served. Path traversal, encoded dots, and any path that resolves
 // outside uiDir after EvalSymlinks (files or directories) are 404.
 func ServeUI(uiDir, rawURL string) Asset {
 	deny := func(status int) Asset {

@@ -1,5 +1,7 @@
 /** Map engine/bridge errors to the sentences the UI shows. */
 
+import { shellPost } from "./shell.js";
+
 export const FINGERPRINT_ERROR =
   "Your fingerprints changed, so Touch ID can no longer open your vaults. Use Recover vaults with your recovery code (Settings, Recovery).";
 
@@ -103,7 +105,7 @@ export function applyAppearance(appearance, win = typeof window !== "undefined" 
   // The Mac app matches its window (title bar area, resize background) to
   // the theme. "Match the Mac" says so, so the window keeps following the
   // system and prefers-color-scheme keeps seeing the real appearance.
-  const h = win.webkit && win.webkit.messageHandlers && win.webkit.messageHandlers.cvwin;
-  if (h) h.postMessage("theme:" + (pref === "system" ? "system:" : "") + theme);
+  const post = shellPost(win);
+  if (post) post("theme:" + (pref === "system" ? "system:" : "") + theme);
   return theme;
 }

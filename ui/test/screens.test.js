@@ -3,6 +3,7 @@ import { describe, expect, it, beforeEach } from "vitest";
 import { mount, text, waitFor } from "./helpers.jsx";
 import { createFakeBridge } from "./fake-bridge.js";
 import { resetEngineClock } from "../src/format.js";
+import { body } from "./shell.js";
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -55,7 +56,7 @@ describe("screens", () => {
     expect(text(root)).toContain("Get started");
     expect(text(root)).toContain("Recover vaults");
     expect(root.querySelector(".setup-card")).toBeTruthy();
-    expect(root.querySelector(".setup-icon")).toBeTruthy();
+    expect(root.querySelector(".setup-body .lk")).toBeTruthy();
     expect(root.querySelector(".setup-actions")).toBeTruthy();
     expect(root.querySelector("nav[aria-label='Vaults']")).toBeFalsy();
     expect(text(root)).not.toContain("+ New vault");
@@ -402,10 +403,10 @@ describe("screens", () => {
 
   it("renders the buddy route", async () => {
     const { root } = await mount("#/buddy");
-    // One dial per vault, its name above, plus Open the app and Lock all.
+    // One dial per vault, its name and time below, plus Lock all.
     expect(root.querySelectorAll(".dial").length).toBeGreaterThan(1);
     expect(root.querySelector('[aria-label="Lock all"]')).toBeTruthy();
-    expect(root.querySelector('[aria-label="Open the app"]')).toBeTruthy();
+    expect(root.querySelector('[aria-label="Open the app"]')).toBeNull();
     expect(text(root)).toContain("prod");
     expect(root.querySelector(".buddy-x")).toBeFalsy();
   });
@@ -524,9 +525,10 @@ describe("screens", () => {
     const row = root.querySelector(".dial.soon");
     expect(row?.textContent).toContain("git");
     expect(row?.textContent).toContain("locks in");
-    // Locking soon splits the dial: Keep open on the left, Lock on the right.
-    expect(row?.querySelector('.half.l[aria-label="Keep open"]')).toBeTruthy();
-    expect(row?.querySelector('.half.r[aria-label="Lock"]')).toBeTruthy();
+    // Locking soon adds Keep open beside the lock, which still locks.
+    expect(row?.querySelector('.dial-keep[aria-label="Keep open"]')).toBeTruthy();
+    expect(row?.querySelector('.dial-in[aria-label="Lock"]')).toBeTruthy();
+    expect(row?.querySelector(".lk.open.soon")).toBeTruthy();
     expect(text(root)).not.toContain("Let it lock");
     expect(text(root)).not.toContain("NaN");
     // The reminder ends when the vault locks.
@@ -556,6 +558,34 @@ describe("screens", () => {
       expect(line?.textContent).not.toBe("azure-cli");
     }
     expect(text(root)).toMatch(/kubectl 1\.39\.2|Signed in to Azure/);
+  });
+
+  it("shows a lock in the buddy at once, and no older list after it", async () => {
+    const bridge = createFakeBridge();
+    const call = bridge.call.bind(bridge);
+    const waiting = [];
+    let hold = false;
+    bridge.call = async (cmd, args) => {
+      const res = await call(cmd, args);
+      if (hold && cmd === "vault.list") {
+        const old = JSON.parse(JSON.stringify(res));
+        return new Promise((resolve) => waiting.push(() => resolve(old)));
+      }
+      return res;
+    };
+    const { root } = await mount("#/buddy", bridge);
+    const open = () => root.querySelectorAll(".dial:not(.locked)").length;
+    await waitFor(() => open() > 0);
+    const before = open();
+    const name = bridge.state.vaults.find((v) => v.state === "open").name;
+    hold = true;
+    window.dispatchEvent(new Event("focus")); // asks for a list, answered late
+    await waitFor(() => waiting.length === 1);
+    bridge.emit("vault.changed", { vault: name, state: "locked" });
+    await waitFor(() => open() === before - 1);
+    waiting[0](); // still says open
+    await new Promise((r) => setTimeout(r, 30));
+    expect(open()).toBe(before - 1);
   });
 
   it("shows the DSetBuddy reminder sample", async () => {
@@ -703,16 +733,69 @@ describe("screens", () => {
     const rec = await mount("#/DSetRecovery", wrong);
     const recover = [...rec.root.querySelectorAll("button")].find((b) => b.textContent.includes("Recover vaults"));
     recover.click();
+    await waitFor(() => text(rec.root).includes("Choose a new way to unlock"));
+    [...rec.root.querySelectorAll("button")].find((b) => b.textContent === "Use Touch ID").click();
     await waitFor(() => text(rec.root).includes("That recovery code does not match this Mac."));
     expect(text(rec.root)).toContain("That recovery code does not match this Mac.");
   });
 
-  it("shows Recovered n vaults after recover", async () => {
-    const { root } = await mount("#/DSetRecovery");
-    const recover = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Recover vaults"));
-    recover.click();
+  const buttonOf = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+
+  it("recovers with the method the person picks, after saying what it replaces", async () => {
+    const bridge = createFakeBridge({ macPassword: "available" });
+    bridge.state.unlock.slots = [["touchid", "fido2"]];
+    bridge.state.unlock.methods.push({ id: "fido2", kind: "fido2", label: "Blue key", inRule: true, usable: true });
+    const asked = [];
+    const inner = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      if (cmd === "vault.recover") asked.push(args);
+      return inner(cmd, args);
+    };
+    const { root } = await mount("#/DSetRecovery", bridge);
+    buttonOf(root, "Recover vaults…").click();
+    await waitFor(() => text(root).includes("Choose a new way to unlock"));
+    expect(text(root)).toContain("It replaces what opens your vaults now: Touch ID, Blue key.");
+    expect(asked).toEqual([]);
+    // The Mac password warns first, as in setup.
+    buttonOf(root, "Use Mac password").click();
+    await waitFor(() => text(root).includes("Anyone who knows this Mac's login password"));
+    expect(asked).toEqual([]);
+    buttonOf(root, "Use Mac password").click();
     await waitFor(() => text(root).includes("Recovered 3 vaults"));
+    expect(asked).toEqual([{ method: "macpassword", paced: false }]);
+    expect(text(root)).toContain("Mac password is now the only way to unlock.");
+    expect(text(root)).not.toContain("Choose a new way to unlock");
+  });
+
+  it("recovers with a security key step by step, and says why a step failed", async () => {
+    const bridge = createFakeBridge({ securityKey: "available" });
+    const { root } = await mount("#/DSetRecovery", bridge);
+    buttonOf(root, "Recover vaults…").click();
+    await waitFor(() => buttonOf(root, "Use security key"));
+    buttonOf(root, "Use security key").click();
+    await waitFor(() => text(root).includes("Recover with a security key"));
+    const steps = [...root.querySelectorAll("ol li")].map((li) => li.querySelector(".lg-label").textContent);
+    expect(steps[0]).toBe("Enter your 12 recovery words");
+    expect(steps[1]).toBe("Plug in your security key");
+    bridge.state.fail["vault.recover"] = "That recovery code does not match this Mac.";
+    buttonOf(root, "Start").click();
+    await waitFor(() => buttonOf(root, "Try again"));
+    expect(text(root)).toContain("That recovery code does not match this Mac.");
+    delete bridge.state.fail["vault.recover"];
+    buttonOf(root, "Try again").click();
+    await waitFor(() => text(root).includes("Vaults recovered"));
+    expect(text(root)).toContain("Recovered 3 vaults. Security key is now the only way to unlock.");
+    buttonOf(root, "Finish").click();
+    await waitFor(() => !root.querySelector(".um-flow"));
     expect(text(root)).toContain("Recovered 3 vaults");
+  });
+
+  it("says on first run that there is nothing to recover yet", async () => {
+    const bridge = createFakeBridge({ setup: false, vaults: [] });
+    const { root } = await mount("#/DVaults", bridge);
+    buttonOf(root, "Recover vaults…").click();
+    await waitFor(() => text(root).includes("Nothing to recover on this Mac yet"));
+    expect(text(root)).toContain("Copy the .cv folder from your old Mac's home folder first, then open the app again.");
   });
 
   it("pairs and unpairs an MCP app", async () => {
@@ -1167,7 +1250,7 @@ describe("buddy dials", () => {
 
   it("pops a bubble with Keep open for the vault about to lock, and × waves it off", async () => {
     const posted = [];
-    window.webkit = { messageHandlers: { cvwin: { postMessage: (m) => posted.push(m) } } };
+    window.webkit = { messageHandlers: { external: { postMessage: (m) => posted.push(body(m)) } } };
     try {
       const { root, bridge } = await mount("#/buddy");
       bridge.emit("vault.reminder", { vault: "git" });
@@ -1191,7 +1274,7 @@ describe("buddy dials", () => {
 
   it("hides on right-click", async () => {
     const posted = [];
-    window.webkit = { messageHandlers: { cvwin: { postMessage: (m) => posted.push(m) } } };
+    window.webkit = { messageHandlers: { external: { postMessage: (m) => posted.push(body(m)) } } };
     try {
       const { root } = await mount("#/buddy");
       const card = root.querySelector(".buddy.bud");

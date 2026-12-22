@@ -40,7 +40,7 @@ func (s *tinyCore) OpenShell(context.Context, string, int, int, engine.ShellSink
 }
 func (s *tinyCore) Destroy(context.Context, string, string) error { return nil }
 func (s *tinyCore) DestroyAll(context.Context, string) error      { return nil }
-func (s *tinyCore) Recover(context.Context) (int, error)          { return 0, nil }
+func (s *tinyCore) Recover(context.Context, string) (int, error)  { return 0, nil }
 func (s *tinyCore) NewRecoveryCode(context.Context, string) error { return nil }
 func (s *tinyCore) UnlockSettings(context.Context) (engine.UnlockSettings, error) {
 	return engine.UnlockSettings{RuleFormat: true, K: 1, Slots: [][]string{{"touchid"}}}, nil

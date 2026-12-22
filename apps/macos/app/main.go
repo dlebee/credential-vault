@@ -47,7 +47,5 @@ func run() error {
 		requestQuit()
 	}()
 
-	uiDir := lay.UI
-	runAppKit(uiDir, app)
-	return nil
+	return runWails(lay.UI, app)
 }

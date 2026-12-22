@@ -120,26 +120,21 @@ func TestPasskeyAndTouchIDEitherOpens(t *testing.T) {
 }
 
 // The recovery code stays valid and mandatory: it is not an option of the
-// rule, it opens the master key on its own and refuses while Touch ID works.
+// rule and opens the master key on its own. Recovering drops the passkey.
 func TestPasskeyRecoveryStaysMandatory(t *testing.T) {
-	r, pk := ruledRig(t)
+	r, _ := ruledRig(t)
 	r.addPasskey("iphone")
-	if err := r.m.Recover(ctxb, r.code); !errors.Is(err, ErrSealerKeyUsable) {
-		t.Fatalf("recovery while Touch ID works: %v", err)
-	}
-	// Fingerprints changed: Touch ID is dead, the passkey still opens, and
-	// recovery brings Touch ID back without changing the rule.
 	r.enc.SimulateEnrollmentChange()
 	if _, err := r.unlock("dev"); err != nil {
 		t.Fatalf("passkey after the fingerprints changed: %v", err)
 	}
-	if err := r.m.Recover(ctxb, r.code); err != nil {
+	if err := r.m.Recover(ctxb, r.code, MethodTouchID); err != nil {
 		t.Fatalf("recovery: %v", err)
 	}
-	if got := r.identity().Rule.methodIDs(); len(got) != 1 || len(got[0]) != 2 {
-		t.Fatalf("rule after recovery: %v", got)
+	id := r.identity()
+	if got := describeRule(id.Rule.K, id.Rule.methodIDs()); got != "k=1 touchid" || len(id.Methods) != 1 {
+		t.Fatalf("after recovery: %s, %+v", got, id.Methods)
 	}
-	_ = pk
 	if _, err := r.unlock("prod"); err != nil {
 		t.Fatalf("unlock after recovery: %v", err)
 	}

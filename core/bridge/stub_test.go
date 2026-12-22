@@ -91,7 +91,7 @@ func (s *stubCore) KeepOpen(context.Context, string, time.Duration) error { retu
 func (s *stubCore) Lock(string) error                                     { return nil }
 func (s *stubCore) Destroy(context.Context, string, string) error         { return nil }
 func (s *stubCore) DestroyAll(context.Context, string) error              { return nil }
-func (s *stubCore) Recover(ctx context.Context) (int, error) {
+func (s *stubCore) Recover(ctx context.Context, _ string) (int, error) {
 	s.mu.Lock()
 	hold := s.recoverHold
 	s.mu.Unlock()

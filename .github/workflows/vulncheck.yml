@@ -8,12 +8,15 @@
 #
 # Scanned, from Linux and without cgo:
 #   - the root module as linux/arm64 (guest side) and darwin/arm64 (app, cv)
+#   - the Wails window library as darwin/arm64, whole: the app's own window code
+#     needs cgo, so what it calls there is not known here (purego is Wails
+#     without cgo)
 #   - every plugin as linux/arm64 (daemons) and wasip1/wasm (plugin.wasm)
 #
 # Not covered, because it needs cgo with the macOS SDK:
 #   - files built only with `darwin && cgo`: the Virtualization.framework
-#     backend and the Touch ID, sealer, prompt, passkey and security key
-#     bindings
+#     backend, the app's windows and the Touch ID, sealer, prompt, passkey and
+#     security key bindings
 #   - src/cmd/cv, src/platform and src/macos as darwin (the first engine; the
 #     app does not import them)
 # govulncheck reads Go only: libfido2, libcbor and OpenSSL are not checked.
@@ -31,6 +34,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Go does not check third_party/vz against its checksum database: it is a
+  # local copy. This does, and the label does not skip it.
+  vendored-vz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - name: Compare third_party/vz with upstream
+        run: sh third_party/vz/check.sh
+
   govulncheck:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'skip-vulncheck') }}
     runs-on: ubuntu-24.04
@@ -61,6 +77,7 @@ jobs:
           darwin=$(GOOS=darwin GOARCH=arm64 go list -e ./... | grep -vE '/credential-vault/src/(cmd/cv|platform|macos)(/|$)')
           # shellcheck disable=SC2086 # one argument per package
           scan . darwin arm64 $darwin
+          scan . darwin arm64 -tags purego github.com/wailsapp/wails/v3/pkg/application
           for mod in plugins/*/go.mod; do
             scan "${mod%/go.mod}" linux arm64 ./...
             scan "${mod%/go.mod}" wasip1 wasm ./...

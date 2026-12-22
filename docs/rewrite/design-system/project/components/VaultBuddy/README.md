@@ -1,27 +1,30 @@
-A small window that floats above your other apps and shows each vault's unlock timer, so a vault never locks on you by surprise.
+A slim column that floats above your other apps and shows each vault's lock and its time left, so a vault never locks on you by surprise.
 
 It belongs to our app, not to plugins: no plugin can draw it or change it.
 
-## The card (the buddy)
+## The column
 
-280 px wide, floating above other apps. Its header has the app icon beside **Vaults** and **Lock all**; below, every vault with its ring and state (open with time left, locks soon, locked) and one action each: **Lock**, **Keep open** or **Unlock**.
+68 px wide. Each vault is one 40 px `Lock`, with its name and its time (or "locked") below. On top, a box with an arrow going out opens the Credential Vault window. At the bottom, a key button locks every vault. A full-width line sets each apart from the vaults.
 
-- **Double-click the header** (the icon or "Vaults") to open the Credential Vault window, to add plugins, change rules or settings.
-- Drag it by the header to any corner; it remembers where.
+- **Press a lock** to lock or unlock that vault.
+- **Press the arrow**, or double-click a name, to open the Credential Vault window.
+- Drag it to any corner; it remembers where.
+- There is no logo on top: every lock already is the logo.
 
-## Other forms
+## Bubbles
 
-- **Bubble** (64 px, optional): the card minimized. The closest-to-locking open vault, its time left as a ring and as `m:ss`. Mint while there's time, amber in the last 2 minutes, a plain ring and "Locked" when every vault is locked. Click to expand to the card.
-- **Reminder**: appears by itself 2 minutes before an open vault locks, says what stops working, and offers **Keep open 15 min** (asks for Touch ID) or **Let it lock**. It never keeps a vault open without Touch ID.
+- **Locks soon**: in the last 20% of the window, or the last 30 seconds if that is longer, a bubble beside the vault offers **Keep open**, and a + sits on its lock. The bubble's edge and time take the lock's colour. The × lets it lock.
+- **Asks**: while an app asks to unlock a vault, that lock sends out rings, and a bubble says which app asks, and why.
 
 ## Rules
 
-- Times are `m:ss` in `code` (JetBrains Mono) so the digits don't jump.
-- Colour is never the only signal: the ring, the word ("open", "locks in", "locked") and the time all change together.
+- Times are `m:ss` in JetBrains Mono so the digits don't jump.
+- Colour is never the only signal: the lock, its level, the word and the time all change together.
 - It shows vault names and times only. Never accounts, hosts or anything from inside a vault.
-- Under Reduce Motion the ring updates once a second without animating; nothing pulses.
-- Hide it from the menu bar item or Settings; the reminder still comes as a notification.
+- Under Reduce Motion the locks stand still and the time still counts.
+- "No vaults yet" is for when there are none; with all of them locked and only open ones shown, it says "None open".
+- Keeping a vault open always asks for approval.
 
 ## Events
 
-None to plugins. Its buttons are our app's own actions: lock, unlock and keep open, each through Touch ID where needed.
+None to plugins. Its buttons are our app's own actions: lock, unlock and keep open.

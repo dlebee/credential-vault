@@ -35,13 +35,29 @@ func TestWebTransportReceive(t *testing.T) {
 }
 
 func TestAcceptBridgeMessage(t *testing.T) {
-	if !AcceptBridgeMessage("cv://app", true) {
-		t.Fatal("main frame cv://app should be accepted")
+	for _, u := range []string{"wails://localhost/", "wails://localhost/#/buddy", "wails://localhost/index.html#/DSettings"} {
+		if !AcceptBridgeMessage(u, true) {
+			t.Fatalf("main frame %q should be accepted", u)
+		}
+		if AcceptBridgeMessage(u, false) {
+			t.Fatalf("subframe %q must be refused", u)
+		}
 	}
-	if AcceptBridgeMessage("cv://app", false) {
-		t.Fatal("subframe must be refused")
-	}
-	if AcceptBridgeMessage("https://evil.example", true) {
-		t.Fatal("foreign origin must be refused")
+	for _, u := range []string{
+		"",
+		"about:blank",
+		"https://evil.example/",
+		"https://localhost/",
+		"http://wails.localhost/",
+		"wails://evil/",
+		"wails://localhost.evil/",
+		"wails://localhost:80/",
+		"wails://user@localhost/",
+		"cv://app/",
+		"://",
+	} {
+		if AcceptBridgeMessage(u, true) {
+			t.Fatalf("%q must be refused", u)
+		}
 	}
 }

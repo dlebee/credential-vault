@@ -1,7 +1,7 @@
 manifest: 1
 id: azure-cli
 name: Azure CLI
-version: "0.1.1"
+version: "0.1.2"
 protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault

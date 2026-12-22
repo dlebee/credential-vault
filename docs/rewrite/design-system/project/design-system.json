@@ -17,14 +17,49 @@
       "name": "Logos",
       "tile": "l",
       "order": [
-        "app-icon.png"
+        "logo.svg",
+        "logo-open.svg",
+        "logo-charcoal.svg",
+        "logo-white.svg",
+        "app-icon.png",
+        "logo-appears.svg",
+        "lock-window.svg",
+        "lock-opens.svg",
+        "lock-shuts.svg",
+        "lock-asks.svg",
+        "lock-refused.svg",
+        "lock-works.svg"
       ],
       "files": {
         "app-icon.png": {
           "name": "app-icon.png",
-          "blob": "02a7f5d8f9e2204f4973ae3a3e71bd3a",
-          "size": 666490,
+          "blob": "2b8165c9e51c94c4d06518d2a3859555",
+          "size": 127558,
           "type": "image/png"
+        },
+        "logo.svg": {
+          "name": "logo.svg",
+          "blob": "6d9c2ab18280a489fd07079ea5a57416",
+          "size": 424,
+          "type": "image/svg+xml"
+        },
+        "logo-open.svg": {
+          "name": "logo-open.svg",
+          "blob": "ee4a2ebd4ff7570292310ee45e0cd115",
+          "size": 471,
+          "type": "image/svg+xml"
+        },
+        "logo-charcoal.svg": {
+          "name": "logo-charcoal.svg",
+          "blob": "e7df95b3580b887bff0f91ea4a1eec88",
+          "size": 424,
+          "type": "image/svg+xml"
+        },
+        "logo-white.svg": {
+          "name": "logo-white.svg",
+          "blob": "46cd073ee1df8fe894d57c0f7aefc994",
+          "size": 424,
+          "type": "image/svg+xml"
         }
       }
     }
@@ -36,8 +71,8 @@
   },
   "lastChange": {
     "by": "David Lebee",
-    "at": "2026-12-19T01:15:38Z",
+    "at": "2026-12-22T06:01:33Z",
     "via": "Claude Code",
-    "note": "Vault buddy: the card is the buddy, app icon beside Vaults, double-click opens the app"
+    "note": "The quiet button gets an outline and full-strength text"
   }
 }

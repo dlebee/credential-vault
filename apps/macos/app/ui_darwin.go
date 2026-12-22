@@ -13,11 +13,19 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
+	"net/http"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/dlebee/credential-vault/core/bridge"
 	"github.com/dlebee/credential-vault/core/engine"
@@ -25,67 +33,292 @@ import (
 
 func init() { runtime.LockOSThread() }
 
-var (
-	uiMu     sync.Mutex
-	uiApp    *App
-	uiTrans  *WebTransport
-	uiDirAbs string
+const (
+	mainWindowName  = "main"
+	buddyWindowName = "buddy"
 )
 
-func runAppKit(uiDir string, app *App) {
-	uiMu.Lock()
-	uiApp = app
-	uiDirAbs = uiDir
-	uiTrans = NewWebTransport(evalJS)
-	uiMu.Unlock()
-	SetReminderHandler(showBuddyOnReminder)
-	if app != nil && app.Bridge != nil {
-		_ = app.Bridge.Attach(uiTrans)
+var (
+	uiMu      sync.Mutex
+	uiApp     *App
+	uiTrans   *WebTransport
+	uiWails   *application.App
+	uiMain    *application.WebviewWindow
+	uiBuddy   *application.WebviewWindow
+	uiQuitReq bool
+	uiOrder   inOrder
+)
+
+// noTransport takes the place of Wails' own runtime transport. Pages have
+// raw messages only: no calls, no Wails events, no window or dialog API.
+type noTransport struct{}
+
+func (noTransport) Start(context.Context, *application.MessageProcessor) error { return nil }
+func (noTransport) JSClient() []byte                                           { return nil }
+func (noTransport) Stop() error                                                { return nil }
+func (noTransport) DispatchWailsEvent(*application.CustomEvent)                {}
+
+// installGuards adds our web view rules to Wails' windows.
+func installGuards() error {
+	if msg := C.cv_install_guards(); msg != nil {
+		return errors.New(C.GoString(msg))
 	}
-	cdir := C.CString(uiDir)
-	defer C.free(unsafe.Pointer(cdir))
-	C.cv_run(cdir)
+	return nil
 }
 
+// runWails runs the app until it quits.
+func runWails(uiDir string, app *App) error {
+	clearWailsEnv()
+	if err := installGuards(); err != nil {
+		return fmt.Errorf("web view rules: %w", err)
+	}
+	pages := uiHandler(uiDir)
+	w := application.New(application.Options{
+		Name: "Credential Vault",
+		Assets: application.AssetOptions{
+			Handler:        pages,
+			Middleware:     func(http.Handler) http.Handler { return pages },
+			DisableLogging: true,
+		},
+		Transport:                   noTransport{},
+		RawMessageHandler:           handleMessage,
+		DisableDefaultSignalHandler: true, // main.go has its own
+		OnShutdown: func() {
+			if app != nil {
+				_ = app.Shutdown()
+			}
+		},
+		ErrorHandler: func(err error) { log.Printf("window: %v", err) },
+	})
+	uiMu.Lock()
+	uiApp = app
+	uiWails = w
+	uiTrans = NewWebTransport(evalJS)
+	quit := uiQuitReq
+	uiMu.Unlock()
+	if quit { // asked to stop while starting; main.go shuts down
+		return nil
+	}
+	w.Menu.SetApplicationMenu(mainMenu())
+	w.Event.OnApplicationEvent(events.Mac.ApplicationDidFinishLaunching, func(*application.ApplicationEvent) {
+		application.InvokeSync(func() {
+			if err := openWindows(w); err != nil {
+				log.Printf("windows: %v", err)
+				if app != nil {
+					_ = app.Shutdown()
+				}
+				os.Exit(1)
+			}
+		})
+		startUI(app)
+	})
+	w.Event.OnApplicationEvent(events.Mac.ApplicationWillSleep, func(*application.ApplicationEvent) {
+		sleepOrLock(NotifyWillSleep)
+	})
+	w.Event.OnApplicationEvent(events.Mac.ApplicationScreensDidSleep, func(*application.ApplicationEvent) {
+		sleepOrLock(NotifyScreensDidSleep)
+	})
+	// A click on the Dock icon shows the main window. Wails would show every
+	// hidden window, the buddy too.
+	w.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+		e.Cancel()
+		openMain()
+	})
+	return w.Run()
+}
+
+// openWindows makes both windows and finishes them natively in one turn of
+// the main thread, so no page runs in a half-made window.
+func openWindows(w *application.App) error {
+	noMedia := map[application.PermissionType]application.Permission{
+		application.PermissionMicrophone: application.PermissionDeny,
+		application.PermissionCamera:     application.PermissionDeny,
+	}
+	mainWin := w.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:        mainWindowName,
+		Title:       "Credential Vault",
+		URL:         "/",
+		Width:       860,
+		Height:      600,
+		MinWidth:    640,
+		MinHeight:   420,
+		Hidden:      true,
+		Permissions: noMedia,
+		Mac: application.MacWindow{
+			TitleBar: application.MacTitleBar{AppearsTransparent: true, HideTitle: true, FullSizeContent: true},
+		},
+	})
+	buddy := w.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:          buddyWindowName,
+		Title:         "Vault buddy",
+		URL:           "/#/buddy",
+		Width:         68,
+		Height:        120,
+		Frameless:     true,
+		DisableResize: true,
+		Hidden:        true,
+		Permissions:   noMedia,
+		Mac: application.MacWindow{
+			Backdrop:    application.MacBackdropTransparent,
+			CornerType:  application.MacWindowCornerTypeSquare, // borderless; the page draws the card
+			WindowClass: application.MacWindowClassPanel,
+			PanelPreferences: application.MacPanelPreferences{
+				FloatingPanel:          true,
+				BecomesKeyOnlyIfNeeded: true,
+				NonActivating:          true,
+			},
+			WindowLevel: application.MacWindowLevelFloating,
+			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
+				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
+		},
+	})
+	if msg := C.cv_adopt(mainWin.NativeWindow(), buddy.NativeWindow()); msg != nil {
+		return errors.New(C.GoString(msg))
+	}
+	// The close button puts the main window away. Wails would destroy it.
+	mainWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		e.Cancel()
+		C.cv_main_close()
+	})
+	buddy.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		e.Cancel()
+		buddy.Hide()
+	})
+	mainWin.OnWindowEvent(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
+		C.cv_main_loaded()
+	})
+	uiMu.Lock()
+	uiMain, uiBuddy = mainWin, buddy
+	uiMu.Unlock()
+	mainWin.Show()
+	return nil
+}
+
+func mainMenu() *application.Menu {
+	menu := application.NewMenu()
+	app := menu.AddSubmenu("Credential Vault")
+	app.AddRole(application.About)
+	app.AddSeparator()
+	app.Add("Settings…").SetAccelerator("CmdOrCtrl+,").OnClick(func(*application.Context) { openSettings() })
+	app.AddSeparator()
+	app.AddRole(application.Hide)
+	app.AddRole(application.HideOthers)
+	app.AddRole(application.ShowAll)
+	app.AddSeparator()
+	app.AddRole(application.Quit)
+	edit := menu.AddSubmenu("Edit")
+	edit.AddRole(application.Undo)
+	edit.AddRole(application.Redo)
+	edit.AddSeparator()
+	edit.AddRole(application.Cut)
+	edit.AddRole(application.Copy)
+	edit.AddRole(application.Paste)
+	edit.AddRole(application.SelectAll)
+	window := menu.AddSubmenu("Window")
+	window.AddRole(application.Minimise)
+	window.AddRole(application.CloseWindow)
+	window.AddSeparator()
+	window.AddRole(application.BringAllToFront)
+	return menu
+}
+
+// handleMessage is the only way in from a page.
+func handleMessage(win application.Window, msg string, from *application.OriginInfo) {
+	if win == nil || from == nil || !AcceptBridgeMessage(from.Origin, from.IsMainFrame) {
+		return
+	}
+	uiOrder.take(win.Name(), msg, func(m string) { deliver(win, m) })
+}
+
+// deliver acts on one message, in order: JSON for the bridge, or one of a
+// fixed list of window commands.
+func deliver(win application.Window, msg string) {
+	if strings.HasPrefix(msg, "{") {
+		uiMu.Lock()
+		tr := uiTrans
+		uiMu.Unlock()
+		if tr != nil {
+			tr.Receive([]byte(msg))
+		}
+		return
+	}
+	cmd, ok := ParseWindowCommand(win.Name() == buddyWindowName, msg)
+	if !ok {
+		return
+	}
+	a := cmd.Args
+	switch cmd.Name {
+	case "openMain":
+		openMain()
+	case "hideBuddy":
+		win.Hide()
+	case "moveBuddy":
+		C.cv_buddy_move(C.double(a[0]), C.double(a[1]))
+	case "buddySize":
+		C.cv_buddy_size(C.double(a[0]), C.double(a[1]))
+	case "buddyBubble":
+		C.cv_buddy_bubble(C.double(a[0]), C.double(a[1]), C.double(a[2]))
+	default: // theme:[system:]light|dark
+		follow, dark := C.int(0), C.int(0)
+		if strings.HasPrefix(cmd.Name, "theme:system:") {
+			follow = 1
+		}
+		if strings.HasSuffix(cmd.Name, ":dark") {
+			dark = 1
+		}
+		C.cv_main_theme(follow, dark)
+	}
+}
+
+func windows() (mainWin, buddy *application.WebviewWindow) {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	return uiMain, uiBuddy
+}
+
+// evalJS runs js in both windows, in the order of the calls. It never waits
+// for the main thread: Shutdown runs there and may be waiting for a sender.
 func evalJS(js string) error {
-	s := C.CString(js)
-	defer C.free(unsafe.Pointer(s))
-	C.cv_eval(s)
+	application.InvokeAsync(func() {
+		mainWin, buddy := windows()
+		if mainWin != nil {
+			mainWin.ExecJS(js)
+		}
+		if buddy != nil {
+			buddy.ExecJS(js)
+		}
+	})
 	return nil
 }
 
 func requestQuit() {
-	C.cv_quit()
-}
-
-//export goServeAsset
-func goServeAsset(rawURL, uiDir *C.char, outLen *C.int, outMime **C.char, outStatus *C.int) unsafe.Pointer {
-	asset := ServeUI(C.GoString(uiDir), C.GoString(rawURL))
-	*outStatus = C.int(asset.Status)
-	*outMime = C.CString(asset.MIME)
-	*outLen = C.int(len(asset.Body))
-	if len(asset.Body) == 0 {
-		return nil
-	}
-	return C.CBytes(asset.Body)
-}
-
-//export goHandleMessage
-func goHandleMessage(origin *C.char, mainFrame C.int, jsonMsg *C.char) {
-	if !AcceptBridgeMessage(C.GoString(origin), mainFrame != 0) {
-		return
-	}
 	uiMu.Lock()
-	tr := uiTrans
+	w := uiWails
+	uiQuitReq = true
 	uiMu.Unlock()
-	if tr != nil {
-		tr.Receive([]byte(C.GoString(jsonMsg)))
+	if w != nil {
+		application.InvokeAsync(w.Quit)
 	}
 }
 
-//export goCSP
-func goCSP() *C.char {
-	return C.CString(CSP)
+//export goOpenMain
+func goOpenMain() { go openMain() }
+
+func openMain() {
+	if w, _ := windows(); w != nil {
+		w.Show()
+		w.Focus()
+	}
+}
+
+//export goOpenSettings
+func goOpenSettings() { go openSettings() }
+
+func openSettings() {
+	if w, _ := windows(); w != nil {
+		w.ExecJS("location.hash='#/DSettings'")
+	}
+	openMain()
 }
 
 //export goAllowInAppNavigation
@@ -156,8 +389,9 @@ func goUnlockVault(name *C.char) {
 }
 
 //export goSleepOrLock
-func goSleepOrLock(name *C.char) {
-	event := C.GoString(name)
+func goSleepOrLock(name *C.char) { sleepOrLock(C.GoString(name)) }
+
+func sleepOrLock(event string) {
 	uiMu.Lock()
 	app := uiApp
 	uiMu.Unlock()
@@ -173,21 +407,16 @@ func goSleepOrLock(name *C.char) {
 	go lockAllNow()
 }
 
-//export goShutdown
-func goShutdown() {
-	uiMu.Lock()
-	app := uiApp
-	uiMu.Unlock()
-	if app != nil {
-		_ = app.Shutdown()
-	}
-}
-
 //export goRefreshMenu
 func goRefreshMenu() { refreshMenu() }
 
-//export goUIReady
-func goUIReady() {
+// startUI connects the bridge to the windows and keeps the menu bar item, the
+// buddy and the login item up to date.
+func startUI(app *App) {
+	SetReminderHandler(showBuddyOnReminder)
+	if app != nil && app.Bridge != nil {
+		_ = app.Bridge.Attach(uiTrans)
+	}
 	refreshMenu()
 	applyBuddy()
 	applyGeneralSettings()
@@ -201,6 +430,10 @@ func goUIReady() {
 		}
 	}()
 }
+
+// menuOpen is whether the menu bar lock was last drawn open, once menuShown:
+// it moves only when that changes. Guarded by uiMu.
+var menuShown, menuOpen bool
 
 func refreshMenu() {
 	uiMu.Lock()
@@ -223,6 +456,12 @@ func refreshMenu() {
 		}
 	}
 	model := BuildMenu(vaults, time.Now(), menuBar)
+	uiMu.Lock()
+	if menuShown && menuOpen != model.AnyOpen {
+		model.Frames = MenuFrames(model.AnyOpen, model.level)
+	}
+	menuShown, menuOpen = true, model.AnyOpen
+	uiMu.Unlock()
 	raw, err := json.Marshal(model)
 	if err != nil {
 		return
@@ -272,8 +511,13 @@ func applyBuddy() {
 	changed := show != lastBuddy
 	lastBuddy = show
 	uiMu.Unlock()
-	if changed {
-		C.cv_show_buddy(C.int(show))
+	if !changed {
+		return
+	}
+	if show == 1 {
+		showBuddy()
+	} else if _, b := windows(); b != nil {
+		b.Hide()
 	}
 }
 
@@ -292,7 +536,14 @@ func showBuddyOnReminder() {
 	if err != nil || !ShouldShowBuddyOnReminder(done, len(list)) {
 		return
 	}
-	C.cv_show_buddy_force()
+	showBuddy()
+}
+
+func showBuddy() {
+	if _, b := windows(); b != nil {
+		C.cv_buddy_keep_on_screen()
+		b.Show()
+	}
 }
 
 var (

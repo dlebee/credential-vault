@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"sync"
 )
 
@@ -8,9 +9,9 @@ import (
 // transport supplies this; tests record the source.
 type JSEval func(js string) error
 
-// WebTransport is the bridge.Transport for WKWebView. Send delivers
-// app-to-UI messages with evaluateJavaScript("window.cvReceive(...)").
-// The script message handler named "cv" calls Receive.
+// WebTransport is the bridge.Transport for the Wails windows. Send delivers
+// app-to-UI messages by running "window.cvReceive(...)" in them. The raw
+// message handler calls Receive.
 type WebTransport struct {
 	eval JSEval
 
@@ -51,7 +52,7 @@ func (t *WebTransport) SetReceive(fn func(msg []byte)) {
 	t.mu.Unlock()
 }
 
-// Receive is called by the WKScriptMessageHandler with one JSON message.
+// Receive is called with one JSON message from a page.
 func (t *WebTransport) Receive(msg []byte) {
 	if t == nil {
 		return
@@ -64,8 +65,13 @@ func (t *WebTransport) Receive(msg []byte) {
 	}
 }
 
-// AcceptBridgeMessage refuses a message that is not from cv://app in the
-// main frame. Lab e22 checked the sender on every message.
-func AcceptBridgeMessage(origin string, mainFrame bool) bool {
-	return mainFrame && origin == "cv://app"
+// AcceptBridgeMessage refuses a message that is not from our own page in the
+// main frame. sender is the URL of the frame that sent it. Wails hands every
+// message over, so this runs first on each one.
+func AcceptBridgeMessage(sender string, mainFrame bool) bool {
+	if !mainFrame {
+		return false
+	}
+	u, err := url.Parse(sender)
+	return err == nil && u.Scheme == schemeName && u.Host == schemeHost && u.User == nil
 }

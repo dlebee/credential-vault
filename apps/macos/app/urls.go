@@ -6,7 +6,7 @@ import (
 )
 
 // AllowInAppNavigation reports whether the web view may load rawURL.
-// Only the cv: scheme and about:blank stay inside the window.
+// Only the wails: scheme and about:blank stay inside the window.
 func AllowInAppNavigation(rawURL string) bool {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {

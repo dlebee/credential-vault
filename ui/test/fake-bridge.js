@@ -333,8 +333,13 @@ export function createFakeBridge(overrides = {}) {
         state.vaults = [];
         state.setup = false;
         return {};
-      case "vault.recover":
+      case "vault.recover": {
+        // Mirrors the core: the new method replaces every other one.
+        const m = setupOptions().methods.find((x) => x.kind === args.method);
+        if (!m || m.availability !== "available") throw new Error("That unlock method isn't available in this build. Nothing was changed.");
+        state.unlock = { ...state.unlock, k: 1, primary: "", slots: [[m.kind]], methods: [{ id: m.kind, kind: m.kind, inRule: true, usable: true }] };
         return { recovered: true, vaults: state.vaults.length };
+      }
       case "vault.newRecoveryCode":
         return { shown: true };
       case "unlock.settings":

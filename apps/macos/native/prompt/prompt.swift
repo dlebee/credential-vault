@@ -88,6 +88,11 @@ private func token(_ dark: UInt32, _ light: UInt32) -> NSColor {
     }
 }
 
+// The logo (src/macos/app/icon/logo.svg), tinted where it is shown.
+private let logoSVG = """
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="#000"><path d="M19 21.92V16a13 13 0 0 1 26 0V21.92A23.5 23.5 0 0 0 39 19.07V16a7 7 0 0 0 -14 0V19.07A23.5 23.5 0 0 0 19 21.92Z"/><path d="M52.12 35.5H43.96A3.5 3.5 0 0 0 37.455 33.27L32 42.9L26.545 33.27A3.5 3.5 0 0 0 20.455 36.73L28.955 51.73A3.5 3.5 0 0 0 35.045 51.73L38.29 46H52.51A21 21 0 1 1 52.12 35.5Z"/></svg>
+"""
+
 private enum Theme {
     static let surface = token(0x171a1f, 0xffffff)
     static let surfaceRaised = token(0x21262e, 0xeef2f0)
@@ -504,9 +509,10 @@ private final class ThemeSheet {
         let rowH = max(ThemeButton.height, note.frame.height)
         note.setFrameOrigin(NSPoint(x: noteX, y: y + (rowH - note.frame.height) / 2))
         root.addSubview(note)
-        let lock = NSImageView(frame: NSRect(x: pad, y: y + (rowH - 14) / 2, width: 13, height: 14))
-        if let img = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil) {
-            lock.image = img.withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        let lock = NSImageView(frame: NSRect(x: pad - 1, y: y + (rowH - 16) / 2, width: 16, height: 16))
+        if let img = NSImage(data: Data(logoSVG.utf8)) {
+            img.isTemplate = true
+            lock.image = img
             lock.contentTintColor = Theme.accent
         }
         root.addSubview(lock)

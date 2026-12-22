@@ -3,10 +3,11 @@ import { pick, vaultName, vaultState } from "../format.js";
 import { keepOpenAdds } from "../errors.js";
 import { BuddyCard } from "../screens.jsx";
 import { useScreenState } from "./state.js";
+import { shellPost } from "../shell.js";
 
 function postWin(msg) {
-  const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cvwin;
-  if (h) h.postMessage(msg);
+  const post = shellPost();
+  if (post) post(msg);
 }
 
 function openMainWindow() {
@@ -63,7 +64,7 @@ function useFitPanel(ref) {
   }, []);
 }
 
-export function BuddyContainer({ vaults, now, settings, reminder, onDismissReminder, approval, bridge, refreshVaults, onTouchId }) {
+export function BuddyContainer({ vaults, listed, now, settings, reminder, onDismissReminder, approval, bridge, refreshVaults, onTouchId }) {
   const screen = useScreenState();
   const buddy = (settings && settings.buddy) || {};
   const shown = buddy.vaults === "open" ? vaults.filter((v) => vaultState(v) === "open") : vaults;
@@ -179,6 +180,7 @@ export function BuddyContainer({ vaults, now, settings, reminder, onDismissRemin
   return (
     <BuddyCard
       vaults={shown}
+      none={!listed ? "" : vaults.length ? "None open" : undefined}
       now={now}
       onLock={onLock}
       onLockAll={onLockAll}

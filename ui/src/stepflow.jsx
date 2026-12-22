@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { WRONG_CODE_ERROR, plainError } from "./errors.js";
 
 // Before each confirmation the screen says why it is coming and counts down, so the
 // prompts never arrive back to back.
@@ -35,6 +36,8 @@ export function Countdown({ step, onGo }) {
 // never a raw error.
 export function plainStepError(text) {
   const t = String(text || "");
+  if (plainError(t) === WRONG_CODE_ERROR) return WRONG_CODE_ERROR;
+  if (/recovery (code|words)/i.test(t)) return "Those aren't 12 valid recovery words. Check each word and its order.";
   if (/declined/i.test(t)) return "You declined on your security key.";
   if (/hmac-secret/i.test(t)) return "This security key isn't supported. Use a FIDO2 key, such as a YubiKey 5.";
   if (/already added/i.test(t)) return "That key is already added. Plug in a different one.";
@@ -75,7 +78,7 @@ const MARK = { wait: "", active: "…", done: "✓", failed: "!" };
  * offers Back (pick another method) and Cancel. Nothing is stored until the
  * last step succeeds, so leaving at any point changes nothing.
  */
-export function StepFlow({ name, kind, steps, phase, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, onGo, note, withApprove = true, backup = false, approveLabel = "" }) {
+export function StepFlow({ name, kind, steps, phase, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, onGo, note, withApprove = true, backup = false, approveLabel = "", approveWords, doneText }) {
   const words = stepWords(kind);
   const base = kind === "fido2" ? ["pin", "register", "seal"] : ["register", "seal"];
   // A security key is plugged in first (it may already be); a backup is a
@@ -91,7 +94,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
           let st = steps[id] || "wait";
           // The PIN is asked at most once, and only by a key that has one.
           if (id === "pin" && st === "wait" && (steps.register === "done" || steps.seal === "active" || steps.seal === "done")) st = "done";
-          let [label, hint, why] = words[id === "swap" && !backup ? "plug" : id];
+          let [label, hint, why] = id === "approve" && approveWords ? approveWords : words[id === "swap" && !backup ? "plug" : id];
           if (id === "approve" && approveLabel) label = approveLabel;
           // The approving key's PIN, then its confirmation.
           const approvePin = id === "approve" ? steps["approve-pin"] : "";
@@ -131,7 +134,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
       </ol>
       {phase === "done" ? (
         <>
-          <p class="small" role="status">{name} is added. {note || ""}</p>
+          <p class="small" role="status">{doneText || name + " is added. " + (note || "")}</p>
           {offer ? (
             <p class="small">{offer}</p>
           ) : null}

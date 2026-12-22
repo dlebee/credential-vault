@@ -256,9 +256,7 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	switch a.Method {
-	case vaults.MethodTouchID, vaults.MethodMacPassword, vaults.MethodFIDO2, vaults.MethodPasskey:
-	default:
+	if !knownMethod(a.Method) {
 		return nil, errf("That unlock method isn't available. Set up with one the setup page offers; add others later in Settings.")
 	}
 	if err := b.core.SetupFinish(deferSetup(pacing(ctx, a.Paced), a.Deferred && a.Method == vaults.MethodFIDO2), a.Method); err != nil {
@@ -268,18 +266,34 @@ func (b *Bridge) setupFinish(ctx context.Context, args json.RawMessage) (any, er
 		if errors.Is(err, vaults.ErrMethodNotAvailable) {
 			return nil, errf("That unlock method isn't available yet in this build. Set up with one the setup page offers; add others later in Settings.")
 		}
-		if a.Method == vaults.MethodMacPassword && errors.Is(err, sealer.ErrNotApproved) {
-			return nil, errf("The Mac password was not entered. Try again.")
-		}
-		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrNotApproved) {
-			return nil, errf("The security key was not confirmed. Plug it in, then try again and confirm with it when asked.")
-		}
-		if a.Method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrUnknownKey) {
-			return nil, errf("No security key was found. Plug it in and try again.")
+		if plain := newMethodErr(a.Method, err); plain != nil {
+			return nil, plain
 		}
 		return nil, mapApprove(err)
 	}
 	return map[string]any{"done": true}, nil
+}
+
+func knownMethod(method string) bool {
+	switch method {
+	case vaults.MethodTouchID, vaults.MethodMacPassword, vaults.MethodFIDO2, vaults.MethodPasskey:
+		return true
+	}
+	return false
+}
+
+// newMethodErr is the plain reason a method being set up did not answer, for
+// setup and recovery; nil when err is about something else.
+func newMethodErr(method string, err error) error {
+	switch {
+	case method == vaults.MethodMacPassword && errors.Is(err, sealer.ErrNotApproved):
+		return errf("The Mac password was not entered. Try again.")
+	case method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrNotApproved):
+		return errf("The security key was not confirmed. Plug it in, then try again and confirm with it when asked.")
+	case method == vaults.MethodFIDO2 && errors.Is(err, sealer.ErrUnknownKey):
+		return errf("No security key was found. Plug it in and try again.")
+	}
+	return nil
 }
 
 func (b *Bridge) vaultCreate(ctx context.Context, args json.RawMessage) (any, error) {
@@ -411,12 +425,34 @@ func (b *Bridge) vaultDestroyAll(ctx context.Context, args json.RawMessage) (any
 	return map[string]any{}, nil
 }
 
+type recoverArgs struct {
+	// Method is the new unlock method; it replaces every current one.
+	Method string `json:"method"`
+	// Paced: the screen counts down before each touch and sends unlock.go.
+	Paced bool `json:"paced"`
+}
+
+// vaultRecover sets up a new unlock method. The code is typed in a native
+// prompt and never crosses the bridge.
 func (b *Bridge) vaultRecover(ctx context.Context, args json.RawMessage) (any, error) {
-	if err := emptyArgs(args); err != nil {
+	var a recoverArgs
+	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	n, err := b.core.Recover(ctx)
+	if !knownMethod(a.Method) {
+		return nil, errf("Choose an unlock method the Recovery page offers.")
+	}
+	n, err := b.core.Recover(pacing(ctx, a.Paced), a.Method)
 	if err != nil {
+		if errors.Is(err, vaults.ErrMethodNotAvailable) {
+			return nil, errf("That unlock method isn't available in this build. Nothing was changed.")
+		}
+		if errors.Is(err, vaults.ErrMalformedCode) {
+			return nil, errf("Those aren't 12 valid recovery words. Check each word and its order. Nothing was changed.")
+		}
+		if plain := newMethodErr(a.Method, err); plain != nil {
+			return nil, plain
+		}
 		return nil, mapUserErr(err)
 	}
 	return map[string]any{"recovered": true, "vaults": n}, nil
