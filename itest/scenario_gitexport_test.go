@@ -239,7 +239,7 @@ func buildGitExportSample(t *testing.T, h *Harness) string {
 			return
 		}
 		defer os.RemoveAll(mod)
-		gomod := "module cvitestgitexport\n\ngo 1.26.0\n\nrequire (\n\tgithub.com/dlebee/credential-vault v0.0.0\n\tgithub.com/extism/go-pdk v1.1.3\n)\n\n" +
+		gomod := "module cvitestgitexport\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/dlebee/credential-vault v0.0.0\n\tgithub.com/extism/go-pdk v1.1.3\n)\n\n" +
 			"require (\n\tgithub.com/tetratelabs/wazero v1.9.0 // indirect\n\tgopkg.in/yaml.v3 v3.0.1 // indirect\n)\n\nreplace github.com/dlebee/credential-vault => " + repo + "\n"
 		sum, err := os.ReadFile(filepath.Join(repo, "plugins", "git", "go.sum"))
 		if err != nil {

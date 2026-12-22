@@ -39,7 +39,10 @@ fetch() { # name -> $work/name.tar.gz, verified
 }
 cb="$work/prefix"
 fetch libcbor-0.14.0
+# No link-time optimisation: it leaves LLVM bitcode in the archive, which Go
+# 1.26.12 and newer refuse to link (cgo takes Mach-O objects only).
 cmake -S "$work/libcbor-0.14.0" -B "$work/cbor-b" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWITH_TESTS=OFF -DWITH_EXAMPLES=OFF \
+	-DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF \
 	-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_INSTALL_PREFIX="$cb" >/dev/null
 cmake --build "$work/cbor-b" -j8 >/dev/null && cmake --install "$work/cbor-b" >/dev/null
 fetch openssl-3.6.4

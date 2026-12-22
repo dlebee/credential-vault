@@ -253,7 +253,7 @@ func buildWasmPlugin(t *testing.T, id, path string, exports []string, daemons ma
 	mod := t.TempDir()
 	if err := os.WriteFile(filepath.Join(mod, "go.mod"), []byte(fmt.Sprintf(`module cvtestplugin
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/dlebee/credential-vault v0.0.0
@@ -274,7 +274,7 @@ func buildWasmPluginSrc(t *testing.T, id, path string, exports []string, daemons
 	mod := t.TempDir()
 	if err := os.WriteFile(filepath.Join(mod, "go.mod"), []byte(fmt.Sprintf(`module cvtestplugin
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/dlebee/credential-vault v0.0.0

@@ -1,6 +1,6 @@
 module github.com/dlebee/credential-vault/plugins/kubernetes
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/dlebee/credential-vault v0.0.0

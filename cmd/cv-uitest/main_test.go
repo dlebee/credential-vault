@@ -795,7 +795,7 @@ func buildUitestBin(t *testing.T) string {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(t.TempDir(), "cv-uitest")
-	cmd := exec.Command("go", "build", "-tags", "fakes", "-o", bin, "./cmd/cv-uitest")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-tags", "fakes", "-o", bin, "./cmd/cv-uitest")
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build cv-uitest: %v\n%s", err, out)

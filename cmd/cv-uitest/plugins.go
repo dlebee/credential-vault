@@ -226,10 +226,11 @@ func buildOnePlugin(repo, srcRoot, cache, id string) (pluginBuild, error) {
 // old code. Go's own build cache makes an unchanged rebuild quick. It
 // writes to a temporary name and renames, so a running harness never sees
 // half a binary (callers hold the cache lock).
+// No VCS stamp: the harness puts a stand-in git first on PATH.
 func goBuild(modDir, outDir, name, pkg string, fakes bool) (string, error) {
 	dst := filepath.Join(outDir, name)
 	tmp := dst + ".new"
-	args := []string{"build", "-trimpath", "-o", tmp}
+	args := []string{"build", "-buildvcs=false", "-trimpath", "-o", tmp}
 	if fakes {
 		args = append(args, "-tags", "fakes")
 	}

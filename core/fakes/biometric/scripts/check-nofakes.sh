@@ -20,7 +20,7 @@ trap 'rm -rf "$out"' EXIT
 cd "$mod_root"
 
 # Empty GOFLAGS so a surrounding -tags fakes cannot leak into this build.
-# GOTOOLCHAIN=auto uses the module's Go 1.26 toolchain from the cache.
+# GOTOOLCHAIN=auto uses the module's Go toolchain from the cache.
 files=$(GOFLAGS= GOTOOLCHAIN=auto go list -tags= -f '{{join .GoFiles " "}}' ./core/fakes/biometric)
 if [ -n "$files" ]; then
 	echo "check-nofakes: fake sources are compiled without -tags fakes: $files" >&2
