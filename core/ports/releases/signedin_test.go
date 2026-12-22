@@ -100,6 +100,27 @@ func TestSignedInRouteWhenRateLimited(t *testing.T) {
 	}
 }
 
+// A lookup is several requests. Each one falls back by itself, so it still
+// works when the allowance runs out after the first or the second.
+func TestAllowanceRunsOutDuringALookup(t *testing.T) {
+	t.Parallel()
+	for left := range 4 {
+		var anon, vault []string
+		answers := api(1, &anon)
+		n := 0
+		g, _ := githubWith(tripper(func(r *http.Request) (*http.Response, error) {
+			if n++; n > left {
+				return usedUp(r), nil
+			}
+			return answers(r)
+		}), api(1, &vault))
+		rel, err := g.Get(context.Background(), widgets, "v1.0.0")
+		if err != nil || rel.Tag != "v1.0.0" || len(anon) != left || len(vault) != 3-left {
+			t.Fatalf("%d left: %+v, anonymous %v, vault %v: %v", left, rel, anon, vault, err)
+		}
+	}
+}
+
 func TestRateLimitedWithNoVault(t *testing.T) {
 	t.Parallel()
 	limited := tripper(func(r *http.Request) (*http.Response, error) { return usedUp(r), nil })

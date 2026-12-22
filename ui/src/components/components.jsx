@@ -1,6 +1,6 @@
 import { withMethod } from "../authname.js";
 import { Fragment } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 function textOf(v) {
   return v == null ? "" : String(v);
@@ -590,8 +590,15 @@ function bytesText(n) {
 // vault) it is left out.
 function BoxButton({ box, url, code }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [errorFor, setErrorFor] = useState({});
   const [openWhenReady, setOpenWhenReady] = useState(false);
+  // An error belongs to the code it happened under: a new code starts with
+  // a clean button. The app remembers the last failed download, so that
+  // one shows only if the download ran while this code was up.
+  const setError = (text) => setErrorFor({ code, text });
+  const error = errorFor.code === code ? errorFor.text : "";
+  const ranFor = useRef(null);
+  if (box && box.getting) ranFor.current = code;
   const open = async () => {
     setBusy(true);
     setError("");
@@ -631,6 +638,7 @@ function BoxButton({ box, url, code }) {
       setOpenWhenReady(true);
       try {
         await box.get();
+        ranFor.current = code;
       } catch (err) {
         setOpenWhenReady(false);
         setError((err && err.message) || String(err));
@@ -643,7 +651,7 @@ function BoxButton({ box, url, code }) {
         </button>
       );
     }
-    const failed = box.getError || error;
+    const failed = (ranFor.current === code && box.getError) || error;
     return (
       <>
         <button
