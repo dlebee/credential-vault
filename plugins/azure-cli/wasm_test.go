@@ -118,6 +118,14 @@ func TestPluginWasm(t *testing.T) {
 	if h.addTool != "kubelogin" {
 		t.Fatalf("addTool %q", h.addTool)
 	}
+	// Once added, the same place takes it out again.
+	if !strings.Contains(string(view), `"label":"Remove kubelogin"`) || strings.Contains(string(view), `"label":"Add kubelogin"`) {
+		t.Fatalf("after adding %s", view)
+	}
+	view = click("remove-kubelogin")
+	if h.tools["kubelogin"] || !strings.Contains(string(view), `"label":"Add kubelogin"`) {
+		t.Fatalf("after removing %s", view)
+	}
 
 	h.setState("signedOut")
 	view = click("azure-sign-out")
@@ -176,10 +184,11 @@ type fakeHost struct {
 	methods map[string]int
 	store   map[string]string
 	addTool string
+	tools   map[string]bool
 }
 
 func newFakeHost() *fakeHost {
-	return &fakeHost{state: "signedOut", methods: map[string]int{}, store: map[string]string{}}
+	return &fakeHost{state: "signedOut", methods: map[string]int{}, store: map[string]string{}, tools: map[string]bool{}}
 }
 
 func (h *fakeHost) setState(state string) {
@@ -260,13 +269,16 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			default:
 				return nil, errUnexpected("store", string(params.Op))
 			}
-		case "addTool":
+		case protocol.MethodAddTool, protocol.MethodRemoveTool:
 			var params struct {
 				Tool string `json:"tool"`
 			}
 			_ = json.Unmarshal(got.Params, &params)
 			h.mu.Lock()
-			h.addTool = params.Tool
+			if got.Method == protocol.MethodAddTool {
+				h.addTool = params.Tool
+			}
+			h.tools[params.Tool] = got.Method == protocol.MethodAddTool
 			h.mu.Unlock()
 			resp, err := protocol.NewResult(got.ID, map[string]any{})
 			if err != nil {
@@ -282,10 +294,13 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 }
 
 func (h *fakeHost) daemonResult(method, state string, params json.RawMessage) json.RawMessage {
+	h.mu.Lock()
+	kubelogin := h.tools["kubelogin"]
+	h.mu.Unlock()
 	st := map[string]any{
 		"state":               state,
 		"azVersion":           "2.94.1",
-		"kubeloginInstalled":  false,
+		"kubeloginInstalled":  kubelogin,
 		"kubernetesInstalled": true,
 	}
 	switch state {

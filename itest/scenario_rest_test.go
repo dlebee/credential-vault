@@ -909,7 +909,7 @@ var planScenarios = []planRow{
 	{"Lock while a channel is open: the pipe is cut, the audit line is written.", TestScenarioLockChannel},
 	{"Update a plugin whose new release adds a host: the prompt shows only the new host; cancelling keeps the old version.", TestScenarioUpdateHost},
 	{"Remove a plugin: its tools, sign-ins, exports and rules are gone.", TestScenarioRemovePlugin},
-	{"Azure CLI: device-code sign-in against fake Entra; list AKS across fake subscriptions; add kubelogin from the tab.", TestScenarioAzureCLI},
+	{"Azure CLI: device-code sign-in against fake Entra; list AKS across fake subscriptions; add and remove kubelogin from the tab.", TestScenarioAzureCLI},
 	{"Kubernetes: add a cluster from fake ARM; approve its host (fake Touch ID); kubectl through the channel to a fake API server that only accepts the vault's token; exec and watch streams.", TestScenarioKubernetes},
 	{"Git: push and pull through the proxy to a fake GitHub smart-HTTP server; token only to matching hosts; 401 becomes 403.", TestScenarioGit},
 	{"GitHub CLI: device-code sign-in against fake GitHub; Git then gets its token from GitHub CLI inside the same vault.", TestScenarioGitHubCLI},

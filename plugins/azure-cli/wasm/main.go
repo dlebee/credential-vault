@@ -16,14 +16,15 @@ import (
 )
 
 const (
-	varVault  = "vault"
-	varView   = "view"
-	varError  = "error"
-	signInID  = "azure-sign-in"
-	signAgain = "azure-sign-in-again"
-	signOutID = "azure-sign-out"
-	refreshID = "azure-refresh"
-	addKubeID = "add-kubelogin"
+	varVault   = "vault"
+	varView    = "view"
+	varError   = "error"
+	signInID   = "azure-sign-in"
+	signAgain  = "azure-sign-in-again"
+	signOutID  = "azure-sign-out"
+	refreshID  = "azure-refresh"
+	addKubeID  = "add-kubelogin"
+	dropKubeID = "remove-kubelogin"
 )
 
 var nextID atomic.Int64
@@ -152,11 +153,20 @@ func handleClick(id string) error {
 		}
 		return refresh()
 	case addKubeID:
-		if err := addTool("kubelogin"); err != nil {
+		if err := toolCall(protocol.MethodAddTool, "kubelogin"); err != nil {
 			return err
 		}
 		_ = notifyAudit("azure.addTool", map[string]string{"tool": "kubelogin"})
 		// Ask the daemon again, not its cached answer: kubelogin is new.
+		if _, err := daemonCall("status", json.RawMessage(`{"fresh":true}`)); err != nil {
+			return err
+		}
+		return refresh()
+	case dropKubeID:
+		// Takes kubelogin out of the vault (Touch ID); az stays signed in.
+		if err := toolCall(protocol.MethodRemoveTool, "kubelogin"); err != nil {
+			return err
+		}
 		if _, err := daemonCall("status", json.RawMessage(`{"fresh":true}`)); err != nil {
 			return err
 		}
@@ -276,9 +286,10 @@ func storeSet(key, value string) error {
 	return nil
 }
 
-func addTool(name string) error {
+// toolCall sends addTool or removeTool for one optional tool.
+func toolCall(method, name string) error {
 	id := nextID.Add(1)
-	req, err := protocol.NewRequest(protocol.NumberID(id), "addTool", map[string]string{"tool": name})
+	req, err := protocol.NewRequest(protocol.NumberID(id), method, map[string]string{"tool": name})
 	if err != nil {
 		return err
 	}
@@ -295,7 +306,7 @@ func addTool(name string) error {
 		return err
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("addTool: %s", resp.Error.Message)
+		return fmt.Errorf("%s: %s", method, resp.Error.Message)
 	}
 	return nil
 }
@@ -536,6 +547,17 @@ func toolsSection(st daemonStatus) map[string]any {
 			map[string]any{"button": map[string]any{"id": addKubeID, "label": "Add kubelogin"}},
 			map[string]any{"text": map[string]any{"value": why, "tone": "muted"}},
 		}})
+	} else {
+		row := []any{
+			map[string]any{"button": map[string]any{"id": dropKubeID, "label": "Remove kubelogin"}},
+		}
+		if st.KubernetesInstalled {
+			row = append(row, map[string]any{"text": map[string]any{
+				"value": "Kubernetes is in this vault: AKS clusters need it to sign in.",
+				"tone":  "muted",
+			}})
+		}
+		children = append(children, map[string]any{"row": row})
 	}
 	return map[string]any{"section": map[string]any{
 		"title":    "Tools",

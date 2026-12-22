@@ -52,7 +52,7 @@ Helpers:
 | `TestScenarioAskHostsSecondPartRefused` | Without the review window, refusing the second part keeps only the first part's addresses, and the plugin is told which ones. |
 | `TestScenarioUpdateHost` | A Hello 0.1.1 release adds `example.com`; the plan lists only that host; cancelling Touch ID keeps 0.1.0 and the old rules. |
 | `TestScenarioRemovePlugin` | Remove GitHub CLI and Hello: tools, sign-ins, exports, and rules are gone; audit records `plugin.remove`. Destroying `prod` also removes that vault's Hello export. |
-| `TestScenarioAzureCLI` | Device-code sign-in against fake Entra; list AKS across both fake subscriptions; add kubelogin from the tab. |
+| `TestScenarioAzureCLI` | Device-code sign-in against fake Entra; list AKS across both fake subscriptions; add and remove kubelogin from the tab. |
 | `TestScenarioKubernetes` | Sign in to Azure, DigitalOcean, and Linode; add `aks-prod`, `doks-lab`, and `lke-dev` from live cloud APIs; Network activity credits those calls to Kubernetes. HTTP, a watch `ADDED` event, and exec bytes go through the kubectl channel. The fake API rejects a missing or wrong token. |
 | `TestScenarioGit` | Clone, fetch, and push through the proxy to a fake GitHub smart-HTTP server; token only for matching hosts; 401 becomes 403; push stays denied until allowed. |
 | `TestScenarioGitHubCLI` | Device-code sign-in against fake GitHub; Git then reads that token inside the same vault. |
