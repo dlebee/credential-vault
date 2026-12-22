@@ -76,7 +76,7 @@ func (g *ghLinker) linkDir() string  { return filepath.Join(g.stateDir(), "confi
 func (g *ghLinker) backup() string   { return filepath.Join(g.stateDir(), "backup") }
 func (g *ghLinker) aside() string    { return g.ghDir + ".credential-vault-original" }
 func (g *ghLinker) export(vault string) string {
-	return filepath.Join(g.root, "exports", "github-cli", "gh", vault)
+	return ghExport(g.root, vault)
 }
 
 // run follows the vaults until ctx ends, then puts the user's folder back.
@@ -128,12 +128,8 @@ func (g *ghLinker) reconcile() error {
 	}
 	var withGh []string
 	for _, n := range names {
-		if n == "" || strings.ContainsAny(n, `/\`) || n == "." || n == ".." {
-			continue
-		}
-		// An empty config.yml means GitHub CLI's "gh in Terminal" switch
-		// is off in that vault: gh stays on your own login for it.
-		if fi, err := os.Stat(filepath.Join(g.export(n), "config.yml")); err == nil && fi.Size() > 0 {
+		// With the switch off, gh stays on your own login for that vault.
+		if servesGh(g.root, n) {
 			withGh = append(withGh, n)
 		}
 	}

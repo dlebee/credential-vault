@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -136,6 +137,9 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	if appVersion == "dev" && lay.Resources != "" {
 		bundled = filepath.Join(lay.Resources, "dev-plugins")
 	}
+	// Release lookups may borrow an open vault's GitHub sign-in when GitHub
+	// limits anonymous requests.
+	vaultGh := &vaultGitHub{root: root}
 	eng, err := engine.New(engine.Config{
 		Root:      root,
 		Approver:  approver,
@@ -149,7 +153,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		SecurityKeys: securityKeyPort(root),
 		MacPassword:  macPw,
 		Hypervisor:   hyper,
-		Releases:     pluginSource(lay),
+		Releases:     pluginSource(lay, vaultGh.routes),
 		Sources:      &toolsrc.Resolver{},
 		Prompt:       pr,
 		LoginBox:     box,
@@ -166,6 +170,20 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		_ = lock.Close()
 		return nil, err
 	}
+	openVaults := func() ([]string, error) {
+		vs, err := eng.ListVaults()
+		if err != nil {
+			return nil, err
+		}
+		var open []string
+		for _, v := range vs {
+			if v.State == "open" {
+				open = append(open, v.Name)
+			}
+		}
+		return open, nil
+	}
+	vaultGh.setOpen(openVaults)
 	// The development-folder switch is authenticated with the state key.
 	settings.SetKeys(eng.StateKeys())
 	// Dev builds only: plugins just refreshed from the bundle carry their
@@ -191,7 +209,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	// ~/.config/gh link so it follows unlock and lock at once.
 	ghNudge := make(chan struct{}, 1)
 	tee := newEventTee(eng, ghNudge)
-	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box, BoxImage: boxImage(root)}
+	bcfg := bridge.Config{Core: tee, Settings: settings, Pairings: pairs, Prompt: pr, LoginBox: box, BoxImage: boxImage(root, vaultGh.routes)}
 	if adder, cmd, ok := claudeCodeHooks(helper); ok {
 		bcfg.ClaudeCode, bcfg.ClaudeCodeCommand = adder, cmd
 	}
@@ -244,19 +262,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Settings: settings,
 		Pairs:    pairs,
 	}
-	if gl, err := newGhLinker(root, func() ([]string, error) {
-		vs, err := eng.ListVaults()
-		if err != nil {
-			return nil, err
-		}
-		var open []string
-		for _, v := range vs {
-			if v.State == "open" {
-				open = append(open, v.Name)
-			}
-		}
-		return open, nil
-	}); err == nil {
+	if gl, err := newGhLinker(root, openVaults); err == nil {
 		gl.nudge = ghNudge
 		gl.notify = func(text string) { br.Notify("gh.changed", map[string]string{"text": text}) }
 		ctx, cancel := context.WithCancel(context.Background())
@@ -330,13 +336,13 @@ func securityKeyPort(root string) fido2port.Token {
 // pinned, the release immutable, every file checked). A dev build uses a
 // locally built image (make -C apps/macos/images/loginbox install) and
 // downloads nothing.
-func boxImage(root string) bridge.BoxImage {
+func boxImage(root string, signedIn func() []http.RoundTripper) bridge.BoxImage {
 	if appVersion == "dev" {
 		return nil
 	}
 	return &boximage.Fetcher{
 		Dir:    filepath.Join(root, "loginbox"),
-		Source: officialGitHub(),
+		Source: officialGitHub(signedIn),
 		Repo:   releases.Repo{Owner: officialOwner, Name: officialName},
 	}
 }

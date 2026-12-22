@@ -48,16 +48,9 @@ func (g *GitHub) getStream(ctx context.Context, base *url.URL, raw string, limit
 	if err := vetURL(u, download, base); err != nil {
 		return nil, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	req, err := newRequest(ctx, raw, download)
 	if err != nil {
-		return nil, nil, fmt.Errorf("releases: request %s: %w", raw, err)
-	}
-	req.Header.Set("User-Agent", "credential-vault")
-	if download {
-		req.Header.Set("Accept", "application/octet-stream")
-	} else {
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
+		return nil, nil, err
 	}
 	resp, err := g.httpClient(base, download).Do(req)
 	if err != nil {
@@ -72,7 +65,14 @@ func (g *GitHub) getStream(ctx context.Context, base *url.URL, raw string, limit
 	}
 	if limit := rateLimit(resp.StatusCode, resp.Header, time.Now()); limit != nil {
 		discard(resp)
-		return nil, resp.Header, fmt.Errorf("releases: GET %s: %w", raw, limit)
+		var again *http.Response
+		if !download {
+			again = g.signedIn(ctx, base, raw, limit)
+		}
+		if again == nil {
+			return nil, resp.Header, fmt.Errorf("releases: GET %s: %w", raw, limit)
+		}
+		resp = again
 	}
 	if resp.StatusCode != http.StatusOK {
 		slurp, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
@@ -88,6 +88,21 @@ func (g *GitHub) getStream(ctx context.Context, base *url.URL, raw string, limit
 		return nil, resp.Header, fmt.Errorf("releases: GET %s: content length %d, published %d", raw, resp.ContentLength, want)
 	}
 	return &countingBody{rc: resp.Body, max: limit, want: want}, resp.Header, nil
+}
+
+func newRequest(ctx context.Context, raw string, download bool) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, fmt.Errorf("releases: request %s: %w", raw, err)
+	}
+	req.Header.Set("User-Agent", "credential-vault")
+	if download {
+		req.Header.Set("Accept", "application/octet-stream")
+	} else {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
+	}
+	return req, nil
 }
 
 func (g *GitHub) httpClient(base *url.URL, download bool) *http.Client {
