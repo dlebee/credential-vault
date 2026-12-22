@@ -1,19 +1,27 @@
 # Release the throwaway login box's image: push a tag like loginbox/v0.1.0.
 #
 # The version must equal apps/macos/images/loginbox/VERSION and
-# core/boximage.Version (the image the app asks for). One Linux job builds
-# the image for arm64 (Apple silicon) and amd64 (Intel): the build runs no
-# guest code, it unpacks the locked Alpine packages, runs mke2fs and
-# cross-compiles cvsend. Each architecture is built twice and the job
-# fails unless both builds are byte for byte the same; the package is made
-# twice and compared (package.sh: the disk zstd-compressed in parts under
-# the asset cap), checked with the app's own fetcher, and published:
-# arm64 as loginbox/v<version>, the release the app downloads, and amd64,
-# with the same layout, as loginbox-amd64/v<version>. The app downloads
-# from this repository (its id pinned), only from an immutable release,
-# every file checked against SHA256SUMS and the installed files against
-# loginbox.SHA256SUMS. (Choosing the Intel image on an Intel Mac is the
-# app's follow-up.)
+# core/boximage.Version (the image the app asks for). A release candidate,
+# loginbox/v0.1.0-rc.1, runs the same jobs and publishes prereleases that
+# no app asks for: use it to test this workflow.
+#
+# Three stages, all on Linux:
+#   packages  checks the version and makes sure our copy of the locked
+#             packages is published
+#   image     one job per architecture, side by side: arm64 (Apple silicon)
+#             and amd64 (Intel). No guest code runs: it unpacks the locked
+#             Alpine packages, runs mke2fs and cross-compiles cvsend. It
+#             builds twice, fails unless both builds are byte for byte the
+#             same, packages once (package.sh: the disk zstd-compressed in
+#             parts under the asset cap) and checks the package with the
+#             app's own fetcher
+#   publish   waits for both: arm64 as loginbox/v<version>, the release the
+#             app downloads, and amd64, with the same layout, as
+#             loginbox-amd64/v<version>
+# The app downloads from this repository (its id pinned), only from an
+# immutable release, every file checked against SHA256SUMS and the installed
+# files against loginbox.SHA256SUMS. (Choosing the Intel image on an Intel
+# Mac is the app's follow-up.)
 #
 # The locked packages are kept in a release of their own,
 # loginbox-deps-<hash of both locks>, each file named by its SHA-256:
@@ -34,22 +42,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  image:
+  packages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     permissions:
-      contents: write # create the releases
-    env:
-      # mke2fs 1.47.1 or newer honours SOURCE_DATE_EPOCH; Ubuntu 24.04 has
-      # 1.47.0, so it is built from this release (sha256 as its signed
-      # sha256sums.asc gives it).
-      E2FSPROGS: "1.47.4"
-      E2FSPROGS_SHA256: fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b
+      contents: write # publish our copy of the packages
+    outputs:
+      version: ${{ steps.t.outputs.version }}
+      prerelease: ${{ steps.t.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with: {go-version-file: go.mod, cache: false}
 
       - name: Version from tag
         id: t
@@ -58,28 +61,14 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#loginbox/v}"
-          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::bad version $version"; exit 1; }
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || { echo "::error::bad version $version"; exit 1; }
+          base="${version%%-rc.*}"
           file="$(tr -d '[:space:]' < apps/macos/images/loginbox/VERSION)"
-          [ "$file" = "$version" ] || { echo "::error::tag says $version, VERSION says $file"; exit 1; }
-          grep -q "const Version = \"$version\"" core/boximage/boximage.go || { echo "::error::core/boximage.Version is not $version"; exit 1; }
+          [ "$file" = "$base" ] || { echo "::error::tag says $version, VERSION says $file"; exit 1; }
+          grep -q "const Version = \"$base\"" core/boximage/boximage.go || { echo "::error::core/boximage.Version is not $base"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Tools
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y -q zstd
-          cd "$RUNNER_TEMP"
-          curl -fsSLO "https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$E2FSPROGS/e2fsprogs-$E2FSPROGS.tar.xz"
-          echo "$E2FSPROGS_SHA256  e2fsprogs-$E2FSPROGS.tar.xz" | sha256sum -c -
-          tar -xJf "e2fsprogs-$E2FSPROGS.tar.xz"
-          cd "e2fsprogs-$E2FSPROGS"
-          ./configure --disable-nls --disable-fuse2fs >/dev/null
-          make -j"$(nproc)" >/dev/null
-          "$PWD/misc/mke2fs" -V 2>&1 | head -1
-          echo "MKE2FS=$PWD/misc/mke2fs" >> "$GITHUB_ENV"
-          # Its own defaults, not the runner's /etc/mke2fs.conf.
-          echo "MKE2FS_CONFIG=$PWD/misc/mke2fs.conf.in" >> "$GITHUB_ENV"
+          if [ "$base" = "$version" ]; then pre=false; else pre=true; fi
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
 
       - name: Locked packages
         env:
@@ -89,9 +78,6 @@ jobs:
           cd apps/macos/images/loginbox
           tag="loginbox-deps-$(cat packages-aarch64.lock packages-x86_64.lock | shasum -a 256 | cut -c1-16)"
           echo "packages: $tag"
-          # From our copy when it is there, else from Alpine; every file checked.
-          ARCH=arm64 ./build.sh fetch
-          ARCH=amd64 ./build.sh fetch
           draft="$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)"
           if [ "$draft" = false ]; then
             echo "our copy is published"
@@ -100,6 +86,9 @@ jobs:
           if [ "$draft" = true ]; then
             gh release delete "$tag" -R "$GITHUB_REPOSITORY" --yes
           fi
+          # From Alpine; every file checked.
+          ARCH=arm64 ./build.sh fetch
+          ARCH=amd64 ./build.sh fetch
           mkdir -p "$RUNNER_TEMP/deps"
           for a in aarch64 x86_64; do
             grep -v '^#' "packages-$a.lock" | while read -r sum repo file; do
@@ -121,53 +110,105 @@ jobs:
           [ "$n" = "$(ls | wc -l | tr -d ' ')" ] || { echo "::error::$n assets uploaded of $(ls | wc -l)"; exit 1; }
           gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
 
+  image:
+    needs: packages
+    strategy:
+      matrix:
+        arch: [arm64, amd64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # mke2fs 1.47.1 or newer honours SOURCE_DATE_EPOCH; Ubuntu 24.04 has
+      # 1.47.0, so it is built from this release (sha256 as its signed
+      # sha256sums.asc gives it).
+      E2FSPROGS: "1.47.4"
+      E2FSPROGS_SHA256: fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+
+      - name: Tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q zstd
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v$E2FSPROGS/e2fsprogs-$E2FSPROGS.tar.xz"
+          echo "$E2FSPROGS_SHA256  e2fsprogs-$E2FSPROGS.tar.xz" | sha256sum -c -
+          tar -xJf "e2fsprogs-$E2FSPROGS.tar.xz"
+          cd "e2fsprogs-$E2FSPROGS"
+          ./configure --disable-nls --disable-fuse2fs >/dev/null
+          make -j"$(nproc)" >/dev/null
+          "$PWD/misc/mke2fs" -V 2>&1 | head -1
+          echo "MKE2FS=$PWD/misc/mke2fs" >> "$GITHUB_ENV"
+          # Its own defaults, not the runner's /etc/mke2fs.conf.
+          echo "MKE2FS_CONFIG=$PWD/misc/mke2fs.conf.in" >> "$GITHUB_ENV"
+
       - name: Build twice and compare
         run: |
           set -euo pipefail
           cd apps/macos/images/loginbox
-          for a in arm64 amd64; do
-            ARCH=$a ./build.sh
-            mkdir -p "$RUNNER_TEMP/first/$a" && cp out/$a/* "$RUNNER_TEMP/first/$a/"
-            ARCH=$a ./build.sh
-            diff -r "$RUNNER_TEMP/first/$a" out/$a
-            (cd out/$a && shasum -a 256 -c SHA256SUMS)
-            cat out/$a/SHA256SUMS
-          done
+          ./build.sh
+          mkdir -p "$RUNNER_TEMP/first" && cp "out/$ARCH"/* "$RUNNER_TEMP/first/"
+          ./build.sh
+          diff -r "$RUNNER_TEMP/first" "out/$ARCH"
+          (cd "out/$ARCH" && shasum -a 256 -c SHA256SUMS)
+          cat "out/$ARCH/SHA256SUMS"
           rm -rf "$RUNNER_TEMP/first"
 
-      - name: Package and check with the app's fetcher
+      - name: Package
+        run: apps/macos/images/loginbox/package.sh "$RUNNER_TEMP/rel"
+
+      - name: Check with the app's fetcher
         run: |
           set -euo pipefail
-          cd apps/macos/images/loginbox
-          for a in arm64 amd64; do
-            ARCH=$a ./package.sh "$RUNNER_TEMP/rel-$a"
-            ARCH=$a ./package.sh "$RUNNER_TEMP/again"
-            diff -r "$RUNNER_TEMP/rel-$a" "$RUNNER_TEMP/again"
-          done
-          rm -rf "$RUNNER_TEMP/again"
-          cd "$GITHUB_WORKSPACE"
-          for a in arm64 amd64; do
-            BOXIMAGE_RELEASE_DIR="$RUNNER_TEMP/rel-$a" BOXIMAGE_EXPECT_SUMS="$PWD/apps/macos/images/loginbox/out/$a/SHA256SUMS" \
-              go test ./core/boximage/ -run TestFetchARealPackage -count=1 -v
-            cat "$RUNNER_TEMP/rel-$a/SHA256SUMS"
-          done
+          BOXIMAGE_RELEASE_DIR="$RUNNER_TEMP/rel" BOXIMAGE_EXPECT_SUMS="$PWD/apps/macos/images/loginbox/out/$ARCH/SHA256SUMS" \
+            go test ./core/boximage/ -run TestFetchARealPackage -count=1 -v
+          cat "$RUNNER_TEMP/rel/SHA256SUMS"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rel-${{ matrix.arch }}
+          path: ${{ runner.temp }}/rel
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: [packages, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the releases
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {pattern: rel-*}
+
+      - name: Check the files
+        run: |
+          set -euo pipefail
+          for a in arm64 amd64; do (cd "rel-$a" && sha256sum -c SHA256SUMS); done
 
       - name: Publish the releases
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ steps.t.outputs.version }}
+          PRERELEASE: ${{ needs.packages.outputs.prerelease }}
+          VERSION: ${{ needs.packages.outputs.version }}
         run: |
           set -euo pipefail
           # amd64 first: no app downloads it yet. --latest=false: the
           # repository's Latest release stays the app.
-          gh release create "loginbox-amd64/v$VERSION" "$RUNNER_TEMP"/rel-amd64/* -R "$GITHUB_REPOSITORY" \
+          gh release create "loginbox-amd64/v$VERSION" rel-amd64/* -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --latest=false \
+            --latest=false --prerelease="$PRERELEASE" \
             --title "Throwaway login box $VERSION (Intel)" \
-            --notes "The throwaway login box image, version $VERSION, for amd64 (Intel Macs): the same layout as loginbox/v$VERSION (arm64). Checked against SHA256SUMS (assets) and loginbox.SHA256SUMS (installed files). Built twice in this job with identical bytes."
-          gh release create "$TAG" "$RUNNER_TEMP"/rel-arm64/* -R "$GITHUB_REPOSITORY" \
+            --notes "The throwaway login box image, version $VERSION, for amd64 (Intel Macs): the same layout as loginbox/v$VERSION (arm64). Checked against SHA256SUMS (assets) and loginbox.SHA256SUMS (installed files). Built twice in the release run with identical bytes."
+          gh release create "$TAG" rel-arm64/* -R "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --latest=false \
+            --latest=false --prerelease="$PRERELEASE" \
             --title "Throwaway login box $VERSION" \
-            --notes "The throwaway login box image, version $VERSION, for arm64 (Apple silicon); the Intel image is release loginbox-amd64/v$VERSION. Downloaded by the app on first use, checked against SHA256SUMS (assets) and loginbox.SHA256SUMS (installed files). Built twice in this job with identical bytes."
+            --notes "The throwaway login box image, version $VERSION, for arm64 (Apple silicon); the Intel image is release loginbox-amd64/v$VERSION. Downloaded by the app on first use, checked against SHA256SUMS (assets) and loginbox.SHA256SUMS (installed files). Built twice in the release run with identical bytes."

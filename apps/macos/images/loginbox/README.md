@@ -61,10 +61,12 @@ a new image.
   on an Intel Mac is a follow-up). About 340 MB to download, 1.1 GB
   installed.
 - `.github/workflows/release-loginbox.yml` runs on a `loginbox/v*` tag, on
-  one Linux runner (e2fsprogs built from a pinned source release): it
-  mirrors the locked packages if needed, builds each architecture twice
-  and fails unless the bytes match, packages twice and compares, checks
-  each package with the app's own fetcher, then publishes both releases.
+  Linux runners (e2fsprogs built from a pinned source release). It mirrors
+  the locked packages if needed, then runs one job per architecture side by
+  side: each builds twice and fails unless the bytes match, packages once
+  and checks the package with the app's own fetcher. When both pass, it
+  publishes both releases. A tag like `loginbox/v0.1.0-rc.1` does the same
+  as prereleases no app asks for, to test the workflow.
 
 ## Release blockers
 

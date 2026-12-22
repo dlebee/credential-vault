@@ -23,7 +23,8 @@ command -v zstd >/dev/null || { echo "zstd not found" >&2; exit 1; }
 rm -rf "$DEST" && mkdir -p "$DEST"
 cp "$OUT/Image" "$OUT/initramfs.gz" "$DEST/"
 cp "$OUT/SHA256SUMS" "$DEST/loginbox.SHA256SUMS"
-zstd -q -19 -T1 --no-progress -o "$DEST/disk.img.zst" "$OUT/disk.img"
+# The output does not depend on the number of threads.
+zstd -q -19 -T0 --no-progress -o "$DEST/disk.img.zst" "$OUT/disk.img"
 python3 -I - "$DEST/disk.img.zst" <<'PY'
 import sys
 src = sys.argv[1]
