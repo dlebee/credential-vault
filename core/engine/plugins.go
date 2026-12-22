@@ -32,17 +32,11 @@ func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choice
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
-	if e.isOpen(plan.Vault) {
-		// Until it runs again (or the install fails), the plugin is
-		// starting, not stopped.
+	if plan.Replaces == "" && e.isOpen(plan.Vault) {
+		// Until it runs (or the install fails), the plugin is starting,
+		// not stopped.
 		e.markStarting(plan.Vault, plan.ID, true)
 		defer e.markStarting(plan.Vault, plan.ID, false)
-	}
-	if plan.Replaces != "" && e.isOpen(plan.Vault) {
-		_ = e.stopPlugin(plan.Vault, plan.ID)
-		if sess := e.session(plan.Vault); sess != nil {
-			_ = e.agentStop(ctx, sess.machine, plan.ID)
-		}
 	}
 	// Everything comes down to this Mac and is checked first. Touch ID is
 	// asked only after that, and the files then go into the vault.
@@ -57,6 +51,17 @@ func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choice
 		return err
 	}
 	e.installProgress(plan, "transfer", "", 0, 0)
+	if plan.Replaces != "" && e.isOpen(plan.Vault) {
+		// Only now is the new version the installed one. Whatever failed
+		// before this (a download, the approval, a conflict, a write) left
+		// the old version running.
+		e.markStarting(plan.Vault, plan.ID, true)
+		defer e.markStarting(plan.Vault, plan.ID, false)
+		_ = e.stopPlugin(plan.Vault, plan.ID)
+		if sess := e.session(plan.Vault); sess != nil {
+			_ = e.agentStop(ctx, sess.machine, plan.ID)
+		}
+	}
 	e.bump(plan.Vault)
 	_ = e.egress.Recheck(plan.Vault)
 	if e.isOpen(plan.Vault) {
