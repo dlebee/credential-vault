@@ -36,6 +36,7 @@ export function Countdown({ step, onGo }) {
 export function plainStepError(text) {
   const t = String(text || "");
   if (/declined/i.test(t)) return "You declined on your security key.";
+  if (/hmac-secret/i.test(t)) return "This security key isn't supported. Use a FIDO2 key, such as a YubiKey 5.";
   if (/already added/i.test(t)) return "That key is already added. Plug in a different one.";
   if (/cancel/i.test(t)) return "You cancelled it.";
   if (/pin/i.test(t) && /(wrong|invalid|incorrect|blocked)/i.test(t)) return "The key didn't accept that PIN.";
@@ -50,6 +51,7 @@ const WORDS = {
   fido2: {
     approve: ["Confirm it's you with your current method", "Follow the prompt that opens.", "Adding a key changes who can open your vaults, so Credential Vault checks it's you first."],
     swap: ["Plug in the new security key", "It may already be plugged in. Use a different key from the ones you added."],
+    plug: ["Plug in your security key", "Waiting for your key. This goes on by itself once it is plugged in."],
     pin: ["Enter your key's PIN", "Type it in the window that opened."],
     register: ["Confirm with your security key to register it with Credential Vault", "Follow your key: touch it, or hold it near the Mac."],
     seal: ["Confirm with your security key again to link it to your vault", "Follow your key: touch it, or hold it near the Mac.", "Your key makes a secret that only it can produce; Credential Vault uses it to lock this key's share of your unlock."],
@@ -76,8 +78,9 @@ const MARK = { wait: "", active: "…", done: "✓", failed: "!" };
 export function StepFlow({ name, kind, steps, phase, error, heading, intro, offer, onStart, onBack, onCancel, onFinish, onAnother, onGo, note, withApprove = true, backup = false, approveLabel = "" }) {
   const words = stepWords(kind);
   const base = kind === "fido2" ? ["pin", "register", "seal"] : ["register", "seal"];
-  // A backup key: after the current key approves, swap it for the backup.
-  const ids = [...(withApprove ? ["approve"] : []), ...(kind === "fido2" && backup ? ["swap"] : []), ...base];
+  // A security key is plugged in first (it may already be); a backup is a
+  // different key from the first.
+  const ids = [...(withApprove ? ["approve"] : []), ...(kind === "fido2" ? ["swap"] : []), ...base];
   const running = phase === "running";
   return (
     <section class="um-flow" aria-label={heading} data-phase={phase}>
@@ -88,7 +91,7 @@ export function StepFlow({ name, kind, steps, phase, error, heading, intro, offe
           let st = steps[id] || "wait";
           // The PIN is asked at most once, and only by a key that has one.
           if (id === "pin" && st === "wait" && (steps.register === "done" || steps.seal === "active" || steps.seal === "done")) st = "done";
-          let [label, hint, why] = words[id];
+          let [label, hint, why] = words[id === "swap" && !backup ? "plug" : id];
           if (id === "approve" && approveLabel) label = approveLabel;
           // The approving key's PIN, then its confirmation.
           const approvePin = id === "approve" ? steps["approve-pin"] : "";
@@ -182,7 +185,7 @@ export function useStepFlow(bridge) {
       setFlow((f) => {
         if (!f || f.phase !== "running") return f;
         if (d.step === "approve-pin") return { ...f, steps: { ...f.steps, "approve-pin": d.state } }; // shown inside the approve row
-        // The swap step holds until the other key is plugged in or Continue.
+        // The swap step holds until the key is plugged in or Continue.
         const state = d.step === "swap" && d.state === "wait" ? "holding" : d.state;
         return { ...f, steps: { ...f.steps, [d.step]: state }, error: d.state === "failed" ? d.error || "" : f.error };
       });
@@ -207,7 +210,7 @@ export function useStepFlow(bridge) {
           // Always say which step failed: the one in progress, else the first not done.
           let steps = f.steps;
           if (!Object.values(steps).includes("failed")) {
-            const order = ["approve", "swap", "pin", "register", "seal"].filter((k) => k !== "swap" || f.backup).filter((k) => (k !== "pin" || f.kind === "fido2") && (k !== "approve" || !f.noApprove));
+            const order = ["approve", "swap", "pin", "register", "seal"].filter((k) => ((k !== "pin" && k !== "swap") || f.kind === "fido2") && (k !== "approve" || !f.noApprove));
             const at = order.find((k) => steps[k] === "active" || steps[k] === "pace" || steps[k] === "holding") || order.find((k) => steps[k] === "wait") || order[order.length - 1];
             if (at) steps = { ...steps, [at]: "failed" };
           }

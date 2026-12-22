@@ -14,8 +14,8 @@ const (
 	StepRegister = "register" // the new method registers itself (a security key: PIN, then a touch)
 	StepSeal     = "seal"     // the new method seals the unlock (a security key: a second touch)
 	StepPIN      = "pin"      // the key's PIN is being asked (inside register or seal)
-	// StepSwap: before a backup key is registered, wait for the person to
-	// unplug the current key and plug in the backup (a different key).
+	// StepSwap: before a security key is registered, wait for the person to
+	// plug it in (a backup: a different key from the ones already added).
 	StepSwap = "swap"
 	// StepApprovePIN is the PIN of the key that approves (the current one).
 	StepApprovePIN = "approve-pin"
@@ -115,17 +115,23 @@ func gateOf(ctx context.Context) <-chan struct{} {
 	return g
 }
 
-// awaitOtherKey holds, for a screen that can say Continue, until a key that is
-// not yet added is plugged in (checked twice a second) or Continue is pressed.
-// Without a gate (no screen) it does not wait: registering then says so.
-func awaitOtherKey(ctx context.Context, step string, ex interface {
-	PresentOther(ctx context.Context, rp string, exclude []fido2.Credential) bool
-}, exclude []fido2.Credential) error {
+// awaitKey holds, for a screen that can say Continue, until a security key
+// that can be added is plugged in (checked a few times a second): any key when
+// none is added yet, else one that is not in existing. Continue goes on
+// without that check, but only with a key plugged in. Without a gate (no
+// screen) it does not wait: registering then says what is missing.
+func awaitKey(ctx context.Context, step string, tok fido2.Token, existing []fido2.Credential) error {
 	gate := gateOf(ctx)
-	if gate == nil {
+	if gate == nil || tok == nil {
 		return nil
 	}
-	if ex.PresentOther(ctx, fido2RP, exclude) {
+	ready := func() bool {
+		if ex, ok := tok.(fido2.Excluder); ok {
+			return ex.PresentOther(ctx, fido2RP, existing)
+		}
+		return tok.Present(ctx)
+	}
+	if ready() {
 		report(ctx, step, StateDone, "")
 		return nil
 	}
@@ -135,11 +141,15 @@ func awaitOtherKey(ctx context.Context, step string, ex interface {
 	for {
 		select {
 		case <-t.C:
-			if ex.PresentOther(ctx, fido2RP, exclude) {
+			if ready() {
 				report(ctx, step, StateDone, "")
 				return nil
 			}
 		case <-gate:
+			if !tok.Present(ctx) {
+				report(ctx, step, StateWait, "")
+				continue
+			}
 			report(ctx, step, StateDone, "")
 			return nil
 		case <-ctx.Done():

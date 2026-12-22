@@ -16,6 +16,9 @@ const WORDS = {
   seal: ["Confirm with the new key again to link it to your vaults", "Follow your key: touch it, or hold it near the Mac.", "Your key makes a secret that only it can produce; Credential Vault uses it to lock this key's share of your unlock."],
 };
 
+// The installation's first key: there is no other key to tell it from.
+const FIRST_PLUG = ["Plug in your security key", "Waiting for your key. This goes on by itself once it is plugged in.", ""];
+
 const FRESH = { approve: "wait", "approve-pin": "wait", plug: "wait", pin: "wait", register: "wait", seal: "wait" };
 
 /** useAddKey keeps the state of one add-a-security-key flow. */
@@ -80,7 +83,7 @@ export function useAddKey(bridge) {
  * AddSecurityKey: confirm with the current method, plug in the new key, its
  * PIN, two confirmations, then Done. Nothing is stored until the last step.
  */
-export function AddSecurityKey({ flow, approveLabel, alone, onStart, onBack, onCancel, onDone, onGo }) {
+export function AddSecurityKey({ flow, approveLabel, first, alone, onStart, onBack, onCancel, onDone, onGo }) {
   const { phase, steps, error } = flow;
   const running = phase === "running";
   return (
@@ -91,7 +94,7 @@ export function AddSecurityKey({ flow, approveLabel, alone, onStart, onBack, onC
         {STEPS.map((id, i) => {
           let st = steps[id] || "wait";
           if (id === "pin" && st === "wait" && (steps.register === "done" || steps.seal === "active" || steps.seal === "done")) st = "done";
-          let [label, hint, why] = WORDS[id];
+          let [label, hint, why] = id === "plug" && first ? FIRST_PLUG : WORDS[id];
           if (id === "approve" && approveLabel) label = approveLabel;
           const approvePin = id === "approve" ? steps["approve-pin"] : "";
           const notNeeded = id === "pin" && st === "done" && (steps.pin || "wait") === "wait";

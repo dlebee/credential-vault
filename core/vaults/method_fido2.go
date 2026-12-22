@@ -206,16 +206,25 @@ func (securityKey) Usable(_ context.Context, rec MethodRecord) bool {
 // key is reset.
 func (securityKey) Forget(context.Context, MethodRecord) error { return nil }
 
-// Available says, without a touch, whether a security key can be
-// registered now: this build talks to security keys and one is plugged in.
-// It makes securityKey an [Enroller], so registration goes through the
-// shared [Manager.EnrollMethod] flow like every other method.
-func (s securityKey) Available(ctx context.Context) error {
+// Available says whether this build talks to security keys. It does not ask
+// for one to be plugged in: adding a key waits for it ([awaitKey]), so the
+// method can be chosen first. It makes securityKey an [Enroller], so
+// registration goes through the shared [Manager.EnrollMethod] flow like every
+// other method.
+func (s securityKey) Available(context.Context) error {
 	if s.tok == nil {
 		return notAddable("", true, errSecurityKeysUnavailable)
 	}
+	return nil
+}
+
+// Reachable says, without a touch, whether a key is plugged in to answer now.
+func (s securityKey) Reachable(ctx context.Context) error {
+	if s.tok == nil {
+		return errSecurityKeysUnavailable
+	}
 	if !s.tok.Present(ctx) {
-		return notAddable("Plug in a security key", false, errors.New("vaults: security key: plug in the key to register it"))
+		return fido2.ErrNoKey
 	}
 	return nil
 }

@@ -8,8 +8,9 @@ least one you can reset: step 4 sets a PIN and step 5 gets it wrong on purpose.
 Write down for each step: pass / fail, what you saw, and anything odd (a
 prompt that never went away, a wrong message, a crash).
 
-0. **Setup.** Key plugged in. Open the app, Settings, Unlock methods. The
-   Security key row says it can be added (not "Coming soon").
+0. **Setup.** Key not plugged in. Open the app, Settings, Unlock methods. The
+   Security key row can be added all the same. Adding it waits at "Plug in your
+   security key" and goes on by itself when you plug the key in.
 1. **Enroll.** Add a security key and name it. Expect **two taps** (the key
    blinks): one to register it, one to seal the unlock with it, and Touch ID or
    your current method once in between. A PIN is asked **once**. Expected: it

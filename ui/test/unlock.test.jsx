@@ -445,6 +445,46 @@ describe("unlock settings", () => {
       gate.reject(new Error("cancelled"));
     });
 
+    it("the first key: waits for it to be plugged in, goes on by itself, and Cancel stores nothing", async () => {
+      const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
+      const calls = recording(bridge);
+      let gate;
+      const call = bridge.call.bind(bridge);
+      bridge.call = (cmd, args) => {
+        if (cmd === "securitykey.add") return (gate = deferred()).p.then(() => call(cmd, args));
+        if (cmd === "securitykey.cancel") {
+          gate.reject(new Error("context canceled"));
+          return Promise.resolve({ ok: true });
+        }
+        return call(cmd, args);
+      };
+      const { root } = await mount("#/DUnlock", bridge);
+      await waitFor(() => toAdd(root).length > 0);
+      actions(added(root, "Security key"))[0].click();
+      await waitFor(() => !!button(root, "Start"));
+      const start = async () => {
+        gate = null;
+        button(root, "Start").click();
+        await waitFor(() => !!gate);
+        bridge.emit("securitykey.step", { step: "approve", state: "done" });
+        bridge.emit("securitykey.step", { step: "plug", state: "wait" });
+        await waitFor(() => !!root.querySelector(".lg-row.active"));
+        expect(root.querySelector(".lg-row.active").textContent).toContain("Plug in your security key");
+      };
+      await start();
+      button(root, "Cancel").click();
+      await waitFor(() => !!button(root, "Start"));
+      expect(bridge.state.unlock.methods.length).toBe(1);
+      await start();
+      bridge.emit("securitykey.step", { step: "plug", state: "done" });
+      bridge.emit("securitykey.step", { step: "register", state: "active" });
+      await waitFor(() => root.querySelector(".lg-row.active").textContent.includes("register it"));
+      gate.resolve();
+      await waitFor(() => text(root).includes("Security key added"));
+      expect(text(root)).toContain("Plug in your security key");
+      expect(bridge.state.unlock.methods.length).toBe(2);
+    });
+
     it("Back in the middle cancels in the core and leaves the list as it was", async () => {
       const bridge = createFakeBridge({ unlock: { ...base, enrollable: { fido2: "" } } });
       const calls = recording(bridge);
@@ -664,18 +704,18 @@ describe("unlock settings", () => {
       const bridge = createFakeBridge({
         unlock: {
           ...base,
-          enrollable: { fido2: "Plug in a security key", touchid: "" },
-          enrollInfo: { fido2: { reason: "Plug in a security key", detail: "vaults: security key: plug in the key to register it" } },
+          enrollable: { passkey: "Can't be added right now", touchid: "" },
+          enrollInfo: { passkey: { reason: "Can't be added right now", detail: "vaults: passkey: not now" } },
         },
       });
       const { root } = await mount("#/DUnlock", bridge);
       await waitFor(() => toAdd(root).length > 0);
-      const c = added(root, "Security key");
-      expect(c.querySelector(".um-state").textContent).toBe("Plug in a security key");
+      const c = added(root, "iPhone passkey");
+      expect(c.querySelector(".um-state").textContent).toBe("Can't be added right now");
       expect(c.querySelector(".um-state").textContent).not.toContain("vaults:");
       expect(actions(c)[0].textContent).toBe("Add");
       expect(actions(c)[0].disabled).toBe(true);
-      expect(await openInfo(c)).toContain("Details: vaults: security key: plug in the key to register it");
+      expect(await openInfo(c)).toContain("Details: vaults: passkey: not now");
     });
 
     it("says Coming soon for a method this build cannot offer, with the reason in the (i)", async () => {

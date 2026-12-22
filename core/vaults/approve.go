@@ -161,6 +161,20 @@ func (c confirmFirst) Warm(ctx context.Context, rec MethodRecord) bool {
 	return ok && w.Warm(ctx, rec)
 }
 
+// canAnswer says, without a prompt, whether the method can answer now: this
+// build has it, and a security key is plugged in.
+func (c confirmFirst) canAnswer(ctx context.Context) error {
+	if e, ok := c.Method.(Enroller); ok {
+		if err := e.Available(ctx); err != nil {
+			return err
+		}
+	}
+	if r, ok := c.Method.(interface{ Reachable(context.Context) error }); ok {
+		return r.Reachable(ctx)
+	}
+	return nil
+}
+
 func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
 	// A security key with a PIN shows who asks and why in its PIN window (Cancel
 	// there is the way to say no), so there is no separate confirmation first:
@@ -168,10 +182,8 @@ func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byt
 	// confirmation.
 	if rec.Kind == MethodFIDO2 {
 		if cred, err := parseSecurityKey(rec); err == nil && cred.UV {
-			if e, ok := c.Method.(Enroller); ok {
-				if err := e.Available(ctx); err != nil {
-					return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
-				}
+			if err := c.canAnswer(ctx); err != nil {
+				return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
 			}
 			return c.Method.Unwrap(fido2.WithReason(ctx, reason), rec, sealed, reason)
 		}
@@ -181,10 +193,8 @@ func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byt
 	}
 	// A key that is not plugged in, or a passkey this build cannot use, is
 	// skipped without asking the person to confirm for nothing.
-	if e, ok := c.Method.(Enroller); ok {
-		if err := e.Available(ctx); err != nil {
-			return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
-		}
+	if err := c.canAnswer(ctx); err != nil {
+		return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
 	}
 	if err := c.confirm(ctx, c.vault, reason, kindName(map[string]Method{rec.Kind: c.Method}, rec.Kind)); err != nil {
 		if errors.Is(err, sealer.ErrNotApproved) {
