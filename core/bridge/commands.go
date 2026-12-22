@@ -116,6 +116,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.pluginInstall(ctx, args)
 	case "plugin.remove":
 		return b.pluginRemove(ctx, args)
+	case "plugin.checkUpdate":
+		return b.pluginCheckUpdate(ctx, args)
 	case "plugin.update":
 		return b.pluginUpdate(ctx, args)
 	case "plugin.view":
@@ -857,6 +859,10 @@ func (b *Bridge) pluginUpdate(ctx context.Context, args json.RawMessage) (any, e
 	if err := checkPlugin(a.Plugin); err != nil {
 		return nil, err
 	}
+	if !b.startUpdate(a.Vault, a.Plugin) {
+		return nil, errf("this plugin is already being updated")
+	}
+	defer b.endUpdate(a.Vault, a.Plugin)
 	up, err := b.core.Update(ctx, a.Vault, a.Plugin)
 	if err != nil {
 		if errors.Is(err, installer.ErrCurrent) {

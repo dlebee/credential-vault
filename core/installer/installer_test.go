@@ -523,6 +523,9 @@ func TestUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := len(h.bio.Requests())
+			if newest, err := h.ins.Newest(context.Background(), "prod", "hello"); err != nil || newest != "0.2.0" {
+				t.Fatalf("newest = %q, %v", newest, err)
+			}
 			up, err := h.ins.Update(context.Background(), "prod", "hello")
 			if err != nil {
 				t.Fatal(err)

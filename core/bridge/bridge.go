@@ -139,6 +139,12 @@ type Bridge struct {
 	boxGet  boxGet
 	jobs    chan []byte
 
+	// updating is every plugin.update being run, by vault/plugin; newest is
+	// the newest release last read of each plugin, by repository and path.
+	umu      sync.Mutex
+	updating map[string]bool
+	newest   map[string]newestRelease
+
 	// inflight is every command being run, by request id, with the timer
 	// that cancels it after wait. A prompt to the person stops the timers
 	// (waiting.Notify) and tells the page to stop its own.
@@ -196,6 +202,8 @@ func New(cfg Config) (*Bridge, error) {
 		jobs:      make(chan []byte, MaxQueued),
 	}
 	b.inflight = map[string]*inflight{}
+	b.updating = map[string]bool{}
+	b.newest = map[string]newestRelease{}
 	b.unsub = waiting.Subscribe(b.onWaiting)
 	for i := 0; i < MaxInFlight; i++ {
 		go b.worker()

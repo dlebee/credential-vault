@@ -56,6 +56,7 @@ App → UI, push:
 | `plugin.plan` | `Plan` | `vault`, `owner`, `repo`, optional `path`, `tag`, `folder`, `variables` |
 | `plugin.install` | `Install` | `planId`, optional `optional`, `variables`, `reason` |
 | `plugin.remove` | `Remove` | `vault`, `plugin`, optional `reason` |
+| `plugin.checkUpdate` | `NewestVersion` | `vault`, `plugin`; result `{update}`: whether a newer release is out. Read at most as often as `settings.catalog.checkUpdates`; `true` with `never` and for a folder install, where nothing can be compared |
 | `plugin.update` | `Update` then `Install` when the update needs approval | `vault`, `plugin`; result `{updated, newHosts, newTools}` |
 | `plugin.view` | `PluginView` | `vault`, `plugin` |
 | `plugin.event` | `PluginEvent` | `vault`, `plugin`, `event` (`cv.plugin.v1` ui params) |
@@ -93,7 +94,7 @@ Folder installs are refused unless `settings.catalog.developerFolder` is on.
 | Event | When |
 | --- | --- |
 | `vault.changed` | unlock, lock; and with state `listed` after setup, create, destroy, destroy all and recover, so every window reloads its vault list |
-| `install.progress` | during plugin.plan and plugin.install: phase download (item, done, total bytes), approve (downloads checked, Touch ID next), transfer (into the vault), done |
+| `install.progress` | during plugin.plan, plugin.install and plugin.update: phase download (item, done, total bytes), approve (downloads checked, Touch ID next), transfer (into the vault), done |
 | `vault.reminder` | unlock window reminder |
 | `plugin.view` | plugin view should be reloaded |
 | `activity.tick` | an open vault, on the activity interval |

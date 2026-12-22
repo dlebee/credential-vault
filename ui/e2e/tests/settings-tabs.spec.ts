@@ -26,7 +26,7 @@ test("general settings tabs", async ({ page }) => {
   await shot(page, "settings-paired-apps");
 
   await clickTab(page, "Recovery");
-  await expect(page.getByText("Every vault shares one sign-in. Touch ID on this Mac, backed by one recovery code.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Every vault shares one sign-in, backed by one recovery code. The ways to open them are on Unlock methods.", { exact: true })).toBeVisible();
   await shot(page, "settings-recovery");
 
   await clickTab(page, "About");

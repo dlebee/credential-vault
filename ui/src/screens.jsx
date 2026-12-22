@@ -506,6 +506,8 @@ export function PluginsScreen({
   loginBox,
   onRemove,
   onUpdate,
+  canUpdate,
+  updating,
   now,
   onKeep,
   onLock,
@@ -553,18 +555,23 @@ export function PluginsScreen({
                   <h2 class="h">{pluginName(rec)}</h2>
                   <span class="mut" style={{ fontSize: "12px", display: "flex", alignItems: "center", gap: "4px" }}>
                     {pick(rec, "version", "Version")} · {pick(rec, "repository", "Repository")}
-                    <button type="button" class="btn q s" onClick={() => onUpdate && onUpdate(pluginId(rec))}>
-                      Update
-                    </button>
+                    {canUpdate && !pick(rec, "notice", "Notice") ? (
+                      <button type="button" class="btn q s" onClick={() => onUpdate && onUpdate(pluginId(rec))} disabled={!!updating}>
+                        Update
+                      </button>
+                    ) : null}
                     <button type="button" class="btn q s" onClick={() => onRemove(pluginId(rec))}>
                       Remove
                     </button>
                   </span>
                 </div>
+                {updating && updating.vault === name && updating.plugin === pluginId(rec) ? (
+                  <InstallProgress progress={updating.progress} fallback="Getting the new version…" bar />
+                ) : null}
                 {pick(rec, "notice", "Notice") ? (
                   <div class="banner reminder-banner" role="status">
                     <span class="banner-text">{pick(rec, "notice", "Notice")}</span>
-                    <button type="button" class="btn s" onClick={() => onUpdate && onUpdate(pluginId(rec))}>
+                    <button type="button" class="btn s" onClick={() => onUpdate && onUpdate(pluginId(rec))} disabled={!!updating}>
                       Update {pluginName(rec)}
                     </button>
                   </div>
@@ -1206,8 +1213,9 @@ function megabytes(n) {
 }
 
 /** InstallProgress says what an install is doing right now: a download
- * with a real bar, the Touch ID wait, or the copy into the vault. */
-export function InstallProgress({ progress, fallback }) {
+ * with a real bar, the Touch ID wait, or the copy into the vault. Before
+ * the first of these it shows fallback, with a moving bar when bar is set. */
+export function InstallProgress({ progress, fallback, bar }) {
   const p = progress || {};
   if (p.phase === "download") {
     const total = Number(p.total || 0);
@@ -1247,6 +1255,7 @@ export function InstallProgress({ progress, fallback }) {
   return (
     <div class="install-progress" role="status">
       {fallback}
+      {bar ? <progress aria-label={fallback} /> : null}
     </div>
   );
 }

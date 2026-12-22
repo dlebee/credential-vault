@@ -22,10 +22,10 @@ test("add a plugin from the catalog", async ({ page, control }) => {
   await catalogAddLink(page, "git over HTTPS with tokens only for your hosts, and commit signing").click();
   await expect(page.getByRole("heading", { name: "Add Git", exact: true })).toBeVisible();
   // Git declares no hosts: the plugins that sign in to a git host bring it,
-  // and a host added by hand is asked with Touch ID later.
+  // and a host added by hand asks for approval later.
   await main(page).getByRole("button", { name: /^prod\b/ }).click();
   await expect(page.getByText("No fixed hosts.", { exact: true })).toBeVisible();
-  await expect(page.getByText("May ask you, with Touch ID, to reach more hosts later.", { exact: true })).toBeVisible();
+  await expect(page.getByText("May ask for your approval to reach more hosts later.", { exact: true })).toBeVisible();
   await shot(page, "catalog-install");
   await shot(page, "DInstall");
 

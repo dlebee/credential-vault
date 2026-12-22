@@ -67,8 +67,27 @@ export function VaultContainer({
   useEffect(() => {
     return bridge.on("install.progress", (data) => {
       setRemoving(!!data && data.phase === "removing");
+      const run = updatingRef.current;
+      // A download names no plugin; the other phases do.
+      if (!run || !data || (data.plugin && (data.vault !== run.vault || data.plugin !== run.plugin))) return;
+      markUpdating({ ...run, progress: data.phase !== "done" ? data : null });
+      askForUpdate(data.phase === "approve");
     });
   }, []);
+  // updating is the plugin update being run ({ vault, plugin, progress }).
+  // The footer says it waits for Touch ID only while the prompt is up.
+  const [updating, setUpdating] = useState(null);
+  const updatingRef = useRef(null);
+  const updateAsking = useRef(false);
+  function markUpdating(run) {
+    updatingRef.current = run;
+    setUpdating(run);
+  }
+  function askForUpdate(on) {
+    if (on === updateAsking.current) return;
+    updateAsking.current = on;
+    if (onTouchId) onTouchId(on);
+  }
   const [updateAsk, setUpdateAsk] = useState(null);
   // The throwaway login box: one at a time, for one vault and plugin.
   const [box, setBox] = useState({ available: false, open: false });
@@ -215,6 +234,23 @@ export function VaultContainer({
       live = false;
     };
   }, [bridge, lockedForChoices]);
+  // Update is offered only when there is a newer release. Until the answer
+  // is in, and when the releases can't be read, it is not.
+  const [canUpdate, setCanUpdate] = useState(false);
+  const checkFor = vault && !lockedForChoices && PLUGIN_SCREENS.includes(route.screen) ? selectedPlugin : "";
+  const checkVersion = checkFor ? pick(installedPlugins.find((p) => pluginId(p) === checkFor), "version", "Version") : "";
+  useEffect(() => {
+    setCanUpdate(false);
+    if (!checkFor) return undefined;
+    let live = true;
+    bridge
+      .call("plugin.checkUpdate", { vault: vaultName(vault), plugin: checkFor })
+      .then((res) => live && setCanUpdate(!!pick(res, "update", "Update")))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [bridge, route.vault, checkFor, checkVersion]);
   if (!vault) return <MissingVault />;
 
   const name = vaultName(vault);
@@ -289,6 +325,20 @@ export function VaultContainer({
       markSecretWait(false);
       setViewError(err.message);
     }
+  }
+
+  function runUpdate(plugin, then) {
+    if (updatingRef.current) return Promise.resolve();
+    markUpdating({ vault: name, plugin, progress: null });
+    return screen
+      .run("update", async () => {
+        await applyUpdate(plugin);
+        if (then) then();
+      })
+      .finally(() => {
+        askForUpdate(false);
+        markUpdating(null);
+      });
   }
 
   async function applyUpdate(plugin) {
@@ -449,9 +499,9 @@ export function VaultContainer({
         onEvent={onPluginEvent}
         loginBox={loginBoxFor(bridge, box, setBox, vault, installedPlugins, selectedPlugin)}
         onUnlock={onUnlock}
-        onUpdate={(plugin) =>
-          screen.run("update", () => applyUpdate(plugin), { touchId: true, onTouchId })
-        }
+        onUpdate={runUpdate}
+        canUpdate={canUpdate}
+        updating={updating}
         onRemove={(plugin) => setConfirm({ kind: "remove", plugin })}
         now={now}
         onKeep={onKeep}
@@ -526,16 +576,7 @@ export function VaultContainer({
           pending={screen.busy === "update"}
           touchId
           onClose={() => setUpdateAsk(null)}
-          onConfirm={() =>
-            screen.run(
-              "update",
-              async () => {
-                await applyUpdate(updateAsk.plugin);
-                setUpdateAsk(null);
-              },
-              { touchId: true, onTouchId }
-            )
-          }
+          onConfirm={() => runUpdate(updateAsk.plugin, () => setUpdateAsk(null))}
         />
       ) : null}
       {updateAsk && updateAsk.done ? (

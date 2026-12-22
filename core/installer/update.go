@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -60,6 +61,41 @@ type Update struct {
 	NeedsApproval bool
 	// Applied is true when the update was written without a prompt.
 	Applied bool
+}
+
+// Newest returns the version of the newest release of an installed plugin.
+// It reads only the list of releases. A plugin installed from a folder has
+// no releases to compare with: Newest returns "" for it.
+func (ins *Installer) Newest(ctx context.Context, vault, id string) (string, error) {
+	if err := ins.ready(); err != nil {
+		return "", err
+	}
+	if err := checkVault(vault); err != nil {
+		return "", err
+	}
+	if err := checkID(id); err != nil {
+		return "", err
+	}
+	rec, found, err := ins.lookup(vault, id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("installer: %s %s: %w", vault, id, ErrNotInstalled)
+	}
+	if rec.Developer {
+		return "", nil
+	}
+	src, err := ins.sourceFor(rec)
+	if err != nil {
+		return "", err
+	}
+	rel, err := src.Client.Latest(ctx, src.Repo)
+	if err != nil {
+		return "", fmt.Errorf("installer: fetch: %w", err)
+	}
+	// Tags are v1.2.3, or plugins/git/v1.2.3 for a plugin in a folder.
+	return strings.TrimPrefix(path.Base(rel.Tag), "v"), nil
 }
 
 // Update plans the newest release of an installed plugin and diffs it

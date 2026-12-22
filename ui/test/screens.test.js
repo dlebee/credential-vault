@@ -911,6 +911,7 @@ describe("screens", () => {
 
   it("asks before removing a plugin and shows update hosts before confirming", async () => {
     const bridge = createFakeBridge();
+    bridge.state.newerRelease = true;
     const { root } = await mount("#/DVault/prod", bridge);
     await waitFor(() => text(root).includes("Remove"));
     const remove = [...root.querySelectorAll("button")].find((b) => b.textContent === "Remove");

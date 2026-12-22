@@ -70,6 +70,9 @@ type Core interface {
 	Installed(vault string) ([]installer.Record, error)
 	Plan(ctx context.Context, src installer.Source, vault string, vars map[string][]string) (installer.InstallPlan, error)
 	Install(ctx context.Context, plan installer.InstallPlan, choices installer.Choices, reason string) error
+	// NewestVersion is the newest released version of an installed plugin,
+	// "" when it came from a folder.
+	NewestVersion(ctx context.Context, vault, id string) (string, error)
 	Update(ctx context.Context, vault, id string) (installer.Update, error)
 	Remove(ctx context.Context, vault, id, reason string) error
 	PluginView(ctx context.Context, vault, plugin string) (json.RawMessage, error)
