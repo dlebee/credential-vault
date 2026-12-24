@@ -331,29 +331,33 @@ func (m *machine) portOut(port uint16, v uint32) {
 }
 
 // rtc is a read-only CMOS clock in UTC, so the guest starts with the right time.
-func (m *machine) rtc() byte {
-	t := time.Now().UTC()
-	switch m.rtcSel {
+func (m *machine) rtc() byte { return rtcAt(m.rtcSel, time.Now().UTC()) }
+
+// rtcAt is what the clock's register holds at t. Linux on x86 reads the time as
+// BCD whatever register B says (RTC_ALWAYS_BCD), so it is BCD.
+func rtcAt(register byte, t time.Time) byte {
+	bcd := func(n int) byte { return byte(n/10<<4 | n%10) }
+	switch register {
 	case 0:
-		return byte(t.Second())
+		return bcd(t.Second())
 	case 2:
-		return byte(t.Minute())
+		return bcd(t.Minute())
 	case 4:
-		return byte(t.Hour())
+		return bcd(t.Hour())
 	case 6:
-		return byte(t.Weekday()) + 1
+		return bcd(int(t.Weekday()) + 1)
 	case 7:
-		return byte(t.Day())
+		return bcd(t.Day())
 	case 8:
-		return byte(t.Month())
+		return bcd(int(t.Month()))
 	case 9:
-		return byte(t.Year() % 100)
+		return bcd(t.Year() % 100)
 	case 0x32:
-		return byte(t.Year() / 100)
+		return bcd(t.Year() / 100)
 	case 0xa:
 		return 0x26
 	case 0xb:
-		return 0x06 // binary, 24 hour
+		return 0x02 // BCD, 24 hour
 	case 0xd:
 		return 0x80
 	}
