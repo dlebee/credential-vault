@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 
 	"github.com/dlebee/credential-vault/apps/windows/keys"
@@ -60,6 +61,9 @@ type Desktop struct {
 	Claude  Claude
 	// AzPath puts the app's az first on the system PATH, if it is not yet.
 	AzPath func(context.Context) error
+	// Browser shows the throwaway browser at the other end of conn, until
+	// either side closes it (loginbox.Show).
+	Browser func(title string, conn io.ReadWriteCloser) error
 	// Message gets the bridge's messages for the page, in order.
 	Message func([]byte)
 }
@@ -182,6 +186,13 @@ func (d Desktop) handle(ctx context.Context, op string, raw json.RawMessage) (an
 	}
 	if op == opAzPath && d.AzPath != nil {
 		return nil, d.AzPath(ctx)
+	}
+	if op == opBrowser && d.Browser != nil {
+		title, err := in[string](raw)
+		if err != nil {
+			return nil, err
+		}
+		return link.Stream(func(c net.Conn) { _ = d.Browser(title, c) }), nil
 	}
 	if d.Claude != nil {
 		switch op {

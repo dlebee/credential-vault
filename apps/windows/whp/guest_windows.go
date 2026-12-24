@@ -66,6 +66,8 @@ type config struct {
 	files       bootFiles
 	cmdline     string
 	disk        *os.File
+	readOnly    bool // the disk
+	more        func(*machine) []*device
 	console     func([]byte)
 }
 
@@ -136,12 +138,15 @@ func start(cfg config) (*machine, error) {
 	for i := range m.ioapic.pins {
 		m.ioapic.pins[i] = 1 << 16
 	}
-	blk, err := newBlk(m, cfg.disk)
+	blk, err := newBlk(m, cfg.disk, cfg.readOnly)
 	if err != nil {
 		return fail(err)
 	}
 	m.vsock = newVsock(m)
 	m.devs = []*device{newConsole(m, cfg.console), blk, newRNG(m), m.vsock.dev}
+	if cfg.more != nil {
+		m.devs = append(m.devs, cfg.more(m)...)
+	}
 	for i, d := range m.devs {
 		d.irq = firstDevIRQ + i
 	}

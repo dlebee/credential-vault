@@ -26,12 +26,15 @@ import (
 
 	"github.com/dlebee/credential-vault/apps/windows/keys"
 	"github.com/dlebee/credential-vault/apps/windows/link"
+	"github.com/dlebee/credential-vault/apps/windows/loginbox"
 	"github.com/dlebee/credential-vault/apps/windows/whp"
 	"github.com/dlebee/credential-vault/core/appsock"
+	"github.com/dlebee/credential-vault/core/boximage"
 	"github.com/dlebee/credential-vault/core/bridge"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/winsec"
 )
@@ -57,6 +60,9 @@ type Config struct {
 	Version string `json:"version"`
 	// VM is the command that runs one VM; empty is this program.
 	VM []string `json:"vm,omitempty"`
+	// Browser is the command that runs the throwaway browser's VM; empty is
+	// this program.
+	Browser []string `json:"browser,omitempty"`
 	// Linger is how long vaults stay open after the window went away without
 	// saying goodbye.
 	Linger time.Duration `json:"linger"`
@@ -109,6 +115,7 @@ type app struct {
 	sock     *appsock.Server
 	lock     *os.File
 	ghStop   func()
+	box      *loginbox.Box
 
 	mu      sync.Mutex
 	receive func([]byte)
@@ -218,6 +225,18 @@ func start(cfg Config) (_ *app, err error) {
 	keyDir := filepath.Join(cfg.Root, "keys")
 	hello := keys.NewHello(a.desk, keyDir)
 	gh := &vaultGitHub{root: cfg.Root}
+	// The throwaway browser: one built on this PC when there is one, or else
+	// the published one, in development versions too.
+	image := &boximage.Fetcher{Dir: filepath.Join(cfg.Root, "loginbox"), Source: officialGitHub(gh.routes),
+		Repo: releases.Repo{Owner: officialOwner, Name: officialName}}
+	if err := image.Clean(); err != nil {
+		log.Printf("throwaway browser: %v", err)
+	}
+	dirs := []string{image.Dir}
+	if dev {
+		dirs = []string{filepath.Join(cfg.Images, "loginbox"), image.Dir}
+	}
+	a.box = loginbox.New(loginbox.Config{Dirs: dirs, Window: a.desk.browser, VM: cfg.Browser, Log: filepath.Join(cfg.Root, "logs", "browser.log")})
 	bundled := ""
 	if dev {
 		bundled = cfg.Plugins
@@ -232,6 +251,7 @@ func start(cfg Config) (_ *app, err error) {
 		Releases:       pluginSource(cfg.Version, cfg.Plugins, gh.routes),
 		Sources:        &toolsrc.Resolver{},
 		Prompt:         a.desk,
+		LoginBox:       a.box,
 		DialContext:    (&net.Dialer{}).DialContext,
 		Resolver:       net.DefaultResolver,
 		Helper:         cfg.Helper,
@@ -266,6 +286,8 @@ func start(cfg Config) (_ *app, err error) {
 		ClaudeCode:        claudeCode{a.desk, cfg.Helper},
 		ClaudeCodeCommand: func(token string) string { return ClaudeCodeCommand(cfg.Helper, token) },
 		ClaudeDesktop:     claudeDesktop{a.desk},
+		LoginBox:          a.box,
+		BoxImage:          image,
 	})
 	if err != nil {
 		return nil, err
@@ -330,6 +352,9 @@ func (a *app) shutdown() {
 	a.stop.Do(func() {
 		if a.ghStop != nil {
 			a.ghStop() // gh gets the person's own folder back first
+		}
+		if a.box != nil {
+			a.box.Close()
 		}
 		if a.eng != nil {
 			if err := a.lockAll(); err != nil {

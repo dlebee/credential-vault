@@ -27,6 +27,7 @@ import (
 	"github.com/dlebee/credential-vault/apps/windows/host"
 	"github.com/dlebee/credential-vault/apps/windows/icon"
 	"github.com/dlebee/credential-vault/apps/windows/install"
+	"github.com/dlebee/credential-vault/apps/windows/loginbox"
 )
 
 const (
@@ -258,7 +259,7 @@ func (u *ui) reach() (*host.Window, setupState) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	w, err := host.Open(ctx, u.layout.Pipe, u.check, host.Desktop{Keys: u.keys, Prompts: u.prompts,
-		Claude: newClaude(filepath.Join(u.layout.Program, "cv.exe")), AzPath: u.azPath, Message: u.toPage})
+		Claude: newClaude(filepath.Join(u.layout.Program, "cv.exe")), AzPath: u.azPath, Browser: loginbox.Show, Message: u.toPage})
 	if err != nil {
 		return nil, trouble(err)
 	}

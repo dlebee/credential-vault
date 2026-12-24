@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 
 	"github.com/dlebee/credential-vault/apps/windows/keys"
@@ -33,6 +34,8 @@ const (
 	opDesktopInstalled = "claudedesktop.installed"
 
 	opAzPath = "az.path"
+
+	opBrowser = "browser.show" // a stream: the throwaway browser's screen
 )
 
 type readyRequest struct {
@@ -228,6 +231,19 @@ func (d *desk) AskPIN(ctx context.Context, r prompt.PINRequest) ([]byte, error) 
 // azPath has the window put the app's az on the system PATH: only a program in
 // front of the person can ask for an administrator.
 func (d *desk) azPath(ctx context.Context) error { return d.call(ctx, opAzPath, nil, nil) }
+
+// browser opens the window of the throwaway browser.
+func (d *desk) browser(ctx context.Context, title string) (io.ReadWriteCloser, error) {
+	p := d.current()
+	if p == nil {
+		return nil, errNoWindow
+	}
+	c, err := p.Dial(ctx, opBrowser, title)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
 
 // claudeCode and claudeDesktop run in front of the person too: they start the
 // person's own programs.

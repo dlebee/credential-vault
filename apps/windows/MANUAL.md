@@ -35,7 +35,8 @@ Section 1 already worked in a Windows 11 Home test VM; it has not run on a real 
 
 1. GitHub: install github-cli and git in a vault, sign in, turn on "git on this PC", and push to a test repository.
 2. Kubernetes, if you use it: sign in, and run `kubectl get ns` outside the vault.
-3. Azure, if you use it: sign in on the plugin's tab and turn on **Use this sign-in for az**. Windows asks for an
+3. Azure, if you use it: sign in on the plugin's tab, once with **Open in a throwaway browser** (the first time it
+   downloads the browser), and turn on **Use this sign-in for az**. Windows asks for an
    administrator, the first time only. In a new PowerShell, `az account show` and `az group list` use the vault; with
    the vault locked they use your own login. Answering **No** changes nothing.
 4. Settings, MCP: add Claude Code and Claude Desktop, and ask Claude which vaults you have.

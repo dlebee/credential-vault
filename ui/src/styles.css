@@ -256,7 +256,7 @@ td.row-act > * + * { margin-left: 6px; }
 .cv-device .code-row > .cv-text { flex: 0 0 100%; }
 .cv-device .code-large { user-select: all; -webkit-user-select: all; cursor: text; }
 
-.install-bar { position: sticky; bottom: -22px; margin: 0 -26px -22px; padding: 14px 26px; justify-content: flex-end; align-items: center; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-top: 1px solid var(--line); z-index: 2; }
+.install-bar { position: sticky; bottom: -22px; margin: auto -26px -22px; padding: 14px 26px; justify-content: flex-end; align-items: center; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border-top: 1px solid var(--line); z-index: 2; }
 
 /* Shells tab. */
 .shells { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; }
@@ -294,7 +294,7 @@ td.row-act > * + * { margin-left: 6px; }
    shorter rows, so screens show more without scrolling. */
 html, body { font-size: 13.5px; line-height: 19px; }
 main.page { padding: 14px 20px; gap: 10px; }
-.install-bar { bottom: -14px; margin: 0 -20px -14px; padding: 10px 20px; } /* to the page's edges, by its padding above */
+.install-bar { bottom: -14px; margin: auto -20px -14px; padding: 10px 20px; } /* to the page's edges, by its padding above */
 .page-head h1 { font-size: 19px; line-height: 24px; }
 .page-head p { font-size: 13px; }
 .tabpanel { gap: 10px; }

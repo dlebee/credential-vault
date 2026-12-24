@@ -23,6 +23,10 @@ const maxMessage = 8 << 20
 // gave up.
 type Handler func(ctx context.Context, op string, in json.RawMessage) (any, error)
 
+// Stream is what a Handler answers a Peer.Dial with. It gets the connection and
+// has it until it returns.
+type Stream func(c net.Conn)
+
 // Peer is one end of a connection. Both ends can ask and answer.
 type Peer struct {
 	sess *smux.Session
@@ -36,8 +40,10 @@ type Peer struct {
 }
 
 type request struct {
-	Op string          `json:"op"`
-	In json.RawMessage `json:"in,omitempty"`
+	Op string `json:"op"`
+	// Stream asks for a Stream: the connection stays, for bytes both ways.
+	Stream bool            `json:"stream,omitempty"`
+	In     json.RawMessage `json:"in,omitempty"`
 }
 
 type reply struct {
@@ -103,24 +109,35 @@ func (p *Peer) serve(st *smux.Stream) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { // the asker sends nothing more: a read ends when it gives up
-		_, _ = st.Read(make([]byte, 1))
-		cancel()
-	}()
+	if !r.Stream {
+		go func() { // the asker sends nothing more: a read ends when it gives up
+			_, _ = st.Read(make([]byte, 1))
+			cancel()
+		}()
+	}
+	var stream Stream
 	var out reply
 	if p.handle == nil {
 		out.Err = "not answered here"
 	} else if v, err := p.handle(ctx, r.Op, r.In); err != nil {
 		out.Err = err.Error()
-	} else if v != nil {
+	} else if stream, _ = v.(Stream); r.Stream != (stream != nil) {
+		out.Err = "not answered this way"
+	} else if v != nil && stream == nil {
 		if out.Out, err = json.Marshal(v); err != nil {
 			out.Err = err.Error()
 		}
 	}
 	b, _ := json.Marshal(out)
 	clear(out.Out)
-	_ = writeMsg(st, b)
+	err = writeMsg(st, b)
 	clear(b)
+	if r.Stream && out.Err == "" {
+		if err == nil {
+			stream(st)
+		}
+		return
+	}
 	// Closing drops what the asker has not read: let it close first.
 	select {
 	case <-ctx.Done():
@@ -178,6 +195,43 @@ func (p *Peer) Call(ctx context.Context, op string, in, out any) error {
 		return nil
 	}
 	return json.Unmarshal(r.Out, out)
+}
+
+// Dial asks the other side for a connection of its own, which lasts until
+// either side closes it. ctx only bounds the asking.
+func (p *Peer) Dial(ctx context.Context, op string, in any) (net.Conn, error) {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(request{Op: op, In: raw, Stream: true})
+	if err != nil {
+		return nil, err
+	}
+	st, err := p.sess.OpenStream()
+	if err != nil {
+		return nil, ErrGone
+	}
+	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
+	if err = writeMsg(st, b); err == nil {
+		b, err = readMsg(st)
+	}
+	var r reply
+	switch {
+	case !stop():
+		err = ctx.Err()
+	case err != nil:
+		err = ErrGone
+	default:
+		if err = json.Unmarshal(b, &r); err == nil && r.Err != "" {
+			err = Remote{r.Err}
+		}
+	}
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	return st, nil
 }
 
 // Send sends a one-way message. Messages arrive in the order they were sent.

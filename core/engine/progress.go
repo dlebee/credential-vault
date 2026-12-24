@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"hash"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -96,7 +98,7 @@ func (t *trackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	b := &trackBody{
 		rc:    resp.Body,
 		e:     t.e,
-		item:  path.Base(req.URL.Path),
+		item:  fileName(resp, req),
 		url:   req.URL.String(),
 		total: resp.ContentLength,
 		sum:   sha256.New(),
@@ -108,6 +110,20 @@ func (t *trackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp.Body = b
 	return resp, nil
+}
+
+// fileName is what a download is called: the name the server gives it (GitHub
+// sends files from addresses that end in a number or an id), or the end of
+// its address. A name that says nothing is left out.
+func fileName(resp *http.Response, req *http.Request) string {
+	name := path.Base(req.URL.Path)
+	if _, p, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil && p["filename"] != "" {
+		name = path.Base(strings.ReplaceAll(p["filename"], `\`, "/"))
+	}
+	if !strings.Contains(name, ".") || len(name) > 80 {
+		return ""
+	}
+	return name
 }
 
 type trackBody struct {

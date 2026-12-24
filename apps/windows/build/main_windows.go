@@ -91,7 +91,16 @@ func build(version, out string, test bool) error {
 			if err := run(".", "go", "run", "./apps/windows/images"); err != nil {
 				return err
 			}
-			return fresh(from, filepath.Join(out, install.ImagesDir))
+			if err := fresh(from, filepath.Join(out, install.ImagesDir)); err != nil {
+				return err
+			}
+			// A throwaway browser built here, to try a change to it. Without
+			// one the app gets the published one.
+			own := "apps/macos/images/loginbox/out/amd64"
+			if _, err := os.Stat(filepath.Join(own, "disk.img")); err != nil || !dev {
+				return nil
+			}
+			return fresh(own, filepath.Join(out, install.ImagesDir, "loginbox"))
 		},
 		"programs": func() error {
 			var errs []error

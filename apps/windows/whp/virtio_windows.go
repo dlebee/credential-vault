@@ -35,6 +35,7 @@ type device struct {
 	q        []queue
 	notify   func(q int)
 	onReady  func()
+	onConfig func(off uint64, v uint32) // the guest wrote to config
 	fsel     uint32
 	qsel     uint32
 	isr      uint32
@@ -78,6 +79,8 @@ func (d *device) read(off uint64, n int) uint32 {
 		return d.isr
 	case 0x70:
 		return d.status
+	case 0xb0, 0xb4, 0xb8, 0xbc: // no shared memory: 0 would be an empty one
+		return 0xffffffff
 	}
 	return 0
 }
@@ -86,6 +89,14 @@ func (d *device) read(off uint64, n int) uint32 {
 const maxTransfer = 128 << 10
 
 func (d *device) writeReg(off uint64, v uint32) {
+	if off >= 0x100 {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.onConfig != nil {
+			d.onConfig(off-0x100, v)
+		}
+		return
+	}
 	if off == 0x70 && v == 0 { // a reset waits for the request in flight
 		d.busy.Lock()
 		defer d.busy.Unlock()
@@ -213,6 +224,15 @@ func (d *device) kick() {
 	d.vm.ioapic.raise(d.irq)
 }
 
+// changed tells the guest its config is new.
+func (d *device) changed() {
+	if d.dead {
+		return
+	}
+	d.isr |= 2
+	d.vm.ioapic.raise(d.irq)
+}
+
 func newConsole(vm *machine, out func([]byte)) *device {
 	d := &device{vm: vm, id: 3, q: make([]queue, 2)}
 	d.notify = func(q int) {
@@ -263,7 +283,7 @@ func newRNG(vm *machine) *device {
 	return d
 }
 
-func newBlk(vm *machine, f *os.File) (*device, error) {
+func newBlk(vm *machine, f *os.File, readOnly bool) (*device, error) {
 	st, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -271,6 +291,9 @@ func newBlk(vm *machine, f *os.File) (*device, error) {
 	size := st.Size()
 	d := &device{vm: vm, id: 2, q: make([]queue, 1), config: make([]byte, 64)}
 	d.features = 1<<9 | 1<<2 // flush, seg_max
+	if readOnly {
+		d.features |= 1 << 5
+	}
 	le.PutUint64(d.config, uint64(size)/512)
 	le.PutUint32(d.config[12:], 126)
 	do := func(bufs []buf) (int, byte) {

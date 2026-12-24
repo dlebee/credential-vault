@@ -112,7 +112,7 @@ export function titlebarMouseDown(e) {
   post(e.detail === 2 ? "wails:drag:doubleclick" : "wails:drag");
 }
 
-export function Shell({ route, vaults, now, children, buddy, onNewVault, touchIdWaiting }) {
+export function Shell({ route, vaults, now, children, buddy, onNewVault, touchIdWaiting, doing }) {
   const openCount = vaults.filter((v) => vaultState(v) === "open").length;
   if (buddy) {
     return <div class="app-shell buddy-shell">{children}</div>;
@@ -190,7 +190,7 @@ export function Shell({ route, vaults, now, children, buddy, onNewVault, touchId
             <span class="g w" /> {waitingFor()}…
           </span>
         ) : (
-          <span>Ready</span>
+          <span role={doing ? "status" : undefined}>{doing || "Ready"}</span>
         )}
         <span class="grow mono"> </span>
         <span>Buddy on</span>

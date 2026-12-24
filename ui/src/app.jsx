@@ -36,6 +36,8 @@ export function App({ bridge }) {
   const [bridgeGone, setBridgeGone] = useState(false);
   const [touchDepth, setTouchDepth] = useState(0);
   const [approval, setApproval] = useState(null);
+  // What an install is doing while nobody is asked for anything yet.
+  const [installing, setInstalling] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newLabel, setNewLabel] = useState("");
@@ -202,6 +204,9 @@ export function App({ bridge }) {
       setApproval(data || {});
     });
     const offDone = bridge.on("approval.done", () => setApproval(null));
+    const offInstall = bridge.on("install.progress", (data) => {
+      setInstalling({ download: "Downloading…", transfer: "Installing in the vault…", removing: "Removing…" }[(data || {}).phase] || "");
+    });
     const media = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)");
     const onScheme = () => {
       if (appearanceRef.current === "system") applyAppearance("system");
@@ -227,6 +232,7 @@ export function App({ bridge }) {
       offSettings();
       offPending();
       offDone();
+      offInstall();
       if (media && media.removeEventListener) media.removeEventListener("change", onScheme);
     };
   }, []);
@@ -244,7 +250,7 @@ export function App({ bridge }) {
   const buddy = route.screen === "buddy";
   const vaultRoute = VAULT_SCREENS.has(route.screen);
   const missingVault = vaultRoute && route.vault && vaults.length >= 0 && setupDone && !findVault(vaults, route.vault);
-  const touchIdWaiting = touchDepth > 0 || !!approval;
+  const touchIdWaiting = (touchDepth > 0 && !installing) || !!approval;
   const reminderFound = reminder && findVault(vaults, vaultName(reminder));
   // A reminder ends when its vault is no longer open.
   // A reminder is for one lock time. Keep open anywhere (the buddy, this
@@ -461,7 +467,7 @@ export function App({ bridge }) {
         ) : null}
       </div>
       {(setupDone === true && !setupHold) || route.screen === "buddy" ? (
-        <Shell route={route} vaults={vaults} now={now} buddy={buddy} touchIdWaiting={touchIdWaiting} onNewVault={() => setNewOpen(true)}>
+        <Shell route={route} vaults={vaults} now={now} buddy={buddy} touchIdWaiting={touchIdWaiting} doing={touchDepth > 0 ? installing : ""} onNewVault={() => setNewOpen(true)}>
           {page}
         </Shell>
       ) : (

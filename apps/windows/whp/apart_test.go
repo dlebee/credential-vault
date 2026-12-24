@@ -27,6 +27,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == whp.HostArg {
 		os.Exit(whp.Host())
 	}
+	if len(os.Args) > 1 && os.Args[1] == whp.BoxArg {
+		os.Exit(whp.BoxHost())
+	}
 	flag.Parse()
 	os.Exit(m.Run())
 }

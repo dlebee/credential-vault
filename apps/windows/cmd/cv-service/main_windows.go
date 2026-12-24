@@ -48,6 +48,8 @@ func run(args []string) int {
 		return host.Person()
 	case whp.HostArg:
 		return whp.Host()
+	case whp.BoxArg:
+		return whp.BoxHost()
 	case "service":
 		if len(args) != 2 {
 			return 2

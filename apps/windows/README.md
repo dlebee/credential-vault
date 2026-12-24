@@ -23,6 +23,8 @@ A separate app from `apps/macos`; both share `core/`, `ui/` and the vault image.
 | `keys/`, `webauthn/` | Unlocking with Windows Hello and security keys; Windows' own prompts for them |
 | `prompt/` | The app's own prompts: secrets, PINs, approvals, recovery code |
 | `whp/`, `images/`, `plugins/` | The VM on the Windows Hypervisor Platform, its image, plugins for development versions |
+| `loginbox/` | The throwaway browser: its VM in the service, its window in front of the person |
+| `testdesk/` | Runs window tests on a desktop of their own |
 | `fakeperson/`, `keys/simtest/` | Test stand-ins. Only builds with the `fakes` tag contain them |
 
 ## Tests
@@ -63,6 +65,11 @@ gives those a private `AppData`, and Unix sockets do not connect in it. The app'
 - Windows looks in the system PATH before a person's own, and Azure CLI is there. So "Use this sign-in for az" puts a folder
   with only our `az.exe` first on the system PATH (an administrator, once per PC; `install/az_windows.go`). Each person's
   own switch says whether it uses their vault; otherwise it just starts their az. Removing the app takes it off again.
+- The throwaway browser is the Intel Mac app's image (`apps/macos/images/loginbox`), unchanged, in our own VM with a screen,
+  keyboard, pointer and network card added. It reaches the internet through a router in its process (`whp/nat`), which
+  refuses this PC's own addresses. Development versions offer the published image too; one built here
+  (`apps/macos/images/loginbox/out/amd64`) goes along with the build and is used first. Its tests need an image:
+  `CV_BOX_IMAGE` names its folder, and in `host` it may be `github`, to download it.
 - The VM's CMOS clock answers in BCD: Linux on x86 reads it so whatever the clock says about itself.
 - File modes mean nothing. Folders get access lists instead (`core/winsec`): the person may read exports, channel
   certificates and pairing codes, and connect to sockets, nothing else.
@@ -71,4 +78,4 @@ gives those a private `AppData`, and Unix sockets do not connect in it. The app'
 
 - The programs are not signed, so Windows warns when they were downloaded, and setup cannot tell who made them.
 - No updates of itself. Starting a newer copy offers "Finish the update".
-- The Mac's unlock with the account password, and its throwaway login window, have no counterpart.
+- The Mac's unlock with the account password has no counterpart.

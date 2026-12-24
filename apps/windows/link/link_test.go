@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -151,5 +152,45 @@ func TestMessagesInOrder(t *testing.T) {
 		if s := <-got; s != fmt.Sprint(i) {
 			t.Fatalf("message %d is %s", i, s)
 		}
+	}
+}
+
+func TestStream(t *testing.T) {
+	ended := make(chan struct{})
+	server, client, _ := pair(t, func(_ context.Context, op string, in json.RawMessage) (any, error) {
+		if op == "no" {
+			return nil, errors.New("no such thing")
+		}
+		return Stream(func(c net.Conn) {
+			_, _ = io.Copy(c, c)
+			close(ended)
+		}), nil
+	}, nil)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c, err := client.Dial(ctx, "echo", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel() // only bounds the asking
+	b := make([]byte, 5)
+	if _, err := c.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != "hello" {
+		t.Fatal(err, string(b))
+	}
+	_ = c.Close()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the other side was not told")
+	}
+	var r Remote
+	if _, err := client.Dial(context.Background(), "no", nil); !errors.As(err, &r) {
+		t.Fatal(err)
+	}
+	if err := client.Call(context.Background(), "echo", nil, nil); !errors.As(err, &r) {
+		t.Fatal("a stream answered an ordinary request", err)
 	}
 }
