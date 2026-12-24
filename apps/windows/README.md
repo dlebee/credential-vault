@@ -39,7 +39,8 @@ go test -tags 'vmtest fakes' ./apps/windows/host   # the whole app: window, serv
 
 The app's prompts (recovery words, secrets, approvals) are hidden from screen sharing and screenshots. To test by hand,
 also over a remote screen, build with `go run ./apps/windows/build -test`: remote screens then see the prompts, "Check
-your backup" has a "Skip (test build)" button as on the Mac, and every prompt says it is a test build. A build with
+your backup" has a "Skip (test build)" button as on the Mac, while fido2-simulator runs with
+`-dir ~/.fido2-simulator/keys` its keys are the security keys, and every prompt says it is a test build. A build with
 `-version` refuses it.
 
 `CV_WINDOW_PICTURES` and `CV_PROMPT_PICTURES` name folders for pictures of the windows. To test an installed service,

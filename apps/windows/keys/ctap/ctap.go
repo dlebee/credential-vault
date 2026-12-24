@@ -1,7 +1,7 @@
-//go:build fakes
+//go:build fakes || testbuild
 
 // Package ctap is a keys.Desk over a software security key behind a socket:
-// github.com/dlebee/fido2-simulator. TEST BUILDS ONLY (tag fakes). Real keys
+// github.com/dlebee/fido2-simulator. TEST BUILDS ONLY (tags fakes and testbuild). Real keys
 // go through Windows' own webauthn.dll, which no socket can reach.
 //
 // The same key can stand in for Windows Hello, so the whole process can be
