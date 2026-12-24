@@ -7,7 +7,7 @@ test("block and unblock a rule; unblock waits for Touch ID", async ({ page, cont
   await waitForEngineClock(page);
   await openVaultFromTable(page, "prod");
   await clickTab(page, "Rules");
-  await expect(page.getByText("The only internet hosts prod may reach; their traffic is on the Activity tab. A rule can't be removed, only blocked.", { exact: true })).toBeVisible();
+  await expect(page.getByText("The only internet hosts prod may reach; their traffic is on the Activity tab. A plugin's rule can't be removed, only blocked.", { exact: true })).toBeVisible();
   await shot(page, "rules");
 
   const row = page.getByRole("row").filter({

@@ -165,7 +165,27 @@ export function kindLabel(kind, blocked) {
   if (blocked) return "blocked";
   if (kind === "variable" || kind === "your value") return "your value";
   if (kind === "asked" || kind === "dynamic") return "asked";
+  if (kind === "manual") return "yours";
   return "fixed";
+}
+
+/** ruleHost is what the person typed as host:port: a pasted https address
+ * becomes its host, and a missing port is 443. "" when it is not a host
+ * name or *.domain. The app checks it again. */
+export function ruleHost(text) {
+  const s = String(text || "").trim().toLowerCase().replace(/^https:\/\//, "").replace(/\/.*$/, "");
+  const m = /^((?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*)(?::(\d{1,5}))?$/.exec(s);
+  if (!m || (m[2] && (Number(m[2]) < 1 || Number(m[2]) > 65535))) return "";
+  return m[1] + ":" + Number(m[2] || 443);
+}
+
+/** endsIn is a temporary rule's time left, such as "ends in 28 min". */
+export function endsIn(iso, now) {
+  const min = Math.ceil((new Date(iso).getTime() - now) / 60000);
+  if (min <= 1) return "ends in 1 min";
+  if (min < 60) return "ends in " + min + " min";
+  const h = Math.floor(min / 60);
+  return "ends in " + h + " h" + (min % 60 ? " " + (min % 60) + " min" : "");
 }
 
 export function repoParts(repository, path) {

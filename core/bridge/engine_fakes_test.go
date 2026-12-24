@@ -562,6 +562,21 @@ func TestEngineHelloViewEventBlockActivity(t *testing.T) {
 		t.Fatalf("unblock %v", got)
 	}
 
+	h.approve(1)
+	got = h.call("ra1", "rules.add", `{"vault":"prod","host":"kv.example.com:443","minutes":30}`)
+	if got["ok"] != true || got["result"].(map[string]any)["rule"].(map[string]any)["expiresAt"] == nil {
+		t.Fatalf("add %v", got)
+	}
+	if got = h.call("ra2", "rules.add", `{"vault":"prod","host":"10.0.0.1:443","minutes":30}`); got["ok"] != false {
+		t.Fatalf("add an IP %v", got)
+	}
+	if got = h.call("ra3", "rules.add", `{"vault":"prod","host":"kv.example.com:443","minutes":2000}`); got["ok"] != false {
+		t.Fatalf("add for too long %v", got)
+	}
+	if got = h.call("rr1", "rules.remove", `{"vault":"prod","host":"kv.example.com:443"}`); got["ok"] != true {
+		t.Fatalf("remove %v", got)
+	}
+
 	got = h.call("n1", "activity.network", `{"vault":"prod"}`)
 	if got["ok"] != true {
 		t.Fatalf("network %v", got)

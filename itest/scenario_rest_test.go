@@ -22,6 +22,7 @@ import (
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/manifest"
@@ -456,6 +457,43 @@ func TestScenarioEgress(t *testing.T) {
 	if err := h.Engine.Unblock(context.Background(), "prod", "api.github.com:443"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A rule the user adds opens a host for its time only: refused before, a live
+// connection while it lasts, and that same connection cut at the end.
+func TestScenarioTemporaryRule(t *testing.T) {
+	h := NewHarness(t)
+	h.CreateAndUnlock()
+	h.InstallPlugin("prod", "hello", h.Dist("hello"), nil)
+	assertEgressRefuseJSON(t, h, "github.com:443")
+	h.Approve(1)
+	if _, err := h.Engine.AddRule(context.Background(), "prod", rules.AddRequest{Host: "github.com", For: 2 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	tun := holdTunnel(t, h, "github.com")
+	defer tun.Close()
+	h.WaitUntil(func() bool { return tunnelOpen(t, h, "github.com:443") })
+	cut := make(chan error, 1)
+	go func() {
+		_, err := tun.Read(make([]byte, 1))
+		cut <- err
+	}()
+	h.Clock.Advance(90 * time.Second)
+	select {
+	case err := <-cut:
+		t.Fatalf("tunnel ended before the rule: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	h.Clock.Advance(30 * time.Second)
+	select {
+	case err := <-cut:
+		if err == nil {
+			t.Fatal("tunnel stayed readable after the rule ended")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the rule's end did not cut the live tunnel")
+	}
+	assertEgressRefuseJSON(t, h, "github.com:443")
 }
 
 func TestScenarioRecovery(t *testing.T) {
@@ -922,6 +960,7 @@ var planScenarios = []planRow{
 	{"MCP: pair, list vaults while locked, ask to unlock with a reason, Touch ID shows it.", TestScenarioMCP},
 	{"A hostile plugin.wasm: no files, no network, memory and time limits.", TestScenarioHostileWasm},
 	{"Egress: a daemon reaching a host that is not in its rules is refused with the JSON 403; blocking a rule cuts a live tunnel; unblock needs Touch ID.", TestScenarioEgress},
+	{"Temporary rule: a host the user allows for a while is reachable for that time only; its end cuts a live tunnel.", TestScenarioTemporaryRule},
 	{"Recovery: Destroy-free recovery after the fake sealer simulates a new fingerprint.", TestScenarioRecovery},
 	{"The UI bridge end to end: drive scenarios 1, 3 and 6 again through core/bridge.", TestScenarioBridge},
 }
@@ -960,11 +999,23 @@ func assertEgressRefuseJSON(t *testing.T, h *Harness, hostport string) {
 
 func holdGitHubTunnel(t *testing.T, h *Harness) net.Conn {
 	t.Helper()
-	conn, br, resp := proxyConnect(t, h, "api.github.com:443")
+	tlsConn := holdTunnel(t, h, "api.github.com")
+	if _, err := io.WriteString(tlsConn, "GET /user HTTP/1.1\r\nHost: api.github.com\r\n\r\n"); err != nil {
+		tlsConn.Close()
+		t.Fatal(err)
+	}
+	return tlsConn
+}
+
+// holdTunnel opens a TLS connection to host through the vault's proxy and
+// sends nothing.
+func holdTunnel(t *testing.T, h *Harness, host string) net.Conn {
+	t.Helper()
+	conn, br, resp := proxyConnect(t, h, host+":443")
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		conn.Close()
-		t.Fatalf("github CONNECT status %d %s", resp.StatusCode, body)
+		t.Fatalf("%s CONNECT status %d %s", host, resp.StatusCode, body)
 	}
 	_ = resp.Body.Close()
 	pemBytes, err := os.ReadFile(filepath.Join(h.Root, "fake-ca.pem"))
@@ -977,13 +1028,9 @@ func holdGitHubTunnel(t *testing.T, h *Harness) net.Conn {
 		conn.Close()
 		t.Fatal("ca pem")
 	}
-	tlsConn := tls.Client(&prefixConn{Conn: conn, r: br}, &tls.Config{ServerName: "api.github.com", RootCAs: pool, MinVersion: tls.VersionTLS12})
+	tlsConn := tls.Client(&prefixConn{Conn: conn, r: br}, &tls.Config{ServerName: host, RootCAs: pool, MinVersion: tls.VersionTLS12})
 	if err := tlsConn.Handshake(); err != nil {
 		conn.Close()
-		t.Fatal(err)
-	}
-	if _, err := io.WriteString(tlsConn, "GET /user HTTP/1.1\r\nHost: api.github.com\r\n\r\n"); err != nil {
-		tlsConn.Close()
 		t.Fatal(err)
 	}
 	return tlsConn

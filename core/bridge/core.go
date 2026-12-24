@@ -81,6 +81,8 @@ type Core interface {
 	Rules(vault string) ([]rules.Rule, error)
 	Block(vault, host string) error
 	Unblock(ctx context.Context, vault, host string) error
+	AddRule(ctx context.Context, vault string, req rules.AddRequest) (rules.Rule, error)
+	RemoveRule(vault, host string) error
 
 	Activity(vault string, since time.Time) (egress.Snapshot, error)
 	Processes(ctx context.Context, vault string) (engine.ProcessList, error)

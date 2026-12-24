@@ -21,6 +21,8 @@ var (
 	ErrCancelled = errors.New("mcp: unlock cancelled")
 	// ErrAlreadyOpen means the vault was already unlocked.
 	ErrAlreadyOpen = errors.New("mcp: vault already open")
+	// ErrRuleBlocked means the user blocked the host an app asked for.
+	ErrRuleBlocked = errors.New("mcp: host is blocked")
 )
 
 // Engine is what the MCP tools need from the vault engine.
@@ -39,11 +41,30 @@ type Engine interface {
 	Unlock(ctx context.Context, vault, app, reason string, window time.Duration) (UnlockResult, error)
 	// Lock locks the vault. No Touch ID.
 	Lock(ctx context.Context, vault string) error
+	// AddRule asks the user to let an open vault reach req.Host for a
+	// limited time. It returns the rule's end, or zero when the host was
+	// already allowed without one.
+	AddRule(ctx context.Context, vault string, req RuleRequest) (RuleResult, error)
 	// Activity returns a filtered summary for the vault, newest first.
 	// limit is 1 to 50. Entries must not contain commands, output or secrets.
 	Activity(ctx context.Context, vault string, limit int) ([]ActivityEntry, error)
 	// Approver is Touch ID for pairing and for turning MCP back on.
 	Approver() biometric.Approver
+}
+
+// RuleRequest is a temporary network rule a paired app asks for. App is the
+// paired name; Reason is the app's own words, cleaned.
+type RuleRequest struct {
+	Host   string
+	For    time.Duration
+	App    string
+	Reason string
+}
+
+// RuleResult is the rule that allows the host now.
+type RuleResult struct {
+	Host  string
+	Until time.Time
 }
 
 // VaultInfo is one vault as a paired app may see it. Names only.
@@ -96,6 +117,8 @@ type RuleInfo struct {
 	Host   string `json:"host"`
 	Reason string `json:"reason,omitempty"`
 	From   string `json:"from,omitempty"`
+	// Until is when a temporary rule ends.
+	Until time.Time `json:"until,omitzero"`
 }
 
 // UnlockResult is how an unlock finished.

@@ -21,6 +21,9 @@ const (
 	EventApprovalPending EventKind = "approval.pending"
 	// EventApprovalDone means that MCP Touch ID prompt has ended.
 	EventApprovalDone EventKind = "approval.done"
+	// EventRules means the vault's network rules changed outside the page
+	// that shows them: a rule ended, or a paired app's rule was approved.
+	EventRules EventKind = "rules"
 	// EventUnlockStep is one step of adding an unlock method or of setup:
 	// Reason is the step ("approve", "register", "seal", "pin"), State is
 	// active, done or failed, Error is a plain reason when it failed.
@@ -97,6 +100,7 @@ func (e *Engine) watchVaults(ctx context.Context) {
 				_ = e.teardown(ev.Name, false)
 				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "locked", Time: ev.Time, Until: ev.Until})
 			case vaults.EventUnlocked:
+				e.expireRules(ev.Name)
 				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "open", Time: ev.Time, Until: ev.Until})
 			case vaults.EventDestroyed:
 				e.clearKeyTokens()

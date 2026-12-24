@@ -29,6 +29,10 @@ type fileState struct {
 	Rules   []storedRule            `json:"rules"`
 	// MAC authenticates the file with the state key (core/statemac).
 	MAC string `json:"mac,omitempty"`
+
+	// expired are hosts whose manual claim ran out, left out when the file
+	// was read. The next commit records them.
+	expired []string
 }
 
 type pluginState struct {
@@ -47,8 +51,9 @@ type storedRule struct {
 	Sources   []source  `json:"sources,omitempty"`
 }
 
-// source is one plugin's claim on a rule. Several plugins can claim the
-// same host. Kind on the stored rule is derived from these.
+// source is one claim on a rule: a plugin's, or the person's own (Manual,
+// with no plugin). Several plugins can claim the same host. Kind on the
+// stored rule is derived from these.
 type source struct {
 	Plugin   string `json:"plugin"`
 	Kind     Kind   `json:"kind"`
@@ -57,6 +62,10 @@ type source struct {
 	Reason   string `json:"reason,omitempty"`
 	// Via is the plugin whose integration listed the host (asked only).
 	Via string `json:"via,omitempty"`
+	// App is the paired app that asked for a manual rule. ExpiresAt is
+	// when a manual rule ends; zero means when it is removed.
+	App       string    `json:"app,omitempty"`
+	ExpiresAt time.Time `json:"expiresAt,omitzero"`
 }
 
 type classified struct {
@@ -94,7 +103,7 @@ func (p *pluginState) title() string {
 func (st *fileState) list() []Rule {
 	out := make([]Rule, 0, len(st.Rules))
 	for _, r := range st.Rules {
-		out = append(out, r.view())
+		out = append(out, st.view(r))
 	}
 	return out
 }
@@ -108,7 +117,9 @@ func (st *fileState) index(host string) int {
 	return -1
 }
 
-func (r storedRule) view() Rule {
+// view is the rule as callers see it. The end is shown only when nothing
+// but the manual claim allows the host.
+func (st *fileState) view(r storedRule) Rule {
 	how := r.How
 	if r.Blocked {
 		when := r.BlockedAt
@@ -117,7 +128,7 @@ func (r storedRule) view() Rule {
 		}
 		how = howBlockPrefix + formatWhen(when)
 	}
-	return Rule{
+	out := Rule{
 		Host:    r.Host,
 		Vault:   r.Vault,
 		Plugins: r.plugins(),
@@ -127,6 +138,17 @@ func (r storedRule) view() Rule {
 		How:     how,
 		Via:     r.via(),
 	}
+	for _, src := range r.Sources {
+		if src.Kind == Manual {
+			out.Manual, out.App, out.ExpiresAt = true, src.App, src.ExpiresAt
+		}
+	}
+	for _, src := range r.Sources {
+		if st.Plugins[src.Plugin] != nil {
+			out.ExpiresAt = time.Time{}
+		}
+	}
+	return out
 }
 
 func (r storedRule) via() []string {
@@ -144,6 +166,9 @@ func (r storedRule) plugins() []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, len(r.Sources))
 	for _, src := range r.Sources {
+		if src.Plugin == "" {
+			continue
+		}
 		if _, ok := seen[src.Plugin]; ok {
 			continue
 		}
@@ -186,14 +211,15 @@ func (st *fileState) decide(plugin, daemon, host string, port int) Decision {
 		return strings.Compare(a.Host, b.Host)
 	})
 	for _, r := range matches {
-		view := r.view()
+		view := st.view(r)
 		if r.Blocked {
 			return Decision{Allow: false, Rule: rulePtr(view), Reason: "blocked by " + r.Host}
 		}
 		// Plugins define rules; the vault applies them. Any plugin's rule
 		// lets every daemon in the vault connect, as long as a plugin that
 		// claims it is still installed (an asked rule outlives its plugin
-		// only so reinstalling does not ask again).
+		// only so reinstalling does not ask again). A manual rule has no
+		// plugin and applies until it ends or is removed.
 		if st.claimedByInstalled(r) {
 			return Decision{Allow: true, Rule: rulePtr(view), Reason: "allowed by " + r.Host}
 		}
@@ -203,7 +229,7 @@ func (st *fileState) decide(plugin, daemon, host string, port int) Decision {
 
 func (st *fileState) claimedByInstalled(r storedRule) bool {
 	for _, src := range r.Sources {
-		if st.Plugins[src.Plugin] != nil {
+		if src.Kind == Manual || st.Plugins[src.Plugin] != nil {
 			return true
 		}
 	}
@@ -425,9 +451,9 @@ func sortSources(ss []source) {
 // summarize picks the kind the rules screen shows. A fixed claim wins,
 // because a host listed in a manifest stays "fixed" when another plugin
 // also reaches it from a variable. Otherwise a variable claim wins over
-// an asked one.
+// an asked one, and an asked one over a manual one.
 func summarize(sources []source) (Kind, string) {
-	var fixedHow, varHow, askedHow []string
+	var fixedHow, varHow, askedHow, manualHow []string
 	for _, src := range sources {
 		switch src.Kind {
 		case Fixed:
@@ -436,6 +462,8 @@ func summarize(sources []source) (Kind, string) {
 			varHow = appendUnique(varHow, src.How)
 		case Asked:
 			askedHow = appendUnique(askedHow, src.How)
+		case Manual:
+			manualHow = appendUnique(manualHow, src.How)
 		}
 	}
 	switch {
@@ -445,6 +473,8 @@ func summarize(sources []source) (Kind, string) {
 		return Variable, strings.Join(varHow, "; ")
 	case len(askedHow) > 0:
 		return Asked, strings.Join(askedHow, "; ")
+	case len(manualHow) > 0:
+		return Manual, strings.Join(manualHow, "; ")
 	default:
 		return "", ""
 	}
@@ -516,8 +546,14 @@ func (st *fileState) validate() error {
 		}
 		seenSrc := map[string]struct{}{}
 		for _, src := range r.Sources {
-			if err := checkID(src.Plugin); err != nil {
+			if src.Kind == Manual {
+				if src.Plugin != "" {
+					return fmt.Errorf("rule %s: a manual rule names plugin %s", r.Host, src.Plugin)
+				}
+			} else if err := checkID(src.Plugin); err != nil {
 				return fmt.Errorf("rule %s: %w", r.Host, err)
+			} else if src.App != "" || !src.ExpiresAt.IsZero() {
+				return fmt.Errorf("rule %s: only a manual rule has an app or an end", r.Host)
 			}
 			if !src.Kind.Valid() {
 				return fmt.Errorf("rule %s: source kind %q is invalid", r.Host, src.Kind)
@@ -527,7 +563,7 @@ func (st *fileState) validate() error {
 				return fmt.Errorf("rule %s: duplicate source %s", r.Host, src.Plugin)
 			}
 			seenSrc[key] = struct{}{}
-			if src.Kind == Asked {
+			if src.Kind == Asked || src.Kind == Manual {
 				continue
 			}
 			if _, ok := st.Plugins[src.Plugin]; !ok {

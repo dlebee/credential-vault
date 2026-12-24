@@ -195,6 +195,69 @@ func (e *Engine) Unblock(ctx context.Context, vault, host string) error {
 	return e.egress.Recheck(vault)
 }
 
+// AddRule adds a rule no plugin owns, after an approval, and watches for
+// its end.
+func (e *Engine) AddRule(ctx context.Context, vault string, req rules.AddRequest) (rules.Rule, error) {
+	if e == nil {
+		return rules.Rule{}, errors.New("engine: nil engine")
+	}
+	r, err := e.rules.Add(ctx, vault, req)
+	if err != nil {
+		return rules.Rule{}, err
+	}
+	e.bump(vault)
+	e.expireRules(vault)
+	e.emit(Event{Kind: EventRules, Vault: vault})
+	return r, nil
+}
+
+// RemoveRule removes a rule the person added and closes its connections.
+func (e *Engine) RemoveRule(vault, host string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if err := e.rules.Remove(vault, host); err != nil {
+		return err
+	}
+	e.bump(vault)
+	return e.egress.Recheck(vault)
+}
+
+// ruleCheckEvery is the longest wait between looks at an open vault's
+// rules that end. Timers stand still while the Mac sleeps, so waiting for
+// the exact end alone could leave a connection open past it.
+const ruleCheckEvery = 30 * time.Second
+
+// expireRules drops rules whose time is up, closes their connections and,
+// while the vault is open, looks again when the next one ends. New
+// connections are refused at the exact end without it.
+func (e *Engine) expireRules(vault string) {
+	ended, next, err := e.rules.Expire(vault)
+	if err != nil {
+		e.appendLog(LogLine{Vault: vault, Level: "error", Message: "network rules: " + err.Error()})
+	}
+	if len(ended) > 0 {
+		e.bump(vault)
+		e.emit(Event{Kind: EventRules, Vault: vault})
+	}
+	_ = e.egress.Recheck(vault)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if t := e.ruleTimers[vault]; t != nil {
+		t.Stop()
+		delete(e.ruleTimers, vault)
+	}
+	if e.closed || next.IsZero() {
+		return
+	}
+	wait := min(max(next.Sub(e.clock.Now()), 0), ruleCheckEvery)
+	e.ruleTimers[vault] = e.clock.AfterFunc(wait, func() {
+		if e.vaultOpen(vault) {
+			e.expireRules(vault)
+		}
+	})
+}
+
 // SetVariable changes a plugin variable and rechecks live tunnels.
 func (e *Engine) SetVariable(ctx context.Context, vault, plugin, name string, values []string) error {
 	if e == nil {

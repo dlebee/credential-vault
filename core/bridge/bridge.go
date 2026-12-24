@@ -414,7 +414,7 @@ func waitsOnUser(cmd string) bool {
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
 		"unlock.adopt", "unlock.add", "securitykey.add", "unlock.remove", "unlock.primary",
 		"plugin.install", "plugin.remove", "plugin.update",
-		"rules.unblock", "settings.catalog", "state.trust",
+		"rules.unblock", "rules.add", "settings.catalog", "state.trust",
 		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop",
 		"system.setFileLimit":
 		return true
@@ -511,6 +511,8 @@ func (b *Bridge) pushEngine(ev engine.Event) {
 			"plugin": ev.Plugin,
 			"time":   timeString(ev.Time),
 		}})
+	case engine.EventRules:
+		b.send(Event{Event: "rules.changed", Data: map[string]any{"vault": ev.Vault}})
 	case engine.EventApprovalPending:
 		b.send(Event{Event: "approval.pending", Data: map[string]any{
 			"vault":  ev.Vault,

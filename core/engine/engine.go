@@ -176,6 +176,8 @@ type Engine struct {
 	closed   bool
 	cancel   context.CancelFunc
 	gen      map[string]uint64
+	// ruleTimers holds, per vault, the next look at rules that end.
+	ruleTimers map[string]vaults.Timer
 	// refresh lists vaults whose rules are refreshed from their checked
 	// manifests at the next unlock (dev builds, see RefreshRules).
 	refresh map[string]bool
@@ -281,6 +283,7 @@ func New(cfg Config) (*Engine, error) {
 		starting:     map[string]bool{},
 		events:       make(chan Event, eventBuffer),
 		gen:          map[string]uint64{},
+		ruleTimers:   map[string]vaults.Timer{},
 	}
 	if c, ok := cfg.SecurityKeys.(fido2.Clearer); ok {
 		e.keyTokens = c
@@ -409,6 +412,9 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.closed = true
+	for _, t := range e.ruleTimers {
+		t.Stop()
+	}
 	names := make([]string, 0, len(e.open))
 	for name := range e.open {
 		names = append(names, name)

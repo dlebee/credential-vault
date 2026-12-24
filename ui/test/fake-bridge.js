@@ -457,6 +457,15 @@ export function createFakeBridge(overrides = {}) {
         }
         return { vault: args.vault, host: args.host };
       }
+      case "rules.add": {
+        const rule = { host: args.host, vault: args.vault, plugins: [], kind: "manual", manual: true, blocked: false, how: "Touch ID, 24 Dec" };
+        if (args.minutes) rule.expiresAt = new Date(Date.now() + args.minutes * 60000).toISOString();
+        (state.rules[args.vault] ||= []).push(rule);
+        return { rule };
+      }
+      case "rules.remove":
+        state.rules[args.vault] = (state.rules[args.vault] || []).filter((x) => x.host !== args.host);
+        return { vault: args.vault, host: args.host };
       case "rules.unblock": {
         const list = state.rules[args.vault] || [];
         const r = list.find((x) => x.host === args.host);

@@ -17,6 +17,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -128,6 +129,10 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.rulesList(args)
 	case "rules.block":
 		return b.rulesBlock(args)
+	case "rules.add":
+		return b.rulesAdd(ctx, args)
+	case "rules.remove":
+		return b.rulesRemove(args)
 	case "rules.unblock":
 		return b.rulesUnblock(ctx, args)
 	case "vault.processes":
@@ -964,6 +969,55 @@ func (b *Bridge) rulesBlock(args json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if err := b.core.Block(a.Vault, a.Host); err != nil {
+		return nil, err
+	}
+	return map[string]any{"vault": a.Vault, "host": a.Host}, nil
+}
+
+// rulesAdd adds a rule the person typed. minutes 0 means until removed.
+func (b *Bridge) rulesAdd(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		Vault   string `json:"vault"`
+		Host    string `json:"host"`
+		Minutes int    `json:"minutes"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkHost(a.Host); err != nil {
+		return nil, err
+	}
+	if a.Minutes < 0 || a.Minutes > int(rules.MaxManualTTL/time.Minute) {
+		return nil, errf("minutes is out of range")
+	}
+	r, err := b.core.AddRule(ctx, a.Vault, rules.AddRequest{Host: a.Host, For: time.Duration(a.Minutes) * time.Minute})
+	if errors.Is(err, rules.ErrBlocked) {
+		return nil, errf("You blocked this host. Unblock it in the list instead.")
+	}
+	if errors.Is(err, rules.ErrIP) {
+		return nil, errf("Use a host name. IP addresses are not allowed.")
+	}
+	if err != nil {
+		return nil, mapApprove(err)
+	}
+	return map[string]any{"rule": r}, nil
+}
+
+func (b *Bridge) rulesRemove(args json.RawMessage) (any, error) {
+	var a hostArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if err := checkVault(a.Vault); err != nil {
+		return nil, err
+	}
+	if err := checkHost(a.Host); err != nil {
+		return nil, err
+	}
+	if err := b.core.RemoveRule(a.Vault, a.Host); err != nil {
 		return nil, err
 	}
 	return map[string]any{"vault": a.Vault, "host": a.Host}, nil
