@@ -156,14 +156,29 @@ func (s *Store) covered(vault, canon string, d time.Duration) (Rule, bool, error
 // host a plugin also lists stays allowed through that plugin's claim.
 // Rules only plugins claim are ErrNotManual: those are blocked instead. A
 // blocked rule is ErrBlocked, so a block never goes away without approval.
-func (s *Store) Remove(vault, host string) error {
+func (s *Store) Remove(vault, host string) error { return s.remove(vault, host, "") }
+
+// RemoveAsked deletes a manual rule only when app asked for it. Any other
+// rule, the person's own included, is ErrNoRule.
+func (s *Store) RemoveAsked(vault, host, app string) error {
+	if app == "" {
+		return errors.New("rules: remove: no app")
+	}
+	return s.remove(vault, host, app)
+}
+
+func (s *Store) remove(vault, host, app string) error {
 	if err := s.ready(); err != nil {
 		return err
 	}
 	if err := checkVault(vault); err != nil {
 		return fmt.Errorf("rules: remove: %w", err)
 	}
-	canon, err := canonical(host)
+	parse := canonical
+	if app != "" {
+		parse = parseAsk // an app may leave out port 443, as when it asked
+	}
+	canon, err := parse(host)
 	if err != nil {
 		return fmt.Errorf("rules: remove: %w", err)
 	}
@@ -180,6 +195,9 @@ func (s *Store) Remove(vault, host string) error {
 	if i < 0 {
 		return fmt.Errorf("rules: remove %s: %w", canon, ErrNoRule)
 	}
+	if app != "" && !slices.ContainsFunc(st.Rules[i].Sources, func(src source) bool { return src.Kind == Manual && src.App == app }) {
+		return fmt.Errorf("rules: remove %s: %w", canon, ErrNoRule)
+	}
 	if st.Rules[i].Blocked {
 		return fmt.Errorf("rules: remove %s: %w", canon, ErrBlocked)
 	}
@@ -188,7 +206,11 @@ func (s *Store) Remove(vault, host string) error {
 		return fmt.Errorf("rules: remove %s: %w", canon, ErrNotManual)
 	}
 	st.Rules[i].Sources = kept
-	return s.commit(vault, st, audit.Entry{Vault: vault, Kind: EventDelete, Fields: map[string]string{"host": canon}})
+	fields := map[string]string{"host": canon}
+	if app != "" {
+		fields["app"] = app
+	}
+	return s.commit(vault, st, audit.Entry{Vault: vault, Kind: EventDelete, Fields: fields})
 }
 
 // Expire deletes the vault's manual rules whose time is up from the file

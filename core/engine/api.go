@@ -223,6 +223,19 @@ func (e *Engine) RemoveRule(vault, host string) error {
 	return e.egress.Recheck(vault)
 }
 
+// RemoveAskedRule is RemoveRule for a paired app: only a rule app asked for.
+func (e *Engine) RemoveAskedRule(vault, host, app string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	if err := e.rules.RemoveAsked(vault, host, app); err != nil {
+		return err
+	}
+	e.bump(vault)
+	e.emit(Event{Kind: EventRules, Vault: vault})
+	return e.egress.Recheck(vault)
+}
+
 // ruleCheckEvery is the longest wait between looks at an open vault's
 // rules that end. Timers stand still while the Mac sleeps, so waiting for
 // the exact end alone could leave a connection open past it.

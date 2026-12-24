@@ -27,6 +27,14 @@ type fakeEngine struct {
 	unlocks  []unlockCall
 	ruleAsks []RuleRequest
 	ruleErr  error
+	removals []string
+}
+
+func (f *fakeEngine) RemoveRule(_ context.Context, vault, host, app string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removals = append(f.removals, vault+" "+host+" "+app)
+	return f.ruleErr
 }
 
 func (f *fakeEngine) AddRule(ctx context.Context, vault string, req RuleRequest) (RuleResult, error) {
@@ -305,7 +313,7 @@ func TestStdioInitializeListAndTools(t *testing.T) {
 	for _, item := range tools {
 		names = append(names, item.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_vaults,describe_vault,get_vault_activity,whoami,unlock_vault,lock_vault,add_temporary_rule" {
+	if strings.Join(names, ",") != "list_vaults,describe_vault,get_vault_activity,whoami,unlock_vault,lock_vault,add_temporary_rule,remove_temporary_rule" {
 		t.Fatalf("tools %v", names)
 	}
 
@@ -531,6 +539,46 @@ func TestAddTemporaryRule(t *testing.T) {
 	}
 	if text, isErr, _ := c.call("add_temporary_rule", args()); !isErr {
 		t.Errorf("hidden names: %s", text)
+	}
+}
+
+func TestRemoveTemporaryRule(t *testing.T) {
+	srv, pairs, eng, _, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	args := map[string]any{"vault": "dev", "host": "kv.example.com:443"}
+	if text, isErr, _ := c.call("remove_temporary_rule", args); isErr || !strings.Contains(text, `"result":"removed"`) {
+		t.Fatal(text)
+	}
+	// The app is the pairing's name, never something the client says.
+	if len(eng.removals) != 1 || eng.removals[0] != "dev kv.example.com:443 Claude Desktop" {
+		t.Fatalf("removals %q", eng.removals)
+	}
+	eng.ruleErr = ErrNoRule
+	if text, isErr, _ := c.call("remove_temporary_rule", args); isErr || !strings.Contains(text, `"result":"no-rule"`) {
+		t.Error(text)
+	}
+	eng.ruleErr = nil
+	eng.removals = nil
+	if text, isErr, _ := c.call("remove_temporary_rule", map[string]any{"vault": "prod", "host": "kv.example.com"}); isErr || !strings.Contains(text, `"result":"locked"`) {
+		t.Error(text)
+	}
+	for name, a := range map[string]map[string]any{
+		"no host":       {"vault": "dev"},
+		"unknown vault": {"vault": "nope", "host": "kv.example.com"},
+		"an app name":   {"vault": "dev", "host": "kv.example.com", "app": "Someone Else"},
+	} {
+		if text, isErr, _ := c.call("remove_temporary_rule", a); !isErr {
+			t.Errorf("%s: %s", name, text)
+		}
+	}
+	if err := pairs.SetShowVaultNames(false); err != nil {
+		t.Fatal(err)
+	}
+	if text, isErr, _ := c.call("remove_temporary_rule", args); !isErr {
+		t.Errorf("hidden names: %s", text)
+	}
+	if len(eng.removals) != 0 {
+		t.Fatalf("removals %q", eng.removals)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -134,7 +135,7 @@ func TestScenarioMCP(t *testing.T) {
 
 	listed := cli.rpc("tools/list", map[string]any{})
 	names := toolNames(listed)
-	want := []string{"list_vaults", "describe_vault", "unlock_vault", "lock_vault", "whoami", "get_vault_activity"}
+	want := []string{"list_vaults", "describe_vault", "unlock_vault", "lock_vault", "whoami", "get_vault_activity", "add_temporary_rule", "remove_temporary_rule"}
 	if !sameNameSet(names, want) {
 		t.Fatalf("tool names %v", names)
 	}
@@ -492,6 +493,25 @@ func TestScenarioTemporaryRule(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the rule's end did not cut the live tunnel")
+	}
+	assertEgressRefuseJSON(t, h, "github.com:443")
+
+	// The app that asked for a rule can drop it early; that cuts it too.
+	h.Approve(1)
+	if _, err := h.Engine.AddRule(context.Background(), "prod", rules.AddRequest{Host: "github.com", For: 2 * time.Minute, App: "Claude", Reason: "try it"}); err != nil {
+		t.Fatal(err)
+	}
+	tun2 := holdTunnel(t, h, "github.com")
+	defer tun2.Close()
+	if err := h.Engine.RemoveAskedRule("prod", "github.com", "Cursor"); !errors.Is(err, rules.ErrNoRule) {
+		t.Fatalf("another app's removal: %v", err)
+	}
+	if err := h.Engine.RemoveAskedRule("prod", "github.com", "Claude"); err != nil {
+		t.Fatal(err)
+	}
+	_ = tun2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := tun2.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("removal did not cut the live tunnel: %v", err)
 	}
 	assertEgressRefuseJSON(t, h, "github.com:443")
 }

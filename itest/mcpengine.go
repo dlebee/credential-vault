@@ -133,6 +133,15 @@ func (m *MCPEngine) AddRule(ctx context.Context, vault string, req mcp.RuleReque
 	}
 }
 
+// RemoveRule implements mcp.Engine.
+func (m *MCPEngine) RemoveRule(_ context.Context, vault, host, app string) error {
+	err := m.eng.RemoveAskedRule(vault, host, app)
+	if errors.Is(err, rules.ErrNoRule) || errors.Is(err, rules.ErrBlocked) {
+		return mcp.ErrNoRule
+	}
+	return err
+}
+
 // Lock implements mcp.Engine.
 func (m *MCPEngine) Lock(_ context.Context, vault string) error {
 	if err := m.eng.Lock(vault); err != nil {

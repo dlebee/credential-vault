@@ -49,7 +49,7 @@ func TestBuildDesktopExtension(t *testing.T) {
 	if err := json.Unmarshal(files["manifest.json"], &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Name != "credential-vault" || m.Version != DesktopExtVersion || len(m.Tools) != 7 {
+	if m.Name != "credential-vault" || m.Version != DesktopExtVersion || len(m.Tools) != 8 {
 		t.Fatalf("manifest %+v", m)
 	}
 	script := string(files["server/credential-vault-mcp"])

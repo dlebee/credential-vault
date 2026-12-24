@@ -23,6 +23,8 @@ var (
 	ErrAlreadyOpen = errors.New("mcp: vault already open")
 	// ErrRuleBlocked means the user blocked the host an app asked for.
 	ErrRuleBlocked = errors.New("mcp: host is blocked")
+	// ErrNoRule means the app asked for no rule for the host that still exists.
+	ErrNoRule = errors.New("mcp: no such rule")
 )
 
 // Engine is what the MCP tools need from the vault engine.
@@ -45,6 +47,9 @@ type Engine interface {
 	// limited time. It returns the rule's end, or zero when the host was
 	// already allowed without one.
 	AddRule(ctx context.Context, vault string, req RuleRequest) (RuleResult, error)
+	// RemoveRule removes a rule app asked for and closes its connections.
+	// Any other rule is ErrNoRule. No approval.
+	RemoveRule(ctx context.Context, vault, host, app string) error
 	// Activity returns a filtered summary for the vault, newest first.
 	// limit is 1 to 50. Entries must not contain commands, output or secrets.
 	Activity(ctx context.Context, vault string, limit int) ([]ActivityEntry, error)

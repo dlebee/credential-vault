@@ -388,6 +388,13 @@ func (s *Server) callTool(ctx context.Context, pair Pair, name string, args map[
 		minutes, _ := asInt(args["minutes"])
 		return s.addRule(ctx, pair, vname, host, why, minutes)
 
+	case "remove_temporary_rule":
+		if !showNames {
+			return nil, errors.New("paired apps cannot see vault names")
+		}
+		host, _ := args["host"].(string)
+		return s.removeRule(ctx, pair, vname, host)
+
 	case "lock_vault":
 		if !showNames {
 			return nil, errors.New("paired apps cannot see vault names")
@@ -591,6 +598,27 @@ func (s *Server) addRule(ctx context.Context, pair Pair, name, host, why string,
 		out.Result, out.Message = "denied", "the user didn't approve; nothing was changed"
 	default:
 		return ruleJSON{}, fmt.Errorf("the rule couldn't be added: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Server) removeRule(ctx context.Context, pair Pair, name, host string) (ruleJSON, error) {
+	v, err := s.findVault(ctx, name, pair)
+	if err != nil {
+		return ruleJSON{}, err
+	}
+	out := ruleJSON{Vault: name, Host: host}
+	if v.State != "open" {
+		out.Result, out.Message = "locked", "the vault is locked, so nothing can use the rule; it still ends at its time"
+		return out, nil
+	}
+	switch err := s.engine.RemoveRule(ctx, name, host, pair.Name); {
+	case err == nil:
+		out.Result, out.Message = "removed", "removed; connections that only this rule allowed are closed"
+	case errors.Is(err, ErrNoRule):
+		out.Result, out.Message = "no-rule", "there is no rule for this host that you asked for; nothing was changed"
+	default:
+		return ruleJSON{}, fmt.Errorf("the rule couldn't be removed: %w", err)
 	}
 	return out, nil
 }

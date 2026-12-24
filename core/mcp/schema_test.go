@@ -157,7 +157,7 @@ func TestOldSourceStillHasSchemaLiterals(t *testing.T) {
 }
 
 // newTools are the tools the old server did not have.
-var newTools = []string{"add_temporary_rule"}
+var newTools = []string{"add_temporary_rule", "remove_temporary_rule"}
 
 // addedSinceOld lists, per tool, the input properties added after the old
 // server. Old clients never send them, so each must stay optional. Nothing

@@ -69,12 +69,18 @@ var Tools = []Tool{
 	{Name: "add_temporary_rule",
 		Desc: "Ask the user to let an open vault reach one more internet host for a limited time, for example when a command failed because the vault has no network rule for it. " +
 			"The approval prompt names the vault, the host, the time and your reason. Every plugin in the vault can reach the host until the rule ends, then its connections are closed. TLS hosts only, no IP addresses or wildcards. " +
-			"Waits up to 60 seconds for the approval. Returns result allowed (with until), already-allowed, locked, blocked, denied, timeout or cancelled. Ask for the shortest time that does the job.",
+			"Waits up to 60 seconds for the approval. Returns result allowed (with until), already-allowed, locked, blocked, denied, timeout or cancelled. Ask for the shortest time that does the job, and call remove_temporary_rule when you are done.",
 		Schema: obj(map[string]any{"vault": pVault,
 			"host":    map[string]any{"type": "string", "maxLength": 260, "description": "The exact host name, e.g. \"myvault.vault.azure.net\". Add \":port\" for a port other than 443."},
 			"minutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "How long the rule lasts, counted from the approval."},
 			"reason":  map[string]any{"type": "string", "maxLength": 300, "description": "What you need the host for, in a few words. Shown to the user in quotes, cut to 100 characters."}},
 			"vault", "host", "minutes", "reason")},
+	{Name: "remove_temporary_rule",
+		Desc: "Remove a rule you asked for with add_temporary_rule before its time is up, and close its connections. Do this as soon as you no longer need the host. No approval needed. " +
+			"Only rules this app asked for: the user's own and the plugins' rules stay. Returns result removed, no-rule or locked.",
+		Schema: obj(map[string]any{"vault": pVault,
+			"host": map[string]any{"type": "string", "maxLength": 260, "description": "The host the rule is for, as add_temporary_rule returned it."}},
+			"vault", "host")},
 }
 
 func (t Tool) listing() map[string]any {

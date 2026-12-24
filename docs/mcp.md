@@ -53,11 +53,12 @@ Every MCP request is authenticated, over either transport. Until the engine acce
 | `whoami` | none | The pairing's name, scope, `canUnlock`, `canLock`, `pairedAt`, and `promptSays`, the exact template of the unlock prompt |
 | `unlock_vault` | `vault`, `reason` (≤ 300 characters), `minutes` (optional, 1-1440, can only shorten) | `{"vault","result","until","message","kubeconfig"}` where `result` is `unlocked`, `already-open`, `denied`, `timeout`, `cancelled`, `busy` or `paused` |
 | `add_temporary_rule` | `vault`, `host` (a name, or name:port), `minutes` (1-1440), `reason` (≤ 300 characters) | `{"vault","host","result","until","message"}` where `result` is `allowed`, `already-allowed`, `locked`, `blocked`, `denied`, `timeout` or `cancelled`. Asks for approval; the rule ends by itself and its connections are closed |
+| `remove_temporary_rule` | `vault`, `host` | `{"vault","host","result","message"}` where `result` is `removed`, `no-rule` or `locked`. Only rules the same pairing name asked for. No approval |
 | `lock_vault` | `vault` | `{"vault","result":"locked"}` or `already-locked`. No Touch ID |
 
 - Each schema has `additionalProperties: false`, and unknown arguments are refused. There is no `client` or `name` argument: the name always comes from the pairing the token belongs to. The vault name must match `^[a-z0-9][a-z0-9-]{0,31}$`.
 - A vault that doesn't exist and one outside the pairing's scope get the same answer (`no vault "x" for Claude`). Every pairing sees every vault today; per-vault scoping is in the record (`vaults`) but not in the app yet.
-- Read tools carry `readOnlyHint: true`. `unlock_vault`, `lock_vault` and `add_temporary_rule` carry `readOnlyHint: false, destructiveHint: false, idempotentHint: true`.
+- Read tools carry `readOnlyHint: true`. `unlock_vault`, `lock_vault`, `add_temporary_rule` and `remove_temporary_rule` carry `readOnlyHint: false, destructiveHint: false, idempotentHint: true`.
 - **Not exposed:** running commands, shells, reading credentials or kubeconfig contents, sign-ins, any setting (window, size, permanent rules, git, plugins), create, destroy, recover, reset, extend.
 
 ### The identity card ("Signs in as")

@@ -267,3 +267,44 @@ func TestManualBlockAndPlugins(t *testing.T) {
 		t.Fatal("the block went away")
 	}
 }
+
+func TestRemoveAskedOnlyOwnRules(t *testing.T) {
+	h := newHarness(t)
+	h.installSamples(t)
+	h.answer(t, biometric.Approved, biometric.Approved, biometric.Approved)
+	ctx := context.Background()
+	for _, req := range []rules.AddRequest{
+		{Host: "mine.example.com"},
+		{Host: "claude.example.com", For: time.Hour, App: "Claude"},
+		{Host: "blocked.example.com", For: time.Hour, App: "Claude"},
+	} {
+		if _, err := h.s.Add(ctx, "prod", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.s.Block("prod", "blocked.example.com:443"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		host, app string
+		want      error
+	}{
+		{"mine.example.com", "Claude", rules.ErrNoRule},
+		{"claude.example.com", "Cursor", rules.ErrNoRule},
+		{"none.example.com", "Claude", rules.ErrNoRule},
+		{"blocked.example.com", "Claude", rules.ErrBlocked},
+	} {
+		if err := h.s.RemoveAsked("prod", c.host, c.app); !errors.Is(err, c.want) {
+			t.Errorf("%s by %s: %v, want %v", c.host, c.app, err, c.want)
+		}
+	}
+	if err := h.s.RemoveAsked("prod", "mine.example.com", ""); err == nil {
+		t.Error("no app was accepted")
+	}
+	if err := h.s.RemoveAsked("prod", "claude.example.com", "Claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.RemoveAsked("prod", "claude.example.com", "Claude"); !errors.Is(err, rules.ErrNoRule) {
+		t.Errorf("removed twice: %v", err)
+	}
+}
