@@ -26,12 +26,12 @@ concurrency:
 
 jobs:
   test:
-    # Side by side: engine and bridge are the slow ones. "rest" is every
-    # other package, so a new one is never left out.
+    # Side by side: engine (in two halves) and bridge are the slow ones.
+    # "rest" is every other package, so a new one is never left out.
     strategy:
       fail-fast: false
       matrix:
-        part: [engine, bridge, rest]
+        part: [engine-1, engine-2, bridge, rest]
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -64,6 +64,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'go list failed' }
             $pkgs = @($all | Where-Object { $_ -notin $slow })
             if ($pkgs.Count -ne $all.Count - $slow.Count) { throw 'a slow package was renamed: fix the list above' }
+          } elseif ($env:PART -eq 'engine-1') {
+            $pkgs = @('-run', '^Test[A-G]', './core/engine')
+          } elseif ($env:PART -eq 'engine-2') {
+            $pkgs = @('-skip', '^Test[A-G]', './core/engine')
           } else {
             $pkgs = @("./core/$env:PART")
           }

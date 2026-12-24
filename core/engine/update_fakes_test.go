@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -57,6 +58,10 @@ func helloRuns(t *testing.T, h *harness, version string) {
 // that does runs the new version.
 func TestUpdateKeepsPluginRunning(t *testing.T) {
 	const missingTool = "\ntools:\n  helper:\n    version: \"1.0.0\"\n    url: \"https://127.0.0.1:1/helper\"\n    sha256: \"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"\n"
+	denied := "permission denied"
+	if runtime.GOOS == "windows" {
+		denied = "Access is denied"
+	}
 	for _, c := range []struct {
 		name, extra string
 		answer      biometric.Result
@@ -89,9 +94,22 @@ func TestUpdateKeepsPluginRunning(t *testing.T) {
 			},
 		},
 		{
-			name: "rules can't be saved", answer: biometric.Approved, want: "0.1.0", text: "permission denied",
+			name: "rules can't be saved", answer: biometric.Approved, want: "0.1.0", text: denied,
 			before: func(t *testing.T, h *harness) {
 				dir := filepath.Join(h.root, "rules")
+				if runtime.GOOS == "windows" { // there a file is read-only, not a folder
+					files, err := filepath.Glob(filepath.Join(dir, "*"))
+					if err != nil || len(files) == 0 {
+						t.Fatalf("rules files: %v %v", files, err)
+					}
+					for _, f := range files {
+						if err := os.Chmod(f, 0o400); err != nil {
+							t.Fatal(err)
+						}
+						t.Cleanup(func() { _ = os.Chmod(f, 0o600) })
+					}
+					return
+				}
 				if err := os.Chmod(dir, 0o500); err != nil {
 					t.Fatal(err)
 				}

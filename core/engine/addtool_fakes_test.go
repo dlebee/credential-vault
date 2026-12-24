@@ -25,6 +25,7 @@ import (
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
+	"github.com/dlebee/credential-vault/core/fakes/testhome"
 	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -68,7 +69,7 @@ func TestAddToolKubelogin(t *testing.T) {
 	t.Setenv("PATH", binDir)
 
 	gh := startAzureTools(t)
-	engRoot, err := os.MkdirTemp("/tmp", "cvea")
+	engRoot, err := os.MkdirTemp(testhome.TempRoot(), "cvea")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +251,7 @@ func TestAddToolNotRecordedWhenPushFails(t *testing.T) {
 	t.Setenv("PATH", binDir)
 
 	gh := startAzureTools(t)
-	engRoot, err := os.MkdirTemp("/tmp", "cvef")
+	engRoot, err := os.MkdirTemp(testhome.TempRoot(), "cvef")
 	if err != nil {
 		t.Fatal(err)
 	}

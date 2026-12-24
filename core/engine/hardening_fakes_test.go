@@ -299,6 +299,7 @@ func writeWasmDist(t *testing.T, mod, id, path string, exports []string, daemons
 	}
 	tidy := exec.Command("go", "mod", "tidy")
 	tidy.Dir = mod
+	tidy.Env = append(os.Environ(), "SSL_CERT_FILE=") // the real internet, not the harness's
 	if b, err := tidy.CombinedOutput(); err != nil {
 		t.Fatalf("go mod tidy: %v\n%s", err, b)
 	}

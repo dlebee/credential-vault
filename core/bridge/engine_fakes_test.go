@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/fakes/testhome"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"net"
 	"os"
@@ -228,6 +229,9 @@ func requireHello(t *testing.T) (dist, daemon string) {
 		}
 	})
 	if helloErr != nil {
+		if os.Getenv("CI") != "" { // there, a skip would hide that nothing ran
+			t.Fatal(helloErr)
+		}
 		t.Skip(helloErr.Error())
 	}
 	return helloDist, hellodBin
@@ -251,7 +255,7 @@ func noKeysOrPasskeys(cfg *engine.Config) {
 func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	t.Helper()
 	dist, daemon := requireHello(t)
-	root, err := os.MkdirTemp("/tmp", "cvb")
+	root, err := os.MkdirTemp(testhome.TempRoot(), "cvb")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +694,7 @@ func TestEngineConfigureMCPAndSettings(t *testing.T) {
 	if got["ok"] != true {
 		t.Fatalf("mcp.addClaudeCode %v", got)
 	}
-	if len(h.claude.files) != 1 || !strings.HasSuffix(h.claude.files[0], "/mcp/cursor.token") {
+	if len(h.claude.files) != 1 || !strings.HasSuffix(filepath.ToSlash(h.claude.files[0]), "/mcp/cursor.token") {
 		t.Fatalf("Claude Code got %v", h.claude.files)
 	}
 	raw, _ = json.Marshal(got)
