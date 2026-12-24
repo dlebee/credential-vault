@@ -37,11 +37,14 @@ type MakeRequest struct {
 	ClientData []byte   `json:"clientData"`
 	Exclude    [][]byte `json:"exclude,omitempty"`
 	PIN        string   `json:"pin,omitempty"` // see ErrPIN
+	// Salt asks for the secret at once, from a desk that can.
+	Salt []byte `json:"salt,omitempty"`
 }
 
 // MakeResult is a new credential's authenticator data. It is not signed.
 type MakeResult struct {
 	AuthData []byte `json:"authData"`
+	Secret   []byte `json:"secret,omitempty"`
 }
 
 // GetRequest asks for an approval, and the secret for Salt when it is set.
@@ -53,6 +56,9 @@ type GetRequest struct {
 	UV         bool   `json:"uv"`
 	Salt       []byte `json:"salt,omitempty"`
 	PIN        string `json:"pin,omitempty"`
+	// Reason is what the person approves. Windows' own prompt cannot show it:
+	// the app does, beside it.
+	Reason string `json:"reason,omitempty"`
 }
 
 // GetResult is a signed approval.

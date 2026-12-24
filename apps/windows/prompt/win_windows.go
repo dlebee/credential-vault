@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -106,6 +107,7 @@ const (
 	wsSysMenu    = 0x00080000
 	wsClip       = 0x02000000
 	exTopmost    = 0x00000008
+	exNoActivate = 0x08000000
 	esPassword   = 0x0020
 	esMultiline  = 0x0004
 	esReadOnly   = 0x0800
@@ -243,6 +245,7 @@ type dialog struct {
 	hwnd     uintptr
 	dpi      int32
 	icon     []byte // PNG
+	beside   bool   // shown with a Windows prompt: it takes no keyboard and stays next to it
 	brushes  map[rgb]uintptr
 	width    int32 // as at 96 dots per inch
 	size     rect
@@ -296,8 +299,10 @@ func (d *dialog) px(n int32) int32 { return n * d.dpi / 96 }
 
 // run shows the window until it ends or ctx does.
 func (d *dialog) run(ctx context.Context) error {
-	oneAtATime.Lock()
-	defer oneAtATime.Unlock()
+	if !d.beside {
+		oneAtATime.Lock()
+		defer oneAtATime.Unlock()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -349,7 +354,11 @@ func (d *dialog) loop(ctx context.Context) error {
 		}
 	}()
 
-	const style, ex = wsPopup | wsCaption | wsSysMenu | wsClip, exTopmost
+	const style = wsPopup | wsCaption | wsSysMenu | wsClip
+	ex := uintptr(exTopmost)
+	if d.beside {
+		ex |= exNoActivate
+	}
 	w := d.px(d.width)
 	h, _, _ := pCreateWindow.Call(ex, ptr(className), ptr(w16(d.title)), style, 0, 0, uintptr(w), 100, 0, 0, inst, 0)
 	if h == 0 {
@@ -392,13 +401,16 @@ func (d *dialog) loop(ctx context.Context) error {
 		y = min((f.T+f.B-wh)/2, mi.Work.B-wh)
 	}
 	show := uintptr(5)
+	if d.beside {
+		y, show = mi.Work.T+d.px(24), 0 // follow shows it
+	}
 	if probe != nil {
 		x, y, show = -20000, 0, 4 // off the screen, without taking the keyboard
 	}
 	_, _, _ = user32.NewProc("SetWindowPos").Call(h, 0, uintptr(x), uintptr(max(y, mi.Work.T)), uintptr(ww), uintptr(wh), 0x14)
 	_, _, _ = pShowWindow.Call(h, show)
 	_, _, _ = user32.NewProc("RedrawWindow").Call(h, 0, 0, 0x185) // all of it, now
-	if probe == nil {
+	if probe == nil && !d.beside {
 		_, _, _ = pSetForeground.Call(h)
 	}
 	if d.firstRow != nil {
@@ -416,6 +428,8 @@ func (d *dialog) loop(ctx context.Context) error {
 	}()
 	if probe != nil {
 		go probe(d)
+	} else if d.beside {
+		go follow(h, stop)
 	}
 	var m message
 	for {
@@ -433,6 +447,85 @@ func (d *dialog) loop(ctx context.Context) error {
 		return ctx.Err()
 	}
 	return d.err
+}
+
+// follow shows the window h against Windows' own prompt and keeps it there.
+// With no such prompt after a second (a simulated key has none) it shows h
+// where it is.
+func follow(h uintptr, stop <-chan struct{}) {
+	runtime.LockOSThread() // for the pixels below; the thread is not used again
+	_, _, _ = pThreadDpi.Call(^uintptr(3))
+	const noSize, noActivate, showIt = 0x1, 0x10, 0x40
+	place := user32.NewProc("SetWindowPos")
+	bounds := user32.NewProc("GetWindowRect")
+	var last rect
+	shown := false
+	for start := time.Now(); ; {
+		select {
+		case <-stop:
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+		theirs, _, _ := user32.NewProc("FindWindowW").Call(ptr(w16("Credential Dialog Xaml Host")), 0)
+		if v, _, _ := user32.NewProc("IsWindowVisible").Call(theirs); theirs == 0 || v == 0 {
+			if !shown && time.Since(start) > time.Second {
+				shown = true
+				_, _, _ = place.Call(h, ^uintptr(0), 0, 0, 0, 0, 0x2|noSize|noActivate|showIt)
+			}
+			continue
+		}
+		var t, o rect
+		_, _, _ = bounds.Call(theirs, uintptr(unsafe.Pointer(&t)))
+		_, _, _ = bounds.Call(h, uintptr(unsafe.Pointer(&o)))
+		if t.R <= t.L {
+			continue
+		}
+		mon, _, _ := pMonitorFrom.Call(theirs, 2)
+		mi := monitorInfo{}
+		mi.Size = uint32(unsafe.Sizeof(mi))
+		_, _, _ = pMonitorInfo.Call(mon, uintptr(unsafe.Pointer(&mi)))
+		if t.R-t.L >= mi.Work.R-mi.Work.L {
+			// It starts as big as the screen, then shrinks to what it shows, in
+			// the middle of the window it is for.
+			owner, _, _ := user32.NewProc("GetWindow").Call(theirs, 4)
+			var f rect
+			if ok, _, _ := bounds.Call(owner, uintptr(unsafe.Pointer(&f))); ok == 0 || f.R <= f.L {
+				if time.Since(start) < time.Second {
+					continue
+				}
+				f = mi.Work
+			}
+			dpi, _, _ := user32.NewProc("GetDpiForWindow").Call(theirs)
+			w, h := 456*int32(dpi)/96, 304*int32(dpi)/96
+			x, y := (f.L+f.R-w)/2, (f.T+f.B-h)/2
+			t = rect{x, y, x + w, y + h}
+		}
+		if t == last {
+			continue
+		}
+		last, shown = t, true
+		x, y := besides(t, o, mi.Work)
+		_, _, _ = place.Call(h, ^uintptr(0), uintptr(x), uintptr(y), 0, 0, noSize|noActivate|showIt)
+	}
+}
+
+// besides places a window the size of own against theirs without covering it:
+// above, else below, else at the side with more room.
+func besides(theirs, own, work rect) (x, y int32) {
+	const gap = 8
+	w, h := own.R-own.L, own.B-own.T
+	x = max(work.L, min((theirs.L+theirs.R-w)/2, work.R-w))
+	switch {
+	case theirs.T-gap-h >= work.T:
+		return x, theirs.T - gap - h
+	case theirs.B+gap+h <= work.B:
+		return x, theirs.B + gap
+	}
+	y = max(work.T, min(theirs.T, work.B-h))
+	if theirs.L-work.L > work.R-theirs.R {
+		return max(work.L, theirs.L-gap-w), y
+	}
+	return min(work.R-w, theirs.R+gap), y
 }
 
 func (d *dialog) measure(text string, f uintptr, w int32) int32 {
@@ -584,7 +677,7 @@ func (d *dialog) layout(inst uintptr, w int32) int32 {
 	for _, c := range d.buttons {
 		x -= d.buttonWidth(c)
 	}
-	x -= d.px(8) * int32(len(d.buttons)-1)
+	x -= d.px(8) * int32(max(len(d.buttons)-1, 0))
 	// Who draws this, beside the buttons.
 	note, room := &control{kind: kDrawn, text: d.drawn}, x-d.px(12)-left-d.px(19)
 	h := d.measure(note.text, d.fonts[kDrawn], room)

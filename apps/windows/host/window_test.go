@@ -263,6 +263,10 @@ func throughTheWindow(t *testing.T, exe, hello string) {
 	main.wait("1 of 1 vaults open")
 	main.wait("Lock")
 	pic("6-open")
+	main.wait("No plugins in this vault yet")
+	if x := main.eval(`getComputedStyle(document.documentElement).scrollbarWidth`); x != "thin" {
+		t.Errorf("the scroll bars are %s", x)
+	}
 	if x := main.text(); strings.Contains(x, "Mac") || strings.Contains(x, "Touch ID") {
 		t.Errorf("the page speaks of a Mac:\n%s", x)
 	}

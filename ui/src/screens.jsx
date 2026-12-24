@@ -29,6 +29,7 @@ import { onWindows } from "./shell.js";
 import { Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
   CopyButton,
+  CatalogIcon,
   Empty,
   ErrorBox,
   Loading,
@@ -611,10 +612,18 @@ export function PluginsScreen({
       <TabPanel labelledBy={vaultTabId(name, screen)}>
         {vaultState(vault) !== "open" ? (
           <UnlockCard vault={vault} pending={pending} onUnlock={onUnlock} />
+        ) : plugins.length === 0 ? (
+          <div class="empty-plugins">
+            <CatalogIcon />
+            <h2 class="h">No plugins in this vault yet</h2>
+            <p>A plugin puts a tool's credentials in this vault, so you can use the tool without the credentials leaving it.</p>
+            <a href={href("DCatalog", name)} class="btn p">
+              Add plugin
+            </a>
+          </div>
         ) : (
           <>
             <div class="plugin-tabs">
-              {plugins.length === 0 ? <Empty text="No plugins in this vault yet." /> : null}
               {plugins.map((p) => {
                 const id = pluginId(p);
                 const on = id === (rec && pluginId(rec));

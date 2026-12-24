@@ -225,13 +225,6 @@ func (d *desk) AskPIN(ctx context.Context, r prompt.PINRequest) ([]byte, error) 
 	return d.ask(ctx, opPIN, r)
 }
 
-// reason shows why an approval is asked, before a Windows prompt that cannot.
-func (d *desk) reason(method string) func(context.Context, string) error {
-	return func(ctx context.Context, why string) error {
-		return d.ConfirmApproval(ctx, prompt.ConfirmRequest{Reason: why, Method: method})
-	}
-}
-
 // azPath has the window put the app's az on the system PATH: only a program in
 // front of the person can ask for an administrator.
 func (d *desk) azPath(ctx context.Context) error { return d.call(ctx, opAzPath, nil, nil) }

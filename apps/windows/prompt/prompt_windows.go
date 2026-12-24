@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -142,6 +143,45 @@ func (w *Windows) ConfirmApproval(ctx context.Context, r port.ConfirmRequest) er
 	d.button("Continue", primary, func() { d.end(nil) })
 	return d.run(ctx)
 }
+
+// ShowReason shows what a prompt of Windows' own is about, beside it: Windows
+// cannot say. It has no buttons, the answer is given to Windows. Closing it
+// ends the returned context, and with it Windows' prompt.
+func (w *Windows) ShowReason(ctx context.Context, r port.ConfirmRequest) (during context.Context, done func()) {
+	during, cancel := context.WithCancel(ctx)
+	shown, hide := context.WithCancel(ctx)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		select {
+		case <-shown.Done():
+			return
+		case <-time.After(reasonDelay): // a key that only asks for its PIN is quicker
+		}
+		sub := ""
+		if r.Vault != "" {
+			sub = "For vault " + r.Vault
+		}
+		with := r.Method
+		if with != "Windows Hello" {
+			with = "your " + with
+		}
+		d := w.dialog(460, "Approve", "Approve with "+with, sub)
+		d.beside = true
+		d.strong(r.Reason)
+		d.small("Answer in the Windows prompt. Cancel there, or close this window, to refuse.")
+		if d.run(shown) != nil && shown.Err() == nil {
+			cancel() // the person closed it
+		}
+	}()
+	return during, func() {
+		hide()
+		<-finished
+		cancel()
+	}
+}
+
+const reasonDelay = 150 * time.Millisecond
 
 // ReviewHosts implements prompt.HostReviewer.
 func (w *Windows) ReviewHosts(ctx context.Context, r port.HostReview) error {

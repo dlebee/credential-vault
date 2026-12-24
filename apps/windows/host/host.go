@@ -216,7 +216,7 @@ func start(cfg Config) (_ *app, err error) {
 		return nil, err
 	}
 	keyDir := filepath.Join(cfg.Root, "keys")
-	hello := keys.NewHello(a.desk, keyDir, a.desk.reason("Windows Hello"))
+	hello := keys.NewHello(a.desk, keyDir)
 	gh := &vaultGitHub{root: cfg.Root}
 	bundled := ""
 	if dev {
@@ -227,7 +227,7 @@ func start(cfg Config) (_ *app, err error) {
 		Approver:       hello,
 		TouchID:        hello,
 		Sealer:         hello,
-		SecurityKeys:   keys.NewToken(a.desk, keyDir, a.desk.reason("security key")),
+		SecurityKeys:   keys.NewToken(a.desk, keyDir),
 		Hypervisor:     hyper,
 		Releases:       pluginSource(cfg.Version, cfg.Plugins, gh.routes),
 		Sources:        &toolsrc.Resolver{},

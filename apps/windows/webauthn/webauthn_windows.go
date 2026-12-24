@@ -178,10 +178,12 @@ func (d *Desk) Make(ctx context.Context, r keys.MakeRequest) (keys.MakeResult, e
 		UserVerification: verify, Attestation: noAttestation, CancellationID: cancelID, EnablePRF: 1}
 	if v, _, _ := procVersion.Call(); v >= 8 {
 		// EnablePRF alone does not reach Windows Hello: it then makes a
-		// passkey without a secret. With a salt it does. What it gives for
-		// this one is not used.
-		first := make([]byte, 32)
-		_, _ = rand.Read(first)
+		// passkey without a secret. With a salt it does.
+		first := bytes.Clone(r.Salt)
+		if len(first) != 32 {
+			first = make([]byte, 32)
+			_, _ = rand.Read(first)
+		}
 		pin.Pin(&first[0])
 		eval := &salt{FirstLen: 32, First: &first[0]}
 		pin.Pin(eval)
@@ -202,8 +204,13 @@ func (d *Desk) Make(ctx context.Context, r keys.MakeRequest) (keys.MakeResult, e
 		return keys.MakeResult{}, errNoAuthData
 	}
 	defer procFreeAtt.Call(uintptr(unsafe.Pointer(att)))
+	out := keys.MakeResult{AuthData: bytes.Clone(unsafe.Slice(att.AuthData, att.AuthDataLen))}
 	if att.Version >= 7 && att.Secret != nil && att.Secret.First != nil {
-		clear(unsafe.Slice(att.Secret.First, att.Secret.FirstLen))
+		s := unsafe.Slice(att.Secret.First, att.Secret.FirstLen)
+		if len(r.Salt) == 32 {
+			out.Secret = bytes.Clone(s)
+		}
+		clear(s)
 	}
 	if att.Version < 5 || att.PRFEnabled == 0 {
 		if r.Kind == keys.Hello && att.CredIDLen > 0 && procDelete.Find() == nil { // of no use, so not left behind
@@ -211,7 +218,7 @@ func (d *Desk) Make(ctx context.Context, r keys.MakeRequest) (keys.MakeResult, e
 		}
 		return keys.MakeResult{}, keys.ErrNoSecret
 	}
-	return keys.MakeResult{AuthData: bytes.Clone(unsafe.Slice(att.AuthData, att.AuthDataLen))}, nil
+	return out, nil
 }
 
 // Get implements keys.Desk.

@@ -15,9 +15,7 @@ import (
 type Token struct {
 	desk Desk
 	st   store
-	// confirm shows why an approval is asked. Windows' own key window cannot.
-	confirm func(ctx context.Context, reason string) error
-	mu      sync.Mutex // one prompt at a time
+	mu   sync.Mutex // one prompt at a time
 }
 
 var (
@@ -26,8 +24,8 @@ var (
 )
 
 // NewToken returns the security keys. dir is private to the service.
-func NewToken(desk Desk, dir string, confirm func(ctx context.Context, reason string) error) *Token {
-	return &Token{desk: desk, st: store{dir}, confirm: confirm}
+func NewToken(desk Desk, dir string) *Token {
+	return &Token{desk: desk, st: store{dir}}
 }
 
 func portErr(err error) error {
@@ -132,12 +130,7 @@ func (t *Token) Secret(ctx context.Context, rp string, c port.Credential, ask po
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if why := port.Reason(ctx); why != "" && t.confirm != nil {
-		if err := t.confirm(ctx, why); err != nil {
-			return nil, fmt.Errorf("%w: %w", port.ErrNotTouched, err)
-		}
-	}
-	r := GetRequest{Kind: Key, RP: rp, ID: c.ID, UV: rec.UV, Salt: salt}
+	r := GetRequest{Kind: Key, RP: rp, ID: c.ID, UV: rec.UV, Salt: salt, Reason: port.Reason(ctx)}
 	var out GetResult
 	err = withPIN(ctx, ask, func(pin string) (err error) {
 		r.PIN, r.ClientData = pin, clientData("webauthn.get", rp) // each try its own challenge

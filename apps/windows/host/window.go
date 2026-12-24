@@ -40,6 +40,9 @@ type Prompts interface {
 	prompt.Confirmer
 	prompt.HostReviewer
 	prompt.PINAsker
+	// ShowReason shows what a Windows prompt is about, beside it, until done.
+	// Closing it ends the returned context.
+	ShowReason(ctx context.Context, r prompt.ConfirmRequest) (during context.Context, done func())
 }
 
 // Claude sets up the person's Claude programs.
@@ -95,6 +98,24 @@ func in[T any](raw json.RawMessage) (v T, err error) {
 	return v, err
 }
 
+// get asks a key, with the reason beside Windows' prompt.
+func (d Desktop) get(ctx context.Context, r keys.GetRequest) (keys.GetResult, error) {
+	if r.Reason == "" {
+		return d.Keys.Get(ctx, r)
+	}
+	method := "security key"
+	if r.Kind == keys.Hello {
+		method = "Windows Hello"
+	}
+	during, done := d.Prompts.ShowReason(ctx, prompt.ConfirmRequest{Reason: r.Reason, Method: method})
+	defer done()
+	out, err := d.Keys.Get(during, r)
+	if err != nil && during.Err() != nil && ctx.Err() == nil {
+		err = keys.ErrCancelled
+	}
+	return out, err
+}
+
 func (d Desktop) handle(ctx context.Context, op string, raw json.RawMessage) (any, error) {
 	switch op {
 	case opMake:
@@ -109,7 +130,7 @@ func (d Desktop) handle(ctx context.Context, op string, raw json.RawMessage) (an
 		if err != nil {
 			return nil, err
 		}
-		out, err := d.Keys.Get(ctx, r)
+		out, err := d.get(ctx, r)
 		return answer[keys.GetResult]{out, keys.ToFailure(err)}, nil
 	case opReady:
 		r, err := in[readyRequest](raw)

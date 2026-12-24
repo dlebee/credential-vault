@@ -70,6 +70,15 @@ func (p *Person) ConfirmApproval(_ context.Context, r prompt.ConfirmRequest) err
 	return nil
 }
 
+// ShowReason is host.Prompts'.
+func (p *Person) ShowReason(ctx context.Context, r prompt.ConfirmRequest) (context.Context, func()) {
+	during, done := context.WithCancel(ctx)
+	if p.ConfirmApproval(ctx, r) != nil {
+		done()
+	}
+	return during, done
+}
+
 func (p *Person) ReviewHosts(context.Context, prompt.HostReview) error { return nil }
 
 func (p *Person) AskPIN(_ context.Context, r prompt.PINRequest) ([]byte, error) {

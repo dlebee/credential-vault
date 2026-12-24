@@ -31,9 +31,29 @@ type evil struct {
 	keys.Desk
 	get  func(keys.GetRequest, keys.GetResult) keys.GetResult
 	seen []keys.GetResult
+	why  []string
+	// atOnce gives the secret with a new credential, as Windows 11 does now.
+	atOnce bool
+}
+
+func (e *evil) Make(ctx context.Context, r keys.MakeRequest) (keys.MakeResult, error) {
+	out, err := e.Desk.Make(ctx, r)
+	if err != nil || !e.atOnce || r.Salt == nil {
+		return out, err
+	}
+	id := out.AuthData[55 : 55+int(out.AuthData[53])<<8+int(out.AuthData[54])]
+	g, err := e.Desk.Get(ctx, keys.GetRequest{Kind: r.Kind, RP: r.RP, ID: id, UV: true, Salt: r.Salt, ClientData: []byte("{}")})
+	out.Secret = g.Secret
+	return out, err
 }
 
 func (e *evil) Get(ctx context.Context, r keys.GetRequest) (keys.GetResult, error) {
+	if r.Reason != "" {
+		e.why = append(e.why, r.Reason)
+	}
+	if r.Reason == "no" {
+		return keys.GetResult{}, keys.ErrCancelled
+	}
 	out, err := e.Desk.Get(ctx, r)
 	if err != nil {
 		return out, err
@@ -52,7 +72,7 @@ func TestSecurityKey(t *testing.T) {
 	ctx := context.Background()
 	desk := &evil{Desk: &ctap.Desk{Dir: sim.Dir}}
 	dir := t.TempDir()
-	tok := keys.NewToken(desk, dir, nil)
+	tok := keys.NewToken(desk, dir)
 	if !tok.Present(ctx) {
 		t.Fatal("key A is plugged in but not found")
 	}
@@ -68,7 +88,7 @@ func TestSecurityKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	same, err := keys.NewToken(desk, dir, nil).Secret(ctx, rp, a, pin("1234"), s1) // after a restart
+	same, err := keys.NewToken(desk, dir).Secret(ctx, rp, a, pin("1234"), s1) // after a restart
 	if err != nil || !bytes.Equal(x, same) {
 		t.Fatalf("the secret changed: %v", err)
 	}
@@ -84,7 +104,7 @@ func TestSecurityKey(t *testing.T) {
 	t.Run("stolen secret alone", func(t *testing.T) {
 		// Another service folder has another half: the same key, the same
 		// salt and the same answer still give nothing.
-		if _, err := keys.NewToken(desk, t.TempDir(), nil).Secret(ctx, rp, a, pin("1234"), s1); !errors.Is(err, port.ErrNoCredential) {
+		if _, err := keys.NewToken(desk, t.TempDir()).Secret(ctx, rp, a, pin("1234"), s1); !errors.Is(err, port.ErrNoCredential) {
 			t.Fatal(err)
 		}
 	})
@@ -190,15 +210,7 @@ func TestHello(t *testing.T) {
 	ctx := context.Background()
 	desk := &evil{Desk: &ctap.Desk{Dir: t.TempDir(), Hello: filepath.Join(sim.Dir, "a.sock"), HelloPIN: "1234"}}
 	dir := t.TempDir()
-	var why []string
-	confirm := func(_ context.Context, r string) error {
-		why = append(why, r)
-		if r == "no" {
-			return keys.ErrCancelled
-		}
-		return nil
-	}
-	h := keys.NewHello(desk, dir, confirm)
+	h := keys.NewHello(desk, dir)
 	if a := h.Availability(ctx); a != biometric.Available {
 		t.Fatal(a)
 	}
@@ -214,10 +226,10 @@ func TestHello(t *testing.T) {
 	if err != nil || len(desk.seen) != n {
 		t.Fatalf("sealing asked for Hello, or %v", err)
 	}
-	h = keys.NewHello(desk, dir, confirm)
+	h = keys.NewHello(desk, dir)
 	got, err := h.Unwrap(ctx, k, blob, "Unlock prod")
-	if err != nil || string(got) != "master" || len(why) != 1 || why[0] != "Unlock prod" {
-		t.Fatalf("%q %v %v", got, err, why)
+	if err != nil || string(got) != "master" || len(desk.why) != 1 || desk.why[0] != "Unlock prod" {
+		t.Fatalf("%q %v %v", got, err, desk.why)
 	}
 	if _, err := h.Unwrap(ctx, k, blob, "no"); !errors.Is(err, sealer.ErrNotApproved) {
 		t.Fatal(err)
@@ -246,5 +258,25 @@ func TestHello(t *testing.T) {
 	}
 	if (&ctap.Desk{}).Ready(ctx, keys.Hello, "", nil) != keys.ErrNone {
 		t.Fatal("Hello without a key")
+	}
+}
+
+// Windows 11 gives the secret with the new credential: then setup asks once
+// less, and what is sealed opens all the same.
+func TestHelloSecretAtOnce(t *testing.T) {
+	sim := simtest.Start(t)
+	ctx := context.Background()
+	desk := &evil{atOnce: true, Desk: &ctap.Desk{Dir: t.TempDir(), Hello: filepath.Join(sim.Dir, "a.sock"), HelloPIN: "1234"}}
+	h := keys.NewHello(desk, t.TempDir())
+	k, err := h.CreateKey(ctx, "vaults")
+	if err != nil || len(desk.seen) != 0 {
+		t.Fatalf("asked %d times more, %v", len(desk.seen), err)
+	}
+	blob, err := h.Wrap(ctx, k, []byte("master"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.Unwrap(ctx, k, blob, "Finish"); err != nil || string(got) != "master" || len(desk.seen) != 1 {
+		t.Fatalf("%q %v", got, err)
 	}
 }

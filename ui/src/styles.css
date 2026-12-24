@@ -294,6 +294,7 @@ td.row-act > * + * { margin-left: 6px; }
    shorter rows, so screens show more without scrolling. */
 html, body { font-size: 13.5px; line-height: 19px; }
 main.page { padding: 14px 20px; gap: 10px; }
+.install-bar { bottom: -14px; margin: 0 -20px -14px; padding: 10px 20px; } /* to the page's edges, by its padding above */
 .page-head h1 { font-size: 19px; line-height: 24px; }
 .page-head p { font-size: 13px; }
 .tabpanel { gap: 10px; }
@@ -312,6 +313,11 @@ main.page { padding: 14px 20px; gap: 10px; }
 .tb td, .cv-table td { padding: 5px 10px; }
 
 .plugin-tabs { gap: 6px; }
+.plugin-tabs > .btn { align-self: center; }
+.empty-plugins { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 40px 20px; text-align: center; }
+.empty-plugins svg { width: 40px; height: 40px; color: var(--accent); }
+.empty-plugins h2 { font-size: 17px; line-height: 23px; }
+.empty-plugins p { margin: 0 0 6px; max-width: 400px; color: var(--ink-muted); }
 .plugin-tab { padding: 5px 10px; gap: 7px; }
 .plugin-tab .meta { line-height: 15px; }
 .plugin-tab .meta span:first-child { font-size: 13px; }
@@ -669,3 +675,7 @@ main.page.flow-page > .um-flow { width: 100%; max-width: 880px; }
   .lk-ring { opacity: .6; transform: scale(1.18); }
   .lk-ring.two, .lk-cut { display: none; }
 }
+
+/* Windows draws scroll bars that are wide, light and always there. A Mac's
+   hide by themselves and stay as they are. */
+html.windows { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }

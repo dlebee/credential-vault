@@ -92,6 +92,8 @@ func TestMain(m *testing.M) {
 		}
 		_, _, _ = windows.NewLazySystemDLL("comctl32.dll").NewProc("InitCommonControls").Call()
 	}
+	// On a desktop with no input service a field's first focus can wait 6 seconds for it.
+	_, _, _ = windows.NewLazySystemDLL("imm32.dll").NewProc("ImmDisableIME").Call(^uintptr(0))
 	os.Exit(m.Run())
 }
 
@@ -101,7 +103,7 @@ const words = "legal winner thank year wave sausage worth useful legal winner th
 func person(t *testing.T, act func(d *dialog)) {
 	t.Helper()
 	probe = func(d *dialog) {
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // painted by then, on a busy PC too
 		snapshot(t, d)
 		act(d)
 	}
@@ -142,6 +144,50 @@ func ask(t *testing.T) (context.Context, *Windows) {
 		t.Fatal(err)
 	}
 	return ctx, &Windows{Icon: icon, Dark: func() bool { return strings.Contains(t.Name(), "Dark") }}
+}
+
+func TestDarkReason(t *testing.T) { TestReason(t) }
+
+func TestReason(t *testing.T) {
+	ctx, w := ask(t)
+	r := port.ConfirmRequest{Reason: "Unlock prod for Claude Code: run kubectl get pods in the payments namespace.", Method: "Windows Hello"}
+	seen := make(chan struct{}, 1)
+	person(t, func(*dialog) { seen <- struct{}{} })
+	during, done := w.ShowReason(ctx, r)
+	select {
+	case <-seen:
+	case <-ctx.Done():
+		t.Fatal("not shown")
+	}
+	if during.Err() != nil {
+		t.Fatal("refused by itself")
+	}
+	done() // it goes away with the prompt it is about
+	person(t, func(d *dialog) { _, _, _ = pPostMessage.Call(d.hwnd, wmClose, 0, 0) })
+	during, done = w.ShowReason(ctx, r)
+	select {
+	case <-during.Done():
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		t.Fatal("closing it did not refuse")
+	}
+	done()
+	person(t, func(*dialog) { t.Error("shown for a quick answer") })
+	_, done = w.ShowReason(ctx, r)
+	done()
+}
+
+// The reason never covers Windows' own prompt, and stays on its screen.
+func TestBeside(t *testing.T) {
+	work, own := rect{0, 0, 1920, 1032}, rect{0, 0, 476, 267}
+	for _, theirs := range []rect{{732, 364, 1188, 668}, {732, 100, 1188, 404}, {200, 150, 656, 900}, {1300, 150, 1756, 900}, {0, 700, 456, 1004}} {
+		x, y := besides(theirs, own, work)
+		r := rect{x, y, x + own.R, y + own.B}
+		if r.L < theirs.R && theirs.L < r.R && r.T < theirs.B && theirs.T < r.B || r.L < 0 || r.T < 0 || r.R > work.R || r.B > work.B {
+			t.Errorf("%v: %v", theirs, r)
+		}
+	}
 }
 
 // Only a test build can skip the check of the recovery words.

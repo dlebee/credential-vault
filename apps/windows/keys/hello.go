@@ -27,10 +27,9 @@ const helloInfo = "credential-vault/windows/v1/hello"
 // key; the private half is worked out from Hello's secret and the service's
 // half each time, and is never stored.
 type HelloKeys struct {
-	desk    Desk
-	st      store
-	confirm func(ctx context.Context, reason string) error
-	mu      sync.Mutex
+	desk Desk
+	st   store
+	mu   sync.Mutex
 }
 
 var (
@@ -39,10 +38,9 @@ var (
 	_ biometric.Checker  = (*HelloKeys)(nil)
 )
 
-// NewHello returns Windows Hello. dir is private to the service. confirm shows
-// the reason first: Windows' own window cannot.
-func NewHello(desk Desk, dir string, confirm func(ctx context.Context, reason string) error) *HelloKeys {
-	return &HelloKeys{desk: desk, st: store{dir}, confirm: confirm}
+// NewHello returns Windows Hello. dir is private to the service.
+func NewHello(desk Desk, dir string) *HelloKeys {
+	return &HelloKeys{desk: desk, st: store{dir}}
 }
 
 // Availability implements biometric.Checker.
@@ -71,17 +69,20 @@ func sealErr(err error) error {
 
 func helloSalt() []byte { s := sha256.Sum256([]byte(helloInfo)); return s[:] }
 
-// CreateKey implements sealer.Sealer. Unlike a Mac, Windows asks here: once to
-// make the credential and once for its secret.
+// CreateKey implements sealer.Sealer. Unlike a Mac, Windows asks here: to make
+// the credential, and on older Windows once more for its secret. The secret
+// that comes with a new credential is not signed. The caller proves the key by
+// opening something with it, as a Mac's key is proven, before it is relied on.
 func (h *HelloKeys) CreateKey(ctx context.Context, label string) (sealer.KeyRef, error) {
 	waiting.Notify()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	r := MakeRequest{Kind: Hello, RP: HelloRP, User: "Credential Vault", ClientData: clientData("webauthn.create", HelloRP)}
+	r := MakeRequest{Kind: Hello, RP: HelloRP, User: "Credential Vault", ClientData: clientData("webauthn.create", HelloRP), Salt: helloSalt()}
 	out, err := h.desk.Make(ctx, r)
 	if err != nil {
 		return sealer.KeyRef{}, sealErr(err)
 	}
+	defer clear(out.Secret)
 	id, pub, uv, err := made(out.AuthData, HelloRP)
 	if err != nil {
 		return sealer.KeyRef{}, err
@@ -93,7 +94,12 @@ func (h *HelloKeys) CreateKey(ctx context.Context, label string) (sealer.KeyRef,
 	if err != nil {
 		return sealer.KeyRef{}, err
 	}
-	priv, err := h.private(ctx, rec)
+	var priv hpke.PrivateKey
+	if len(out.Secret) == 32 {
+		priv, err = private(rec, out.Secret)
+	} else {
+		priv, err = h.private(ctx, rec, "")
+	}
 	if err != nil {
 		_ = os.Remove(h.st.path(id))
 		return sealer.KeyRef{}, err
@@ -119,8 +125,8 @@ func (h *HelloKeys) find(key sealer.KeyRef) (record, error) {
 }
 
 // ask gets one signed, checked answer from the credential.
-func (h *HelloKeys) ask(ctx context.Context, rec record, salt []byte) ([]byte, error) {
-	r := GetRequest{Kind: Hello, RP: rec.RP, ID: rec.ID, UV: true, Salt: salt, ClientData: clientData("webauthn.get", rec.RP)}
+func (h *HelloKeys) ask(ctx context.Context, rec record, salt []byte, reason string) ([]byte, error) {
+	r := GetRequest{Kind: Hello, RP: rec.RP, ID: rec.ID, UV: true, Salt: salt, Reason: reason, ClientData: clientData("webauthn.get", rec.RP)}
 	out, err := h.desk.Get(ctx, r)
 	if err != nil {
 		return nil, err
@@ -132,12 +138,16 @@ func (h *HelloKeys) ask(ctx context.Context, rec record, salt []byte) ([]byte, e
 	return out.Secret, nil
 }
 
-func (h *HelloKeys) private(ctx context.Context, rec record) (hpke.PrivateKey, error) {
-	secret, err := h.ask(ctx, rec, helloSalt())
+func (h *HelloKeys) private(ctx context.Context, rec record, reason string) (hpke.PrivateKey, error) {
+	secret, err := h.ask(ctx, rec, helloSalt(), reason)
 	if err != nil {
 		return nil, sealErr(err)
 	}
 	defer clear(secret)
+	return private(rec, secret)
+}
+
+func private(rec record, secret []byte) (hpke.PrivateKey, error) {
 	seed, err := rec.mix(secret, "hello")
 	if err != nil {
 		return nil, sealErr(err)
@@ -159,7 +169,7 @@ func (h *HelloKeys) Wrap(_ context.Context, key sealer.KeyRef, plaintext []byte)
 	return hpke.Seal(pub, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(helloInfo+"\x00"+key.Label), plaintext)
 }
 
-// Unwrap implements sealer.Sealer: the reason, then Windows Hello.
+// Unwrap implements sealer.Sealer.
 func (h *HelloKeys) Unwrap(ctx context.Context, key sealer.KeyRef, wrapped []byte, reason string) ([]byte, error) {
 	waiting.Notify()
 	rec, err := h.find(key)
@@ -168,10 +178,7 @@ func (h *HelloKeys) Unwrap(ctx context.Context, key sealer.KeyRef, wrapped []byt
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if err := h.why(ctx, reason); err != nil {
-		return nil, fmt.Errorf("%w: %w", sealer.ErrNotApproved, err)
-	}
-	priv, err := h.private(ctx, rec)
+	priv, err := h.private(ctx, rec, reason)
 	if err != nil {
 		return nil, err
 	}
@@ -180,13 +187,6 @@ func (h *HelloKeys) Unwrap(ctx context.Context, key sealer.KeyRef, wrapped []byt
 		return nil, fmt.Errorf("%w: what was sealed does not open", sealer.ErrEnclave)
 	}
 	return out, nil
-}
-
-func (h *HelloKeys) why(ctx context.Context, reason string) error {
-	if h.confirm == nil {
-		return nil
-	}
-	return h.confirm(ctx, reason)
 }
 
 // Delete implements sealer.Sealer. Windows keeps the credential in its own
@@ -218,25 +218,18 @@ func (h *HelloKeys) Approve(ctx context.Context, req biometric.Request) (biometr
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if err := h.why(ctx, req.Reason); err == nil {
-		_, err = h.ask(ctx, recs[0], nil)
-		if err == nil {
-			return biometric.Approved, nil
-		}
-		switch {
-		case ctx.Err() != nil:
-			return "", ctx.Err()
-		case errors.Is(err, ErrCancelled):
-			return biometric.Cancelled, nil
-		case errors.Is(err, ErrTimeout):
-			return biometric.TimedOut, nil
-		case errors.Is(err, ErrNone), errors.Is(err, ErrOther):
-			return biometric.Unavailable, nil
-		}
-		return "", err
-	}
-	if ctx.Err() != nil {
+	_, err = h.ask(ctx, recs[0], nil, req.Reason)
+	switch {
+	case err == nil:
+		return biometric.Approved, nil
+	case ctx.Err() != nil:
 		return "", ctx.Err()
+	case errors.Is(err, ErrCancelled):
+		return biometric.Cancelled, nil
+	case errors.Is(err, ErrTimeout):
+		return biometric.TimedOut, nil
+	case errors.Is(err, ErrNone), errors.Is(err, ErrOther):
+		return biometric.Unavailable, nil
 	}
-	return biometric.Cancelled, nil
+	return "", err
 }

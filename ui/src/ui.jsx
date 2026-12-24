@@ -79,7 +79,7 @@ function NewVaultIcon() {
   );
 }
 
-function CatalogIcon() {
+export function CatalogIcon() {
   return (
     <svg {...NAV_ICON}>
       <rect x="3" y="3" width="7" height="7" rx="1.5" />
