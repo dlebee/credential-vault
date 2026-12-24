@@ -56,7 +56,7 @@ App → UI, push:
 | `plugin.plan` | `Plan` | `vault`, `owner`, `repo`, optional `path`, `tag`, `folder`, `variables` |
 | `plugin.install` | `Install` | `planId`, optional `optional`, `variables`, `reason` |
 | `plugin.remove` | `Remove` | `vault`, `plugin`, optional `reason` |
-| `plugin.checkUpdate` | `NewestVersion` | `vault`, `plugin`; result `{update}`: whether a newer release is out. Read at most as often as `settings.catalog.checkUpdates`; `true` with `never` and for a folder install, where nothing can be compared |
+| `plugin.checkUpdate` | `NewestVersion` | `vault`, `plugin`, `now` (optional); result `{update}`: whether a newer release is out. Read at most as often as `settings.catalog.checkUpdates`, or at once with `now`; `true` with `never` and for a folder install, where nothing can be compared |
 | `plugin.update` | `Update` then `Install` when the update needs approval | `vault`, `plugin`; result `{updated, newHosts, newTools}` |
 | `plugin.view` | `PluginView` | `vault`, `plugin` |
 | `plugin.event` | `PluginEvent` | `vault`, `plugin`, `event` (`cv.plugin.v1` ui params) |

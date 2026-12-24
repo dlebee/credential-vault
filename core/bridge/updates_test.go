@@ -81,6 +81,18 @@ func TestCheckUpdateReadsAgain(t *testing.T) {
 	stub.newest = "0.2.0"
 	stub.mu.Unlock()
 	check("sameday", true, false)
+	got := call(t, mem, "now", "plugin.checkUpdate", `{"vault":"prod","plugin":"git","now":true}`)
+	if got["ok"] != true || got["result"].(map[string]any)["update"] != true {
+		t.Fatalf("asked now: %v", got)
+	}
+	check("remembered", true, true)
+	stub.mu.Lock()
+	stub.newest = "0.1.0"
+	stub.mu.Unlock()
+	check("still", true, true)
+	stub.mu.Lock()
+	stub.newest = "0.3.0"
+	stub.mu.Unlock()
 	clock.now = clock.now.Add(24 * time.Hour)
 	check("nextday", true, true)
 }

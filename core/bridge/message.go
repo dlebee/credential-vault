@@ -121,6 +121,14 @@ type viewArgs struct {
 	Plugin string `json:"plugin"`
 }
 
+// checkUpdateArgs is plugin.checkUpdate's. Now reads the releases again
+// even when the last answer is recent.
+type checkUpdateArgs struct {
+	Vault  string `json:"vault"`
+	Plugin string `json:"plugin"`
+	Now    bool   `json:"now"`
+}
+
 type eventArgs struct {
 	Vault  string          `json:"vault"`
 	Plugin string          `json:"plugin"`

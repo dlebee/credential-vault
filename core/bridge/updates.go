@@ -18,10 +18,10 @@ type newestRelease struct {
 
 // pluginCheckUpdate says whether the plugin's tab should offer Update. The
 // newest release is read at most as often as the "Check for plugin updates"
-// setting says. With "never", and for a plugin installed from a folder,
+// setting says, unless the person asked for a look (now). With "never", and for a plugin installed from a folder,
 // there is nothing to compare with, so Update stays on offer.
 func (b *Bridge) pluginCheckUpdate(ctx context.Context, args json.RawMessage) (any, error) {
-	var a viewArgs
+	var a checkUpdateArgs
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func (b *Bridge) pluginCheckUpdate(ctx context.Context, args json.RawMessage) (a
 	b.umu.Lock()
 	known, ok := b.newest[key]
 	b.umu.Unlock()
-	if now := b.clock.Now(); !ok || now.Sub(known.at) >= every {
+	if now := b.clock.Now(); a.Now || !ok || now.Sub(known.at) >= every {
 		version, err := b.core.NewestVersion(ctx, a.Vault, a.Plugin)
 		if err != nil {
 			return nil, err

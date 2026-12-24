@@ -111,9 +111,14 @@ footer.app-foot .ver-block:hover { color: var(--ink); }
 .plugin-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
 .plugin-tab { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); text-decoration: none; color: var(--ink); background: none; cursor: pointer; }
 .plugin-tab.on { border-color: var(--line-strong); background: var(--surface-raised); }
-.plugin-tab .meta { display: flex; flex-direction: column; line-height: 17px; }
-.plugin-tab .meta span:first-child { font-weight: 500; font-size: 14px; }
-.plugin-tab .meta span:last-child { color: var(--ink-muted); font-size: 12px; }
+.plugin-tab-wrap { position: relative; display: inline-flex; }
+.tab-name { font-weight: 500; font-size: 14px; white-space: nowrap; }
+.tab-info { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: 1.5px solid var(--accent); color: var(--accent); background: var(--accent-soft); font: 700 11px/1 var(--font-sans); cursor: help; }
+.tab-info.warning { border-color: var(--warning); color: var(--warning); background: var(--warning-soft); }
+.tab-info.error { border-radius: 4px; border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+.tab-info.loading { border-color: var(--line-strong); border-top-color: var(--accent); background: none; animation: tab-turn 1s linear infinite; }
+@keyframes tab-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tab-info.loading { animation: none; } }
 .plugin-box { border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .plugin-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .plugin-head h2 { font-size: 18px; }
@@ -510,6 +515,8 @@ main.page { padding: 14px 20px; gap: 10px; }
 .um-off, .um-off:disabled { background: transparent; border-color: var(--line); color: var(--ink-muted); opacity: 1; cursor: default; }
 .info-pop * { font-size: 12px; line-height: 1.45; margin: 0; }
 .info-pop b, .info-pop strong, .info-pop .body-strong { color: var(--ink); font-weight: 600; }
+.info-pop.tab-pop { left: 0; width: max-content; max-width: 320px; overflow-wrap: anywhere; }
+.info-pop.tab-pop.end { left: auto; right: 0; }
 .info-pop.up { top: auto; bottom: calc(100% + 6px); }
 .um-rec { font-size: 11px; padding: 1px 7px; }
 .setup-methods.um-list { display: block; gap: 0; margin: 12px 0 8px; text-align: left; }
