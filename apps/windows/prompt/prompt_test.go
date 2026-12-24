@@ -264,6 +264,9 @@ func snapshot(t *testing.T, d *dialog) {
 	}
 	r := bounds(d.hwnd)
 	w, h := int(r.R-r.L), int(r.B-r.T)
+	if w <= 0 || h <= 0 {
+		return // it has ended already, as a slow PC lets the short one do
+	}
 	dc, _, _ := pGetDC.Call(0)
 	defer pReleaseDC.Call(0, dc)
 	mem, _, _ := gdi32.NewProc("CreateCompatibleDC").Call(dc)
