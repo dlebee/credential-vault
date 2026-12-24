@@ -16,7 +16,7 @@ A separate app from `apps/macos`; both share `core/`, `ui/` and the vault image.
 |---|---|
 | `build/` | Builds the whole app: `go run ./apps/windows/build`, into `dist/Credential Vault/`. Needs Go and Node |
 | `cmd/credential-vault/` | The window, tray icon, buddy and first-run page |
-| `cmd/cv-service/` | The service; also `install`, `remove [-all]` and `check` |
+| `cmd/cv-service/` | The service; also `install`, `remove [-all]`, `az-path` and `check` |
 | `host/` | The engine in the service, and the window's connection to it |
 | `install/`, `place/` | Setup and removal; where things are kept |
 | `link/` | The named pipe between the two, and who may use it |
@@ -54,6 +54,10 @@ gives those a private `AppData`, and Unix sockets do not connect in it. The app'
   otherwise relies on the access lists of the pipe and the sockets.
 - A normal user cannot make symlinks. `~/.kube/config` is a file the app keeps equal to the export
   (`core/engine/kubelink_windows.go`).
+- Windows looks in the system PATH before a person's own, and Azure CLI is there. So "Use this sign-in for az" puts a folder
+  with only our `az.exe` first on the system PATH (an administrator, once per PC; `install/az_windows.go`). Each person's
+  own switch says whether it uses their vault; otherwise it just starts their az. Removing the app takes it off again.
+- The VM's CMOS clock answers in BCD: Linux on x86 reads it so whatever the clock says about itself.
 - File modes mean nothing. Folders get access lists instead (`core/winsec`): the person may read exports, channel
   certificates and pairing codes, and connect to sockets, nothing else.
 

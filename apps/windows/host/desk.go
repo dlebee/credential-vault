@@ -31,6 +31,8 @@ const (
 	opCodeInstalled    = "claudecode.installed"
 	opDesktopInstall   = "claudedesktop.install"
 	opDesktopInstalled = "claudedesktop.installed"
+
+	opAzPath = "az.path"
 )
 
 type readyRequest struct {
@@ -229,6 +231,10 @@ func (d *desk) reason(method string) func(context.Context, string) error {
 		return d.ConfirmApproval(ctx, prompt.ConfirmRequest{Reason: why, Method: method})
 	}
 }
+
+// azPath has the window put the app's az on the system PATH: only a program in
+// front of the person can ask for an administrator.
+func (d *desk) azPath(ctx context.Context) error { return d.call(ctx, opAzPath, nil, nil) }
 
 // claudeCode and claudeDesktop run in front of the person too: they start the
 // person's own programs.

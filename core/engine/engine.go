@@ -112,6 +112,9 @@ type Config struct {
 	// that folder goes through AsUser. Nil means the app runs as the person.
 	Home   func() (string, error)
 	AsUser func(f func() error) error
+	// AzPath puts the app's az first on the system PATH, which takes an
+	// administrator (Windows). It does nothing when that is done already.
+	AzPath func(ctx context.Context) error
 	// DaemonFile, when set, replaces the daemon binary pushed into the vault.
 	// Tests pass a host-built daemon. The real app leaves this nil and pushes
 	// the linux asset the installer stored.
@@ -161,6 +164,7 @@ type Engine struct {
 	helper       string
 	home         func() (string, error)
 	asUser       func(func() error) error
+	azPath       func(context.Context) error
 	clock        vaults.Clock
 	sources      *toolsrc.Resolver
 
@@ -274,6 +278,7 @@ func New(cfg Config) (*Engine, error) {
 		root:         cfg.Root,
 		home:         cfg.Home,
 		asUser:       cfg.AsUser,
+		azPath:       cfg.AzPath,
 		arch:         arch,
 		approver:     keys.Approver(cfg.Approver),
 		baseApprover: cfg.Approver,

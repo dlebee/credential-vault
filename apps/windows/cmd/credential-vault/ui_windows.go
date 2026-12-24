@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"github.com/dlebee/credential-vault/apps/windows/host"
+	"github.com/dlebee/credential-vault/apps/windows/install"
 )
 
 const (
@@ -256,7 +257,7 @@ func (u *ui) reach() (*host.Window, setupState) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	w, err := host.Open(ctx, u.layout.Pipe, u.check, host.Desktop{Keys: u.keys, Prompts: u.prompts,
-		Claude: newClaude(filepath.Join(u.layout.Program, "cv.exe")), Message: u.toPage})
+		Claude: newClaude(filepath.Join(u.layout.Program, "cv.exe")), AzPath: u.azPath, Message: u.toPage})
 	if err != nil {
 		return nil, trouble(err)
 	}
@@ -623,6 +624,24 @@ func (u *ui) install() {
 		}
 		u.app.Quit()
 	}
+}
+
+// azPath puts the app's az first on the system PATH. Windows asks for an
+// administrator, once for this PC.
+func (u *ui) azPath(context.Context) error {
+	if u.layout.AzFirst() {
+		return nil
+	}
+	code, err := elevate(u.owner(), filepath.Join(u.layout.Program, install.ServiceExe), install.AzArg)
+	switch {
+	case errors.Is(err, windows.ERROR_CANCELLED):
+		return errors.New("nothing was changed: the first time, Windows needs an administrator's yes")
+	case err != nil:
+		return err
+	case code != 0 || !u.layout.AzFirst():
+		return fmt.Errorf("the system PATH was not changed (%d). Run \"cv-service %s\" from an administrator's PowerShell to see why", code, install.AzArg)
+	}
+	return nil
 }
 
 type shellExecuteInfo struct {

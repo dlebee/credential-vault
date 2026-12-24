@@ -36,3 +36,8 @@ test("the Windows window gets its messages, words and links", () => {
 test("other words with Mac in them are left alone", () => {
   for (const s of ["Macaroni", "vault Mac mini", "MAC address"]) expect(pcWords(s)).toBe(s);
 });
+
+test("az's switch reads right on a PC", () => {
+  expect(pcWords("On adds one line to the system PATH, for new Terminal windows.")).toMatch(/^On adds the app's az to the system PATH .*, for new PowerShell windows\.$/);
+  expect(pcWords("For the whole Mac. With two open, name one: CV_VAULT=my-dev az …")).toBe('For the whole PC. With two open, name one: $env:CV_VAULT="my-dev"; az …');
+});

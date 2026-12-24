@@ -37,6 +37,9 @@ const WORDS = [
   ["on the Mac", "on the PC"],
   ["Mac hookup", "PC hookup"],
   ["one per Mac", "one per PC"],
+  ["whole Mac", "whole PC"],
+  ["new Terminal windows", "new PowerShell windows"],
+  ["adds one line to the system PATH", "adds the app's az to the system PATH (Windows asks for an administrator the first time)"],
   ["Touch ID", "Windows Hello"],
   ["in Terminal", "in PowerShell"],
   ["· macOS", "· Windows"],
@@ -47,7 +50,7 @@ const WORDS = [
 export function pcWords(s) {
   if (typeof s !== "string" || !/Mac|Touch ID|menu bar|Menu bar|Terminal|System Settings|open the lid/.test(s)) return s;
   for (const [a, b] of WORDS) s = s.split(a).join(b);
-  return s;
+  return s.replace(/CV_VAULT=([a-z0-9-]+) az/g, '$env:CV_VAULT="$1"; az');
 }
 
 const PLAIN = new Set(["pre", "code", "textarea", "input", "script", "style"]);

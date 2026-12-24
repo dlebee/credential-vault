@@ -140,6 +140,7 @@ type world struct {
 	ended  chan error
 	linger time.Duration
 	check  func(net.Conn) error
+	azPath func(context.Context) error
 }
 
 // installed says to test the service installed on this PC instead of one made
@@ -236,7 +237,7 @@ func (w *world) open() *page {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	var err error
-	p.w, err = host.Open(ctx, w.pipe, w.check, host.Desktop{Keys: &ctap.Desk{Dir: w.sim.Dir}, Prompts: w.who, Message: p.message})
+	p.w, err = host.Open(ctx, w.pipe, w.check, host.Desktop{Keys: &ctap.Desk{Dir: w.sim.Dir}, Prompts: w.who, AzPath: w.azPath, Message: p.message})
 	if err != nil {
 		w.t.Fatal(err)
 	}

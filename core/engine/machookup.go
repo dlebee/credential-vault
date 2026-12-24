@@ -32,7 +32,8 @@ import (
 // put back unchanged when the switch goes off.
 //
 // azure-cli: <root>/bin/az becomes a link to the app's helper, and a
-// marked block in ~/.zshrc puts <root>/bin first on PATH (azhookup.go).
+// marked block in ~/.zshrc puts <root>/bin first on PATH (azhookup.go). On
+// Windows it is a program first on the system PATH (azhookup_windows.go).
 
 const (
 	hookupBegin = "# >>> credential-vault: git through your vaults (the app adds and removes this block)"
@@ -94,11 +95,11 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 	}
 	if m.ID == "azure-cli" {
 		if p.Op == "on" && e.azHookupFor(home).state() == "off" {
-			if err := e.approveHookup(ctx, vault, plugin, m, "az", "~/.zshrc"); err != nil {
+			if err := e.approveHookup(ctx, vault, plugin, m, "az", azHookupFile); err != nil {
 				return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 			}
 		}
-		return e.azMacHookup(vault, plugin, home, p.Op, req)
+		return e.azMacHookup(ctx, vault, plugin, home, p.Op, req)
 	}
 	path := filepath.Join(home, ".gitconfig")
 	include := filepath.Join(e.root, "exports", "git", "config")

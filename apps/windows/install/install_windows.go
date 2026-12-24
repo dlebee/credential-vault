@@ -46,6 +46,8 @@ type Layout struct {
 	Data    string // data folder
 	// StartMenu is the shortcut's name; empty makes none.
 	StartMenu string
+
+	envKey *envKey // tests: in place of the system's environment
 }
 
 // Default is the app's real installation.
@@ -173,6 +175,9 @@ func (l Layout) Install(from string) (restart bool, err error) {
 		return false, err
 	}
 	if err := l.copyProgram(from); err != nil {
+		return false, err
+	}
+	if err := l.refreshAz(); err != nil {
 		return false, err
 	}
 	s, err := m.CreateService(l.Service, filepath.Join(l.Program, ServiceExe), mgr.Config{
@@ -365,7 +370,7 @@ func (l Layout) Remove(everything bool) error {
 	if l.StartMenu != "" {
 		_ = os.Remove(l.shortcutPath())
 	}
-	err = os.RemoveAll(l.Program)
+	err = errors.Join(l.dropAz(), os.RemoveAll(l.Program))
 	if everything {
 		err = errors.Join(err, os.RemoveAll(l.Data))
 	}

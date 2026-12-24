@@ -237,6 +237,7 @@ func start(cfg Config) (_ *app, err error) {
 		Helper:         cfg.Helper,
 		Home:           a.home,
 		AsUser:         a.asPerson,
+		AzPath:         a.desk.azPath,
 		MaxUnlock:      maxUnlock,
 		ReminderLead:   lead,
 		AppVersion:     cfg.Version,

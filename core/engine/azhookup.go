@@ -1,6 +1,9 @@
+//go:build !windows
+
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +25,9 @@ import (
 // Off: the link and the block are removed, and ~/.zshrc is again exactly
 // what it was. If the app is deleted, the link leads nowhere and the shell
 // goes on to the next az.
+
+// azHookupFile is what the switch edits, as the approval names it.
+const azHookupFile = "~/.zshrc"
 
 const (
 	azHookupBegin = "# >>> credential-vault: az through your open vault (the app adds and removes this block)"
@@ -215,7 +221,7 @@ func writeThroughLink(path, text string) error {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-func (e *Engine) azMacHookup(vault, plugin, home, op string, req protocol.Request) (json.RawMessage, error) {
+func (e *Engine) azMacHookup(_ context.Context, vault, plugin, home, op string, req protocol.Request) (json.RawMessage, error) {
 	a := e.azHookupFor(home)
 	switch op {
 	case "get":
@@ -243,7 +249,7 @@ func (e *Engine) azHookupOffIfLast(vault string) {
 	if len(e.vaultsWith("azure-cli", vault)) > 0 {
 		return
 	}
-	home, err := hookupHome()
+	home, err := e.hookupHome()
 	if err != nil {
 		return
 	}

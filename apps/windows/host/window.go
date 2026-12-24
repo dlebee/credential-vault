@@ -55,6 +55,8 @@ type Desktop struct {
 	Keys    keys.Desk
 	Prompts Prompts
 	Claude  Claude
+	// AzPath puts the app's az first on the system PATH, if it is not yet.
+	AzPath func(context.Context) error
 	// Message gets the bridge's messages for the page, in order.
 	Message func([]byte)
 }
@@ -156,6 +158,9 @@ func (d Desktop) handle(ctx context.Context, op string, raw json.RawMessage) (an
 			return nil, err
 		}
 		return toPromptAnswer(d.Prompts.AskPIN(ctx, r)), nil
+	}
+	if op == opAzPath && d.AzPath != nil {
+		return nil, d.AzPath(ctx)
 	}
 	if d.Claude != nil {
 		switch op {
