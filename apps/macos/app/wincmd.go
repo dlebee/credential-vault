@@ -56,14 +56,14 @@ func ParseWindowCommand(fromBuddy bool, msg string) (WindowCommand, bool) {
 		cmd.Args = append(cmd.Args, v)
 	}
 	a := cmd.Args
-	size := func() bool { return a[0] >= 60 && a[0] <= 600 && a[1] >= 40 && a[1] <= 1200 }
+	size := func() bool { return a[0] >= 30 && a[0] <= 600 && a[1] >= 40 && a[1] <= 1200 }
 	switch cmd.Name {
 	case "moveBuddy":
 		ok = math.Abs(a[0]) <= 2000 && math.Abs(a[1]) <= 2000
 	case "buddySize":
 		ok = size()
 	case "buddyBubble":
-		ok = size() && a[2] >= 40 && a[2] <= a[0]
+		ok = size() && a[2] >= 30 && a[2] <= a[0]
 	}
 	if !ok {
 		return none, false

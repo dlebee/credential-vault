@@ -32,6 +32,7 @@ type GeneralSettings struct {
 type BuddySettings struct {
 	Show         string `json:"show"`
 	Vaults       string `json:"vaults"`
+	Size         string `json:"size"`
 	KeepOpenAdds string `json:"keepOpenAdds"`
 	RemindBefore string `json:"remindBefore"`
 	Notify       bool   `json:"notify"`
@@ -63,6 +64,7 @@ func DefaultSettings() Settings {
 		Buddy: BuddySettings{
 			Show:         "always",
 			Vaults:       "all",
+			Size:         "normal",
 			KeepOpenAdds: "15m",
 			RemindBefore: "2m",
 			Notify:       false,
@@ -340,6 +342,11 @@ func validateSettings(s Settings) error {
 	case "all", "open":
 	default:
 		return errf("invalid buddy vaults")
+	}
+	switch s.Buddy.Size {
+	case "normal", "slim":
+	default:
+		return errf("invalid buddy size")
 	}
 	switch s.Buddy.KeepOpenAdds {
 	case "5m", "15m", "1h":
