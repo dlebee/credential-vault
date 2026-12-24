@@ -247,20 +247,41 @@ export function VaultContainer({
   // Update is offered only when there is a newer release. Until the answer
   // is in, and when the releases can't be read, it is not.
   const [canUpdate, setCanUpdate] = useState(false);
+  // updateCheck is the check the person asked for: { busy }, { current } or
+  // { error }. checkRun drops the answer of an older check.
+  const [updateCheck, setUpdateCheck] = useState(null);
+  const checkRun = useRef(0);
   const checkFor = vault && !lockedForChoices && PLUGIN_SCREENS.includes(route.screen) ? selectedPlugin : "";
   const checkVersion = checkFor ? pick(installedPlugins.find((p) => pluginId(p) === checkFor), "version", "Version") : "";
   useEffect(() => {
+    const run = ++checkRun.current;
     setCanUpdate(false);
+    setUpdateCheck(null);
     if (!checkFor) return undefined;
-    let live = true;
     bridge
       .call("plugin.checkUpdate", { vault: vaultName(vault), plugin: checkFor })
-      .then((res) => live && setCanUpdate(!!pick(res, "update", "Update")))
+      .then((res) => run === checkRun.current && setCanUpdate(!!pick(res, "update", "Update")))
       .catch(() => {});
     return () => {
-      live = false;
+      checkRun.current++;
     };
   }, [bridge, route.vault, checkFor, checkVersion]);
+  async function checkUpdateNow() {
+    const run = ++checkRun.current;
+    setUpdateCheck({ busy: true });
+    let next;
+    let update = false;
+    try {
+      const res = await bridge.call("plugin.checkUpdate", { vault: vaultName(vault), plugin: checkFor, now: true });
+      update = !!pick(res, "update", "Update");
+      next = update ? null : { current: true };
+    } catch (err) {
+      next = { error: err.message };
+    }
+    if (run !== checkRun.current) return;
+    setCanUpdate(update);
+    setUpdateCheck(next);
+  }
   if (!vault) return <MissingVault />;
 
   const name = vaultName(vault);
@@ -521,6 +542,9 @@ export function VaultContainer({
         onUnlock={onUnlock}
         onUpdate={runUpdate}
         canUpdate={canUpdate}
+        updateCheck={updateCheck}
+        onCheckUpdate={checkUpdateNow}
+        onDismissCheck={() => setUpdateCheck(null)}
         updating={updating}
         onRemove={(plugin) => setConfirm({ kind: "remove", plugin })}
         now={now}

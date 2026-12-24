@@ -39,7 +39,8 @@ Unit tests mount `App` with `test/fake-bridge.js`. They do not open a window.
   itself. When the answer lists new hosts or tools, the screen shows them.
   While it runs, the plugin's box shows its progress, the Update buttons are
   off, and the footer waits only while the prompt is up. **Update** is there
-  only when `plugin.checkUpdate` says a newer release is out.
+  only when `plugin.checkUpdate` says a newer release is out. Until then
+  "Check for updates" asks again at once and says what it found.
 - Pairing asks for a name, then says the code is in a native window. The
   pairing code never appears in the page.
 

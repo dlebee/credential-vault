@@ -426,6 +426,7 @@ export function createFakeBridge(overrides = {}) {
       case "plugin.remove":
         return { vault: args.vault, plugin: args.plugin };
       case "plugin.checkUpdate":
+        if (args.now && state.checkError) throw new Error(state.checkError);
         return { update: !!state.newerRelease };
       case "plugin.update": {
         const asks = state.updateAsks || { newHosts: [], newTools: [] };

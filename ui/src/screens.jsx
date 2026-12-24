@@ -509,6 +509,9 @@ export function PluginsScreen({
   onRemove,
   onUpdate,
   canUpdate,
+  updateCheck,
+  onCheckUpdate,
+  onDismissCheck,
   updating,
   now,
   onKeep,
@@ -562,11 +565,20 @@ export function PluginsScreen({
                         Update
                       </button>
                     ) : null}
+                    {!canUpdate && !pick(rec, "notice", "Notice") ? (
+                      <>
+                        <span role="status">{updateCheck && updateCheck.current ? "· Up to date" : ""}</span>
+                        <button type="button" class="btn q s" onClick={onCheckUpdate} disabled={!!updating || !!(updateCheck && updateCheck.busy)}>
+                          {updateCheck && updateCheck.busy ? "Checking…" : "Check for updates"}
+                        </button>
+                      </>
+                    ) : null}
                     <button type="button" class="btn q s" onClick={() => onRemove(pluginId(rec))}>
                       Remove
                     </button>
                   </span>
                 </div>
+                {updateCheck && updateCheck.error ? <ErrorBox text={updateCheck.error} onDismiss={onDismissCheck} /> : null}
                 {updating && updating.vault === name && updating.plugin === pluginId(rec) ? (
                   <InstallProgress progress={updating.progress} fallback="Getting the new version…" bar />
                 ) : null}

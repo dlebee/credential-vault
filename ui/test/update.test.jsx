@@ -95,4 +95,30 @@ describe("plugin update", () => {
     expect(root.querySelector(".touch-wait")).toBeNull();
     expect(updates(root)[0].disabled).toBe(false);
   });
+
+  it("checks when asked: up to date, then a failure, then an update", async () => {
+    const bridge = createFakeBridge();
+    const { root } = await mount("#/DVault/" + open(bridge), bridge);
+    const button = () => [...root.querySelectorAll(".plugin-head button")].find((b) => b.textContent.trim() === "Check for updates");
+    const head = () => text(root.querySelector(".plugin-head"));
+    await waitFor(button);
+    expect(head()).not.toContain("Up to date");
+    button().click();
+    await waitFor(() => head().includes("Up to date"));
+    expect(head()).toContain("Up to date");
+
+    bridge.state.checkError = "GitHub is limiting requests from your network.";
+    button().click();
+    await waitFor(() => text(root.querySelector(".plugin-box")).includes("GitHub is limiting"));
+    expect(text(root.querySelector(".plugin-box"))).toContain("GitHub is limiting");
+    expect(head()).not.toContain("Up to date");
+
+    bridge.state.checkError = "";
+    bridge.state.newerRelease = true;
+    button().click();
+    await waitFor(() => updates(root).length);
+    expect(updates(root)).toHaveLength(1);
+    expect(button()).toBeUndefined();
+    expect(text(root.querySelector(".plugin-box"))).not.toContain("GitHub is limiting");
+  });
 });
