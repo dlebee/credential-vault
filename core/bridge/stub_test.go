@@ -187,6 +187,10 @@ func (s *stubCore) PluginEvent(context.Context, string, string, protocol.UIParam
 }
 func (s *stubCore) Rules(string) ([]rules.Rule, error) { return []rules.Rule{}, nil }
 func (s *stubCore) Block(string, string) error         { return nil }
+func (s *stubCore) AddRule(context.Context, string, rules.AddRequest) (rules.Rule, error) {
+	return rules.Rule{}, nil
+}
+func (s *stubCore) RemoveRule(string, string) error { return nil }
 func (s *stubCore) Unblock(context.Context, string, string) error {
 	return nil
 }

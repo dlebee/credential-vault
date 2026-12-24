@@ -77,6 +77,10 @@ func login() int {
 				fmt.Fprintln(os.Stderr, err)
 				return 1
 			}
+			if err := writeProfile(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
 			fmt.Fprintln(os.Stdout, "[]")
 			return 0
 		}
@@ -84,6 +88,20 @@ func login() int {
 	}
 	fmt.Fprintln(os.Stderr, "azstandin: login timed out")
 	return 1
+}
+
+// writeProfile is the azureProfile.json az keeps after a sign-in.
+func writeProfile() error {
+	const tenant = "11111111-1111-1111-1111-111111111111"
+	raw, err := json.Marshal(map[string]any{"subscriptions": []map[string]any{{
+		"id": "sub-a", "name": "Subscription A", "state": "Enabled", "isDefault": true,
+		"tenantId": tenant, "homeTenantId": tenant, "environmentName": "AzureCloud",
+		"user": map[string]string{"name": envOr("CV_AZ_STANDIN_ACCOUNT", "lab@example.com"), "type": "user"},
+	}}})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(configDir(), "azureProfile.json"), raw, 0o600)
 }
 
 func accountShow() int {
@@ -118,6 +136,7 @@ func accountList() int {
 func logout() int {
 	_ = os.Remove(filepath.Join(configDir(), "session"))
 	_ = os.Remove(filepath.Join(configDir(), "approve"))
+	_ = os.Remove(filepath.Join(configDir(), "azureProfile.json"))
 	return 0
 }
 

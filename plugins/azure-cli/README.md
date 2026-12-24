@@ -39,6 +39,46 @@ Only picked subscriptions are stored (`store` key `subscriptions`) and sent to t
 
 The tools table shows `az` as installed and `kubelogin` as optional. **Add** calls host method `addTool` with `{"tool":"kubelogin"}`. When the Kubernetes plugin directory is present, the tab says AKS clusters need kubelogin.
 
+## az on the Mac
+
+**Use this sign-in for az in Terminal** (tab, one switch for the whole Mac, off by default) makes the `az` installed on the Mac use an open vault's sign-in. The token stays in the vault.
+
+What runs where:
+
+- The app puts `<root>/bin/az`, a link to its helper `cv`, first on PATH with a marked block in `~/.zshrc` (`core/engine/azhookup.go`). Switching on asks for approval; switching off puts the file back as it was. It covers new Terminal windows and programs that read `~/.zshrc`, such as Claude Code.
+- `cv`, started as `az`, picks the vault and then runs the Mac's own `az` (`cmd/cv/az.go`). No open vault with Azure CLI: your own az login. Two open: it names them, choose with `CV_VAULT=<name> az …`. An `AZURE_CONFIG_DIR` you set yourself wins, unless `CV_VAULT` is set too.
+- The `az` channel is az's HTTPS proxy (`cli/macproxy.go`). It ends TLS inside the vault with a certificate authority made and kept there; only that az process trusts it.
+
+Exports, per vault under `az/<vault>/`, empty while the switch is off:
+
+| File | Holds |
+|---|---|
+| `azureProfile.json` | the account and its subscriptions, from the vault's az |
+| `msal_token_cache.json` | az's token cache with a placeholder as refresh token |
+| `ca.pem` | the vault's certificate (public part) |
+| `proxy` | the channel's address |
+
+az writes in its folder, so the wrapper keeps a copy per vault in `<root>/az-mac/<vault>`, with your own `~/.azure/config` (defaults, output format) copied in. `~/.azure` is only read; extensions are shared through `AZURE_EXTENSION_DIR`.
+
+What the proxy does with a request:
+
+| Request | Answer |
+|---|---|
+| to a Microsoft sign-in host | answered in the vault, never sent on: a placeholder that names the audience |
+| with a placeholder this vault made (Bearer, Basic password, auxiliary tokens, a registry's token exchange) | gets the vault's token for that audience, only for a host in the fixed table in `cli/audiences.go`; otherwise refused with the reason |
+| with any other credential, or none | sent on unchanged, no token added; Key Vault's and Storage's 401 challenges come back to az |
+| to a host without a network rule | 403 that names the host and says to add a rule |
+
+Placeholders are signed with a secret kept in the vault, so only a program that can read the exported files (mode 0600) can use the channel for a token. Cookies are dropped both ways.
+
+Limits:
+
+- Only the hosts in the manifest are allowed at first. Key Vault, Storage, Azure DevOps and the rest need a network rule in the vault.
+- Hosts where a customer's own code can read the request (`*.scm.azurewebsites.net`, container apps) never get a token. Commands that need one there work in the vault's Shell tab.
+- `az login`, `az logout` and `az account clear` are refused while a vault is used.
+- Some commands' own output is a secret: `az acr login` (a registry token of a few hours, kept by docker), `az aks get-credentials`, storage keys and SAS links, Key Vault secrets. They reach the Mac as they would from any az.
+- Azure's public cloud only, and only the default subscription's account.
+
 ## Daemon protocol
 
 Control is newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
@@ -49,6 +89,7 @@ Control is newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
 | `login` | starts `az login --use-device-code`, returns once the code is parsed |
 | `logout` | `az logout` |
 | `uninstall` | `az logout`, when the plugin is removed from the vault |
+| `macSetup` | params `{"on"}`, the switch; the exported files for az on the Mac, empty when off |
 | `cv/kubernetes/v1/cluster-list` | AKS clusters in every enabled subscription, for Kubernetes |
 | `cv/kubernetes/v1/kubeconfig` | params `{"id":"<sub>:<group>:<name>"}`; that cluster's kubeconfig, for Kubernetes |
 | `cv/git/v1/git-hosts` | `{signedIn, account, hosts: ["dev.azure.com","*.visualstudio.com"]}`, for Git |
@@ -71,6 +112,7 @@ go test -race -count=1 -tags fakes ./...
 
 - Daemon tests use unix sockets in `t.TempDir()` and the `azstandin` binary, including an empty subscription pick.
 - Wasm tests build `plugin.wasm` and drive start, every view state, and each button and form event through `core/wasmhost`.
+- Proxy tests use a fake Azure and a fake egress. One runs the Mac's real `az` against them in a folder of its own; it is skipped where az is not installed.
 - Dist tests check `SHA256SUMS`, manifest digests, `spec/manifest`, and that no release file contains `/Users/` or the home directory.
 - The engine scenario (`-tags fakes`) installs `dist/` on fakes, unlocks, signs in, picks a subscription, and locks.
 

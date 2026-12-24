@@ -27,7 +27,7 @@ func TestPluginWasm(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Close() })
 
-	start, err := json.Marshal(protocol.StartParams{Vault: "prod", Channels: map[string]protocol.Channel{}, Variables: map[string][]string{}})
+	start, err := json.Marshal(protocol.StartParams{Vault: "prod", Channels: map[string]protocol.Channel{"az": {Address: "127.0.0.1:41020"}}, Variables: map[string][]string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +93,45 @@ func TestPluginWasm(t *testing.T) {
 	if !strings.Contains(string(view), "lab@example.com") || !strings.Contains(string(view), "Lab Tenant") {
 		t.Fatalf("account %s", view)
 	}
+	toggle := func(on bool) string {
+		t.Helper()
+		params, err := json.Marshal(protocol.UIParams{Kind: protocol.UIToggle, ID: "az-on-mac", On: &on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := p.Call(context.Background(), protocol.MethodUI, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustValid(t, view)
+		return string(view)
+	}
+	if !strings.Contains(string(view), "Use this sign-in for az in Terminal") || !strings.Contains(string(view), "~/.zshrc") {
+		t.Fatalf("no switch %s", view)
+	}
+	if got := toggle(true); h.mac != "on" || !strings.Contains(got, "CV_VAULT=prod") {
+		t.Fatalf("switched on (%s) %s", h.mac, got)
+	}
+	// The files for az on the Mac follow the switch and the sign-in, and
+	// are written once.
+	if h.exports["az/prod/proxy"] != "http://127.0.0.1:41020\n" || h.exports["az/prod/azureProfile.json"] != "lab-profile" ||
+		h.exports["az/prod/msal_token_cache.json"] != "lab-cache" || h.exports["az/prod/ca.pem"] != "lab-ca" {
+		t.Fatalf("exports %v", h.exports)
+	}
+	writes := h.writes
+	click("azure-refresh")
+	if h.writes != writes {
+		t.Fatalf("unchanged files were written again (%d)", h.writes-writes)
+	}
+	if got := toggle(false); h.mac != "off" || strings.Contains(got, "CV_VAULT=prod") {
+		t.Fatalf("switched off (%s) %s", h.mac, got)
+	}
+	for name, body := range h.exports {
+		if body != "" {
+			t.Fatalf("switched off, %s holds %q", name, body)
+		}
+	}
+	toggle(true)
 	// Every subscription is used: a plain list, nothing to pick or save.
 	if !strings.Contains(string(view), "azure-subscriptions") || strings.Contains(string(view), "Save subscriptions") || strings.Contains(string(view), `"pick"`) {
 		t.Fatalf("subscriptions list %s", view)
@@ -134,6 +173,9 @@ func TestPluginWasm(t *testing.T) {
 	}
 	if !strings.Contains(string(view), "Not signed in") {
 		t.Fatalf("after logout %s", view)
+	}
+	if h.exports["az/prod/azureProfile.json"] != "" || h.exports["az/prod/msal_token_cache.json"] != "" || h.exports["az/prod/proxy"] == "" {
+		t.Fatalf("exports after logout %v", h.exports)
 	}
 
 	h.setState("signedIn")
@@ -185,10 +227,13 @@ type fakeHost struct {
 	store   map[string]string
 	addTool string
 	tools   map[string]bool
+	exports map[string]string
+	writes  int
+	mac     string // the macHookup state: on or off
 }
 
 func newFakeHost() *fakeHost {
-	return &fakeHost{state: "signedOut", methods: map[string]int{}, store: map[string]string{}, tools: map[string]bool{}}
+	return &fakeHost{state: "signedOut", methods: map[string]int{}, store: map[string]string{}, tools: map[string]bool{}, exports: map[string]string{}, mac: "off"}
 }
 
 func (h *fakeHost) setState(state string) {
@@ -269,6 +314,40 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			default:
 				return nil, errUnexpected("store", string(params.Op))
 			}
+		case protocol.MethodExport:
+			params, err := got.DecodeExport()
+			if err != nil {
+				return nil, err
+			}
+			body, err := protocol.DecodeContent(params.ContentBase64)
+			if err != nil {
+				return nil, err
+			}
+			h.mu.Lock()
+			h.exports[params.Name] = string(body)
+			h.writes++
+			h.mu.Unlock()
+			resp, err := protocol.NewResult(got.ID, map[string]any{})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case "macHookup":
+			var params struct {
+				Op string `json:"op"`
+			}
+			_ = json.Unmarshal(got.Params, &params)
+			h.mu.Lock()
+			if params.Op != "get" {
+				h.mac = params.Op
+			}
+			state := h.mac
+			h.mu.Unlock()
+			resp, err := protocol.NewResult(got.ID, map[string]string{"state": state, "file": "~/.zshrc"})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
 		case protocol.MethodAddTool, protocol.MethodRemoveTool:
 			var params struct {
 				Tool string `json:"tool"`
@@ -297,6 +376,21 @@ func (h *fakeHost) daemonResult(method, state string, params json.RawMessage) js
 	h.mu.Lock()
 	kubelogin := h.tools["kubelogin"]
 	h.mu.Unlock()
+	if method == "macSetup" {
+		var p struct {
+			On bool `json:"on"`
+		}
+		_ = json.Unmarshal(params, &p)
+		files := map[string]any{"signedIn": state == "signedIn", "profile": "", "cache": "", "ca": ""}
+		if p.On {
+			files["ca"] = "lab-ca"
+		}
+		if p.On && state == "signedIn" {
+			files["profile"], files["cache"] = "lab-profile", "lab-cache"
+		}
+		raw, _ := json.Marshal(files)
+		return raw
+	}
 	st := map[string]any{
 		"state":               state,
 		"azVersion":           "2.94.1",

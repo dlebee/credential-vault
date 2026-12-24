@@ -77,3 +77,8 @@ What's left:
 - **Narrowed by:** a locked vault refuses; changing the sign-in needs a fresh touch; commands that print the token are refused and token shapes are hidden in the output; the Mac can't inject `GH_TOKEN`, a pager, an editor or another host; every run is audited with the peer process. The deny list parses arguments and isn't a boundary on its own: gh aliases made earlier in the vault's Shell tab still expand inside the vault.
 - **Future work:** a per-run fresh touch as an option; refuse gh aliases inside the vault when streamed.
 
+## R11: az in Terminal runs as any same-user process
+
+- **What:** while a vault with Azure CLI is open and "Use this sign-in for az in Terminal" is on, any process running as you can run `az`, or send its own requests with the exported placeholder, and act in Azure as the vault's account. That's the same model as gh and the stand-in kubeconfig: the unlock window is the consent. Changes in Azure aren't confirmed one by one.
+- **Narrowed by:** off by default, and switching it on needs approval; a locked vault answers nothing; the token never leaves the vault and goes only to Microsoft's own hosts for its audience; placeholders are signed, and the files that hold them are 0600; the vault's network rules decide which hosts can be reached.
+- **Not covered:** secrets that are a command's own answer (registry tokens, storage keys, SAS links, Key Vault secrets, AKS admin kubeconfigs) reach the Mac and outlive the unlock window. az and its extensions run on the Mac, so a tampered one sees what it asks for, but not the token.

@@ -81,6 +81,10 @@ func (s *tinyCore) PluginEvent(context.Context, string, string, protocol.UIParam
 func (s *tinyCore) Rules(string) ([]rules.Rule, error)            { return nil, nil }
 func (s *tinyCore) Block(string, string) error                    { return nil }
 func (s *tinyCore) Unblock(context.Context, string, string) error { return nil }
+func (s *tinyCore) AddRule(context.Context, string, rules.AddRequest) (rules.Rule, error) {
+	return rules.Rule{}, nil
+}
+func (s *tinyCore) RemoveRule(string, string) error { return nil }
 func (s *tinyCore) Activity(string, time.Time) (egress.Snapshot, error) {
 	return egress.Snapshot{}, nil
 }

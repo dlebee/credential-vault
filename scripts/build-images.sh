@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the files every vault boots from, into build/images/:
-#   Image         Alpine linux-virt 7.3.10 arm64 kernel (unpacked from EFI zboot)
+#   Image         Alpine linux-virt 7.3.11 arm64 kernel (unpacked from EFI zboot)
 #   initramfs.gz  the vault agent (src/guest/agent) as /init, 13 kernel modules,
 #                 mke2fs (Alpine 3.25, musl) to format a new data disk, and the
 #                 agent's own TLS roots (from the pinned certs runtime)
@@ -19,7 +19,7 @@ fetch() { # url file sha256
   echo "$3  $DL/$2" | shasum -a 256 -c - >/dev/null || { echo "checksum mismatch: $2" >&2; rm -f "$DL/$2"; exit 1; }
 }
 # The kernel and its modules come from the same package, so they always match.
-fetch "$ALPINE/main/aarch64/linux-virt-7.3.10-r0.apk" linux-virt-7.3.10-r0.apk b0860e4ab2193fe3ff3e55e18d3647370dd942ec61a8733f455ee1ec0e014b5a
+fetch "$ALPINE/main/aarch64/linux-virt-7.3.11-r0.apk" linux-virt-7.3.11-r0.apk 4562d3208109d16b778cc01842be2c3372d4b7a9d57c34b410e130fd27ac74ee
 # mke2fs and its musl libraries (lab e16, raw/alpine-mkfs-sha256.txt)
 fetch "$ALPINE/main/aarch64/e2fsprogs-1.47.4-r0.apk" alpine/e2fsprogs-1.47.4-r0.apk 42169877705b9cf21d81ac258da3fd95bf11c27a34fb74e3a60fd6f2715e3bf7
 fetch "$ALPINE/main/aarch64/e2fsprogs-libs-1.47.4-r0.apk" alpine/e2fsprogs-libs-1.47.4-r0.apk 7aa40ef1621ddafceba50b5f2a7c7936629fd302710816b355d8a0471e7098cd
@@ -33,7 +33,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/root/mods" "$T/apk" "$T/alp"
 R="$T/root"
-tar -xzf "$DL/linux-virt-7.3.10-r0.apk" -C "$T/apk" 2>/dev/null || true
+tar -xzf "$DL/linux-virt-7.3.11-r0.apk" -C "$T/apk" 2>/dev/null || true
 
 # Kernel: the arm64 vmlinuz is EFI zboot; Virtualization.framework wants the raw Image.
 python3 -I - "$T/apk/boot/vmlinuz-virt" "$OUT/Image" <<'PY'
@@ -45,7 +45,7 @@ open(sys.argv[2], 'wb').write(gzip.decompress(d[off:off + size]))
 PY
 
 # The modules the agent loads, in load order.
-K="$T/apk/lib/modules/7.3.10-0-virt/kernel"
+K="$T/apk/lib/modules/7.3.11-0-virt/kernel"
 for m in net/vmw_vsock/vsock net/vmw_vsock/vmw_vsock_virtio_transport_common net/vmw_vsock/vmw_vsock_virtio_transport \
          drivers/block/virtio_blk lib/crc/crc16 crypto/crc32c-cryptoapi fs/mbcache fs/jbd2/jbd2 fs/ext4/ext4 \
          fs/overlayfs/overlay security/keys/encrypted-keys/encrypted-keys drivers/md/dm-mod drivers/md/dm-crypt; do

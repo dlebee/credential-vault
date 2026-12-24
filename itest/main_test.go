@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dlebee/credential-vault/core/fakes/testhome"
 )
 
 var (
@@ -41,8 +43,14 @@ var pluginIDs = []string{
 }
 
 func TestMain(m *testing.M) {
+	removeHome, err := testhome.Use() // never the real ~/.zshrc, ~/.gitconfig or ~/.kube
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "itest:", err)
+		os.Exit(1)
+	}
 	before := runtime.NumGoroutine()
 	code := m.Run()
+	removeHome()
 	stopToolServers()
 	if buildRoot != "" {
 		_ = os.RemoveAll(buildRoot)

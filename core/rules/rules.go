@@ -50,6 +50,9 @@ var (
 	ErrConflict = errors.New("vault changed while waiting for approval")
 	// ErrUnknownDaemon means the daemon is not declared by the plugin.
 	ErrUnknownDaemon = errors.New("daemon is not part of the plugin")
+	// ErrNotManual means only plugins claim the rule, so it can be blocked
+	// but not removed.
+	ErrNotManual = errors.New("only a rule you added can be removed")
 )
 
 // Kind is how a rule was added.
@@ -64,12 +67,15 @@ const (
 	Variable Kind = "variable"
 	// Asked means the host was approved on its own with Touch ID.
 	Asked Kind = "asked"
+	// Manual means the person added the host themselves, or approved a
+	// paired app's request for it. No plugin owns it, and it may end.
+	Manual Kind = "manual"
 )
 
-// Valid reports whether k is Fixed, Variable, or Asked.
+// Valid reports whether k is one of the kinds above.
 func (k Kind) Valid() bool {
 	switch k {
-	case Fixed, Variable, Asked:
+	case Fixed, Variable, Asked, Manual:
 		return true
 	default:
 		return false
@@ -87,6 +93,9 @@ const (
 	EventRemove   = "rules.remove"
 	EventRefresh  = "rules.refresh"
 	EventDrop     = "rules.drop"
+	EventAdd      = "rules.add"
+	EventDelete   = "rules.delete"
+	EventExpire   = "rules.expire"
 )
 
 // Rule is one host a vault may reach, or a host the user has blocked.
@@ -113,6 +122,12 @@ type Rule struct {
 	// Via are the plugins whose integration listed this host for an
 	// asked rule, such as azure-cli for an AKS cluster Kubernetes added.
 	Via []string `json:"via,omitempty"`
+	// Manual means the person added the host (see Add), whether or not a
+	// plugin lists it too. App is the paired app that asked, if one did.
+	Manual bool   `json:"manual,omitempty"`
+	App    string `json:"app,omitempty"`
+	// ExpiresAt is when the host stops being allowed. Zero means no end.
+	ExpiresAt time.Time `json:"expiresAt,omitzero"`
 }
 
 // Decision is the answer to an egress check.
@@ -485,7 +500,7 @@ func (s *Store) Ask(ctx context.Context, vault, plugin, daemon, host, reason str
 	if idx < 0 {
 		return Rule{}, fmt.Errorf("rules: ask %s: rule was not stored", canon)
 	}
-	return st.Rules[idx].view(), nil
+	return st.view(st.Rules[idx]), nil
 }
 
 // Block refuses a rule. The rule stays in the list and is not asked about

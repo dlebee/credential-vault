@@ -1,0 +1,752 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	labTenant = "11111111-1111-1111-1111-111111111111"
+	labSub    = "22222222-2222-2222-2222-222222222222"
+	realToken = "REAL-VAULT-TOKEN"
+)
+
+// tokenRunner is the vault's az: it hands out a token that names what it
+// was asked for.
+type tokenRunner struct {
+	scriptRunner
+	mu    sync.Mutex
+	asked []string
+	fail  string
+	life  time.Duration
+}
+
+func (r *tokenRunner) Run(_ context.Context, _ string, args, _ []string, _ []byte) (Result, error) {
+	get := func(flag string) string {
+		for i, a := range args {
+			if a == flag && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = append(r.asked, get("--resource")+" "+get("--tenant"))
+	if r.fail != "" {
+		return Result{Stdout: []byte(r.fail)}, errors.New("exit 1: " + r.fail)
+	}
+	life := r.life
+	if life == 0 {
+		life = time.Hour
+	}
+	out, _ := json.Marshal(map[string]any{"accessToken": realToken + ":" + get("--resource"), "expires_on": time.Now().Add(life).Unix()})
+	return Result{Stdout: out}, nil
+}
+
+func (r *tokenRunner) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.asked)
+}
+
+type macLab struct {
+	d       *daemon
+	runner  *tokenRunner
+	id      *macIdentity
+	addr    string // the channel, as az sees it
+	client  *http.Client
+	blocked map[string]bool
+
+	mu   sync.Mutex
+	seen []*http.Request
+}
+
+// newMacLab runs the proxy between a client and a fake Azure, with an
+// egress that refuses the hosts in blocked.
+func newMacLab(t *testing.T, azure http.HandlerFunc, blocked ...string) *macLab {
+	t.Helper()
+	l := &macLab{runner: &tokenRunner{}, blocked: map[string]bool{}}
+	for _, b := range blocked {
+		l.blocked[b] = true
+	}
+	// The fake Azure has a certificate of its own authority for any name.
+	upstream, err := openMacIdentity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l.mu.Lock()
+		l.seen = append(l.seen, r.Clone(context.Background()))
+		l.mu.Unlock()
+		azure(w, r)
+	}))
+	srv.TLS = &tls.Config{GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) { return upstream.leaf(h.ServerName) }}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	egress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.Host)
+		if r.Method != http.MethodConnect || l.blocked[host] {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"refused","reason":"no rule"}`))
+			return
+		}
+		up, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\n")
+		go func() { _, _ = io.Copy(up, c); _ = up.Close() }()
+		go func() { _, _ = io.Copy(c, up); _ = c.Close() }()
+	}))
+	t.Cleanup(egress.Close)
+
+	caFile := filepath.Join(t.TempDir(), "roots.pem")
+	if err := os.WriteFile(caFile, upstream.caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.d = newDaemon(config{Vault: "lab", ConfigDir: t.TempDir(), DataDir: t.TempDir(), Runner: l.runner, HTTPSProxy: egress.URL, SSLCertFile: caFile})
+	l.d.mac.on.Store(true)
+	if l.id, err = l.d.macIdentity(); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveMac(ctx, ln, l.d) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("serveMac: %v", err)
+		}
+	})
+	l.addr = "http://" + ln.Addr().String()
+	l.client = &http.Client{
+		Transport:     &http.Transport{Proxy: http.ProxyURL(mustURL(t, l.addr)), TLSClientConfig: &tls.Config{RootCAs: l.pool(t)}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	t.Cleanup(l.client.CloseIdleConnections)
+	return l
+}
+
+func mustURL(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func (l *macLab) pool(t *testing.T) *x509.CertPool {
+	t.Helper()
+	p := x509.NewCertPool()
+	if !p.AppendCertsFromPEM(l.id.caPEM) {
+		t.Fatal("no CA")
+	}
+	return p
+}
+
+func (l *macLab) requests() []*http.Request {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]*http.Request(nil), l.seen...)
+}
+
+func (l *macLab) placeholder(t *testing.T, aud string) string {
+	t.Helper()
+	tok, err := l.id.accessPlaceholder(placeholderClaims{Audience: aud, Tenant: labTenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func (l *macLab) do(t *testing.T, method, url string, headers map[string]string, body io.Reader) (int, string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := l.client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(b), resp.Header
+}
+
+func ok(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"value":[]}`)) }
+
+func TestAudienceTable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		aud, host string
+		want      bool
+	}{
+		{"https://management.core.windows.net/", "management.azure.com", true},
+		{"https://management.azure.com", "management.azure.com", true},
+		{"https://management.azure.com/", "westus.management.azure.com", true},
+		{"https://management.azure.com/", "graph.microsoft.com", false},
+		{"https://management.azure.com/", "management.azure.com.evil.example", false},
+		{"https://management.azure.com/", "evilmanagement.azure.com", false},
+		{"https://management.azure.com/", "site.scm.azurewebsites.net", false},
+		{"https://vault.azure.net", "kv.vault.azure.net", true},
+		{"https://vault.azure.net", "vault.azure.net", false},
+		{"https://vault.azure.net", ".vault.azure.net", false},
+		{"https://vault.azure.net", "a.b.vault.azure.net", false},
+		{"https://vault.azure.net", "xvault.azure.net", false},
+		{"https://storage.azure.com/", "acct.blob.core.windows.net", true},
+		{"https://storage.azure.com/", "acct.vault.azure.net", false},
+		{azureDevOpsResource, "dev.azure.com", true},
+		{azureDevOpsResource, "vssps.dev.azure.com", true},
+		{azureDevOpsResource, "app.vssps.visualstudio.com", true},
+		{azureDevOpsResource, "x.app.online.visualstudio.com", false},
+	} {
+		a, known := audienceFor(tc.aud)
+		if !known {
+			t.Errorf("%s is not in the table", tc.aud)
+			continue
+		}
+		if got := a.serves(tc.host); got != tc.want {
+			t.Errorf("%s to %s: %v, want %v", tc.aud, tc.host, got, tc.want)
+		}
+	}
+	for _, aud := range []string{"", "https://", "https://evil.example", "https://management.azure.com.evil.example", "api://x"} {
+		if _, known := audienceFor(aud); known {
+			t.Errorf("%q is in the table", aud)
+		}
+	}
+}
+
+func TestPlaceholders(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	id, err := openMacIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := id.accessPlaceholder(placeholderClaims{Audience: "https://vault.azure.net", Tenant: labTenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := openMacIdentity(dir) // the daemon restarted
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ours, err := again.readPlaceholder(tok)
+	if err != nil || !ours || c.Audience != "https://vault.azure.net" || c.Tenant != labTenant {
+		t.Fatalf("read back %+v %v %v", c, ours, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "identity.pem")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("identity mode %v %v", fi, err)
+	}
+	other, err := openMacIdentity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ours, err := other.readPlaceholder(tok); !ours || err == nil {
+		t.Fatal("another vault's placeholder was accepted")
+	}
+	// The audience cannot be rewritten.
+	parts := strings.Split(tok, ".")
+	parts[1] = base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"https://graph.microsoft.com/"}`))
+	if _, ours, err := id.readPlaceholder(strings.Join(parts, ".")); !ours || err == nil {
+		t.Fatal("a rewritten placeholder was accepted")
+	}
+	for _, s := range []string{"", "eyJ.real.token", "abc"} {
+		if _, ours, _ := id.readPlaceholder(s); ours {
+			t.Fatalf("%q passed for a placeholder", s)
+		}
+	}
+	if _, ours, err := id.readPlaceholder(placeholderMark + "x"); !ours || err == nil {
+		t.Fatal("a bare mark was accepted")
+	}
+	if id.isRefreshPlaceholder(tok) || !id.isRefreshPlaceholder(id.refreshPlaceholder()) {
+		t.Fatal("refresh placeholder")
+	}
+}
+
+func TestSwap(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "azure", Value: "1"})
+		ok(w, r)
+	})
+	arm := l.placeholder(t, "https://management.core.windows.net/")
+	code, body, h := l.do(t, "GET", "https://management.azure.com/subscriptions?api-version=1&x=a;b", map[string]string{
+		"Authorization": "Bearer " + arm, "Cookie": "a=b", "X-Forwarded-For": "1.2.3.4", "Host": "evil.example",
+	}, nil)
+	if code != 200 || strings.Contains(body, realToken) {
+		t.Fatalf("%d %s", code, body)
+	}
+	if h.Get("Set-Cookie") != "" {
+		t.Error("the reply's cookie reached the Mac")
+	}
+	got := l.requests()[0]
+	if got.Header.Get("Authorization") != "Bearer "+realToken+":https://management.core.windows.net/" {
+		t.Errorf("Authorization %q", got.Header.Get("Authorization"))
+	}
+	if got.Header.Get("Cookie") != "" || got.Header.Get("X-Forwarded-For") != "" {
+		t.Errorf("headers went through: %v", got.Header)
+	}
+	if got.Host != "management.azure.com" || got.URL.RawQuery != "api-version=1&x=a;b" {
+		t.Errorf("host %q query %q", got.Host, got.URL.RawQuery)
+	}
+	if l.runner.asked[0] != "https://management.core.windows.net/ "+labTenant {
+		t.Errorf("asked az for %q", l.runner.asked[0])
+	}
+	// The token is reused until shortly before it expires.
+	l.do(t, "GET", "https://management.azure.com/x", map[string]string{"Authorization": "Bearer " + arm}, nil)
+	if n := l.runner.count(); n != 1 {
+		t.Errorf("az ran %d times", n)
+	}
+	l.d.forget()
+	l.do(t, "GET", "https://management.azure.com/x", map[string]string{"Authorization": "Bearer " + arm}, nil)
+	if n := l.runner.count(); n != 2 {
+		t.Errorf("after a sign-in change az ran %d times", n)
+	}
+
+	// Azure DevOps' extension sends the token as a Basic password.
+	ado := base64.StdEncoding.EncodeToString([]byte(":" + l.placeholder(t, azureDevOpsResource)))
+	l.do(t, "GET", "https://dev.azure.com/org/_apis/projects", map[string]string{"Authorization": "Basic " + ado}, nil)
+	seen := l.requests()
+	if a := seen[len(seen)-1].Header.Get("Authorization"); a != "Bearer "+realToken+":"+azureDevOpsResource {
+		t.Errorf("DevOps Authorization %q", a)
+	}
+
+	// Work across tenants: each auxiliary token is swapped too.
+	l.do(t, "GET", "https://management.azure.com/x", map[string]string{"Authorization": "Bearer " + arm, auxHeader: "Bearer " + arm + ", Bearer " + arm}, nil)
+	seen = l.requests()
+	if a := seen[len(seen)-1].Header.Get(auxHeader); strings.Count(a, realToken) != 2 || strings.Contains(a, placeholderMark) {
+		t.Errorf("auxiliary %q", a)
+	}
+}
+
+func TestSwapRefusals(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, ok)
+	other, err := openMacIdentity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, _ := other.accessPlaceholder(placeholderClaims{Audience: "https://management.azure.com/"})
+	arm := l.placeholder(t, "https://management.azure.com/")
+	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(":"+s)) }
+	for name, tc := range map[string]struct {
+		url, auth string
+		code      int
+		says      string
+	}{
+		"wrong host":        {"https://dev.azure.com/x", "Bearer " + arm, 403, "does not send a token"},
+		"wrong host, basic": {"https://dev.azure.com/x", basic(arm), 403, "does not send a token"},
+		"customer's host":   {"https://evil.scm.azurewebsites.net/x", "Bearer " + arm, 403, "does not send a token"},
+		"another port":      {"https://management.azure.com:8443/x", "Bearer " + arm, 403, "does not send a token"},
+		"unknown audience":  {"https://api.example/x", "Bearer " + l.placeholder(t, "api://mine"), 403, "gives no token for api://mine"},
+		"another vault's":   {"https://management.azure.com/x", "Bearer " + foreign, 401, "did not make"},
+		"refresh as access": {"https://management.azure.com/x", "Bearer " + l.id.refreshPlaceholder(), 401, "did not make"},
+		"unknown scheme":    {"https://management.azure.com/x", "Token " + arm, 401, "form the vault does not know"},
+	} {
+		before := len(l.requests())
+		code, body, _ := l.do(t, "GET", tc.url, map[string]string{"Authorization": tc.auth}, nil)
+		if code != tc.code || !strings.Contains(body, tc.says) || strings.Contains(body, realToken) {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+		if len(l.requests()) != before {
+			t.Errorf("%s: the request went on to the host", name)
+		}
+	}
+	if l.runner.count() != 0 {
+		t.Errorf("az was asked for a token: %v", l.runner.asked)
+	}
+	// Someone else's credential goes on as it is and earns nothing.
+	for _, auth := range []string{"Bearer eyJ.other.token", "Basic dXNlcjpwYXNz", "SharedKey acct:sig"} {
+		l.do(t, "GET", "https://management.azure.com/x", map[string]string{"Authorization": auth}, nil)
+		seen := l.requests()
+		if got := seen[len(seen)-1].Header.Get("Authorization"); got != auth {
+			t.Errorf("%q became %q", auth, got)
+		}
+	}
+	if l.runner.count() != 0 {
+		t.Errorf("a foreign credential got a token: %v", l.runner.asked)
+	}
+}
+
+func TestVaultTokenFailure(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, ok)
+	l.runner.fail = "AADSTS700082: the refresh token has expired, secret-detail-123"
+	code, body, _ := l.do(t, "GET", "https://management.azure.com/x", map[string]string{"Authorization": "Bearer " + l.placeholder(t, "https://management.azure.com/")}, nil)
+	if code != 401 || !strings.Contains(body, "vault lab") || !strings.Contains(body, "AADSTS700082") || strings.Contains(body, "secret-detail") {
+		t.Fatalf("%d %s", code, body)
+	}
+}
+
+func TestChallengeAndRefusalPassThrough(t *testing.T) {
+	t.Parallel()
+	const challenge = `Bearer authorization="https://login.microsoftonline.com/` + labTenant + `", resource="https://vault.azure.net"`
+	l := newMacLab(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", challenge)
+			w.WriteHeader(401)
+			return
+		}
+		ok(w, r)
+	}, "blocked.vault.azure.net")
+	code, _, h := l.do(t, "GET", "https://kv.vault.azure.net/secrets/a", nil, nil)
+	if code != 401 || h.Get("WWW-Authenticate") != challenge {
+		t.Fatalf("challenge %d %v", code, h)
+	}
+	if l.runner.count() != 0 {
+		t.Fatal("a request without a sign-in got a token")
+	}
+	if code, _, _ = l.do(t, "GET", "https://kv.vault.azure.net/secrets/a", map[string]string{"Authorization": "Bearer " + l.placeholder(t, "https://vault.azure.net")}, nil); code != 200 {
+		t.Fatalf("after the challenge %d", code)
+	}
+	code, body, _ := l.do(t, "GET", "https://blocked.vault.azure.net/secrets/a", nil, nil)
+	if code != 403 || !strings.Contains(body, "vault lab has no network rule for blocked.vault.azure.net:443") {
+		t.Fatalf("refused host %d %s", code, body)
+	}
+}
+
+// Until the person switches it on, the channel gives nothing.
+func TestSwitchedOff(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, ok)
+	reply := string(l.d.handleRPC([]byte(`{"jsonrpc":"2.0","id":1,"method":"macSetup","params":{"on":false}}`)))
+	if !strings.Contains(reply, `"ca":""`) || !strings.Contains(reply, `"profile":""`) {
+		t.Fatalf("files while off: %s", reply)
+	}
+	for _, u := range []string{"https://management.azure.com/x", "https://login.microsoftonline.com/common/discovery/instance"} {
+		code, body, _ := l.do(t, "GET", u, map[string]string{"Authorization": "Bearer " + l.placeholder(t, "https://management.azure.com/")}, nil)
+		if code != 403 || !strings.Contains(body, "switched off for vault lab") {
+			t.Errorf("%s: %d %s", u, code, body)
+		}
+	}
+	if l.runner.count() != 0 || len(l.requests()) != 0 {
+		t.Error("served while off")
+	}
+}
+
+func TestOnlyConnect(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, ok)
+	resp, err := http.Post(l.addr+"/", "text/plain", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed || len(l.requests()) != 0 {
+		t.Fatalf("plain request %d", resp.StatusCode)
+	}
+}
+
+func TestSignInAnswers(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, ok)
+	post := func(form url.Values) (int, map[string]any) {
+		code, body, _ := l.do(t, "POST", "https://login.microsoftonline.com/"+labTenant+"/oauth2/v2.0/token", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, strings.NewReader(form.Encode()))
+		var m map[string]any
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		return code, m
+	}
+	code, m := post(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {l.id.refreshPlaceholder()}, "scope": {"https://management.core.windows.net//.default offline_access openid profile"}})
+	tok, _ := m["access_token"].(string)
+	c, ours, err := l.id.readPlaceholder(tok)
+	if code != 200 || !ours || err != nil || c.Audience != "https://management.core.windows.net/" || c.Tenant != labTenant {
+		t.Fatalf("token %d %v %+v %v", code, m, c, err)
+	}
+	for name, form := range map[string]url.Values{
+		"other refresh token": {"grant_type": {"refresh_token"}, "refresh_token": {"0.real"}, "scope": {"https://vault.azure.net/.default"}},
+		"sign-in code":        {"grant_type": {"authorization_code"}, "code": {"x"}},
+		"service principal":   {"grant_type": {"client_credentials"}, "client_secret": {"x"}},
+		"ssh certificate":     {"grant_type": {"refresh_token"}, "refresh_token": {l.id.refreshPlaceholder()}, "scope": {"https://pas.windows.net/x/.default"}, "token_type": {"ssh-cert"}},
+	} {
+		if code, m := post(form); code != 400 || m["access_token"] != nil || !strings.Contains(fmt.Sprint(m["error_description"]), "credential-vault") {
+			t.Errorf("%s: %d %v", name, code, m)
+		}
+	}
+	for path, want := range map[string]string{
+		"/common/discovery/instance?api-version=1.1":               "tenant_discovery_endpoint",
+		"/" + labTenant + "/v2.0/.well-known/openid-configuration": "token_endpoint",
+	} {
+		if code, body, _ := l.do(t, "GET", "https://login.microsoftonline.com"+path, nil, nil); code != 200 || !strings.Contains(body, want) {
+			t.Errorf("%s: %d %s", path, code, body)
+		}
+	}
+	if len(l.requests()) != 0 || l.runner.count() != 0 {
+		t.Error("a sign-in request left the vault's proxy")
+	}
+}
+
+func TestRegistryExchange(t *testing.T) {
+	t.Parallel()
+	forms := make(chan url.Values, 4)
+	l := newMacLab(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		forms <- r.PostForm
+		ok(w, r)
+	})
+	send := func(host, tok string) (int, string) {
+		code, body, _ := l.do(t, "POST", "https://"+host+"/oauth2/exchange", map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+			strings.NewReader(url.Values{"grant_type": {"access_token"}, "service": {host}, "access_token": {tok}}.Encode()))
+		return code, body
+	}
+	if code, body := send("reg.azurecr.io", l.placeholder(t, "https://management.azure.com/")); code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if f := <-forms; !strings.HasPrefix(f.Get("access_token"), realToken) || f.Get("service") != "reg.azurecr.io" {
+		t.Errorf("form %v", f)
+	}
+	if _, _ = send("reg.azurecr.io", "someone-elses"); (<-forms).Get("access_token") != "someone-elses" {
+		t.Error("a foreign token was changed")
+	}
+	if code, _ := send("reg.azurecr.io", l.placeholder(t, "https://graph.microsoft.com/")); code != 403 {
+		t.Errorf("Graph's token to a registry: %d", code)
+	}
+}
+
+func TestStreaming(t *testing.T) {
+	t.Parallel()
+	next := make(chan struct{})
+	l := newMacLab(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/logs":
+			_, _ = io.WriteString(w, "first\n")
+			w.(http.Flusher).Flush()
+			<-next
+			_, _ = io.WriteString(w, "second\n")
+		case "/upload":
+			br := bufio.NewReader(r.Body)
+			line, _ := br.ReadString('\n')
+			if line == "part one\n" {
+				close(next) // the first part arrived before the rest was sent
+			}
+			n, _ := io.Copy(io.Discard, br)
+			fmt.Fprintf(w, "%d", n)
+		case "/exec":
+			c, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+			line, _ := buf.ReadString('\n')
+			_, _ = io.WriteString(c, "echo "+line)
+		}
+	})
+	auth := "Bearer " + l.placeholder(t, "https://management.azure.com/")
+
+	req, _ := http.NewRequest("GET", "https://management.azure.com/logs", nil)
+	req.Header.Set("Authorization", auth)
+	resp, err := l.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(resp.Body)
+	if line, err := br.ReadString('\n'); err != nil || line != "first\n" {
+		t.Fatalf("first line %q %v", line, err)
+	}
+	next <- struct{}{}
+	if line, _ := br.ReadString('\n'); line != "second\n" {
+		t.Fatalf("second line %q", line)
+	}
+	resp.Body.Close()
+
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(pw, "part one\n")
+		<-next
+		_, _ = pw.Write(bytes.Repeat([]byte("x"), 3<<20))
+		_ = pw.Close()
+	}()
+	if code, body, _ := l.do(t, "PUT", "https://management.azure.com/upload", map[string]string{"Authorization": auth}, pr); code != 200 || body != fmt.Sprint(3<<20) {
+		t.Fatalf("upload %d %s", code, body)
+	}
+
+	raw, err := net.Dial("tcp", strings.TrimPrefix(l.addr, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(20 * time.Second))
+	fmt.Fprint(raw, "CONNECT management.azure.com:443 HTTP/1.1\r\nHost: management.azure.com:443\r\n\r\n")
+	rb := bufio.NewReader(raw)
+	if cr, err := http.ReadResponse(rb, &http.Request{Method: "CONNECT"}); err != nil || cr.StatusCode != 200 {
+		t.Fatalf("CONNECT %v %v", cr, err)
+	}
+	tc := tls.Client(raw, &tls.Config{RootCAs: l.pool(t), ServerName: "management.azure.com"})
+	fmt.Fprintf(tc, "GET /exec HTTP/1.1\r\nHost: management.azure.com\r\nAuthorization: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", auth)
+	tb := bufio.NewReader(tc)
+	up, err := http.ReadResponse(tb, nil)
+	if err != nil || up.StatusCode != 101 {
+		t.Fatalf("upgrade %v %v", up, err)
+	}
+	fmt.Fprint(tc, "hello\n")
+	if line, err := tb.ReadString('\n'); err != nil || line != "echo hello\n" {
+		t.Fatalf("after the upgrade %q %v", line, err)
+	}
+	seen := l.requests()
+	if a := seen[len(seen)-1].Header.Get("Authorization"); !strings.HasPrefix(a, "Bearer "+realToken) {
+		t.Errorf("upgrade Authorization %q", a)
+	}
+}
+
+// profileJSON is an az profile as the vault's az writes it.
+func profileJSON() string {
+	sub := func(id, user, env string, def bool) string {
+		return fmt.Sprintf(`{"id":%q,"name":"Lab","state":"Enabled","user":{"name":%q,"type":"user","extra":"private"},"isDefault":%v,"tenantId":%q,"environmentName":%q,"homeTenantId":%q,"managedByTenants":[]}`, id, user, def, labTenant, env, labTenant)
+	}
+	return "\ufeff" + `{"installationId":"vault-only-id","subscriptions":[` + strings.Join([]string{
+		sub("33333333-3333-3333-3333-333333333333", "other@example.com", "AzureCloud", false),
+		sub(labSub, "lab@example.com", "AzureCloud", true),
+		sub("55555555-5555-5555-5555-555555555555", "lab@example.com", "AzureChinaCloud", false),
+	}, ",") + `]}`
+}
+
+func TestMacSetup(t *testing.T) {
+	t.Parallel()
+	d := newDaemon(config{Vault: "lab", ConfigDir: t.TempDir(), DataDir: t.TempDir(), Runner: &scriptRunner{}})
+	out, err := d.macSetup()
+	if err != nil || out.SignedIn || out.Profile != "" || out.Cache != "" || out.CA == "" {
+		t.Fatalf("signed out %+v %v", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(d.cfg.ConfigDir, "azureProfile.json"), []byte(profileJSON()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = d.macSetup(); err != nil || !out.SignedIn {
+		t.Fatalf("signed in %+v %v", out, err)
+	}
+	var prof azProfile
+	if err := json.Unmarshal([]byte(out.Profile), &prof); err != nil {
+		t.Fatal(err)
+	}
+	if len(prof.Subscriptions) != 1 || prof.Subscriptions[0].ID != labSub || !prof.Subscriptions[0].IsDefault {
+		t.Errorf("subscriptions %+v", prof.Subscriptions)
+	}
+	if strings.Contains(out.Profile, "vault-only-id") || strings.Contains(out.Profile, "private") {
+		t.Errorf("profile %s", out.Profile)
+	}
+	id, _ := d.macIdentity()
+	if !strings.Contains(out.Cache, id.refreshPlaceholder()) {
+		t.Error("the cache has no refresh placeholder")
+	}
+	if b, _ := pem.Decode([]byte(out.CA)); b == nil || b.Type != "CERTIFICATE" || strings.Contains(out.CA, "KEY") || strings.Contains(out.CA, "SECRET") {
+		t.Errorf("ca %s", out.CA)
+	}
+}
+
+// The Mac's own az, against a fake Azure, in a folder of its own.
+func TestMacsOwnAZ(t *testing.T) {
+	az, err := exec.LookPath("az")
+	if err != nil {
+		t.Skip("az is not installed on this machine")
+	}
+	l := newMacLab(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		auth := r.Header.Get("Authorization")
+		switch {
+		case r.Host == "kv.vault.azure.net" && auth == "":
+			w.Header().Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/`+labTenant+`", resource="https://vault.azure.net"`)
+			w.WriteHeader(401)
+		case !strings.HasPrefix(auth, "Bearer "+realToken):
+			w.WriteHeader(401)
+		case r.Host == "kv.vault.azure.net":
+			fmt.Fprint(w, `{"value":"fake-secret","id":"https://kv.vault.azure.net/secrets/demo/0123456789abcdef0123456789abcdef","attributes":{"enabled":true}}`)
+		case strings.Contains(strings.ToLower(r.URL.Path), "/resourcegroups"):
+			fmt.Fprintf(w, `{"value":[{"id":"/subscriptions/%s/resourceGroups/rg-lab","name":"rg-lab","location":"eastus"}]}`, labSub)
+		default:
+			fmt.Fprint(w, `{"value":[]}`)
+		}
+	}, "blocked.vault.azure.net", "raw.githubusercontent.com", "dc.services.visualstudio.com")
+	if err := os.WriteFile(filepath.Join(l.d.cfg.ConfigDir, "azureProfile.json"), []byte(profileJSON()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := l.d.macSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"azureProfile.json": files.Profile, "msal_token_cache.json": files.Cache, "ca.pem": files.CA,
+		"config": "[core]\ncollect_telemetry = false\noutput = json\n[auto-upgrade]\nenable = no\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ca := filepath.Join(dir, "ca.pem")
+	run := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, az, args...)
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "AZURE_CONFIG_DIR=" + dir, "AZURE_EXTENSION_DIR=" + filepath.Join(dir, "none"),
+			"HTTPS_PROXY=" + l.addr, "https_proxy=" + l.addr, "REQUESTS_CA_BUNDLE=" + ca, "SSL_CERT_FILE=" + ca,
+		}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run("group", "list", "--query", "[].name", "-o", "tsv"); err != nil || strings.TrimSpace(out) != "rg-lab" {
+		t.Fatalf("az group list: %v\n%s", err, out)
+	}
+	if out, err := run("keyvault", "secret", "show", "--vault-name", "kv", "--name", "demo", "--query", "value", "-o", "tsv"); err != nil || strings.TrimSpace(out) != "fake-secret" {
+		t.Fatalf("az keyvault secret show: %v\n%s", err, out)
+	}
+	if out, err := run("keyvault", "secret", "show", "--vault-name", "blocked", "--name", "demo"); err == nil || !strings.Contains(out, "has no network rule for blocked.vault.azure.net:443") {
+		t.Fatalf("a refused host: %v\n%s", err, out)
+	}
+	if out, err := run("account", "get-access-token", "--query", "accessToken", "-o", "tsv"); err != nil || !strings.Contains(out, placeholderMark) {
+		t.Fatalf("az account get-access-token: %v\n%s", err, out)
+	}
+	err = filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		if b, _ := os.ReadFile(p); bytes.Contains(b, []byte(realToken)) {
+			t.Errorf("%s holds the vault's token", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

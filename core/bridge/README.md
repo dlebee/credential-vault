@@ -63,6 +63,8 @@ App → UI, push:
 | `rules.list` | `Rules` | `vault` |
 | `rules.block` | `Block` | `vault`, `host` (`host:port`) |
 | `rules.unblock` | `Unblock` | `vault`, `host` |
+| `rules.add` | `AddRule` | `vault`, `host`, `minutes` (0: until removed) |
+| `rules.remove` | `RemoveRule` | `vault`, `host` |
 | `vault.processes` | `Processes` | `vault`. The task manager: services, plugin.wasm, daemons (state, PID, uptime, restarts, last exit, recent daemon output) and `problem` for the banner |
 | `system.fileLimit` | `FileLimiter.State` | none. macOS's open-file limit for new processes (launchd's `maxfiles`): `soft`, `hard`, `always` (boot setting installed), `recommended`, `default` |
 | `system.setFileLimit` | `FileLimiter.Set` / `Restore` | `mode` (`session` until restart, `always` at every boot, `off` to put back) and `value` (1024–65536). macOS asks for an administrator password; no timeout |
@@ -98,6 +100,7 @@ Folder installs are refused unless `settings.catalog.developerFolder` is on.
 | `vault.reminder` | unlock window reminder |
 | `plugin.view` | plugin view should be reloaded |
 | `activity.tick` | an open vault, on the activity interval |
+| `rules.changed` | A temporary rule ended or an app's rule was approved (`vault`) |
 | `approval.pending` | Touch ID started by an MCP app (`vault`, `app`, `reason`) |
 | `approval.done` | that MCP Touch ID prompt ended (`vault`) |
 | `loginbox.changed` | the login box opened or closed (`available`, `open`, `vault`, `plugin`) |

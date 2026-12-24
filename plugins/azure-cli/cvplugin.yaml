@@ -1,7 +1,7 @@
 manifest: 1
 id: azure-cli
 name: Azure CLI
-version: "0.1.2"
+version: "0.2.0"
 protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault
@@ -42,7 +42,17 @@ tools:
     check: ["kubelogin", "--version"]
 
 daemons:
-  cli: {}                      # runs az for the tab: sign-in, accounts, AKS list
+  cli:                         # runs az for the tab: sign-in, accounts, AKS list
+    channels:
+      az:                      # az on the Mac: its HTTPS proxy, the vault adds the token
+        type: tcp
+        http: true             # locked: az gets an answer, not a dropped connection
+
+exports:                       # for az on the Mac (placeholder tokens only)
+  - "az/{{vault}}/ca.pem"
+  - "az/{{vault}}/azureProfile.json"
+  - "az/{{vault}}/msal_token_cache.json"
+  - "az/{{vault}}/proxy"
 
 networkRules:
   static:

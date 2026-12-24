@@ -30,6 +30,7 @@ import (
 	loginboxfake "github.com/dlebee/credential-vault/core/fakes/loginbox"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
+	"github.com/dlebee/credential-vault/core/fakes/testhome"
 	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -175,7 +176,14 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(m.Run())
+	removeHome, err := testhome.Use() // never the real ~/.zshrc, ~/.gitconfig or ~/.kube
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "engine:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	removeHome()
+	os.Exit(code)
 }
 
 func requireHello(t *testing.T) (dist, daemon string) {

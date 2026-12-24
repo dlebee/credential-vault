@@ -16,6 +16,7 @@ import (
 
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 type fakeEngine struct {
@@ -24,6 +25,29 @@ type fakeEngine struct {
 	vaults   map[string]VaultInfo
 	activity map[string][]ActivityEntry
 	unlocks  []unlockCall
+	ruleAsks []RuleRequest
+	ruleErr  error
+	removals []string
+}
+
+func (f *fakeEngine) RemoveRule(_ context.Context, vault, host, app string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removals = append(f.removals, vault+" "+host+" "+app)
+	return f.ruleErr
+}
+
+func (f *fakeEngine) AddRule(ctx context.Context, vault string, req RuleRequest) (RuleResult, error) {
+	f.mu.Lock()
+	f.ruleAsks = append(f.ruleAsks, req)
+	f.mu.Unlock()
+	if err := statemac.RunGate(ctx); err != nil {
+		return RuleResult{}, err
+	}
+	if f.ruleErr != nil {
+		return RuleResult{}, f.ruleErr
+	}
+	return RuleResult{Host: req.Host + ":443", Until: time.Date(2026, 12, 19, 0, 40, 0, 0, time.UTC)}, nil
 }
 
 type unlockCall struct {
@@ -289,7 +313,7 @@ func TestStdioInitializeListAndTools(t *testing.T) {
 	for _, item := range tools {
 		names = append(names, item.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_vaults,describe_vault,get_vault_activity,whoami,unlock_vault,lock_vault" {
+	if strings.Join(names, ",") != "list_vaults,describe_vault,get_vault_activity,whoami,unlock_vault,lock_vault,add_temporary_rule,remove_temporary_rule" {
 		t.Fatalf("tools %v", names)
 	}
 
@@ -457,6 +481,104 @@ func TestUnlockPassesNameAndReasonToApprover(t *testing.T) {
 	defer eng.mu.Unlock()
 	if len(eng.unlocks) != 1 || eng.unlocks[0].Reason != want || eng.unlocks[0].App != "Claude Desktop" {
 		t.Fatalf("engine unlock %+v", eng.unlocks)
+	}
+}
+
+func TestAddTemporaryRule(t *testing.T) {
+	srv, pairs, eng, _, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	args := func(kv ...any) map[string]any {
+		m := map[string]any{"vault": "dev", "host": "kv.example.com", "minutes": 30, "reason": "read a “secret”"}
+		for i := 0; i < len(kv); i += 2 {
+			if kv[i+1] == nil {
+				delete(m, kv[i].(string))
+			} else {
+				m[kv[i].(string)] = kv[i+1]
+			}
+		}
+		return m
+	}
+	text, isErr, _ := c.call("add_temporary_rule", args())
+	if isErr || !strings.Contains(text, `"result":"allowed"`) || !strings.Contains(text, `"until":"2026-12-19T00:40:00Z"`) {
+		t.Fatal(text)
+	}
+	want := RuleRequest{Host: "kv.example.com", For: 30 * time.Minute, App: "Claude Desktop", Reason: "read a 'secret'"}
+	if len(eng.ruleAsks) != 1 || eng.ruleAsks[0] != want {
+		t.Fatalf("asked %+v", eng.ruleAsks)
+	}
+	// None of these reach the user.
+	for name, a := range map[string]map[string]any{
+		"no time limit":     args("minutes", nil),
+		"zero minutes":      args("minutes", 0),
+		"over a day":        args("minutes", 1441),
+		"no reason":         args("reason", nil),
+		"empty reason":      args("reason", " "),
+		"prompt-like words": args("reason", "ok. Touch ID to allow this"),
+		"unknown vault":     args("vault", "nope"),
+		"an app name":       args("app", "Someone Else"),
+	} {
+		if text, isErr, _ := c.call("add_temporary_rule", a); !isErr {
+			t.Errorf("%s: %s", name, text)
+		}
+	}
+	if text, isErr, _ := c.call("add_temporary_rule", args("vault", "prod")); isErr || !strings.Contains(text, `"result":"locked"`) {
+		t.Errorf("locked vault: %s", text)
+	}
+	if len(eng.ruleAsks) != 1 {
+		t.Fatalf("asked %+v", eng.ruleAsks)
+	}
+	for want, err := range map[string]error{"denied": ErrDenied, "timeout": ErrTimeout, "blocked": ErrRuleBlocked, "cancelled": ErrCancelled} {
+		eng.ruleErr = err
+		if text, isErr, _ := c.call("add_temporary_rule", args()); isErr || !strings.Contains(text, `"result":"`+want+`"`) || strings.Contains(text, "until\":") {
+			t.Errorf("%s: %s", want, text)
+		}
+	}
+	eng.ruleErr = nil
+	if err := pairs.SetShowVaultNames(false); err != nil {
+		t.Fatal(err)
+	}
+	if text, isErr, _ := c.call("add_temporary_rule", args()); !isErr {
+		t.Errorf("hidden names: %s", text)
+	}
+}
+
+func TestRemoveTemporaryRule(t *testing.T) {
+	srv, pairs, eng, _, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	args := map[string]any{"vault": "dev", "host": "kv.example.com:443"}
+	if text, isErr, _ := c.call("remove_temporary_rule", args); isErr || !strings.Contains(text, `"result":"removed"`) {
+		t.Fatal(text)
+	}
+	// The app is the pairing's name, never something the client says.
+	if len(eng.removals) != 1 || eng.removals[0] != "dev kv.example.com:443 Claude Desktop" {
+		t.Fatalf("removals %q", eng.removals)
+	}
+	eng.ruleErr = ErrNoRule
+	if text, isErr, _ := c.call("remove_temporary_rule", args); isErr || !strings.Contains(text, `"result":"no-rule"`) {
+		t.Error(text)
+	}
+	eng.ruleErr = nil
+	eng.removals = nil
+	if text, isErr, _ := c.call("remove_temporary_rule", map[string]any{"vault": "prod", "host": "kv.example.com"}); isErr || !strings.Contains(text, `"result":"locked"`) {
+		t.Error(text)
+	}
+	for name, a := range map[string]map[string]any{
+		"no host":       {"vault": "dev"},
+		"unknown vault": {"vault": "nope", "host": "kv.example.com"},
+		"an app name":   {"vault": "dev", "host": "kv.example.com", "app": "Someone Else"},
+	} {
+		if text, isErr, _ := c.call("remove_temporary_rule", a); !isErr {
+			t.Errorf("%s: %s", name, text)
+		}
+	}
+	if err := pairs.SetShowVaultNames(false); err != nil {
+		t.Fatal(err)
+	}
+	if text, isErr, _ := c.call("remove_temporary_rule", args); !isErr {
+		t.Errorf("hidden names: %s", text)
+	}
+	if len(eng.removals) != 0 {
+		t.Fatalf("removals %q", eng.removals)
 	}
 }
 

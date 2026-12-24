@@ -10,7 +10,9 @@ import {
   formatBytes,
   formatClock,
   formatMemory,
+  endsIn,
   kindLabel,
+  ruleHost,
   pick,
   pluginId,
   pluginName,
@@ -800,7 +802,7 @@ function AuditTable({ entries, loading }) {
   );
 }
 
-const RULE_KIND_ORDER = { fixed: 0, "your value": 1, asked: 2, blocked: 3 };
+const RULE_KIND_ORDER = { fixed: 0, "your value": 1, asked: 2, yours: 3, blocked: 4 };
 
 /** sortRules orders the Rules table by one column, host breaking ties. */
 export function sortRules(rules, { col, dir }) {
@@ -820,9 +822,9 @@ export function sortRules(rules, { col, dir }) {
   });
 }
 
-export function RulesScreen({ vault, rules, loading, error, pendingHost, now, onKeep, onLock, pending, locked, onUnlock, onBlock, onUnblock, onDismissError }) {
+export function RulesScreen({ vault, rules, loading, error, pendingHost, now, onKeep, onLock, pending, locked, onUnlock, onBlock, onUnblock, onAdd, onRemove, onDismissError }) {
   const name = vaultName(vault);
-  // Sorted by kind first (fixed, your value, asked, blocked), then host.
+  // Sorted by kind first (fixed, your value, asked, yours, blocked), then host.
   // Any header sorts by that column; clicking it again reverses.
   const [sort, setSort] = useState({ col: "kind", dir: 1 });
   const list = sortRules(asArray(rules), sort);
@@ -847,8 +849,13 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
       ) : (
         <>
           <p class="mut rules-intro">
-            The only internet hosts {name} may reach; their traffic is on the Activity tab. A rule can't be removed, only blocked.
+            The only internet hosts {name} may reach; their traffic is on the Activity tab. A plugin's rule can't be removed, only blocked.
           </p>
+          <div class="row-actions" style={{ justifyContent: "flex-start" }}>
+            <button type="button" class="btn s" onClick={onAdd}>
+              Add rule…
+            </button>
+          </div>
           <div class="rules-legend mut">
             <span title="Listed by the plugin and approved when you added it">
               <span class="badge r">fixed</span> plugin's own
@@ -858,6 +865,9 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
             </span>
             <span title="Approved by you, one at a time">
               <span class="badge w">asked</span> approved by you
+            </span>
+            <span title="Added by you, or by an app with your approval. It can end by itself, and you can remove it.">
+              <span class="badge">yours</span> added by you
             </span>
             <span title="Refused and never asked about again. Unblocking asks for your approval.">
               <span class="badge e">blocked</span> refused
@@ -888,7 +898,8 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                     // such as azure-cli for a cluster Kubernetes added, or
                     // for Azure DevOps that Git added.
                     const via = asArray(pick(r, "via", "Via")).join(", ");
-                    const plugins = asArray(pick(r, "plugins", "Plugins")).join(", ");
+                    const plugins = asArray(pick(r, "plugins", "Plugins")).join(", ") || (r.manual ? r.app || "you" : "");
+                    const how = r.expiresAt && !blocked ? endsIn(r.expiresAt, now) : pick(r, "how", "How");
                     return (
                       <tr key={host}>
                         <td class="mono clip" title={host} style={blocked ? { textDecoration: "line-through" } : undefined}>
@@ -897,14 +908,14 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                         <td class="mut clip" title={plugins}>
                           {plugins}
                         </td>
-                        <td class="mut clip" title={via || "the plugin's own"}>
+                        <td class="mut clip" title={via || (kind === "yours" ? "no plugin" : "the plugin's own")}>
                           {via || "—"}
                         </td>
                         <td>
                           <span class={"badge " + (kind === "fixed" ? "r" : kind === "asked" ? "w" : kind === "blocked" ? "e" : "")}>{kind}</span>
                         </td>
-                        <td class="mut clip" title={pick(r, "how", "How")}>
-                          {pick(r, "how", "How")}
+                        <td class="mut clip" title={r.expiresAt && !blocked ? how + " (" + pick(r, "how", "How") + ")" : how}>
+                          {how}
                         </td>
                         <td style={{ textAlign: "right" }}>
                           {blocked ? (
@@ -919,6 +930,10 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                             <a href={href("DVaultSettings", name)} class="btn q s">
                               Edit value
                             </a>
+                          ) : kind === "yours" ? (
+                            <button type="button" class="btn s d" onClick={() => onRemove(host)}>
+                              Remove
+                            </button>
                           ) : (
                             <button type="button" class="btn s d" onClick={() => onBlock(host)}>
                               Block
@@ -936,6 +951,74 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
       )}
       </TabPanel>
     </main>
+  );
+}
+
+const RULE_TIMES = [
+  { value: "15", label: "15 minutes" },
+  { value: "60", label: "1 hour" },
+  { value: "480", label: "8 hours" },
+  { value: "1440", label: "24 hours" },
+  { value: "0", label: "Until I remove it" },
+];
+
+/** AddRuleDialog adds a rule no plugin owns, for a while or until removed. */
+export function AddRuleDialog({ vault, pending, error, onAdd, onClose, onDismissError }) {
+  const [text, setText] = useState("");
+  const [minutes, setMinutes] = useState("60");
+  const host = ruleHost(text);
+  const submit = () => {
+    if (host && !pending) onAdd(host, Number(minutes));
+  };
+  useEffect(() => {
+    if (pending) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [pending, onClose]);
+  return (
+    <div class="dialog-back">
+      <div class="dialog" role="dialog" aria-label="Add a rule">
+        <h2 class="h">Add a rule</h2>
+        <p class="mut small">Every plugin in {vault} can reach this host.</p>
+        {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+        <label>
+          <span class="lbl">Host</span>
+          <input
+            class="inp mono"
+            value={text}
+            autoFocus
+            spellcheck={false}
+            autocapitalize="off"
+            autocomplete="off"
+            placeholder="myvault.vault.azure.net"
+            aria-describedby="add-rule-hint"
+            onInput={(e) => setText(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") submit();
+            }}
+          />
+        </label>
+        <p id="add-rule-hint" class="mut small">
+          {text && !host ? "Use a host name, such as api.example.com or *.example.com. IP addresses are not allowed." : "Port 443 unless you add another, such as :8443. TLS connections only."}
+        </p>
+        <SettingSelect id="rule-time" label="Allow for" value={minutes} options={RULE_TIMES} onChange={setMinutes} />
+        {pending ? (
+          <p role="status">{waitingFor()}</p>
+        ) : (
+          <div class="row-actions">
+            <button type="button" class="btn q" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" class="btn p" onClick={submit} disabled={!host}>
+              {withMethod("Add")}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

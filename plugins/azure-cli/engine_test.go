@@ -5,12 +5,16 @@ package azurecli_test
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,8 +141,13 @@ func TestEngineAzureCLIFlow(t *testing.T) {
 		return inet.DialContext(ctx, network, net.JoinHostPort(host, "443"))
 	}
 
+	t.Setenv("HOME", filepath.Join(root, "home")) // the switch edits ~/.zshrc
+	if err := os.MkdirAll(filepath.Join(root, "home"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	eng, err := engine.New(engine.Config{
 		Root:        root,
+		Helper:      cliBin,
 		Approver:    bio,
 		Sealer:      enc,
 		Hypervisor:  hyper,
@@ -222,8 +231,67 @@ func TestEngineAzureCLIFlow(t *testing.T) {
 		t.Fatalf("subscription form still in the view %s", view)
 	}
 
+	// az on the Mac: off until the person switches it on, which takes their
+	// approval.
+	if raw, err := os.ReadFile(filepath.Join(root, "exports", "azure-cli", "az", "prod", "proxy")); err != nil || len(raw) != 0 {
+		t.Fatalf("before the switch: %q %v", raw, err)
+	}
+	on := true
+	approveN(t, bio, 1)
+	view, err = eng.PluginEvent(context.Background(), "prod", "azure-cli", protocol.UIParams{Kind: protocol.UIToggle, ID: "az-on-mac", On: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(view), "CV_VAULT=prod") {
+		t.Fatalf("after the switch %s", view)
+	}
+
+	// The files for az on the Mac are there, and the channel they name
+	// reaches the proxy in the vault, which answers sign-in itself.
+	exported := func(name string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(root, "exports", "azure-cli", "az", "prod", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	if !strings.Contains(exported("azureProfile.json"), "lab@example.com") || !strings.Contains(exported("msal_token_cache.json"), "cv-placeholder-") {
+		t.Fatal("the files for az on the Mac are not the signed-in account's")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(exported("ca.pem"))) {
+		t.Fatal("no certificate for az on the Mac")
+	}
+	proxy, err := url.Parse(strings.TrimSpace(exported("proxy")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool}, DisableKeepAlives: true}}
+	resp, err := mac.Get("https://login.microsoftonline.com/common/discovery/instance?api-version=1.1")
+	if err != nil {
+		t.Fatalf("through the channel: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("through the channel: %s", resp.Status)
+	}
+	// The vault's own network rules decide the rest.
+	resp, err = mac.Get("https://no-rule.vault.azure.net/secrets")
+	if err != nil {
+		t.Fatalf("a host without a rule: %v", err)
+	}
+	said, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(said), "vault prod has no network rule for no-rule.vault.azure.net:443") {
+		t.Fatalf("a host without a rule: %s %s", resp.Status, said)
+	}
+
 	if err := eng.Lock("prod"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := mac.Get("https://login.microsoftonline.com/common/discovery/instance"); err == nil {
+		t.Fatal("a locked vault still answers az")
 	}
 	view, err = eng.PluginView(context.Background(), "prod", "azure-cli")
 	if err != nil {

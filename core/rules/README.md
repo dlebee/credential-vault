@@ -2,17 +2,20 @@
 
 Network allowlist for each vault. A rule is a host and port, or a `*.domain` wildcard and a port, plus the plugins that listed it or asked for it. The egress proxy asks `Allowed` before a daemon connects. This package does not open connections.
 
-Three kinds, matching the rules screen:
+Four kinds, matching the rules screen:
 
 | Kind | Where it comes from | When it is approved |
 | --- | --- | --- |
 | `fixed` | A static manifest line with no variable | At install, by the installer |
 | `variable` | A static line filled from a variable, such as git hosts | At install, and again on each change |
 | `asked` | `askHost` from a plugin with `networkRules.dynamic` | Touch ID, one host at a time |
+| `manual` | `Add`: the person, or a paired app the person approves. No plugin | Touch ID, one host at a time |
 
-The screen calls `variable` "your value". `Blocked` is a separate flag. While it is set, `How` reads as a block ("You blocked it, …") and the screen shows the blocked badge in place of the kind.
+The screen calls `variable` "your value" and `manual` "yours". `Blocked` is a separate flag. While it is set, `How` reads as a block ("You blocked it, …") and the screen shows the blocked badge in place of the kind.
 
-Rules are not deleted one at a time. Block refuses a host. Unblock asks for Touch ID. Fixed and variable rules for a plugin disappear when that plugin is removed, or when a variable change no longer lists them. An asked rule stays after the plugin is removed, so installing it again does not ask a second time.
+A manual rule can have an end (`ExpiresAt`), up to `MaxManualTTL` after its approval. At the end it allows nothing: every read of the file leaves an expired claim out, so no timer has to run for new connections to be refused. `Expire` cleans the file, records the end and returns when the next rule ends; the engine calls it at least every 30 seconds while the vault is open, then rechecks live connections. `Expire` never prompts.
+
+A plugin's rules are not deleted one at a time; `Remove` deletes manual rules only. Block refuses a host. Unblock asks for Touch ID. Fixed and variable rules for a plugin disappear when that plugin is removed, or when a variable change no longer lists them. An asked rule stays after the plugin is removed, so installing it again does not ask a second time.
 
 ```bash
 go test -race -count=1 -tags fakes ./core/rules/...
@@ -32,6 +35,8 @@ err = s.ApplyInstall("prod", manifest, map[string][]string{
 })
 
 rule, err := s.Ask(ctx, "prod", "kubernetes", "kubed", "aks.example.com", "Allow cluster aks")
+rule, err = s.Add(ctx, "prod", rules.AddRequest{Host: "kv.example.com", For: 30 * time.Minute})
+err = s.Remove("prod", "kv.example.com:443")
 err = s.Block("prod", "github.com:443")
 err = s.Unblock(ctx, "prod", "github.com:443")
 err = s.SetVariable(ctx, "prod", "git", "hosts", []string{"gitlab.example.com"})
@@ -49,6 +54,8 @@ rules.Match("*.example.com:443", "a.b.example.com", 443) // true
 
 `Ask` is only for a plugin whose manifest sets `networkRules.dynamic`. Otherwise it returns `ErrNotDynamic` and does not prompt. `host` is a concrete name or `name:port`. A missing port means 443. A wildcard or an IP returns an error and does not prompt. A destination that matches a blocked rule returns `ErrBlocked` and does not prompt. A destination the plugin may already reach returns that rule and does not prompt. The Touch ID sentence is `Allow <plugin name> in <vault> to reach <host:port>. <reason>`.
 
+`Add` takes a name, `name:port` or `*.domain:port`, and a time limit in whole minutes (zero is until removed). A request with `App` set must have a time limit and one exact host. A host already allowed for as long, or longer, returns that rule and does not prompt. A host a blocked rule covers returns `ErrBlocked` and does not prompt. The sentence is `Allow vault <vault> to reach <host:port> for <time>`, then `<app> asked: “<reason>”` for an app. `Remove` does not prompt; a rule only plugins claim is `ErrNotManual`, a blocked one is `ErrBlocked`.
+
 `Block` takes the rule's own `host:port`, not a destination that merely matches a wildcard. It does not prompt. Blocking a rule that is already blocked does nothing. `Unblock` prompts. A rule that is not blocked returns `ErrNotBlocked` without a prompt.
 
 `SetVariable` checks the new values with `ExpandStaticRules` before the prompt. The sentence names every host the plugin gains or drops. The same value list, in the same order, returns without a prompt. Cancel, timeout, and an unavailable sensor return `ErrNotApproved` and leave the vault as it was.
@@ -57,7 +64,7 @@ rules.Match("*.example.com:443", "a.b.example.com", 443) // true
 
 `List` returns a copy, sorted by host.
 
-Sentinels, wrapped with context: `ErrNotApproved`, `ErrNotDynamic`, `ErrBlocked`, `ErrNotInstalled`, `ErrInstalled`, `ErrNoRule`, `ErrNotBlocked`, `ErrIP`, `ErrConflict`, `ErrUnknownDaemon`.
+Sentinels, wrapped with context: `ErrNotApproved`, `ErrNotDynamic`, `ErrBlocked`, `ErrNotInstalled`, `ErrInstalled`, `ErrNoRule`, `ErrNotBlocked`, `ErrIP`, `ErrConflict`, `ErrUnknownDaemon`, `ErrNotManual`.
 
 Every change appends one audit record before the call returns. If the append fails, the rules file is restored to the bytes it had before the call. Kinds:
 
@@ -69,6 +76,9 @@ Every change appends one audit record before the call returns. If the append fai
 | `rules.unblock` | A block was cleared |
 | `rules.variable` | A variable was saved |
 | `rules.remove` | A plugin was removed |
+| `rules.add` | A manual rule was approved and stored, with its end and the app that asked |
+| `rules.delete` | A manual rule was removed |
+| `rules.expire` | A manual rule's time was up. Written by the next change to the file |
 
 `LogFunc` must return the same `*audit.Log` for a vault for as long as the store uses it. Two logs on one directory are not safe.
 
@@ -88,7 +98,7 @@ A `Store` is safe for concurrent callers. Ask, Unblock, and SetVariable drop the
 
 Rules are defined by plugins, not by daemons. `Allowed` checks that the daemon is one the calling plugin declared, then applies the vault's rules. Kubernetes, for example, declares no hosts: Azure CLI, DigitalOcean and Linode bring their API hosts and the cluster addresses they ask for, and kubectl and kubed use them. The daemon name is the label the egress proxy presents.
 
-When several plugins claim one host, `Kind` is `fixed` if any claim is fixed, otherwise `variable` if any claim is variable, otherwise `asked`. `Plugins` holds plugin ids, sorted. The screen's "For" column is those plugins' display names. `github.com:443` claimed by GitHub CLI (fixed) and Git (a hosts value) is one rule, kind `fixed`, how "At install".
+When several plugins claim one host, `Kind` is `fixed` if any claim is fixed, otherwise `variable` if any claim is variable, otherwise `asked` if any claim is asked, otherwise `manual`. `Plugins` holds plugin ids, sorted. The screen's "For" column is those plugins' display names. `github.com:443` claimed by GitHub CLI (fixed) and Git (a hosts value) is one rule, kind `fixed`, how "At install".
 
 ## On disk
 
@@ -120,11 +130,11 @@ The manifest object below is shortened. The file stores the whole manifest.
 }
 ```
 
-`manifest` is the plugin manifest stored so a later `SetVariable` can call `ExpandStaticRules`. `sources` is one claim per plugin. `kind` and `how` on the rule are derived from the claims, except while the rule is blocked and has no claims left: then they keep the last values, and `List` still shows the block sentence. `How` in the file is the unblocked text. `List` replaces it with "You blocked it, …" when `blocked` is set.
+`manifest` is the plugin manifest stored so a later `SetVariable` can call `ExpandStaticRules`. `sources` is one claim per plugin, plus at most one `manual` claim with no plugin. `kind` and `how` on the rule are derived from the claims, except while the rule is blocked and has no claims left: then they keep the last values, and `List` still shows the block sentence. `How` in the file is the unblocked text. `List` replaces it with "You blocked it, …" when `blocked` is set.
 
 Times in `How` use `2 Jan 2006 15:04 UTC`. `AddedAt` is RFC3339 UTC.
 
-A file whose fixed and variable claims are not exactly what the stored manifests expand to is rejected. An asked claim is not re-derived. Version must be 1. Unknown JSON fields are rejected.
+A file whose fixed and variable claims are not exactly what the stored manifests expand to is rejected. Asked and manual claims are not re-derived. Version must be 1. Unknown JSON fields are rejected.
 
 ## Decisions
 

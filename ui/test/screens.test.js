@@ -1,3 +1,4 @@
+import { endsIn, ruleHost } from "../src/format.js";
 import { setAuthName } from "../src/authname.js";
 import { describe, expect, it, beforeEach } from "vitest";
 import { mount, text, waitFor } from "./helpers.jsx";
@@ -158,13 +159,48 @@ describe("screens", () => {
 
   it("renders rules with Block and Unblock", async () => {
     const { root, bridge } = await mount("#/DRules/prod");
-    await waitFor(() => text(root).includes("Rules can't be removed"));
+    await waitFor(() => text(root).includes("rule can't be removed"));
     expect(text(root)).toContain("Block");
     expect(text(root)).toContain("Unblock");
     bridge.state.delay = 200;
     const unblock = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Unblock"));
     unblock.click();
     await waitFor(() => text(root).includes("waiting for Touch ID") || text(root).includes("Waiting for Touch ID"));
+  });
+
+  it("adds a rule for a while and removes it", async () => {
+    const { root, bridge } = await mount("#/DRules/prod");
+    const button = (label) => [...root.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith(label));
+    await waitFor(() => button("Add rule"));
+    button("Add rule").click();
+    await waitFor(() => root.querySelector("[role=dialog]"));
+    const dialog = root.querySelector("[role=dialog]");
+    const input = dialog.querySelector("input");
+    const add = () => [...dialog.querySelectorAll("button")].find((b) => b.textContent.startsWith("Add"));
+    const type = (v) => {
+      input.value = v;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    type("10.0.0.1");
+    await waitFor(() => text(dialog).includes("IP addresses are not allowed"));
+    expect(add().disabled).toBe(true);
+    type("https://KV.example.com/secrets");
+    await waitFor(() => !add().disabled);
+    add().click();
+    await waitFor(() => !root.querySelector("[role=dialog]") && text(root).includes("kv.example.com:443"));
+    expect(bridge.state.rules.prod.at(-1).host).toBe("kv.example.com:443");
+    const row = [...root.querySelectorAll("tr")].find((r) => r.textContent.includes("kv.example.com"));
+    expect(row.textContent).toContain("yours");
+    expect(row.textContent).toMatch(/ends in (1 h|\d+ min)/);
+    [...row.querySelectorAll("button")].find((b) => b.textContent.includes("Remove")).click();
+    await waitFor(() => !text(root).includes("kv.example.com"));
+  });
+
+  it("reads a typed host", () => {
+    expect(ruleHost("a.example.com")).toBe("a.example.com:443");
+    expect(ruleHost(" *.Example.com:8443 ")).toBe("*.example.com:8443");
+    for (const bad of ["", "localhost", "*", "1.2.3.4", "a.example.com:0", "a.example.com:70000", "a b.com", "*.*.com"]) expect(ruleHost(bad)).toBe("");
+    expect(endsIn("2026-12-24T12:00:00Z", Date.parse("2026-12-24T10:30:00Z"))).toBe("ends in 1 h 30 min");
   });
 
   it("renders vault settings", async () => {

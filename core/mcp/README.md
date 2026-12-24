@@ -9,6 +9,8 @@ The released Claude Desktop extension is not rewritten. It still:
 - speaks JSON-RPC 2.0 over stdio, with the same protocol-version negotiation as the previous server
 - calls the same tools, with the same input schemas: `list_vaults`, `describe_vault`, `unlock_vault`, `lock_vault`, `whoami`, `get_vault_activity`
 
+It also serves two tools the previous server did not have, `add_temporary_rule` and `remove_temporary_rule`.
+
 ```bash
 go vet ./core/mcp/...
 go test -race -count=1 -tags fakes ./core/mcp/...
@@ -52,8 +54,9 @@ The setting "Let paired apps see vault names" defaults on. When it is off, `list
 
 - Stdio is newline-delimited JSON-RPC 2.0, matching the previous helper. Protocol versions offered: 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05. An unknown asked version answers 2025-06-18.
 - The pairing code is a `--token-file` argument, not an MCP message, so it never enters a model's transcript. The helper process is started by the app; this package reads the file and serves stdio.
-- Tool names, descriptions, annotations and input schemas are copied from `src/cmd/cv/mcp.go`. A test compares our list to that file.
+- Tool names, descriptions, annotations and input schemas are copied from `src/cmd/cv/mcp.go`. A test compares our list to that file; tools added since are listed in the test.
 - Unlock builds `unlock vault “<name>” for <window> because <paired app> asked: “<reason>”` and passes that sentence to `Engine.Unlock`. The engine (or a test fake) shows it on the approver. The client's reason is cleaned and refused if it looks like prompt text.
+- `add_temporary_rule` needs an open vault, a time limit and one exact host. The rule store writes the prompt from the request, so the app's words are always quoted as the app's. `remove_temporary_rule` removes only a rule that the same pairing name asked for, without approval. An app cannot touch any other rule, or block or unblock one.
 - Pairing asks Touch ID, matching the approved Paired apps screen. The previous app paired without a prompt.
 - HTTP on localhost is not in this package. The released Desktop extension uses stdio.
 - No socket between helper and app yet. The rewrite plan puts that in the macOS app; this package is the stdio server the helper speaks.

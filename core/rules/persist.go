@@ -118,13 +118,19 @@ func (s *Store) loadAs(vault string, verify bool) (*fileState, error) {
 	if err := st.validate(); err != nil {
 		return nil, fmt.Errorf("rules: load %s: %w", vault, err)
 	}
+	now, err := s.now()
+	if err != nil {
+		return nil, err
+	}
+	st.dropExpired(now)
 	return st, nil
 }
 
-// commit writes st and appends an audit entry. If the audit append fails,
+// commit writes st and appends its audit entries, first one for each
+// manual rule that ran out since the last write. If an append fails,
 // the previous file bytes are restored. before is nil when the vault has
 // no file yet; restore then removes the file just written.
-func (s *Store) commit(vault string, st *fileState, e audit.Entry) error {
+func (s *Store) commit(vault string, st *fileState, entries ...audit.Entry) error {
 	path, err := s.path(vault)
 	if err != nil {
 		return err
@@ -154,12 +160,19 @@ func (s *Store) commit(vault string, st *fileState, e audit.Entry) error {
 	if err := writeAtomic(path, st); err != nil {
 		return fmt.Errorf("rules: save %s: %w", vault, err)
 	}
-	if err := s.append(vault, e); err != nil {
-		if rerr := restore(path, before); rerr != nil {
-			return fmt.Errorf("rules: audit: %w; restore: %v", err, rerr)
-		}
-		return fmt.Errorf("rules: audit: %w", err)
+	var ended []audit.Entry
+	for _, host := range st.expired {
+		ended = append(ended, audit.Entry{Vault: vault, Kind: EventExpire, Fields: map[string]string{"host": host}})
 	}
+	for _, e := range append(ended, entries...) {
+		if err := s.append(vault, e); err != nil {
+			if rerr := restore(path, before); rerr != nil {
+				return fmt.Errorf("rules: audit: %w; restore: %v", err, rerr)
+			}
+			return fmt.Errorf("rules: audit: %w", err)
+		}
+	}
+	st.expired = nil
 	return nil
 }
 

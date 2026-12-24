@@ -128,7 +128,7 @@ func engineRoot(t *testing.T) string {
 
 // NewHarness starts a real engine on a real hypervisor. Touch ID and the
 // Secure Enclave are fakes, so no dialog is shown.
-func NewHarness(t *testing.T) *Harness {
+func NewHarness(t *testing.T, opts ...func(*engine.Config)) *Harness {
 	t.Helper()
 	root := engineRoot(t)
 	bio := biofake.New()
@@ -138,7 +138,7 @@ func NewHarness(t *testing.T) *Harness {
 		Images: imagesDir(t),
 		LogDir: root,
 	})}
-	eng, err := engine.New(engine.Config{
+	cfg := engine.Config{
 		Root:        root,
 		Approver:    bio,
 		Sealer:      enc,
@@ -148,7 +148,11 @@ func NewHarness(t *testing.T) *Harness {
 		Resolver:    net.DefaultResolver,
 		Arch:        runtime.GOARCH,
 		Sources:     &toolsrc.Resolver{},
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	eng, err := engine.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

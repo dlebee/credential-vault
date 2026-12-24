@@ -44,6 +44,11 @@ digitalocean, and linode:
 Azure CLI is installed with optional kubelogin so that tool's check
 runs too. Git is planned with `hosts: [github.com]`.
 
+`TestHostAzThroughVault` turns on "Use this sign-in for az in Terminal"
+(with a temporary HOME), then sends requests the way az on the Mac does.
+A host without a rule is refused by name, a temporary rule opens it, and
+removing the rule closes it again. No Azure account is used.
+
 Regression tests, one VM each:
 
 - `TestCreateVaultEmptyDiskUnlocks` — a vault made by `CreateVault`

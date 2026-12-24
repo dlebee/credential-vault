@@ -1,0 +1,228 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/appsock"
+)
+
+// azMac is a Mac with the wrapper switched on: <root>/bin/az leads to this
+// helper, and the person's own az is a script that says what it was given.
+type azMac struct {
+	root, home, own string
+	env             []string
+}
+
+func newAZMac(t *testing.T, vaults ...appsock.Vault) *azMac {
+	t.Helper()
+	root := startFakeApp(t, &fakeApp{status: appsock.Status{Version: "test", Vaults: vaults}})
+	m := &azMac{root: root, home: t.TempDir(), own: t.TempDir()}
+	helper := filepath.Join(t.TempDir(), "cv")
+	if out, err := exec.Command("go", "build", "-o", helper, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	if err := os.Mkdir(filepath.Join(root, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(helper, filepath.Join(root, "bin", "az")); err != nil {
+		t.Fatal(err)
+	}
+	m.ownAZ(t, "#!/bin/sh\necho \"own az: $*\"\nenv\nexit 7\n")
+	m.env = []string{"HOME=" + m.home, "PATH=" + filepath.Join(root, "bin") + ":" + m.own + ":/usr/bin:/bin"}
+	return m
+}
+
+func (m *azMac) ownAZ(t *testing.T, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(m.own, "az"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// export is what the plugin writes for one vault.
+func (m *azMac) export(t *testing.T, vault string, files map[string]string) {
+	t.Helper()
+	dir := azExports(m.root, vault)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]string{"proxy": "http://127.0.0.1:41020\n", "ca.pem": "ca", "azureProfile.json": "profile of " + vault, "msal_token_cache.json": "cache"}
+	for k, v := range files {
+		all[k] = v
+	}
+	for k, v := range all {
+		if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (m *azMac) az(t *testing.T, extra []string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", append([]string{"-c", `az "$@"`, "sh"}, args...)...)
+	cmd.Env = append(append([]string(nil), m.env...), extra...)
+	done := time.AfterFunc(30*time.Second, func() { _ = cmd.Process.Kill() })
+	defer done.Stop()
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if err != nil && !errors.As(err, &ee) {
+		t.Fatal(err)
+	}
+	return string(out), cmd.ProcessState.ExitCode()
+}
+
+func vaultState(name, state string) appsock.Vault {
+	return appsock.Vault{Name: name, State: state}
+}
+
+func TestAZPicksTheVault(t *testing.T) {
+	m := newAZMac(t, vaultState("dev", "open"), vaultState("prod", "open"), vaultState("old", "locked"), vaultState("git", "open"))
+	ownRun := func(out string, code int) bool {
+		return code == 7 && strings.Contains(out, "own az: group list") && !strings.Contains(out, "AZURE_CONFIG_DIR=") && !strings.Contains(out, "PROXY=")
+	}
+	if out, code := m.az(t, nil, "group", "list"); !ownRun(out, code) {
+		t.Fatalf("no vault serves az: %d\n%s", code, out)
+	}
+	m.export(t, "old", nil)
+	if out, code := m.az(t, nil, "group", "list"); !ownRun(out, code) {
+		t.Fatalf("only a locked vault: %d\n%s", code, out)
+	}
+	m.export(t, "dev", nil)
+	out, code := m.az(t, nil, "group", "list")
+	if code != 7 || !strings.Contains(out, "own az: group list") {
+		t.Fatalf("one open vault: %d\n%s", code, out)
+	}
+	exp, dir := azExports(m.root, "dev"), filepath.Join(m.root, "az-mac", "dev")
+	for _, want := range []string{
+		"AZURE_CONFIG_DIR=" + dir, "AZURE_EXTENSION_DIR=" + filepath.Join(m.home, ".azure", "cliextensions"),
+		"HTTPS_PROXY=http://127.0.0.1:41020", "https_proxy=http://127.0.0.1:41020", "REQUESTS_CA_BUNDLE=" + exp + "/ca.pem",
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("az did not get %s", want)
+		}
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "azureProfile.json")); string(raw) != "profile of dev" {
+		t.Errorf("profile %q", raw)
+	}
+	if _, err := os.Lstat(filepath.Join(m.home, ".azure")); err == nil {
+		t.Error("made ~/.azure")
+	}
+
+	m.export(t, "prod", nil)
+	if out, code := m.az(t, nil, "group", "list"); code != 1 || strings.Contains(out, "own az:") || !strings.Contains(out, "dev and prod") || !strings.Contains(out, "CV_VAULT=dev") {
+		t.Fatalf("two open vaults: %d\n%s", code, out)
+	}
+	if out, code := m.az(t, []string{"CV_VAULT=prod"}, "group", "list"); code != 7 || !strings.Contains(out, "AZURE_CONFIG_DIR="+filepath.Join(m.root, "az-mac", "prod")) {
+		t.Fatalf("CV_VAULT=prod: %d\n%s", code, out)
+	}
+	for name, says := range map[string]string{"old": "vault old is locked", "git": "has no Azure CLI", "nope": "no such vault"} {
+		if out, code := m.az(t, []string{"CV_VAULT=" + name}, "group", "list"); code != 1 || !strings.Contains(out, says) || strings.Contains(out, "own az:") {
+			t.Errorf("CV_VAULT=%s: %d\n%s", name, code, out)
+		}
+	}
+	// A folder the person chose is the person's choice.
+	if out, code := m.az(t, []string{"AZURE_CONFIG_DIR=/elsewhere"}, "group", "list"); code != 7 || !strings.Contains(out, "AZURE_CONFIG_DIR=/elsewhere\n") || strings.Contains(out, "PROXY=") {
+		t.Errorf("AZURE_CONFIG_DIR: %d\n%s", code, out)
+	}
+}
+
+func TestAZRefusals(t *testing.T) {
+	m := newAZMac(t, vaultState("dev", "open"))
+	m.export(t, "dev", nil)
+	for _, args := range [][]string{{"login"}, {"logout"}, {"account", "clear"}} {
+		if out, code := m.az(t, nil, args...); code != 1 || strings.Contains(out, "own az:") || !strings.Contains(out, "Azure CLI tab") {
+			t.Errorf("az %v: %d\n%s", args, code, out)
+		}
+	}
+	m.export(t, "dev", map[string]string{"azureProfile.json": "", "msal_token_cache.json": ""})
+	if out, code := m.az(t, nil, "group", "list"); code != 1 || !strings.Contains(out, "vault dev is not signed in to Azure") {
+		t.Errorf("signed out: %d\n%s", code, out)
+	}
+	if err := os.Remove(filepath.Join(m.own, "az")); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := m.az(t, nil, "group", "list"); code != 1 || !strings.Contains(out, "brew install azure-cli") {
+		t.Errorf("no az: %d\n%s", code, out)
+	}
+}
+
+// Without the app there is no open vault, and az is the person's.
+func TestAZWithoutTheApp(t *testing.T) {
+	m := newAZMac(t, vaultState("dev", "open"))
+	m.export(t, "dev", nil)
+	if err := os.Remove(filepath.Join(m.root, "run", "app.sock")); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := m.az(t, nil, "group", "list"); code != 7 || strings.Contains(out, "AZURE_CONFIG_DIR=") {
+		t.Errorf("%d\n%s", code, out)
+	}
+	if out, code := m.az(t, []string{"CV_VAULT=dev"}, "group", "list"); code != 1 || !strings.Contains(out, "did not answer") {
+		t.Errorf("CV_VAULT: %d\n%s", code, out)
+	}
+}
+
+// An az of the person's that starts az again, and a second link to the
+// helper on PATH, both end at the person's az.
+func TestAZNeverComesBack(t *testing.T) {
+	m := newAZMac(t, vaultState("dev", "open"))
+	second := t.TempDir()
+	if err := os.Symlink(filepath.Join(m.root, "bin", "az"), filepath.Join(second, "az")); err != nil {
+		t.Fatal(err)
+	}
+	real := t.TempDir()
+	if err := os.WriteFile(filepath.Join(real, "az"), []byte("#!/bin/sh\necho real az\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The first own az is a script that looks az up on PATH after itself.
+	m.ownAZ(t, "#!/bin/sh\necho script\nPATH=\"${PATH#*"+filepath.Base(m.own)+":}\" exec az \"$@\"\n")
+	m.env = []string{"HOME=" + m.home, "PATH=" + strings.Join([]string{filepath.Join(m.root, "bin"), second, m.own, filepath.Join(m.root, "bin"), second, real, "/usr/bin", "/bin"}, ":")}
+	for _, serve := range []bool{false, true} {
+		if serve {
+			m.export(t, "dev", nil)
+		}
+		if out, code := m.az(t, nil, "version"); code != 0 || out != "script\nreal az\n" {
+			t.Errorf("vault %v: %d\n%s", serve, code, out)
+		}
+	}
+}
+
+// What az changed in its folder stays until the vault's side changes.
+func TestAZFolderKeepsAZsChanges(t *testing.T) {
+	m := newAZMac(t, vaultState("dev", "open"))
+	m.export(t, "dev", nil)
+	profile := filepath.Join(m.root, "az-mac", "dev", "azureProfile.json")
+	m.az(t, nil, "version")
+	if err := os.WriteFile(profile, []byte("another default"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.az(t, nil, "version")
+	if raw, _ := os.ReadFile(profile); string(raw) != "another default" {
+		t.Errorf("az's change was lost: %q", raw)
+	}
+	m.export(t, "dev", map[string]string{"azureProfile.json": "new subscriptions"})
+	m.az(t, nil, "version")
+	if raw, _ := os.ReadFile(profile); string(raw) != "new subscriptions" {
+		t.Errorf("the vault's change was missed: %q", raw)
+	}
+}
+
+func TestAZConfig(t *testing.T) {
+	const ours = "collect_telemetry = false\nencrypt_token_cache = false\n"
+	for name, tc := range map[string]struct{ mine, want string }{
+		"none": {"", "[core]\n" + ours + "[auto-upgrade]\nenable = no\n"},
+		"kept and dropped": {
+			"[cloud]\nname = AzureChinaCloud\n\n[core]\noutput = table\nencrypt_token_cache = true\n  yes\ncollect_telemetry=yes\n[defaults]\ngroup = rg\n[auto-upgrade]\nenable = yes\n",
+			"[core]\n" + ours + "output = table\n[defaults]\ngroup = rg\n[auto-upgrade]\nenable = no\n",
+		},
+	} {
+		if got := string(azConfig([]byte(tc.mine))); got != tc.want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, tc.want)
+		}
+	}
+}

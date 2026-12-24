@@ -142,6 +142,9 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 		if m.ID == "kubernetes" && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 			e.kubeHookupOffIfLast(vault)
 		}
+		if m.ID == "azure-cli" && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			e.azHookupOffIfLast(vault)
+		}
 	}
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)

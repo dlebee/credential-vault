@@ -379,6 +379,22 @@ func (s *Server) callTool(ctx context.Context, pair Pair, name string, args map[
 		}
 		return s.unlock(ctx, pair, vname, why, minutes)
 
+	case "add_temporary_rule":
+		if !showNames {
+			return nil, errors.New("paired apps cannot see vault names")
+		}
+		why, _ := args["reason"].(string)
+		host, _ := args["host"].(string)
+		minutes, _ := asInt(args["minutes"])
+		return s.addRule(ctx, pair, vname, host, why, minutes)
+
+	case "remove_temporary_rule":
+		if !showNames {
+			return nil, errors.New("paired apps cannot see vault names")
+		}
+		host, _ := args["host"].(string)
+		return s.removeRule(ctx, pair, vname, host)
+
 	case "lock_vault":
 		if !showNames {
 			return nil, errors.New("paired apps cannot see vault names")
@@ -458,15 +474,9 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 	if err != nil {
 		return unlockJSON{}, err
 	}
-	clean := cleanReason(why)
-	var others []string
-	for _, n := range s.pairings.Names() {
-		if nameKey(n) != nameKey(pair.Name) {
-			others = append(others, n)
-		}
-	}
-	if msg := reasonProblem(clean, others); msg != "" {
-		return unlockJSON{}, errors.New(msg)
+	clean, err := s.checkedReason(pair, why)
+	if err != nil {
+		return unlockJSON{}, err
 	}
 	if v.State == "open" {
 		return unlockJSON{Vault: name, Result: "already-open", Until: v.OpenUntil, Message: "already open; no touch needed"}, nil
@@ -523,6 +533,94 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 	default:
 		return unlockJSON{Vault: name, Result: res.Result, Until: res.Until, Message: res.Result}, nil
 	}
+}
+
+// checkedReason is the app's words made safe to quote, or an error when
+// they read like prompt text or name another paired app.
+func (s *Server) checkedReason(pair Pair, why string) (string, error) {
+	clean := cleanReason(why)
+	var others []string
+	for _, n := range s.pairings.Names() {
+		if nameKey(n) != nameKey(pair.Name) {
+			others = append(others, n)
+		}
+	}
+	if msg := reasonProblem(clean, others); msg != "" {
+		return "", errors.New(msg)
+	}
+	return clean, nil
+}
+
+type ruleJSON struct {
+	Vault   string    `json:"vault"`
+	Host    string    `json:"host"`
+	Result  string    `json:"result"`
+	Until   time.Time `json:"until,omitzero"`
+	Message string    `json:"message"`
+}
+
+func (s *Server) addRule(ctx context.Context, pair Pair, name, host, why string, minutes int) (ruleJSON, error) {
+	v, err := s.findVault(ctx, name, pair)
+	if err != nil {
+		return ruleJSON{}, err
+	}
+	clean, err := s.checkedReason(pair, why)
+	if err != nil {
+		return ruleJSON{}, err
+	}
+	if clean == "" {
+		return ruleJSON{}, errors.New("say what you need the host for in reason")
+	}
+	if v.State != "open" {
+		return ruleJSON{Vault: name, Host: host, Result: "locked", Message: "the vault is locked; use unlock_vault first"}, nil
+	}
+	wctx, cancel := context.WithTimeout(ctx, s.wait)
+	defer cancel()
+	// An app unpaired while the prompt is up gets nothing.
+	wctx = statemac.WithGate(wctx, func() error { return s.pairings.Confirm(pair.ID) })
+	d := time.Duration(minutes) * time.Minute
+	res, err := s.engine.AddRule(wctx, name, RuleRequest{Host: host, For: d, App: pair.Name, Reason: clean})
+	out := ruleJSON{Vault: name, Host: host}
+	switch {
+	case err == nil:
+		out.Host, out.Until = res.Host, res.Until
+		out.Result, out.Message = "allowed", "allowed until the time in until, then its connections are closed"
+		if res.Until.IsZero() {
+			out.Result, out.Message = "already-allowed", "a rule already allows this host; nothing was changed"
+		}
+	case errors.Is(err, ErrRuleBlocked):
+		out.Result, out.Message = "blocked", "the user blocked this host; only they can unblock it, on the vault's Rules tab"
+	case errors.Is(err, ErrTimeout) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil):
+		out.Result, out.Message = "timeout", fmt.Sprintf("no answer within %d seconds; nothing was changed", int(s.wait.Seconds()))
+	case errors.Is(err, ErrCancelled) || errors.Is(err, context.Canceled):
+		out.Result, out.Message = "cancelled", "the request was cancelled; nothing was changed"
+	case errors.Is(err, ErrDenied):
+		out.Result, out.Message = "denied", "the user didn't approve; nothing was changed"
+	default:
+		return ruleJSON{}, fmt.Errorf("the rule couldn't be added: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Server) removeRule(ctx context.Context, pair Pair, name, host string) (ruleJSON, error) {
+	v, err := s.findVault(ctx, name, pair)
+	if err != nil {
+		return ruleJSON{}, err
+	}
+	out := ruleJSON{Vault: name, Host: host}
+	if v.State != "open" {
+		out.Result, out.Message = "locked", "the vault is locked, so nothing can use the rule; it still ends at its time"
+		return out, nil
+	}
+	switch err := s.engine.RemoveRule(ctx, name, host, pair.Name); {
+	case err == nil:
+		out.Result, out.Message = "removed", "removed; connections that only this rule allowed are closed"
+	case errors.Is(err, ErrNoRule):
+		out.Result, out.Message = "no-rule", "there is no rule for this host that you asked for; nothing was changed"
+	default:
+		return ruleJSON{}, fmt.Errorf("the rule couldn't be removed: %w", err)
+	}
+	return out, nil
 }
 
 // validMethodID accepts 1 to 64 of a-z, A-Z, 0-9, '-' and '_'.

@@ -23,8 +23,13 @@ func TestToolSchemasMatchOldServer(t *testing.T) {
 	if len(oldNames) == 0 {
 		t.Fatal("no tool names found in src/cmd/cv/mcp.go")
 	}
-	if len(oldNames) != len(Tools) {
-		t.Fatalf("tool count: ours %d old %d (%v)", len(Tools), len(oldNames), oldNames)
+	if len(oldNames)+len(newTools) != len(Tools) {
+		t.Fatalf("tool count: ours %d old %d (%v) new %d", len(Tools), len(oldNames), oldNames, len(newTools))
+	}
+	for i, name := range newTools {
+		if got := Tools[len(oldNames)+i].Name; got != name {
+			t.Errorf("new tool %d: %q, want %q", i, got, name)
+		}
 	}
 	for i, name := range oldNames {
 		if Tools[i].Name != name {
@@ -33,7 +38,7 @@ func TestToolSchemasMatchOldServer(t *testing.T) {
 	}
 
 	want := oldInputSchemas()
-	for _, tool := range Tools {
+	for _, tool := range Tools[:len(oldNames)] {
 		got, err := json.Marshal(tool.Schema)
 		if err != nil {
 			t.Fatal(err)
@@ -150,6 +155,9 @@ func TestOldSourceStillHasSchemaLiterals(t *testing.T) {
 		}
 	}
 }
+
+// newTools are the tools the old server did not have.
+var newTools = []string{"add_temporary_rule", "remove_temporary_rule"}
 
 // addedSinceOld lists, per tool, the input properties added after the old
 // server. Old clients never send them, so each must stay optional. Nothing

@@ -9,6 +9,7 @@ import {
   LockedPlugins,
   MissingVault,
   PluginsScreen,
+  AddRuleDialog,
   RulesScreen,
   VaultSettingsScreen,
   ShellsScreen,
@@ -185,6 +186,17 @@ export function VaultContainer({
   loadActivityRef.current = loadActivity;
   loadPluginViewsRef.current = loadPluginViews;
 
+  const loadRules = async (v) => {
+    const r = await bridge.call("rules.list", { vault: v });
+    setRulesByVault((prev) => ({ ...prev, [v]: asArray(pick(r, "rules", "Rules")) }));
+  };
+  // A rule ended by itself, or an app's rule was approved.
+  useEffect(() => {
+    if (!bridge.on || route.screen !== "DRules") return undefined;
+    return bridge.on("rules.changed", (d) => {
+      if (d && d.vault === route.vault) loadRules(d.vault).catch(() => {});
+    });
+  }, [bridge, route.screen, route.vault]);
   useEffect(() => {
     if (!vault) return;
     const v = vaultName(vault);
@@ -197,9 +209,7 @@ export function VaultContainer({
     if (route.screen === "DAudit") loadActivity(v, true);
     if (route.screen === "DRules") {
       screen.setLoading(true);
-      bridge
-        .call("rules.list", { vault: v })
-        .then((r) => setRulesByVault((prev) => ({ ...prev, [v]: asArray(pick(r, "rules", "Rules")) })))
+      loadRules(v)
         .catch((err) => screen.fail(err))
         .finally(() => screen.setLoading(false));
     }
@@ -457,6 +467,16 @@ export function VaultContainer({
         pending={!!screen.busy}
         locked={locked}
         onUnlock={onUnlock}
+        onAdd={() => {
+          screen.dismiss();
+          setConfirm({ kind: "add-rule" });
+        }}
+        onRemove={(host) =>
+          screen.run("remove-rule", async () => {
+            await bridge.call("rules.remove", { vault: name, host });
+            await loadRules(name);
+          })
+        }
         onBlock={(host) =>
           screen.run("block", async () => {
             await bridge.call("rules.block", { vault: name, host });
@@ -533,6 +553,29 @@ export function VaultContainer({
                 setConfirm(null);
                 await refreshVaults();
                 go(href("DVaults"));
+              },
+              { touchId: true, onTouchId }
+            )
+          }
+        />
+      ) : null}
+      {confirm && confirm.kind === "add-rule" && route.screen === "DRules" ? (
+        <AddRuleDialog
+          vault={name}
+          pending={screen.busy === "add-rule"}
+          error={screen.error}
+          onDismissError={screen.dismiss}
+          onClose={() => {
+            screen.dismiss();
+            setConfirm(null);
+          }}
+          onAdd={(host, minutes) =>
+            screen.run(
+              "add-rule",
+              async () => {
+                await bridge.call("rules.add", { vault: name, host, minutes });
+                setConfirm(null);
+                await loadRules(name);
               },
               { touchId: true, onTouchId }
             )

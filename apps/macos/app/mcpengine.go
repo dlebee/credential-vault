@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/core/vaults"
 )
 
@@ -52,7 +54,7 @@ func (m *MCPEngine) DescribeVault(_ context.Context, name string) (mcp.VaultInfo
 			rules, err := m.eng.Rules(name)
 			if err == nil {
 				for _, r := range rules {
-					info.Rules = append(info.Rules, mcp.RuleInfo{Host: r.Host})
+					info.Rules = append(info.Rules, mcp.RuleInfo{Host: r.Host, Until: r.ExpiresAt})
 				}
 			}
 			return info, nil
@@ -107,6 +109,33 @@ func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, windo
 		}
 	}
 	return mcp.UnlockResult{Result: "unlocked", Until: until}, nil
+}
+
+// AddRule implements mcp.Engine. The rule store writes the prompt from the
+// request, so the app's words are always shown as the app's.
+func (m *MCPEngine) AddRule(ctx context.Context, vault string, req mcp.RuleRequest) (mcp.RuleResult, error) {
+	r, err := m.eng.AddRule(ctx, vault, rules.AddRequest{Host: req.Host, For: req.For, App: req.App, Reason: req.Reason})
+	switch {
+	case err == nil:
+		return mcp.RuleResult{Host: r.Host, Until: r.ExpiresAt}, nil
+	case errors.Is(err, rules.ErrBlocked):
+		return mcp.RuleResult{}, mcp.ErrRuleBlocked
+	case errors.Is(err, rules.ErrNotApproved) && strings.Contains(err.Error(), string(biometric.TimedOut)):
+		return mcp.RuleResult{}, mcp.ErrTimeout
+	case errors.Is(err, rules.ErrNotApproved):
+		return mcp.RuleResult{}, mcp.ErrDenied
+	default:
+		return mcp.RuleResult{}, err
+	}
+}
+
+// RemoveRule implements mcp.Engine.
+func (m *MCPEngine) RemoveRule(_ context.Context, vault, host, app string) error {
+	err := m.eng.RemoveAskedRule(vault, host, app)
+	if errors.Is(err, rules.ErrNoRule) || errors.Is(err, rules.ErrBlocked) {
+		return mcp.ErrNoRule
+	}
+	return err
 }
 
 // Lock implements mcp.Engine.
