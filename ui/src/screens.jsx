@@ -33,7 +33,6 @@ import {
   Loading,
   SettingSelect,
   SettingsTabs,
-  StatusDot,
   TabPanel,
   VaultHeader,
   VaultTabs,
@@ -44,6 +43,8 @@ import { VERSION_LABEL } from "./version.js";
 
 function pluginStatus(view) {
   try {
+    // A plugin that is not running has a status and nothing else.
+    if (view && view.status) return view.status;
     const stack = view && view.stack;
     if (Array.isArray(stack)) {
       for (const node of stack) {
@@ -54,6 +55,84 @@ function pluginStatus(view) {
     /* ignore */
   }
   return null;
+}
+
+/** tabStatus is what a plugin's tab icon says. tree is undefined while the
+ * plugin's screen is still loading, and null when it could not be read. */
+function tabStatus(notice, tree) {
+  if (notice) return { level: "warning", label: "Update needed", text: notice };
+  if (tree === undefined) return { level: "loading", label: "Loading…", text: "" };
+  if (tree === null) return { level: "warning", label: "Status unknown", text: "Could not read this plugin's status." };
+  const st = pluginStatus(tree);
+  const level = st && (st.level === "warning" || st.level === "error") ? st.level : "ready";
+  const label = level === "error" ? "Error" : level === "warning" ? "Needs attention" : "Ready";
+  return { level, label, text: (st && st.text) || "" };
+}
+
+let tabSeq = 0;
+
+/**
+ * PluginTab is one plugin in the strip: an icon and the name, and nothing
+ * that changes its size. The icon's shape and color give the state. Its
+ * details show in a popover: on hover over the icon, and on keyboard focus.
+ */
+function PluginTab({ name, to, on, status }) {
+  const [open, setOpen] = useState(false);
+  const [end, setEnd] = useState(false);
+  const [id] = useState(() => "plugin-tab-" + ++tabSeq);
+  const timer = useRef(null);
+  const icon = useRef(null);
+  const clear = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+  };
+  const show = (delay) => {
+    clear();
+    timer.current = setTimeout(() => {
+      // Near the right edge the popover opens to the left.
+      const r = icon.current && icon.current.getBoundingClientRect();
+      setEnd(!!r && r.left + 330 > (window.innerWidth || 0));
+      setOpen(true);
+    }, delay);
+  };
+  const hide = () => {
+    clear();
+    timer.current = setTimeout(() => setOpen(false), 100);
+  };
+  useEffect(() => clear, []);
+  return (
+    <span class="plugin-tab-wrap">
+      <a
+        href={to}
+        class={"plugin-tab" + (on ? " on" : "")}
+        aria-describedby={id}
+        onFocus={(e) => {
+          if (e.currentTarget.matches(":focus-visible")) show(0);
+        }}
+        onBlur={hide}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            clear();
+            setOpen(false);
+          }
+        }}
+      >
+        <span ref={icon} class={"tab-info " + status.level} aria-hidden="true" onMouseEnter={() => show(150)} onMouseLeave={hide}>
+          {status.level === "loading" ? "" : status.level === "ready" ? "i" : "!"}
+        </span>
+        <span class="tab-name">{name}</span>
+      </a>
+      <span class="sr-only" id={id}>
+        {status.label + (status.text ? ": " + status.text : "")}
+      </span>
+      {open ? (
+        <span class={"info-pop tab-pop small" + (end ? " end" : "")} role="tooltip" onMouseEnter={() => show(0)} onMouseLeave={hide}>
+          <strong>{status.label}</strong>
+          {status.text ? <span class="info-line">{status.text}</span> : null}
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 /** What first-run setup says about Touch ID on this Mac, from the
@@ -536,19 +615,9 @@ export function PluginsScreen({
               {plugins.length === 0 ? <Empty text="No plugins in this vault yet." /> : null}
               {plugins.map((p) => {
                 const id = pluginId(p);
-                const notice = pick(p, "notice", "Notice");
-                const st = notice
-                  ? { level: "warning", text: "Update needed" }
-                  : pluginStatus(views[id] || (id === (rec && pluginId(rec)) ? view : null));
-                return (
-                  <a key={id} href={href("DVault", name, id)} class={"plugin-tab" + (id === (rec && pluginId(rec)) ? " on" : "")}>
-                    <StatusDot level={st ? st.level : "ready"} />
-                    <span class="meta">
-                      <span>{pluginName(p)}</span>
-                      {st && st.text ? <span>{st.text}</span> : null}
-                    </span>
-                  </a>
-                );
+                const on = id === (rec && pluginId(rec));
+                const tree = views[id] || (on && view) || views[id];
+                return <PluginTab key={id} name={pluginName(p)} to={href("DVault", name, id)} on={on} status={tabStatus(pick(p, "notice", "Notice"), tree)} />;
               })}
               <a href={href("DCatalog", name)} class="btn q s">
                 + Add plugin

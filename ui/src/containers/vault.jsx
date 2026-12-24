@@ -102,6 +102,7 @@ export function VaultContainer({
   const secretWaitRef = useRef(false);
   const viewLoadSeq = useRef(0);
   const selectedRef = useRef("");
+  const viewsVaultRef = useRef("");
 
   const installedPlugins = asArray((vault && pluginsByVault[vaultName(vault)]) || []);
   const selectedPlugin = resolveSelectedPlugin(route.screen === "DShells" ? { ...route, screen: "DVault" } : route, installedPlugins);
@@ -144,17 +145,21 @@ export function VaultContainer({
 
   async function loadPluginViews(v) {
     const plugs = asArray(pluginsByVault[v] || []);
-    const next = {};
+    // Another vault's answers say nothing about this one's plugins.
+    if (viewsVaultRef.current !== v) setPluginViews({});
+    viewsVaultRef.current = v;
     for (const p of plugs) {
       const id = pluginId(p);
+      let tree = null;
       try {
         const res = await bridge.call("plugin.view", { vault: v, plugin: id });
-        next[id] = pick(res, "view", "View") || res;
+        tree = pick(res, "view", "View") || res;
       } catch {
-        next[id] = null;
+        /* the tab says its status is unknown */
       }
+      if (viewsVaultRef.current !== v) return;
+      setPluginViews((prev) => ({ ...prev, [id]: tree }));
     }
-    setPluginViews(next);
   }
 
   // loadActivity fills the Network or Audit tab. The first load of a tab
@@ -201,6 +206,8 @@ export function VaultContainer({
     if (!vault) return;
     const v = vaultName(vault);
     const pluginScreen = PLUGIN_SCREENS.includes(route.screen);
+    // What was read before a lock is old by the next unlock.
+    if (vaultState(vault) !== "open") viewsVaultRef.current = "";
     if (pluginScreen && vaultState(vault) === "open" && selectedPlugin) {
       loadView(v, selectedPlugin);
       loadPluginViews(v);

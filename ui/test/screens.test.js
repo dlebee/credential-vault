@@ -583,17 +583,39 @@ describe("screens", () => {
     expect(text(root)).not.toContain("kubectl");
   });
 
-  it("shows plugin status under the name, never the plugin id", async () => {
-    const { root } = await mount("#/DVault/prod");
-    await waitFor(() => text(root).includes("kubectl"));
-    const metas = [...root.querySelectorAll(".plugin-tab .meta")];
-    expect(metas.length).toBeGreaterThan(0);
-    for (const meta of metas) {
-      const line = meta.querySelector("span:last-child");
-      expect(line?.textContent).not.toBe("kubernetes");
-      expect(line?.textContent).not.toBe("azure-cli");
-    }
-    expect(text(root)).toMatch(/kubectl 1\.39\.2|Signed in to Azure/);
+  it("keeps plugin tabs to a name, with the status in the icon's popover", async () => {
+    const bridge = createFakeBridge();
+    const call = bridge.call.bind(bridge);
+    let release;
+    const held = new Promise((r) => (release = r));
+    bridge.call = async (cmd, args) => {
+      if (cmd === "plugin.view" && args.plugin === "azure-cli") await held;
+      const res = await call(cmd, args);
+      return cmd === "plugin.view" && args.plugin === "linode" ? { view: { status: { level: "error", text: "plugin is not running" } } } : res;
+    };
+    const { root } = await mount("#/DVault/prod/kubernetes", bridge);
+    const wrap = (name) => [...root.querySelectorAll(".plugin-tab-wrap")].find((w) => w.querySelector(".tab-name").textContent === name);
+    const said = (name) => root.querySelector("#" + wrap(name).querySelector("a").getAttribute("aria-describedby")).textContent;
+    await waitFor(() => wrap("Azure CLI"));
+    const icon = () => wrap("Azure CLI").querySelector(".tab-info");
+    const pop = () => wrap("Azure CLI").querySelector(".tab-pop");
+    const names = () => [...root.querySelectorAll(".plugin-tab")].map((a) => a.querySelector(".tab-name").textContent);
+    const before = names();
+    expect(icon().className).toContain("loading");
+    expect(pop()).toBeNull();
+    icon().dispatchEvent(new MouseEvent("mouseenter"));
+    await waitFor(pop);
+    expect(pop().textContent).toBe("Loading…");
+    release();
+    await waitFor(() => pop() && pop().textContent.includes("Signed in to Azure"));
+    expect(pop().textContent).toBe("ReadySigned in to Azure");
+    expect(icon().className).toContain("ready");
+    icon().dispatchEvent(new MouseEvent("mouseleave"));
+    await waitFor(() => !pop());
+    expect(pop()).toBeNull();
+    expect(names()).toEqual(before);
+    await waitFor(() => said("Linode").includes("not running"));
+    expect(said("Linode")).toBe("Error: plugin is not running");
   });
 
   it("shows a lock in the buddy at once, and no older list after it", async () => {
@@ -971,8 +993,8 @@ describe("screens", () => {
     const { root } = await mount("#/DVault/git/git", bridge);
     await waitFor(() => text(root).includes(msg));
     const tab = [...root.querySelectorAll(".plugin-tab")].find((a) => a.textContent.includes("Git") && !a.textContent.includes("GitHub"));
-    expect(tab?.textContent).toContain("Update needed");
-    expect(tab?.querySelector(".g.w")).toBeTruthy();
+    expect(root.querySelector("#" + tab.getAttribute("aria-describedby")).textContent).toBe("Update needed: " + msg);
+    expect(tab?.querySelector(".tab-info.warning")).toBeTruthy();
     const update = [...root.querySelectorAll(".banner button")].find((b) => b.textContent === "Update Git");
     update.click();
     await waitFor(() => !text(root).includes(msg));
