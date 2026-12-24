@@ -100,6 +100,32 @@ func TestAZHookupEdges(t *testing.T) {
 		t.Errorf("left %q", raw)
 	}
 
+	// Another copy of the app keeps its own block.
+	a = azLab(t)
+	other := (&Engine{root: filepath.Join(a.home, ".cv-other"), helper: a.helper}).azHookupFor(a.home)
+	if err := other.on(); err != nil {
+		t.Fatal(err)
+	}
+	alone, _ := os.ReadFile(a.profile)
+	if a.state() != "off" {
+		t.Error("another copy's block counts as ours")
+	}
+	if err := a.off(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.on(); err != nil {
+		t.Fatal(err)
+	}
+	if a.state() != "on" || other.state() != "on" {
+		t.Errorf("two copies: %s, %s", a.state(), other.state())
+	}
+	if err := a.off(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ = os.ReadFile(a.profile); string(raw) != string(alone) || other.state() != "on" {
+		t.Errorf("off changed another copy's block: %q", raw)
+	}
+
 	// A block someone cut the end off is reported, not guessed at.
 	a = azLab(t)
 	broken := azHookupBegin + "\nexport B=2\n"

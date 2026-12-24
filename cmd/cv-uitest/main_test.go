@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/fakes/testhome"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 )
 
@@ -43,7 +44,14 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(dir)
 		os.Exit(1)
 	}
+	removeHome, err := testhome.Use() // never the real ~/.zshrc, ~/.gitconfig or ~/.kube
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cv-uitest test home: %v\n", err)
+		_ = os.RemoveAll(dir)
+		os.Exit(1)
+	}
 	code := m.Run()
+	removeHome()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }

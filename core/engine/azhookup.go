@@ -50,7 +50,18 @@ func (e *Engine) azHookupFor(home string) azHookup {
 	}
 }
 
-func azBlockStart(line string) bool { return strings.HasPrefix(line, azHookupBegin) }
+// pathDir is <root>/bin as the block's line writes it.
+func (a azHookup) pathDir() string {
+	dir := filepath.Dir(a.link)
+	if t := tildePath(dir, a.home); strings.HasPrefix(t, "~/") {
+		return `"$HOME"/` + shellQuote(strings.TrimPrefix(t, "~/"))
+	}
+	return shellQuote(dir)
+}
+
+// ours reports whether a block belongs to this app's data folder. Another
+// copy of the app, with its own folder, may have a block of its own.
+func (a azHookup) ours(block string) bool { return strings.Contains(block, a.pathDir()+":") }
 
 // state is on when our block is in the person's file, else off.
 func (a azHookup) state() string {
@@ -58,12 +69,42 @@ func (a azHookup) state() string {
 	if err != nil {
 		return "off"
 	}
-	for _, l := range strings.Split(string(raw), "\n") {
-		if azBlockStart(l) {
+	text := string(raw)
+	for at := 0; ; {
+		start, end := azBlock(text, at)
+		if start < 0 {
+			return "off"
+		}
+		if end > 0 && a.ours(text[start:end]) {
 			return "on"
 		}
+		at = max(end, start+len(azHookupBegin))
 	}
-	return "off"
+}
+
+// azBlock finds the next block from at. start is -1 when there is none; end
+// is -1 when its last line is missing.
+func azBlock(text string, at int) (start, end int) {
+	for {
+		i := strings.Index(text[at:], azHookupBegin)
+		if i < 0 {
+			return -1, -1
+		}
+		start = at + i
+		if start == 0 || text[start-1] == '\n' {
+			break
+		}
+		at = start + len(azHookupBegin)
+	}
+	size := strings.Index(text[start:], "\n"+azHookupEnd)
+	if size < 0 {
+		return start, -1
+	}
+	end = start + size + len("\n"+azHookupEnd)
+	if end < len(text) && text[end] == '\n' {
+		end++
+	}
+	return start, end
 }
 
 func (a azHookup) on() error {
@@ -84,11 +125,7 @@ func (a azHookup) on() error {
 		begin += azHookupMadeLine
 		raw = append(raw, '\n')
 	}
-	dir := filepath.Dir(a.link)
-	line := "export PATH=" + shellQuote(dir) + `:"$PATH"`
-	if t := tildePath(dir, a.home); strings.HasPrefix(t, "~/") {
-		line = `export PATH="$HOME"/` + shellQuote(strings.TrimPrefix(t, "~/")) + `:"$PATH"`
-	}
+	line := "export PATH=" + a.pathDir() + `:"$PATH"`
 	return writeThroughLink(a.profile, string(raw)+begin+"\n"+line+"\n"+azHookupEnd+"\n")
 }
 
@@ -109,27 +146,26 @@ func (a azHookup) off() error {
 		return err
 	}
 	text, madeFile := string(raw), false
-	for {
-		start := strings.Index(text, azHookupBegin)
-		if start < 0 || start > 0 && text[start-1] != '\n' {
+	for at := 0; ; {
+		start, end := azBlock(text, at)
+		if start < 0 {
 			break
 		}
-		size := strings.Index(text[start:], "\n"+azHookupEnd)
-		if size < 0 {
+		if end < 0 {
 			return fmt.Errorf("the block in %s was changed: remove its lines yourself", a.profile)
 		}
-		first, _, _ := strings.Cut(text[start:], "\n")
-		end := start + size + len("\n"+azHookupEnd)
-		if end < len(text) && text[end] == '\n' {
-			end++
+		if !a.ours(text[start:end]) {
+			at = end
+			continue
 		}
+		first, _, _ := strings.Cut(text[start:], "\n")
 		before, after := text[:start], text[end:]
 		// The line break the app added goes too, unless something follows.
 		if strings.HasSuffix(first, azHookupMadeLine) && after == "" {
 			before = strings.TrimSuffix(before, "\n")
 		}
 		madeFile = madeFile || strings.HasSuffix(first, azHookupMadeFile)
-		text = before + after
+		text, at = before+after, len(before)
 	}
 	if text == string(raw) {
 		return nil
