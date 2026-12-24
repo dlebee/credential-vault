@@ -2588,6 +2588,10 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimar
     return "";
   };
   const keyCount = methods.filter((m) => pick(m, "kind", "Kind") === "fido2").length;
+  // The default comes first; security keys are one method, so they move together.
+  const top = ruleFormat && ruleCount > 0 && inRule.has(primary) ? methods.find((m) => pick(m, "id", "ID") === primary) : null;
+  const isTop = (m) => !!top && (m === top || (pick(top, "kind", "Kind") === "fido2" && pick(m, "kind", "Kind") === "fido2"));
+  const ordered = [...methods.filter(isTop), ...methods.filter((m) => !isTop(m))];
   // Adding a security key is its own flow, apart from setup and other methods.
   if (keyFlow && keyFlow.flow) {
     return (
@@ -2677,7 +2681,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimar
               </p>
             ) : null}
             <ul class="um-list" aria-label="Unlock methods" role="list">
-              {methods.map((m) => {
+              {ordered.map((m) => {
                 const id = pick(m, "id", "ID");
                 const kind = pick(m, "kind", "Kind");
                 if (kind === "fido2") {
