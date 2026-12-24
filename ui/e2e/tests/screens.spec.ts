@@ -24,7 +24,7 @@ test("approved Docker-style and plugin screens have UI screenshots", async ({ pa
   await shot(page, "DAudit");
 
   await clickTab(page, "Rules");
-  await expect(page.getByText("The only internet hosts prod may reach; their traffic is on the Activity tab. A rule can't be removed, only blocked.", { exact: true })).toBeVisible();
+  await expect(page.getByText("The only internet hosts prod may reach; their traffic is on the Activity tab. A plugin's rule can't be removed, only blocked.", { exact: true })).toBeVisible();
   await shot(page, "DRules");
 
   await clickTab(page, "Settings");
