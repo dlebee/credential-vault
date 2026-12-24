@@ -914,7 +914,7 @@ export function RulesScreen({ vault, rules, loading, error, pendingHost, now, on
                         <td>
                           <span class={"badge " + (kind === "fixed" ? "r" : kind === "asked" ? "w" : kind === "blocked" ? "e" : "")}>{kind}</span>
                         </td>
-                        <td class="mut clip" title={pick(r, "how", "How")}>
+                        <td class="mut clip" title={r.expiresAt && !blocked ? how + " (" + pick(r, "how", "How") + ")" : how}>
                           {how}
                         </td>
                         <td style={{ textAlign: "right" }}>
