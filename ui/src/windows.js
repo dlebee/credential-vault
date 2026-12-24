@@ -9,6 +9,8 @@ import { onWindows, shellPost } from "./shell.js";
 
 // Longer phrases come first.
 const WORDS = [
+  ["The Secure Enclave on this Mac reported an error", "Windows Hello reported an error"],
+  ["the Secure Enclave reported an error: Windows Hello: ", "Windows Hello: "],
   ["Touch ID isn't available on this Mac: there is no sensor, none is paired, or no fingerprint is set up", "Windows Hello isn't available on this PC: it is not set up"],
   ["Not available on this Mac right now: no sensor, none paired (a closed lid or a keyboard without Touch ID), or no fingerprint set up.", "Not available on this PC right now: set up Windows Hello in Settings, Accounts, Sign-in options."],
   ["Locked after too many tries. Unlock your Mac with its password, then try again.", "Locked after too many tries. Sign in to Windows with your PIN or password, then try again."],

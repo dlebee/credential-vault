@@ -41,3 +41,8 @@ test("az's switch reads right on a PC", () => {
   expect(pcWords("On adds one line to the system PATH, for new Terminal windows.")).toMatch(/^On adds the app's az to the system PATH .*, for new PowerShell windows\.$/);
   expect(pcWords("For the whole Mac. With two open, name one: CV_VAULT=my-dev az …")).toBe('For the whole PC. With two open, name one: $env:CV_VAULT="my-dev"; az …');
 });
+
+test("an error of Windows Hello does not name a Mac's part", () => {
+  expect(pcWords("The Secure Enclave on this Mac reported an error, and nothing was changed (sealer: the Secure Enclave reported an error: Windows Hello: no)"))
+    .toBe("Windows Hello reported an error, and nothing was changed (sealer: Windows Hello: no)");
+});

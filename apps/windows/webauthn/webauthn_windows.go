@@ -27,6 +27,7 @@ var (
 	procGet         = dll.NewProc("WebAuthNAuthenticatorGetAssertion")
 	procFreeAtt     = dll.NewProc("WebAuthNFreeCredentialAttestation")
 	procFreeAssert  = dll.NewProc("WebAuthNFreeAssertion")
+	procDelete      = dll.NewProc("WebAuthNDeletePlatformCredential")
 	procCancelID    = dll.NewProc("WebAuthNGetCancellationId")
 	procCancel      = dll.NewProc("WebAuthNCancelCurrentOperation")
 	timeoutMS       = uint32(120_000)
@@ -175,6 +176,17 @@ func (d *Desk) Make(ctx context.Context, r keys.MakeRequest) (keys.MakeResult, e
 	defer done()
 	opts := &makeOptions{Version: 6, TimeoutMS: timeoutMS, Exclude: list(r.Exclude, &pin), Attachment: attach,
 		UserVerification: verify, Attestation: noAttestation, CancellationID: cancelID, EnablePRF: 1}
+	if v, _, _ := procVersion.Call(); v >= 8 {
+		// EnablePRF alone does not reach Windows Hello: it then makes a
+		// passkey without a secret. With a salt it does. What it gives for
+		// this one is not used.
+		first := make([]byte, 32)
+		_, _ = rand.Read(first)
+		pin.Pin(&first[0])
+		eval := &salt{FirstLen: 32, First: &first[0]}
+		pin.Pin(eval)
+		opts.Version, opts.PRFGlobalEval = 8, eval
+	}
 	cd := data(r.ClientData)
 	var att *attestation
 	h, _, _ := procMake.Call(d.owner(), uintptr(unsafe.Pointer(rp)), uintptr(unsafe.Pointer(user)), uintptr(unsafe.Pointer(algs)),
@@ -190,7 +202,13 @@ func (d *Desk) Make(ctx context.Context, r keys.MakeRequest) (keys.MakeResult, e
 		return keys.MakeResult{}, errNoAuthData
 	}
 	defer procFreeAtt.Call(uintptr(unsafe.Pointer(att)))
+	if att.Version >= 7 && att.Secret != nil && att.Secret.First != nil {
+		clear(unsafe.Slice(att.Secret.First, att.Secret.FirstLen))
+	}
 	if att.Version < 5 || att.PRFEnabled == 0 {
+		if r.Kind == keys.Hello && att.CredIDLen > 0 && procDelete.Find() == nil { // of no use, so not left behind
+			_, _, _ = procDelete.Call(uintptr(att.CredIDLen), uintptr(unsafe.Pointer(att.CredID)))
+		}
 		return keys.MakeResult{}, keys.ErrNoSecret
 	}
 	return keys.MakeResult{AuthData: bytes.Clone(unsafe.Slice(att.AuthData, att.AuthDataLen))}, nil
