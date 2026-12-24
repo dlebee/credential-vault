@@ -1,4 +1,4 @@
-package main
+package icon
 
 import (
 	"bytes"
@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-func TestTrayPNG(t *testing.T) {
+func TestPNG(t *testing.T) {
 	alpha := func(icon string, x, y int) uint32 {
-		img, err := png.Decode(bytes.NewReader(TrayPNG(icon, color.RGBA{0, 0, 0, 255}, 72)))
+		img, err := png.Decode(bytes.NewReader(PNG(icon, color.RGBA{0, 0, 0, 255}, 72)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -29,10 +29,10 @@ func TestTrayPNG(t *testing.T) {
 	if a, b := alpha("locked", 32, 6), alpha("open16", 32, 6); a < 200 || b > 100 {
 		t.Fatalf("the loop does not open: %d %d", a, b)
 	}
-	if MenuIcon(true, 0.5) != MenuIcon(true, 0.49) || MenuIcon(true, 1) == MenuIcon(true, 0.5) {
+	if Name(true, 0.5) != Name(true, 0.49) || Name(true, 1) == Name(true, 0.5) {
 		t.Fatal("levels")
 	}
 	if p := os.Getenv("CV_ICON_PICTURE"); p != "" {
-		_ = os.WriteFile(p, TrayPNG("open8", color.RGBA{0, 0, 0, 255}, 256), 0o600)
+		_ = os.WriteFile(p, PNG("open8", color.RGBA{0, 0, 0, 255}, 256), 0o600)
 	}
 }

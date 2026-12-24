@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -19,10 +20,11 @@ import (
 // made of Windows' own controls so screen readers and keyboards work.
 
 var (
-	user32 = windows.NewLazySystemDLL("user32.dll")
-	gdi32  = windows.NewLazySystemDLL("gdi32.dll")
-	dwm    = windows.NewLazySystemDLL("dwmapi.dll")
-	kernel = windows.NewLazySystemDLL("kernel32.dll")
+	user32  = windows.NewLazySystemDLL("user32.dll")
+	gdi32   = windows.NewLazySystemDLL("gdi32.dll")
+	dwm     = windows.NewLazySystemDLL("dwmapi.dll")
+	kernel  = windows.NewLazySystemDLL("kernel32.dll")
+	uxtheme = windows.NewLazySystemDLL("uxtheme.dll")
 
 	pRegisterClass   = user32.NewProc("RegisterClassExW")
 	pCreateWindow    = user32.NewProc("CreateWindowExW")
@@ -49,14 +51,13 @@ var (
 	pReleaseDC       = user32.NewProc("ReleaseDC")
 	pDrawText        = user32.NewProc("DrawTextW")
 	pFillRect        = user32.NewProc("FillRect")
-	pFrameRect       = user32.NewProc("FrameRect")
-	pDrawFocusRect   = user32.NewProc("DrawFocusRect")
 	pAdjustRect      = user32.NewProc("AdjustWindowRectExForDpi")
 	pDpiSystem       = user32.NewProc("GetDpiForSystem")
 	pThreadDpi       = user32.NewProc("SetThreadDpiAwarenessContext")
 	pMonitorFrom     = user32.NewProc("MonitorFromWindow")
 	pMonitorInfo     = user32.NewProc("GetMonitorInfoW")
 	pAffinity        = user32.NewProc("SetWindowDisplayAffinity")
+	pLoadIcon        = user32.NewProc("LoadIconW")
 	pLoadCursor      = user32.NewProc("LoadCursorW")
 	pForeground      = user32.NewProc("GetForegroundWindow")
 	pOpenClipboard   = user32.NewProc("OpenClipboard")
@@ -74,8 +75,10 @@ var (
 	pSolidBrush      = gdi32.NewProc("CreateSolidBrush")
 	pSetTextColor    = gdi32.NewProc("SetTextColor")
 	pSetBkColor      = gdi32.NewProc("SetBkColor")
+	pSetPixels       = gdi32.NewProc("SetDIBitsToDevice")
 	pSetBkMode       = gdi32.NewProc("SetBkMode")
 	pDwmAttribute    = dwm.NewProc("DwmSetWindowAttribute")
+	pSetTheme        = uxtheme.NewProc("SetWindowTheme")
 )
 
 const (
@@ -83,6 +86,7 @@ const (
 	wmClose      = 0x0010
 	wmDrawItem   = 0x002B
 	wmSetFont    = 0x0030
+	wmNotify     = 0x004E
 	wmCommand    = 0x0111
 	wmColorEdit  = 0x0133
 	wmColorBtn   = 0x0135
@@ -109,6 +113,8 @@ const (
 	esAutoV      = 0x0040
 	esWantReturn = 0x1000
 	ssNoPrefix   = 0x0080
+	ssOwnerDraw  = 0x000D
+	esCenter     = 0x0001
 	bsOwnerDraw  = 0x000B
 	bsCheckbox   = 0x0003
 	bsMultiline  = 0x2000
@@ -117,6 +123,7 @@ const (
 	dtNoPrefix   = 0x0800
 	dtCenter     = 0x0001
 	dtMiddle     = 0x0004
+	dtRight      = 0x0002
 	dtSingle     = 0x0020
 	hideCapture  = 0x11 // WDA_EXCLUDEFROMCAPTURE
 )
@@ -148,45 +155,82 @@ type drawItem struct {
 	Data                                  uintptr
 }
 
+// customDraw is NMCUSTOMDRAW.
+type customDraw struct {
+	From struct {
+		Hwnd, ID uintptr
+		Code     int32
+	}
+	Stage uint32
+	DC    uintptr
+	Rect  rect
+	Item  uintptr
+	State uint32
+	Data  uintptr
+}
+
 type monitorInfo struct {
 	Size          uint32
 	Monitor, Work rect
 	Flags         uint32
 }
 
-// theme is the colour tokens of ui/src/tokens.css, as 0xBBGGRR.
-type theme struct{ surface, field, line, ink, muted, accent, onAccent uintptr }
+// theme is the colour tokens of ui/src/tokens.css.
+type theme struct {
+	surface, raised, input, code, line, strong, ink, muted, accent, onAccent, focus, warning, warnSoft, warnLine rgb
+}
 
 var (
-	darkTheme  = theme{0x1f1a17, 0x181411, 0x62544a, 0xf0f2ee, 0xaea59a, 0x99d65c, 0x151f0b}
-	lightTheme = theme{0xffffff, 0xf5f7f4, 0x959a8f, 0x181411, 0x635a4f, 0x527a1f, 0xffffff}
+	darkTheme = theme{0x171a1f, 0x21262e, 0x12151a, 0x0e1114, 0x2c333c, 0x4a5462, 0xeef2f0, 0x9aa5ae, 0x5cd699, 0x0b1f15,
+		0x6be6a8, 0xf2b84b, 0x2a2112, 0x6b5124}
+	lightTheme = theme{0xffffff, 0xeef2f0, 0xffffff, 0xeef2f0, 0xd9dfdc, 0x8f9a95, 0x111418, 0x4f5a63, 0x1f7a52, 0xffffff,
+		0x1f7a52, 0x8a5a00, 0xfbf0d9, 0xe6c98f}
 )
 
 type kind int
 
 const (
-	kHeading kind = iota
-	kText         // muted
-	kStrong
+	kApp kind = iota // the app's name, over the heading
+	kHeading
+	kSub    // under the heading
+	kText   // muted
+	kStrong // ink
+	kSmall
+	kAccent
+	kNotice // a warning, in a box
 	kLabel
 	kField
 	kArea
 	kList
-	kCheck
+	kCode // one line to select, in a box
 	kWords
+	kCheck
 	kButton
+	kDrawn // who draws this window, beside the buttons
+)
+
+// look is how a button looks: ThemeButton in apps/macos/native/prompt.
+type look int
+
+const (
+	quiet look = iota
+	secondary
+	primary
 )
 
 type control struct {
-	kind    kind
-	text    string
-	lines   int  // kArea, kList
-	secret  bool // kField: dots
-	primary bool
-	off     bool
-	click   func()
-	hwnd    uintptr
-	id      uintptr
+	kind   kind
+	text   string
+	words  []string // kWords
+	lines  int      // kArea, kList
+	column int      // 1 or 2: beside each other
+	secret bool     // kField: dots
+	look   look
+	off    bool
+	click  func()
+	hwnd   uintptr
+	id     uintptr
+	box    rect // drawn around it by the window
 }
 
 // dialog is one window. Its methods belong to its own thread, except post.
@@ -198,7 +242,14 @@ type dialog struct {
 	dark     bool
 	hwnd     uintptr
 	dpi      int32
-	brushes  [2]uintptr // surface, field
+	icon     []byte // PNG
+	brushes  map[rgb]uintptr
+	width    int32 // as at 96 dots per inch
+	size     rect
+	drawn    string
+	lock     rect  // where the lock is
+	ruler    int32 // where the line over the buttons is
+	art      *picture
 	fonts    map[kind]uintptr
 	err      error
 	ended    bool
@@ -214,6 +265,8 @@ var (
 	oneAtATime sync.Mutex
 	// probe lets tests drive a window; nil in the app.
 	probe func(*dialog)
+	// onThread lets tests set up a window's thread; nil in the app.
+	onThread func()
 )
 
 func w16(s string) *uint16  { p, _ := windows.UTF16PtrFromString(s); return p }
@@ -221,11 +274,14 @@ func ptr(p *uint16) uintptr { return uintptr(unsafe.Pointer(p)) }
 
 func (d *dialog) add(c *control) *control { d.items = append(d.items, c); return c }
 
-func (d *dialog) button(text string, primary bool, click func()) *control {
-	c := &control{kind: kButton, text: text, primary: primary, click: click}
+func (d *dialog) button(text string, l look, click func()) *control {
+	c := &control{kind: kButton, text: text, look: l, click: click}
 	d.buttons = append(d.buttons, c)
 	return c
 }
+
+// all is every control.
+func (d *dialog) all() []*control { return slices.Concat(d.items, d.buttons) }
 
 // end closes the window; run returns err.
 func (d *dialog) end(err error) {
@@ -255,10 +311,14 @@ func (d *dialog) run(ctx context.Context) error {
 
 func (d *dialog) loop(ctx context.Context) error {
 	_, _, _ = pThreadDpi.Call(^uintptr(3)) // per monitor, version 2
+	if onThread != nil {
+		onThread()
+	}
 	inst, _, _ := pModule.Call(0)
 	classOnce.Do(func() {
 		cur, _, _ := pLoadCursor.Call(0, 32512)
-		c := wndClass{Proc: syscall.NewCallback(wndProc), Instance: inst, Cursor: cur, Name: className}
+		ico, _, _ := pLoadIcon.Call(inst, 3) // apps/windows/build puts it there
+		c := wndClass{Icon: ico, Proc: syscall.NewCallback(wndProc), Instance: inst, Cursor: cur, Name: className}
 		c.Size = uint32(unsafe.Sizeof(c))
 		_, _, _ = pRegisterClass.Call(uintptr(unsafe.Pointer(&c)))
 	})
@@ -268,24 +328,29 @@ func (d *dialog) loop(ctx context.Context) error {
 	if d.dark {
 		d.theme = darkTheme
 	}
-	d.brushes[0], _, _ = pSolidBrush.Call(d.theme.surface)
-	d.brushes[1], _, _ = pSolidBrush.Call(d.theme.field)
-	font := func(size int32, weight uintptr, face string) uintptr {
-		f, _, _ := pCreateFont.Call(uintptr(-d.px(size)), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, ptr(w16(face)))
+	d.brushes = map[rgb]uintptr{}
+	font := func(size float64, weight uintptr, face string) uintptr {
+		px := int32(size*float64(d.dpi)/96 + 0.5)
+		f, _, _ := pCreateFont.Call(uintptr(-px), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, ptr(w16(face)))
 		return f
 	}
-	normal, strong := font(14, 400, "Segoe UI"), font(14, 600, "Segoe UI")
-	big, small, mono := font(20, 600, "Segoe UI"), font(12, 600, "Segoe UI"), font(15, 400, "Consolas")
-	d.fonts = map[kind]uintptr{kHeading: big, kText: normal, kStrong: strong, kLabel: small, kField: mono, kArea: mono, kList: mono,
-		kCheck: normal, kWords: mono, kButton: strong}
+	// The sizes of the Mac's windows, in the font the app's pages have here.
+	sans := func(size float64) uintptr { return font(size, 400, "Segoe UI") }
+	mono := func(size float64) uintptr { return font(size, 400, "Consolas") }
+	d.fonts = map[kind]uintptr{kApp: sans(12), kHeading: sans(18), kSub: sans(12.5), kText: sans(13.5), kStrong: sans(13.5),
+		kSmall: sans(12.5), kAccent: sans(12.5), kNotice: sans(12.5), kLabel: sans(11.5), kField: mono(15), kArea: mono(15),
+		kList: mono(12.5), kCode: mono(13), kWords: mono(15), kCheck: sans(13), kButton: sans(13), kDrawn: sans(11.5)}
 	defer func() {
-		for _, o := range []uintptr{normal, strong, big, small, mono, d.brushes[0], d.brushes[1]} {
+		for _, o := range d.fonts {
+			_, _, _ = pDeleteObject.Call(o)
+		}
+		for _, o := range d.brushes {
 			_, _, _ = pDeleteObject.Call(o)
 		}
 	}()
 
 	const style, ex = wsPopup | wsCaption | wsSysMenu | wsClip, exTopmost
-	w := d.px(480)
+	w := d.px(d.width)
 	h, _, _ := pCreateWindow.Call(ex, ptr(className), ptr(w16(d.title)), style, 0, 0, uintptr(w), 100, 0, 0, inst, 0)
 	if h == 0 {
 		return errors.New("Windows did not make the window")
@@ -297,14 +362,17 @@ func (d *dialog) loop(ctx context.Context) error {
 		on := int32(1)
 		_, _, _ = pDwmAttribute.Call(h, 20, uintptr(unsafe.Pointer(&on)), 4)
 	}
-	if probe == nil {
+	for attr, c := range map[uintptr]rgb{35: d.theme.surface, 36: d.theme.muted} { // the title bar; Windows 10 keeps its own
+		v := uint32(c.ref())
+		_, _, _ = pDwmAttribute.Call(h, attr, uintptr(unsafe.Pointer(&v)), 4)
+	}
+	if probe == nil && !TestBuild {
 		// Screen sharing and screenshot programs see nothing here.
 		_, _, _ = pAffinity.Call(h, hideCapture)
 	}
-	if all := d.px(48) + d.buttonsWidth(); all > w {
-		w = all
-	}
 	height := d.layout(inst, w)
+	d.size = rect{0, 0, w, height}
+	d.paint()
 
 	r := rect{0, 0, w, height}
 	_, _, _ = pAdjustRect.Call(uintptr(unsafe.Pointer(&r)), style, 0, ex, uintptr(d.dpi))
@@ -314,7 +382,15 @@ func (d *dialog) loop(ctx context.Context) error {
 	mi.Size = uint32(unsafe.Sizeof(mi))
 	_, _, _ = pMonitorInfo.Call(mon, uintptr(unsafe.Pointer(&mi)))
 	ww, wh := r.R-r.L, r.B-r.T
-	x, y := (mi.Work.L+mi.Work.R-ww)/2, (mi.Work.T+mi.Work.B-wh)/3
+	x, y := (mi.Work.L+mi.Work.R-ww)/2, (mi.Work.T+mi.Work.B-wh)/2
+	var pid uint32
+	_, _, _ = user32.NewProc("GetWindowThreadProcessId").Call(fg, uintptr(unsafe.Pointer(&pid)))
+	if pid == windows.GetCurrentProcessId() { // over the app's own window
+		var f rect
+		_, _, _ = user32.NewProc("GetWindowRect").Call(fg, uintptr(unsafe.Pointer(&f)))
+		x = max(mi.Work.L, min((f.L+f.R-ww)/2, mi.Work.R-ww))
+		y = min((f.T+f.B-wh)/2, mi.Work.B-wh)
+	}
 	show := uintptr(5)
 	if probe != nil {
 		x, y, show = -20000, 0, 4 // off the screen, without taking the keyboard
@@ -369,7 +445,7 @@ func (d *dialog) measure(text string, f uintptr, w int32) int32 {
 	return r.B
 }
 
-func (d *dialog) width(text string, f uintptr) int32 {
+func (d *dialog) textWidth(text string, f uintptr) int32 {
 	dc, _, _ := pGetDC.Call(d.hwnd)
 	defer pReleaseDC.Call(d.hwnd, dc)
 	old, _, _ := pSelectObject.Call(dc, f)
@@ -380,14 +456,7 @@ func (d *dialog) width(text string, f uintptr) int32 {
 }
 
 func (d *dialog) buttonWidth(c *control) int32 {
-	return max(d.width(c.text, d.fonts[kButton])+d.px(32), d.px(88))
-}
-
-func (d *dialog) buttonsWidth() (w int32) {
-	for _, c := range d.buttons {
-		w += d.buttonWidth(c) + d.px(8)
-	}
-	return w - d.px(8)
+	return max(d.textWidth(c.text, d.fonts[kButton])+d.px(24), d.px(72))
 }
 
 func (d *dialog) child(c *control, class string, ex, style uintptr, x, y, w, h int32, id int, inst uintptr) {
@@ -401,62 +470,139 @@ func (d *dialog) child(c *control, class string, ex, style uintptr, x, y, w, h i
 	}
 }
 
+const (
+	pad         = 24
+	iconSize    = 44
+	fieldHeight = 36
+	rowHeight   = 28 // a button
+)
+
 // layout makes the controls and returns the height of the window's inside.
+// The measures are the Mac's (ThemeSheet in apps/macos/native/prompt).
 func (d *dialog) layout(inst uintptr, w int32) int32 {
-	pad, y := d.px(24), d.px(20)
-	inner := w - 2*pad
-	id := 100
-	for _, c := range d.items {
+	id, left, y := 100, d.px(pad), d.px(pad)
+	inner := w - 2*left
+	static := func(c *control, x, w int32) {
 		id++
-		f := d.fonts[c.kind]
+		h := d.measure(c.text, d.fonts[c.kind], w)
+		d.child(c, "STATIC", 0, ssNoPrefix, x, y, w, h, id, inst)
+		y += h
+	}
+	button := func(c *control, x int32) {
+		id++
+		d.child(c, "BUTTON", 0, wsTabStop|bsOwnerDraw, x, y, d.buttonWidth(c), d.px(rowHeight), id, inst)
+	}
+	// edit puts a text field in a box of height h.
+	edit := func(c *control, x, w, h, inset int32, style uintptr) {
+		id++
+		c.box = rect{x, y, x + w, y + h}
+		d.child(c, "EDIT", 0, style, x+d.px(12), y+inset, w-d.px(12)-d.px(4), h-2*inset, id, inst)
+		_, _, _ = pSendMessage.Call(c.hwnd, emLimitText, maxTyped, 0)
+		if d.dark {
+			_, _, _ = pSetTheme.Call(c.hwnd, ptr(w16("DarkMode_Explorer")), 0) // its scroll bar
+		}
+		y += h
+	}
+	top, head := y, true
+	for _, c := range d.items {
+		if c.kind > kSub && head { // below the icon and what is beside it
+			head = false
+			y = max(y, top+d.px(iconSize)) + d.px(16)
+		}
+		x, wide := left, inner
+		if c.column > 0 {
+			wide = (inner - d.px(16)) / 2
+			if c.kind == kLabel && c.column == 1 {
+				top = y
+			} else if c.kind == kLabel {
+				y = top
+			}
+			x += int32(c.column-1) * (wide + d.px(16))
+		}
+		line := d.measure("0", d.fonts[c.kind], wide)
 		switch c.kind {
-		case kHeading, kText, kStrong, kLabel, kWords:
-			h := d.measure(c.text, f, inner)
-			d.child(c, "STATIC", 0, ssNoPrefix, pad, y, inner, h, id, inst)
-			gap := int32(14)
-			if c.kind == kLabel {
-				gap = 5
-			} else if c.kind == kHeading {
-				gap = 8
+		case kApp, kHeading, kSub:
+			beside := d.px(iconSize + 14)
+			static(c, left+beside, inner-beside)
+			y += d.px(1)
+		case kText, kStrong, kSmall, kAccent, kLabel:
+			static(c, x, wide)
+			y += d.px(map[kind]int32{kLabel: 6, kAccent: 8, kText: 14}[c.kind])
+			if c.kind == kStrong || c.kind == kSmall {
+				y += d.px(12)
 			}
-			y += h + d.px(gap)
-		case kField, kArea, kList:
-			style, h := uintptr(wsTabStop|esAutoH), d.px(28)
-			if c.kind != kField {
-				style, h = wsTabStop|esMultiline|esAutoV, d.px(20)*int32(c.lines)+d.px(8)
-			}
-			if c.kind == kList {
-				style |= esReadOnly | wsVScroll
-			}
+		case kNotice:
+			start := y
+			y += d.px(7)
+			static(c, x+d.px(12), wide-d.px(24))
+			y += d.px(7)
+			c.box = rect{x, start, x + wide, y}
+			y += d.px(12)
+		case kField:
+			style := uintptr(wsTabStop | esAutoH)
 			if c.secret {
 				style |= esPassword
 			}
-			d.child(c, "EDIT", 0x200, style, pad, y, inner, h, id, inst)
-			_, _, _ = pSendMessage.Call(c.hwnd, emLimitText, maxTyped, 0)
-			if d.firstRow == nil && c.kind != kList {
-				d.firstRow = c
+			edit(c, x, wide, d.px(fieldHeight), (d.px(fieldHeight)-line)/2, style)
+			y += d.px(12)
+		case kCode:
+			edit(c, x, wide, d.px(44), (d.px(44)-line)/2, wsTabStop|esAutoH|esReadOnly|esCenter)
+			y += d.px(12)
+		case kArea, kList:
+			h, style := line*int32(c.lines), uintptr(wsTabStop|esMultiline|esAutoV)
+			if c.kind == kList {
+				style |= esReadOnly
+				if d.measure(c.text, d.fonts[c.kind], wide-d.px(20)) > h {
+					style |= wsVScroll
+				}
 			}
-			y += h + d.px(14)
+			edit(c, x, wide, h+d.px(16), d.px(8), style)
+			y += d.px(12)
+		case kWords:
+			id++
+			h := d.px(112)
+			c.box = rect{x, y, x + wide, y + h}
+			d.child(c, "STATIC", 0, ssOwnerDraw, x+d.px(12), y+d.px(12), wide-d.px(24), h-d.px(24), id, inst)
+			y += h + d.px(12)
+		case kButton:
+			button(c, x)
+			y += d.px(rowHeight + 10)
 		case kCheck:
-			h := d.measure(c.text, f, inner-d.px(24))
-			d.child(c, "BUTTON", 0, wsTabStop|bsCheckbox|bsMultiline, pad, y, inner, max(h, d.px(20)), id, inst)
-			y += max(h, d.px(20)) + d.px(14)
+			id++
+			h := max(d.measure(c.text, d.fonts[kCheck], wide-d.px(24)), d.px(22))
+			d.child(c, "BUTTON", 0, wsTabStop|bsCheckbox|bsMultiline, x, y, wide, h, id, inst)
+			y += h + d.px(4)
+		}
+		if d.firstRow == nil && (c.kind == kField || c.kind == kArea) {
+			d.firstRow = c
 		}
 	}
-	y += d.px(4)
-	x := w - pad
-	for i := len(d.buttons) - 1; i >= 0; i-- { // from the right
-		c := d.buttons[i]
-		bw := d.buttonWidth(c)
-		x -= bw
-		c.kind = kButton
-		d.child(c, "BUTTON", 0, wsTabStop|bsOwnerDraw, x, y, bw, d.px(34), 200+i, inst)
-		x -= d.px(8)
+	y += d.px(8)
+	d.ruler = y
+	y += d.px(1 + 14)
+	x := w - left
+	for _, c := range d.buttons {
+		x -= d.buttonWidth(c)
 	}
-	if d.firstRow == nil && len(d.buttons) > 0 {
+	x -= d.px(8) * int32(len(d.buttons)-1)
+	// Who draws this, beside the buttons.
+	note, room := &control{kind: kDrawn, text: d.drawn}, x-d.px(12)-left-d.px(19)
+	h := d.measure(note.text, d.fonts[kDrawn], room)
+	row := max(h, d.px(rowHeight))
+	d.lock = rect{left - d.px(1), y + (row-d.px(16))/2, 0, 0}
+	start := y
+	y += (row - h) / 2
+	static(note, left+d.px(19), room)
+	d.items = append(d.items, note)
+	y = start + (row-d.px(rowHeight))/2
+	for _, c := range d.buttons {
+		button(c, x)
+		x += d.buttonWidth(c) + d.px(8)
+	}
+	if d.firstRow == nil {
 		d.firstRow = d.cancel // Enter must not approve by accident
 	}
-	return y + d.px(34) + d.px(18)
+	return start + row + d.px(16)
 }
 
 func (d *dialog) enable(c *control, on bool) {
@@ -468,8 +614,13 @@ func (d *dialog) enable(c *control, on bool) {
 	_, _, _ = pInvalidate.Call(c.hwnd, 0, 1)
 }
 
+func (d *dialog) focus(c *control) { _, _, _ = pSetFocus.Call(c.hwnd) }
+func (d *dialog) hide(c *control)  { _, _, _ = pShowWindow.Call(c.hwnd, 0) }
+
 func (d *dialog) setText(c *control, s string) {
+	c.text = s
 	_, _, _ = pSetWindowText.Call(c.hwnd, ptr(w16(s)))
+	_, _, _ = pInvalidate.Call(c.hwnd, 0, 1)
 }
 
 const maxTyped = 16 << 10
@@ -504,7 +655,7 @@ func (d *dialog) press(c *control) {
 
 func (d *dialog) primary() *control {
 	for _, c := range d.buttons {
-		if c.primary {
+		if c.look == primary {
 			return c
 		}
 	}
@@ -527,8 +678,8 @@ func wndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 			return 0
 		case lp == 0 && id == 1: // Enter
 			focus, _, _ := pGetFocus.Call()
-			for _, c := range d.buttons {
-				if c.hwnd == focus {
+			for _, c := range d.all() {
+				if c.kind == kButton && c.hwnd == focus {
 					d.press(c)
 					return 0
 				}
@@ -537,8 +688,12 @@ func wndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 				d.press(c)
 			}
 			return 0
+		case code == 0x100 || code == 0x200: // a field got or lost the keyboard
+			d.paint()
+			_, _, _ = pInvalidate.Call(h, 0, 1)
+			return 0
 		case code == 0:
-			for _, c := range append(d.items, d.buttons...) {
+			for _, c := range d.all() {
 				if c.id == id && c.hwnd == lp {
 					d.press(c)
 				}
@@ -555,63 +710,42 @@ func wndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 		_, _, _ = pPostQuit.Call(0)
 		return 0
 	case wmColorStat, wmColorEdit, wmColorBtn:
-		color, back, brush := d.theme.ink, d.theme.surface, d.brushes[0]
+		ink, back := d.theme.ink, d.theme.surface
 		for _, c := range d.items {
 			if c.hwnd == lp {
-				switch c.kind {
-				case kText, kLabel:
-					color = d.theme.muted
-				case kField, kArea, kList:
-					back, brush = d.theme.field, d.brushes[1]
-				}
+				ink, back = d.colors(c)
 			}
 		}
-		_, _, _ = pSetTextColor.Call(wp, color)
-		_, _, _ = pSetBkColor.Call(wp, back)
-		return brush
+		_, _, _ = pSetTextColor.Call(wp, ink.ref())
+		_, _, _ = pSetBkColor.Call(wp, back.ref())
+		return d.brush(back)
 	case 0x0014: // WM_ERASEBKGND
-		r := rect{0, 0, 10000, 10000}
-		_, _, _ = pFillRect.Call(wp, uintptr(unsafe.Pointer(&r)), d.brushes[0])
+		d.art.show(wp, 0, 0)
 		return 1
+	case wmNotify:
+		//nolint:govet // Windows' own pointer, good for this call
+		n := *(**customDraw)(unsafe.Pointer(&lp))
+		const drawing, beforePaint, allDone = -12, 1, 4
+		for _, c := range d.items {
+			if c.kind == kCheck && c.hwnd == n.From.Hwnd && n.From.Code == drawing && n.Stage == beforePaint {
+				d.drawCheck(c, n)
+				return allDone
+			}
+		}
 	case wmDrawItem:
 		//nolint:govet // Windows' own pointer, good for this call
 		it := *(**drawItem)(unsafe.Pointer(&lp))
-		for _, c := range d.buttons {
-			if c.hwnd == it.Hwnd {
-				d.draw(c, it)
+		for _, c := range d.all() {
+			if c.hwnd == it.Hwnd && c.kind == kWords {
+				d.drawWords(c, it)
+			} else if c.hwnd == it.Hwnd {
+				d.drawButton(c, it)
 			}
 		}
 		return 1
 	}
 	r, _, _ := pDefWindowProc.Call(h, uintptr(msg), wp, lp)
 	return r
-}
-
-func (d *dialog) draw(c *control, it *drawItem) {
-	fill, line, ink := d.theme.surface, d.theme.line, d.theme.ink
-	off := it.State&0x4 != 0
-	if c.primary && !off {
-		fill, line, ink = d.theme.accent, d.theme.accent, d.theme.onAccent
-	} else if off {
-		ink = d.theme.muted
-	}
-	bf, _, _ := pSolidBrush.Call(fill)
-	bl, _, _ := pSolidBrush.Call(line)
-	r := it.Rect
-	_, _, _ = pFillRect.Call(it.DC, uintptr(unsafe.Pointer(&r)), bf)
-	_, _, _ = pFrameRect.Call(it.DC, uintptr(unsafe.Pointer(&r)), bl)
-	_, _, _ = pDeleteObject.Call(bf)
-	_, _, _ = pDeleteObject.Call(bl)
-	_, _, _ = pSetBkMode.Call(it.DC, 1)
-	_, _, _ = pSetTextColor.Call(it.DC, ink)
-	old, _, _ := pSelectObject.Call(it.DC, d.fonts[kButton])
-	_, _, _ = pDrawText.Call(it.DC, ptr(w16(c.text)), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCenter|dtMiddle|dtSingle|dtNoPrefix)
-	_, _, _ = pSelectObject.Call(it.DC, old)
-	if it.State&0x10 != 0 {
-		in := d.px(3)
-		r = rect{r.L + in, r.T + in, r.R - in, r.B - in}
-		_, _, _ = pDrawFocusRect.Call(it.DC, uintptr(unsafe.Pointer(&r)))
-	}
 }
 
 // copyText puts s on the clipboard, and asks Windows to keep it out of the

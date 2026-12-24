@@ -2,7 +2,7 @@
 
 // Package prompt draws the app's own windows for secrets, recovery words, PINs
 // and approvals. Nothing typed or shown here is ever in the web page. Screen
-// capture programs see an empty window.
+// capture programs do not see them (but see build_real.go).
 package prompt
 
 import (
@@ -20,6 +20,8 @@ import (
 type Windows struct {
 	// Dark says which colours to use now; nil is light.
 	Dark func() bool
+	// Icon is the app's icon, a PNG.
+	Icon []byte
 }
 
 var (
@@ -29,11 +31,13 @@ var (
 	_ port.PINAsker     = (*Windows)(nil)
 )
 
-const drawn = "Drawn by Credential Vault"
-
-func (w *Windows) dialog(title, heading string) *dialog {
-	d := &dialog{title: title + " - Credential Vault", dark: w.Dark != nil && w.Dark()}
+func (w *Windows) dialog(width int32, title, heading, sub string) *dialog {
+	d := &dialog{title: title + " - Credential Vault", dark: w.Dark != nil && w.Dark(), icon: w.Icon, width: width, drawn: drawn}
+	d.add(&control{kind: kApp, text: "Credential Vault"})
 	d.add(&control{kind: kHeading, text: heading})
+	if sub != "" {
+		d.add(&control{kind: kSub, text: sub})
+	}
 	return d
 }
 
@@ -44,6 +48,7 @@ func (d *dialog) text(s string) {
 }
 
 func (d *dialog) strong(s string) { d.add(&control{kind: kStrong, text: s}) }
+func (d *dialog) small(s string)  { d.add(&control{kind: kSmall, text: s}) }
 
 func (d *dialog) field(label string, secret bool) *control {
 	d.add(&control{kind: kLabel, text: label})
@@ -51,7 +56,7 @@ func (d *dialog) field(label string, secret bool) *control {
 }
 
 func (d *dialog) cancelButton() {
-	d.cancel = d.button("Cancel", false, func() { d.end(port.ErrCancelled) })
+	d.cancel = d.button("Cancel", quiet, func() { d.end(port.ErrCancelled) })
 }
 
 // AskSecret implements prompt.Prompter.
@@ -59,14 +64,13 @@ func (w *Windows) AskSecret(ctx context.Context, r port.Request) ([]byte, error)
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
-	d := w.dialog(r.Plugin, fmt.Sprintf("%s asks for: %s", r.Plugin, r.Label))
-	d.strong("For vault " + r.Vault)
-	d.text(r.Reason)
+	d := w.dialog(480, r.Plugin, r.Plugin+" wants "+article(r.Label)+" "+r.Label, "For vault "+r.Vault)
+	d.strong(r.Reason)
 	f := d.field(r.Label, true)
-	d.text(drawn + ", not by the plugin")
+	d.drawn += ", not by the plugin"
 	var out []byte
 	d.cancelButton()
-	d.button("Save to "+r.Vault, true, func() {
+	d.button("Save to "+r.Vault, primary, func() {
 		if !d.empty(f) {
 			out = d.value(f)
 			d.end(nil)
@@ -74,6 +78,13 @@ func (w *Windows) AskSecret(ctx context.Context, r port.Request) ([]byte, error)
 	})
 	err := d.run(ctx)
 	return finish(err, out)
+}
+
+func article(noun string) string {
+	if noun != "" && strings.ContainsRune("AEIOUaeiou", rune(noun[0])) {
+		return "an"
+	}
+	return "a"
 }
 
 // finish hands over what was typed, or wipes it on any error.
@@ -90,20 +101,22 @@ func (w *Windows) AskPIN(ctx context.Context, r port.PINRequest) ([]byte, error)
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
-	d := w.dialog("Security key PIN", "Enter your security key's PIN")
-	d.text(r.Reason)
+	d := w.dialog(440, "Security key PIN", "Enter your security key's PIN", "")
+	d.strong(r.Reason)
 	f := d.field("PIN", true)
 	switch {
 	case r.Retries == 1:
-		d.strong("One try left. After a wrong PIN the key blocks its PIN.")
-	case r.Retries > 1:
-		d.text(fmt.Sprintf("%d tries left. The key checks the PIN; Credential Vault does not keep it.", r.Retries))
+		d.add(&control{kind: kNotice, text: "1 try left before the key locks its PIN."})
+	case r.Retries > 1 && r.Retries <= 3:
+		d.add(&control{kind: kNotice, text: fmt.Sprintf("%d tries left before the key locks its PIN.", r.Retries)})
+	case r.Retries > 3:
+		d.small(fmt.Sprintf("%d tries left before the key locks its PIN.", r.Retries))
 	default:
-		d.text("The key checks the PIN; Credential Vault does not keep it.")
+		d.small("The key checks the PIN; Credential Vault does not keep it.")
 	}
 	var out []byte
 	d.cancelButton()
-	d.button("Continue", true, func() {
+	d.button("Continue", primary, func() {
 		if !d.empty(f) {
 			out = d.value(f)
 			d.end(nil)
@@ -118,14 +131,15 @@ func (w *Windows) ConfirmApproval(ctx context.Context, r port.ConfirmRequest) er
 	if err := r.Validate(); err != nil {
 		return err
 	}
-	d := w.dialog("Approve", "Approve with your "+r.Method)
+	vault := ""
 	if r.Vault != "" {
-		d.strong("For vault " + r.Vault)
+		vault = "For vault " + r.Vault
 	}
+	d := w.dialog(460, "Approve", "Approve with your "+r.Method, vault)
 	d.strong(r.Reason)
-	d.text("After Continue, Windows asks for your " + r.Method + ". " + drawn + ".")
+	d.small("After Continue, Windows asks for your " + r.Method + ".")
 	d.cancelButton()
-	d.button("Continue", true, func() { d.end(nil) })
+	d.button("Continue", primary, func() { d.end(nil) })
 	return d.run(ctx)
 }
 
@@ -134,22 +148,23 @@ func (w *Windows) ReviewHosts(ctx context.Context, r port.HostReview) error {
 	if err := r.Validate(); err != nil {
 		return err
 	}
-	d := w.dialog("Review addresses", fmt.Sprintf("%s asks to reach %d addresses", r.Plugin, len(r.Hosts)))
+	count := fmt.Sprintf("%d addresses", len(r.Hosts))
 	if len(r.Hosts) == 1 {
-		d.items[0].text = r.Plugin + " asks to reach 1 address"
+		count = "1 address"
 	}
-	d.strong("From vault " + r.Vault)
-	d.strong("List " + r.Fingerprint + ". The approval that follows names this list.")
+	d := w.dialog(560, "Review addresses", fmt.Sprintf("%s in %s asks to reach %s", r.Plugin, r.Vault, count), "")
+	d.add(&control{kind: kAccent, text: "List " + r.Fingerprint + ". The approval that follows names this list."})
 	d.add(&control{kind: kList, text: strings.Join(r.Hosts, "\r\n"), lines: min(max(len(r.Hosts), 3), 12)})
 	if s := strings.TrimSpace(r.Reason); s != "" {
-		d.text("The plugin's own words: " + s)
+		d.add(&control{kind: kLabel, text: r.Plugin + "'s own words (not checked by Credential Vault):"})
+		d.strong(s)
 	}
 	d.cancelButton()
-	d.button("Continue", true, func() { d.end(nil) })
+	d.button("Continue", primary, func() { d.end(nil) })
 	return d.run(ctx)
 }
 
-const hiddenWord = "••••••••"
+const hiddenWord = "•••••"
 
 // ShowRecoveryCode implements prompt.Prompter.
 func (w *Windows) ShowRecoveryCode(ctx context.Context, code []byte) error {
@@ -157,36 +172,33 @@ func (w *Windows) ShowRecoveryCode(ctx context.Context, code []byte) error {
 	if err != nil {
 		return err
 	}
-	grid := func(show bool) string {
-		var b strings.Builder
-		for i, g := range groups {
-			s := hiddenWord
-			if show {
-				s = string(g)
-			}
-			fmt.Fprintf(&b, "%2d. %-12s", i+1, s)
-			if i%3 == 2 && i < len(groups)-1 {
-				b.WriteString("\n")
-			}
-		}
-		return b.String()
-	}
-	d := w.dialog("Recovery words", "Write down your 12 recovery words")
+	d := w.dialog(560, "Recovery words", "Write down your 12 recovery words", "")
 	d.text("If your unlock methods no longer open your vaults, these words bring them back. They open vaults without any of them, so keep them off this PC: on paper, or in a password manager on your phone. Write them in order. They are shown once and are not stored.")
-	words := d.add(&control{kind: kWords, text: grid(false)})
-	var saved, done *control
-	seen := false
-	ready := func() { d.enable(done, seen && d.checked(saved)) }
-	saved = d.add(&control{kind: kCheck, text: "I've written it down somewhere that isn't this PC", click: func() { ready() }})
-	d.text(drawn)
-	d.button("Copy", false, func() { d.copyText(formatRecovery(code)) })
-	d.button("Show (make sure no one is watching)", false, func() {
-		seen = true
-		d.setText(words, grid(true))
-		ready()
-	})
-	done = d.button("Continue", true, func() { d.end(nil) })
+	words := d.add(&control{kind: kWords, text: "12 recovery words, hidden"})
+	for range groups {
+		words.words = append(words.words, hiddenWord)
+	}
+	defer clear(words.words)
+	var show, saved, copied, done *control
+	ready := func() { d.enable(done, d.checked(saved)) }
+	show = d.add(&control{kind: kButton, look: secondary, text: "Show (make sure no one is watching)", click: func() {
+		var said strings.Builder // for screen readers
+		for i, g := range groups {
+			words.words[i] = string(g)
+			fmt.Fprintf(&said, "%d. %s ", i+1, g)
+		}
+		d.setText(words, said.String())
+		d.enable(saved, true)
+		d.enable(copied, true)
+		d.focus(saved)
+		d.hide(show)
+	}})
+	saved = d.add(&control{kind: kCheck, off: true, text: "I've written it down somewhere that isn't this PC", click: func() { ready() }})
+	copied = d.button("Copy", quiet, func() { d.copyText(formatRecovery(code)) })
+	copied.off = true
+	done = d.button("Continue", primary, func() { d.end(nil) })
 	done.off = true
+	d.firstRow = show
 	return d.run(ctx)
 }
 
@@ -203,11 +215,17 @@ func (w *Windows) CheckRecoveryCode(ctx context.Context, code []byte) error {
 }
 
 func (w *Windows) check(ctx context.Context, code []byte, a, b int) error {
-	d := w.dialog("Check your backup", "Check your backup")
+	d := w.dialog(520, "Check your backup", "Check your backup", "")
 	d.text("Type two of the words from your copy, not from memory. A wrong answer means starting over with new words, so nothing half-saved is left.")
 	fa, fb := d.field(fmt.Sprintf("Word %d", a), false), d.field(fmt.Sprintf("Word %d", b), false)
+	for i, c := range d.items[len(d.items)-4:] { // beside each other
+		c.column = 1 + i/2
+	}
+	if TestBuild {
+		d.add(&control{kind: kButton, look: secondary, text: "Skip (test build)", click: func() { d.end(nil) }})
+	}
 	d.cancelButton()
-	d.button("Confirm", true, func() {
+	d.button("Confirm", primary, func() {
 		if d.empty(fa) || d.empty(fb) {
 			return
 		}
@@ -226,14 +244,14 @@ func (w *Windows) check(ctx context.Context, code []byte, a, b int) error {
 
 // AskRecoveryCode implements prompt.Prompter.
 func (w *Windows) AskRecoveryCode(ctx context.Context) ([]byte, error) {
-	d := w.dialog("Recover vaults", "Enter your 12 recovery words")
+	d := w.dialog(520, "Recover vaults", "Enter your 12 recovery words", "")
 	d.text("In order, separated by spaces. The first four letters of each word are enough.")
 	d.add(&control{kind: kLabel, text: "Recovery words"})
 	f := d.add(&control{kind: kArea, lines: 3})
 	problem := d.add(&control{kind: kStrong, text: "Type all 12 words."})
 	var out []byte
 	d.cancelButton()
-	d.button("Recover", true, func() {
+	d.button("Recover", primary, func() {
 		typed := d.value(f)
 		if err := acceptRecovery(typed); err != nil {
 			d.setText(f, string(typed)) // to correct it
@@ -253,11 +271,11 @@ func (w *Windows) ShowPairingCode(ctx context.Context, name string, code []byte)
 	if len(code) == 0 || strings.TrimSpace(name) == "" {
 		return errors.New("prompt: nothing to pair")
 	}
-	d := w.dialog("Pairing code", "Pairing code for "+name)
+	d := w.dialog(560, "Pairing code", "Pairing code for "+name, "")
 	d.text("Copy this code into the app you are pairing. Settings, MCP shows it again after your approval.")
-	d.add(&control{kind: kList, text: string(code), lines: 2})
-	d.button("Copy", false, func() { d.copyText(string(code)) })
-	d.button("Continue", true, func() { d.end(nil) })
+	d.add(&control{kind: kCode, text: string(code)})
+	d.button("Copy", quiet, func() { d.copyText(string(code)) })
+	d.button("Continue", primary, func() { d.end(nil) })
 	return d.run(ctx)
 }
 

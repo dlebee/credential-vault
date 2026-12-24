@@ -37,6 +37,11 @@ go test -tags vmtest ./apps/windows/whp            # real VMs
 go test -tags 'vmtest fakes' ./apps/windows/host   # the whole app: window, service, VMs, plugins, keys
 ```
 
+The app's prompts (recovery words, secrets, approvals) are hidden from screen sharing and screenshots. To test by hand,
+also over a remote screen, build with `go run ./apps/windows/build -test`: remote screens then see the prompts, "Check
+your backup" has a "Skip (test build)" button as on the Mac, and every prompt says it is a test build. A build with
+`-version` refuses it.
+
 `CV_WINDOW_PICTURES` and `CV_PROMPT_PICTURES` name folders for pictures of the windows. To test an installed service,
 put the `host` test program in the app's folder as `Credential Vault.exe`, install it, and run it with
 `CV_TEST_INSTALLED=1` and `CV_FIDO2_SIMULATOR` naming a built simulator. What needs a person is in [MANUAL.md](MANUAL.md).

@@ -2,7 +2,7 @@
 
 // Command build makes the whole Windows app in one folder, ready to start:
 //
-//	go run ./apps/windows/build [-version 1.2.3] [-out apps/windows/dist/Credential Vault]
+//	go run ./apps/windows/build [-version 1.2.3] [-test] [-out apps/windows/dist/Credential Vault]
 //
 // It needs Go and Node. Without -version it is a development version, which
 // carries this checkout's plugins. Nothing here is signed.
@@ -29,8 +29,9 @@ import (
 func main() {
 	version := flag.String("version", "", "the released version; empty is a development one")
 	out := flag.String("out", filepath.Join("apps", "windows", "dist", "Credential Vault"), "the app's folder")
+	test := flag.Bool("test", false, "for testing by hand: remote screens can see the prompts, and the recovery words' check can be skipped")
 	flag.Parse()
-	if err := build(*version, *out); err != nil {
+	if err := build(*version, *out, *test); err != nil {
 		fmt.Fprintln(os.Stderr, "build:", err)
 		os.Exit(1)
 	}
@@ -50,8 +51,15 @@ func run(dir, name string, args ...string) error {
 	return nil
 }
 
-func build(version, out string) error {
+func build(version, out string, test bool) error {
 	dev := version == ""
+	tags := "production"
+	if test {
+		if !dev {
+			return errors.New("-test is for development versions only: it lets remote screens see recovery words")
+		}
+		tags += " testbuild"
+	}
 	if dev {
 		id, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
 		if err != nil {
@@ -93,7 +101,7 @@ func build(version, out string) error {
 				{install.HelperExe, "./cmd/cv", "", "Credential Vault helper"},
 			} {
 				exe := filepath.Join(out, p.exe)
-				err := run(".", "go", "build", "-trimpath", "-tags", "production", "-ldflags", strings.TrimSpace("-s -w "+p.flags), "-o", exe, p.pkg)
+				err := run(".", "go", "build", "-trimpath", "-tags", tags, "-ldflags", strings.TrimSpace("-s -w "+p.flags), "-o", exe, p.pkg)
 				if err == nil {
 					err = dress(exe, "ui/src/assets/app-icon.png", p.name, version)
 				}

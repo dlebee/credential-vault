@@ -59,7 +59,7 @@ func real(u *ui) (setup, error) {
 		return setup{}, err
 	}
 	return setup{layout: l, version: strings.TrimSpace(string(v)), dir: dir, check: link.FromService(l.Service),
-		keys: &webauthn.Desk{Owner: u.owner}, prompts: &prompt.Windows{Dark: u.dark},
+		keys: &webauthn.Desk{Owner: u.owner}, prompts: &prompt.Windows{Dark: u.dark, Icon: mcpbIcon},
 		profile: filepath.Join(home, "AppData", "Local", "Credential Vault"), manage: true}, nil
 }
 

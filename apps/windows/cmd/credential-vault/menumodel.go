@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/dlebee/credential-vault/apps/windows/icon"
 	"github.com/dlebee/credential-vault/core/engine"
 )
 
@@ -19,7 +20,7 @@ type MenuVault struct {
 	Action    string `json:"action"`
 	Remaining string `json:"remaining,omitempty"`
 	Title     string `json:"title"`
-	Icon      string `json:"icon"` // see MenuIcon
+	Icon      string `json:"icon"` // see icon.Name
 }
 
 // MenuModel is the menu bar item built from vault status and the clock.
@@ -28,7 +29,7 @@ type MenuModel struct {
 	CountLine string      `json:"countLine"`
 	Soonest   string      `json:"soonest"`
 	AnyOpen   bool        `json:"anyOpen"`
-	Icon      string      `json:"icon"` // see MenuIcon
+	Icon      string      `json:"icon"` // see icon.Name
 	MenuBar   bool        `json:"menuBar"`
 	OpenCount int         `json:"openCount"`
 	LockCount int         `json:"lockCount"`
@@ -50,7 +51,7 @@ func BuildMenu(vaults []engine.Vault, now time.Time, menuBar bool) MenuModel {
 	out := MenuModel{
 		Vaults:  make([]MenuVault, 0, len(vaults)),
 		MenuBar: menuBar,
-		Icon:    MenuIcon(false, 0),
+		Icon:    icon.Name(false, 0),
 	}
 	var soonest time.Duration
 	level := 1.0
@@ -81,7 +82,7 @@ func BuildMenu(vaults []engine.Vault, now time.Time, menuBar bool) MenuModel {
 			if v.UnlockFor > 0 {
 				full = float64(left) / float64(v.UnlockFor)
 			}
-			row.Icon = MenuIcon(true, full)
+			row.Icon = icon.Name(true, full)
 			if !haveSoonest || left < soonest {
 				soonest = left
 				haveSoonest = true
@@ -91,13 +92,13 @@ func BuildMenu(vaults []engine.Vault, now time.Time, menuBar bool) MenuModel {
 			out.LockCount++
 			row.Action = actionUnlock
 			row.Title = shown
-			row.Icon = MenuIcon(false, 0)
+			row.Icon = icon.Name(false, 0)
 		}
 		out.Vaults = append(out.Vaults, row)
 	}
 	out.CountLine = fmt.Sprintf("%d open · %d locked", out.OpenCount, out.LockCount)
 	if out.AnyOpen {
-		out.Icon = MenuIcon(true, level)
+		out.Icon = icon.Name(true, level)
 		out.level = level
 		if haveSoonest {
 			out.Soonest = FormatMSS(soonest)

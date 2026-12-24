@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dlebee/credential-vault/apps/windows/icon"
 	"github.com/dlebee/credential-vault/core/engine"
 )
 
@@ -32,7 +33,7 @@ func TestBuildMenuLocked(t *testing.T) {
 		{Name: "prod", State: "locked"},
 		{Name: "dev", State: "locked"},
 	}, now, true)
-	if m.AnyOpen || m.Soonest != "" || m.Icon != MenuIcon(false, 0) {
+	if m.AnyOpen || m.Soonest != "" || m.Icon != icon.Name(false, 0) {
 		t.Fatalf("locked menu %+v", m)
 	}
 	if m.CountLine != "0 open · 2 locked" {
@@ -53,7 +54,7 @@ func TestBuildMenuSoonest(t *testing.T) {
 		{Name: "dev", State: "open", OpenUntil: now.Add(90 * time.Second)},
 		{Name: "lab", State: "locked"},
 	}, now, true)
-	if !m.AnyOpen || m.Icon == MenuIcon(false, 0) {
+	if !m.AnyOpen || m.Icon == icon.Name(false, 0) {
 		t.Fatalf("open menu %+v", m)
 	}
 	if m.Soonest != "1:30" {
@@ -81,7 +82,7 @@ func TestBuildMenuHidesBar(t *testing.T) {
 	if m.CountLine != "0 open · 0 locked" {
 		t.Fatalf("count %q", m.CountLine)
 	}
-	if m.Icon != MenuIcon(false, 0) {
+	if m.Icon != icon.Name(false, 0) {
 		t.Fatalf("icon %q", m.Icon)
 	}
 }

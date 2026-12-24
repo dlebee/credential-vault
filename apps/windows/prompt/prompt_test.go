@@ -8,15 +8,92 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
 	port "github.com/dlebee/credential-vault/core/ports/prompt"
 )
+
+// ownDesktop runs the tests again on a desktop of their own, so their windows
+// never take the keyboard from whoever is using this PC.
+func ownDesktop() {
+	const mark = "CV_PROMPT_DESKTOP"
+	if os.Getenv(mark) != "" {
+		return
+	}
+	check := func(err error) {
+		if err != nil {
+			panic(err)
+		}
+	}
+	name := "cv-prompt-" + strconv.Itoa(os.Getpid())
+	const all = 0x01ff
+	if h, _, err := user32.NewProc("CreateDesktopW").Call(ptr(w16(name)), 0, 0, 0, all, 0); h == 0 {
+		panic(err)
+	}
+	check(os.Setenv(mark, name))
+	exe, err := os.Executable()
+	check(err)
+	si := windows.StartupInfo{Desktop: w16(name), Flags: windows.STARTF_USESTDHANDLES}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	for f, h := range map[*os.File]*windows.Handle{os.Stdin: &si.StdInput, os.Stdout: &si.StdOutput, os.Stderr: &si.StdErr} {
+		*h = windows.Handle(f.Fd())
+		_ = windows.SetHandleInformation(*h, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT)
+	}
+	var pi windows.ProcessInformation
+	line := windows.ComposeCommandLine(append([]string{exe}, os.Args[1:]...))
+	check(windows.CreateProcess(w16(exe), w16(line), nil, nil, true, 0, nil, nil, &si, &pi))
+	_, err = windows.WaitForSingleObject(pi.Process, windows.INFINITE)
+	check(err)
+	var code uint32
+	check(windows.GetExitCodeProcess(pi.Process, &code))
+	os.Exit(int(code))
+}
+
+// TestMain gives the windows today's look, as the app's manifest does
+// (apps/windows/build). Without it Windows draws other controls, which take
+// colours these do not.
+func TestMain(m *testing.M) {
+	ownDesktop()
+	const look = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+<dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency>
+</assembly>`
+	f := filepath.Join(os.TempDir(), "cv-look-"+strconv.Itoa(os.Getpid())+".manifest")
+	if err := os.WriteFile(f, []byte(look), 0o600); err != nil {
+		panic(err)
+	}
+	c := struct {
+		size, flags    uint32
+		source         *uint16
+		arch, lang     uint16
+		dir, res, name *uint16
+		module         uintptr
+	}{source: w16(f)}
+	c.size = uint32(unsafe.Sizeof(c))
+	h, _, err := kernel.NewProc("CreateActCtxW").Call(uintptr(unsafe.Pointer(&c)))
+	_ = os.Remove(f)
+	if h == ^uintptr(0) {
+		panic(err)
+	}
+	onThread = func() {
+		var cookie uintptr
+		if ok, _, err := kernel.NewProc("ActivateActCtx").Call(h, uintptr(unsafe.Pointer(&cookie))); ok == 0 {
+			panic(err)
+		}
+		_, _, _ = windows.NewLazySystemDLL("comctl32.dll").NewProc("InitCommonControls").Call()
+	}
+	os.Exit(m.Run())
+}
 
 const words = "legal winner thank year wave sausage worth useful legal winner thank yellow"
 
@@ -34,7 +111,9 @@ func person(t *testing.T, act func(d *dialog)) {
 func click(d *dialog, text string) {
 	for _, c := range append(append([]*control{}, d.items...), d.buttons...) {
 		if (c.kind == kButton || c.kind == kCheck) && strings.HasPrefix(c.text, text) {
-			_, _, _ = pSendMessage.Call(c.hwnd, bmClick, 0, 0)
+			if on, _, _ := pIsEnabled.Call(c.hwnd); on != 0 { // as for a mouse
+				_, _, _ = pSendMessage.Call(c.hwnd, bmClick, 0, 0)
+			}
 			return
 		}
 	}
@@ -58,7 +137,29 @@ func enter(d *dialog)  { _, _, _ = pPostMessage.Call(d.hwnd, 0x0100, 0x0D, 0) }
 func ask(t *testing.T) (context.Context, *Windows) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
-	return ctx, &Windows{Dark: func() bool { return strings.Contains(t.Name(), "Dark") }}
+	icon, err := os.ReadFile("../cmd/credential-vault/mcpb-icon.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx, &Windows{Icon: icon, Dark: func() bool { return strings.Contains(t.Name(), "Dark") }}
+}
+
+// Only a test build can skip the check of the recovery words.
+func TestSkip(t *testing.T) {
+	ctx, w := ask(t)
+	has := false
+	person(t, func(d *dialog) {
+		has = slices.ContainsFunc(d.all(), func(c *control) bool { return strings.HasPrefix(c.text, "Skip") })
+		if has {
+			click(d, "Skip")
+		} else {
+			click(d, "Cancel")
+		}
+	})
+	err := w.check(ctx, []byte(words), 3, 11)
+	if has != TestBuild || TestBuild && err != nil || !TestBuild && !errors.Is(err, port.ErrCancelled) {
+		t.Fatal(has, err)
+	}
 }
 
 func TestSecret(t *testing.T) {
@@ -113,12 +214,19 @@ func TestDarkApproval(t *testing.T) {
 	}
 }
 
+func TestDarkSecret(t *testing.T)   { TestSecret(t) }
+func TestApproval(t *testing.T)     { TestDarkApproval(t) }
+func TestDarkRecovery(t *testing.T) { TestRecovery(t) }
+
 func TestRecovery(t *testing.T) {
 	ctx, w := ask(t)
 	person(t, func(d *dialog) {
-		click(d, "I've written") // not seen yet: Continue stays off
+		click(d, "I've written") // not seen yet: it and Continue stay off
 		click(d, "Continue")
 		click(d, "Show")
+		snapshot(t, d)
+		click(d, "Continue")
+		click(d, "I've written")
 		snapshot(t, d)
 		click(d, "Continue")
 	})
@@ -147,21 +255,24 @@ func TestRecovery(t *testing.T) {
 	}
 }
 
-// snapshot saves the window as a picture when CV_PROMPT_PICTURES names a
-// folder.
+// snapshot takes a picture of the window, checks that its words can be read,
+// and saves it when CV_PROMPT_PICTURES names a folder.
 func snapshot(t *testing.T, d *dialog) {
-	dir := os.Getenv("CV_PROMPT_PICTURES")
-	if dir == "" {
-		return
+	bounds := func(h uintptr) (r rect) {
+		_, _, _ = user32.NewProc("GetWindowRect").Call(h, uintptr(unsafe.Pointer(&r)))
+		return r
 	}
-	var r rect
-	_, _, _ = user32.NewProc("GetWindowRect").Call(d.hwnd, uintptr(unsafe.Pointer(&r)))
+	r := bounds(d.hwnd)
 	w, h := int(r.R-r.L), int(r.B-r.T)
 	dc, _, _ := pGetDC.Call(0)
+	defer pReleaseDC.Call(0, dc)
 	mem, _, _ := gdi32.NewProc("CreateCompatibleDC").Call(dc)
+	defer gdi32.NewProc("DeleteDC").Call(mem)
 	bmp, _, _ := gdi32.NewProc("CreateCompatibleBitmap").Call(dc, uintptr(w), uintptr(h))
-	_, _, _ = pSelectObject.Call(mem, bmp)
+	defer pDeleteObject.Call(bmp)
+	old, _, _ := pSelectObject.Call(mem, bmp)
 	_, _, _ = user32.NewProc("PrintWindow").Call(d.hwnd, mem, 2)
+	_, _, _ = pSelectObject.Call(mem, old)
 	head := struct {
 		Size          uint32
 		W, H          int32
@@ -176,10 +287,64 @@ func snapshot(t *testing.T, d *dialog) {
 	for i := 0; i < w*h; i++ {
 		img.Set(i%w, i/w, color.RGBA{px[i*4+2], px[i*4+1], px[i*4], 255})
 	}
+	for _, c := range append(append([]*control{}, d.items...), d.buttons...) {
+		on, _, _ := pIsEnabled.Call(c.hwnd)
+		shown, _, _ := user32.NewProc("IsWindowVisible").Call(c.hwnd)
+		if c.text == "" || on == 0 || shown == 0 {
+			continue
+		}
+		b := bounds(c.hwnd)
+		area := image.Rect(int(b.L-r.L), int(b.T-r.T), int(b.R-r.L), int(b.B-r.T))
+		switch c.kind {
+		case kCheck:
+			area.Min.X += int(d.px(22)) // its words, not its box
+		case kButton, kList:
+			area = area.Inset(int(d.px(5))) // without the frame
+			area.Max.X -= int(d.px(16))     // and the scroll bar
+		}
+		if got := contrast(img, area); got < 4.5 {
+			t.Errorf("%q in %q has a contrast of %.1f, want 4.5", c.text, d.title, got)
+		}
+	}
+	dir := os.Getenv("CV_PROMPT_PICTURES")
+	if dir == "" {
+		return
+	}
 	f, err := os.CreateTemp(dir, strings.Fields(d.title)[0]+"-*.png")
 	if err == nil {
 		_ = png.Encode(f, img)
 		_ = f.Close()
 		t.Log(filepath.Base(f.Name()))
 	}
+}
+
+// contrast is WCAG's ratio between an area's most common colour and the one
+// furthest from it.
+func contrast(img *image.RGBA, area image.Rectangle) float64 {
+	light := func(c color.RGBA) float64 {
+		f := func(v uint8) float64 {
+			x := float64(v) / 255
+			if x <= 0.04045 {
+				return x / 12.92
+			}
+			return math.Pow((x+0.055)/1.055, 2.4)
+		}
+		return 0.2126*f(c.R) + 0.7152*f(c.G) + 0.0722*f(c.B)
+	}
+	count := map[color.RGBA]int{}
+	var back color.RGBA
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		for x := area.Min.X; x < area.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			if count[c]++; count[c] > count[back] {
+				back = c
+			}
+		}
+	}
+	best := 1.0
+	for c := range count {
+		a, b := light(c), light(back)
+		best = max(best, (max(a, b)+0.05)/(min(a, b)+0.05))
+	}
+	return best
 }

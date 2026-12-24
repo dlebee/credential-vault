@@ -1,4 +1,5 @@
-package main
+// Package icon draws the app's lock.
+package icon
 
 import (
 	"bytes"
@@ -21,17 +22,17 @@ const (
 
 type pt struct{ x, y float64 }
 
-// MenuIcon names one picture; TrayPNG draws it. Two that look the same are
+// Name names one picture; PNG draws it. Two that look the same are
 // equal, so the tray changes only when it must.
-func MenuIcon(open bool, level float64) string {
+func Name(open bool, level float64) string {
 	if !open {
 		return "locked"
 	}
 	return "open" + strconv.Itoa(int(min(max(level, 0), 1)*menuLevels+0.999))
 }
 
-// TrayPNG draws a MenuIcon in ink.
-func TrayPNG(icon string, ink color.RGBA, size int) []byte {
+// PNG draws a Name in ink.
+func PNG(icon string, ink color.RGBA, size int) []byte {
 	level, open := strings.CutPrefix(icon, "open")
 	step, _ := strconv.Atoi(level)
 	body, loop := flatten(menuBody), flatten(menuLoop)

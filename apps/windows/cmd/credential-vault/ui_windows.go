@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"github.com/dlebee/credential-vault/apps/windows/host"
+	"github.com/dlebee/credential-vault/apps/windows/icon"
 	"github.com/dlebee/credential-vault/apps/windows/install"
 )
 
@@ -504,14 +505,14 @@ func (u *ui) refresh() {
 	}
 }
 
-func (u *ui) setIcon(icon string) {
+func (u *ui) setIcon(name string) {
 	u.mu.Lock()
-	same := u.icon == icon
-	u.icon = icon
+	same := u.icon == name
+	u.icon = name
 	u.mu.Unlock()
 	if !same {
-		u.tray.SetIcon(TrayPNG(icon, color.RGBA{0, 0, 0, 255}, 32))
-		u.tray.SetDarkModeIcon(TrayPNG(icon, color.RGBA{255, 255, 255, 255}, 32))
+		u.tray.SetIcon(icon.PNG(name, color.RGBA{0, 0, 0, 255}, 32))
+		u.tray.SetDarkModeIcon(icon.PNG(name, color.RGBA{255, 255, 255, 255}, 32))
 	}
 }
 
