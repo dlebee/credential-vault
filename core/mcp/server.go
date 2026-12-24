@@ -582,7 +582,7 @@ func (s *Server) addRule(ctx context.Context, pair Pair, name, host, why string,
 			out.Result, out.Message = "already-allowed", "a rule already allows this host; nothing was changed"
 		}
 	case errors.Is(err, ErrRuleBlocked):
-		out.Result, out.Message = "blocked", "the user blocked this host; only they can unblock it, on the vault's Network tab"
+		out.Result, out.Message = "blocked", "the user blocked this host; only they can unblock it, on the vault's Rules tab"
 	case errors.Is(err, ErrTimeout) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil):
 		out.Result, out.Message = "timeout", fmt.Sprintf("no answer within %d seconds; nothing was changed", int(s.wait.Seconds()))
 	case errors.Is(err, ErrCancelled) || errors.Is(err, context.Canceled):

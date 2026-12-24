@@ -417,7 +417,7 @@ func (p *macProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var refused *refusedError
 			switch {
 			case errors.As(err, &refused):
-				macError(w, http.StatusForbidden, "vault "+p.d.cfg.Vault+" has no network rule for "+to.address()+". Add one in the vault's Network tab, then run the command again.")
+				macError(w, http.StatusForbidden, "vault "+p.d.cfg.Vault+" has no network rule for "+to.address()+". Add one in the vault's Rules tab, then run the command again.")
 			case r.Context().Err() != nil:
 				// az went away; nobody reads this.
 				w.WriteHeader(http.StatusBadGateway)
