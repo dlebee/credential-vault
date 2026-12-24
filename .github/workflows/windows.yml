@@ -26,6 +26,12 @@ concurrency:
 
 jobs:
   test:
+    # Side by side: engine and bridge are the slow ones. "rest" is every
+    # other package, so a new one is never left out.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [engine, bridge, rest]
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -34,6 +40,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
       - name: Vet
+        if: matrix.part == 'rest'
         shell: bash
         run: |
           set -euo pipefail
@@ -45,9 +52,23 @@ jobs:
         # backup rights, and those pass over the access lists the tests check.
         # Its folders are only for make and shasum.
         shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          # The shared tests keep their folders in /tmp: here, the drive's \tmp.
+          New-Item -ItemType Directory -Force "$((Get-Location).Drive.Name):\tmp" | Out-Null
+          $slow = 'engine', 'bridge' | ForEach-Object { "github.com/dlebee/credential-vault/core/$_" }
+          if ($env:PART -eq 'rest') {
+            $all = @(go list -tags fakes ./apps/windows/... ./core/...)
+            if ($LASTEXITCODE -ne 0) { throw 'go list failed' }
+            $pkgs = @($all | Where-Object { $_ -notin $slow })
+            if ($pkgs.Count -ne $all.Count - $slow.Count) { throw 'a slow package was renamed: fix the list above' }
+          } else {
+            $pkgs = @("./core/$env:PART")
+          }
           $env:PATH += ';C:\Program Files\Git\usr\bin;C:\Program Files\Git\usr\bin\core_perl'
-          go test -timeout 10m -tags fakes ./apps/windows/... ./core/...
+          go test -timeout 10m -tags fakes $pkgs
           exit $LASTEXITCODE
 
   build:
