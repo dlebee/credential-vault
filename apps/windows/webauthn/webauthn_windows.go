@@ -45,22 +45,13 @@ var (
 
 func wide(s string) *uint16 { p, _ := windows.UTF16PtrFromString(s); return p }
 
-// Desk is Windows' own authenticator prompts. Owner is the window they belong
-// to; nil or 0 uses the window in front.
+// Desk is Windows' own authenticator prompts. Owner is the app's window: they
+// belong to it while the person is in it (see attach).
 type Desk struct {
 	Owner func() windows.HWND
 }
 
 var _ keys.Desk = (*Desk)(nil)
-
-func (d *Desk) owner() uintptr {
-	if d.Owner != nil {
-		if h := d.Owner(); h != 0 {
-			return uintptr(h)
-		}
-	}
-	return uintptr(windows.GetForegroundWindow())
-}
 
 // hresult turns a result of webauthn.dll into a Desk's error.
 func hresult(what string, r uintptr) error {
@@ -191,7 +182,9 @@ func (d *Desk) Make(ctx context.Context, r keys.MakeRequest) (keys.MakeResult, e
 	}
 	cd := data(r.ClientData)
 	var att *attestation
-	h, _, _ := procMake.Call(d.owner(), uintptr(unsafe.Pointer(rp)), uintptr(unsafe.Pointer(user)), uintptr(unsafe.Pointer(algs)),
+	owner, leave := d.attach()
+	defer leave()
+	h, _, _ := procMake.Call(owner, uintptr(unsafe.Pointer(rp)), uintptr(unsafe.Pointer(user)), uintptr(unsafe.Pointer(algs)),
 		uintptr(unsafe.Pointer(cd)), uintptr(unsafe.Pointer(opts)), uintptr(unsafe.Pointer(&att)))
 	runtime.KeepAlive(params)
 	if err := hresult("add the key", h); err != nil {
@@ -245,7 +238,9 @@ func (d *Desk) Get(ctx context.Context, r keys.GetRequest) (keys.GetResult, erro
 	}
 	cd := data(r.ClientData)
 	var as *assertion
-	h, _, _ := procGet.Call(d.owner(), uintptr(unsafe.Pointer(wide(r.RP))), uintptr(unsafe.Pointer(cd)),
+	owner, leave := d.attach()
+	defer leave()
+	h, _, _ := procGet.Call(owner, uintptr(unsafe.Pointer(wide(r.RP))), uintptr(unsafe.Pointer(cd)),
 		uintptr(unsafe.Pointer(opts)), uintptr(unsafe.Pointer(&as)))
 	if err := hresult("approve", h); err != nil {
 		if ctx.Err() != nil {
