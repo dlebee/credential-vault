@@ -32,13 +32,13 @@ fetch() { # url file sha256
   }
 }
 
-# Kernel 7.3.10 from Alpine 3.25. The kernel and its modules come from the
+# Kernel 7.3.11 from Alpine 3.25. The kernel and its modules come from the
 # same linux-virt package (boot/vmlinuz-virt is the file netboot ships), so
 # they always match. Alpine keeps only the newest package revision in main:
 # when this 404s, pin the new revision and its SHA-256.
-KVER=7.3.10
+KVER=7.3.11
 KREL=r0
-fetch "$ALPINE/main/aarch64/linux-virt-$KVER-$KREL.apk" aarch64/linux-virt-$KVER-$KREL.apk b0860e4ab2193fe3ff3e55e18d3647370dd942ec61a8733f455ee1ec0e014b5a
+fetch "$ALPINE/main/aarch64/linux-virt-$KVER-$KREL.apk" aarch64/linux-virt-$KVER-$KREL.apk 4562d3208109d16b778cc01842be2c3372d4b7a9d57c34b410e130fd27ac74ee
 fetch "$ALPINE/main/aarch64/cryptsetup-2.8.8-r0.apk" aarch64/cryptsetup-2.8.8-r0.apk 8d0506a83176fe3fa93c56e535d98071bad388769c090a40b775e6a9f71d4af8
 fetch "$ALPINE/main/aarch64/cryptsetup-libs-2.8.8-r0.apk" aarch64/cryptsetup-libs-2.8.8-r0.apk d1195283a7e725aa76bed732678622a4ecf499e18aab26f90adee3742a04b7be
 fetch "$ALPINE/main/aarch64/device-mapper-libs-2.03.44-r1.apk" aarch64/device-mapper-libs-2.03.44-r1.apk f22ed416621e855832f6ed8e44459cc57913d624f36cef8f6e4cab688b20c580
@@ -56,7 +56,7 @@ fetch "$ALPINE/main/aarch64/libeconf-0.8.8-r0.apk" aarch64/libeconf-0.8.8-r0.apk
 fetch "$ALPINE/main/aarch64/musl-1.2.6-r7.apk" aarch64/musl-1.2.6-r7.apk 1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec
 fetch "$ALPINE/main/aarch64/busybox-static-1.38.0-r13.apk" aarch64/busybox-static-1.38.0-r13.apk 7b67f19e3bda637873475a1e7073c6f5e380ec34e12065865c58b9e308afdbcb
 
-fetch "$ALPINE/main/x86_64/linux-virt-$KVER-$KREL.apk" x86_64/linux-virt-$KVER-$KREL.apk 986dd04e86f2d05e089a704cf365baa657777340b3b0a931dbf4e41c4f35e11f
+fetch "$ALPINE/main/x86_64/linux-virt-$KVER-$KREL.apk" x86_64/linux-virt-$KVER-$KREL.apk f74b08817b02fba8ec093c3c56f637b40bc6e059fc4543b404e67883f63654b6
 fetch "$ALPINE/main/x86_64/cryptsetup-2.8.8-r0.apk" x86_64/cryptsetup-2.8.8-r0.apk 40d01818c32c96ca79f4dafc540a6fe45bb2f3324da759c1d682235ab699d3e8
 fetch "$ALPINE/main/x86_64/cryptsetup-libs-2.8.8-r0.apk" x86_64/cryptsetup-libs-2.8.8-r0.apk e74f5c087957bedfa6d79aba3e16ad19610bc8ae5ef75884fd565d9757f5f1f7
 fetch "$ALPINE/main/x86_64/device-mapper-libs-2.03.44-r1.apk" x86_64/device-mapper-libs-2.03.44-r1.apk ac743ff1f5fa0865ceb6b16f138547e73a307ba1023f4d5d85f5db1fb0511af8
