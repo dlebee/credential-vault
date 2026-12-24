@@ -41,8 +41,14 @@ jobs:
           go vet -tags fakes ./apps/windows/...
           go vet -tags 'vmtest fakes' ./apps/windows/...
       - name: Test
-        shell: bash
-        run: go test -timeout 10m -tags fakes ./apps/windows/... ./core/...
+        # Not from Git Bash: for an administrator, as here, it turns on the
+        # backup rights, and those pass over the access lists the tests check.
+        # Its folders are only for make and shasum.
+        shell: pwsh
+        run: |
+          $env:PATH += ';C:\Program Files\Git\usr\bin;C:\Program Files\Git\usr\bin\core_perl'
+          go test -timeout 10m -tags fakes ./apps/windows/... ./core/...
+          exit $LASTEXITCODE
 
   build:
     runs-on: windows-2025
