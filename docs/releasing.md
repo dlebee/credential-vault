@@ -35,6 +35,17 @@ When both pass, it publishes one GitHub Release with a `.dmg` and a `.zip` for e
 
 To try a release first, push a tag like `macos/v0.11.0-rc.1`. It can point at a pull request's branch. It publishes the same files as a prerelease, which is never marked Latest.
 
+## 3. The Windows app
+
+Push a tag named `windows/v<version>`; `windows/v0.1.0-rc.1`, also on a pull request's branch, publishes a prerelease:
+
+```sh
+git tag windows/v0.1.0
+git push origin windows/v0.1.0
+```
+
+The `release-windows` workflow tests and builds the app, checks that no plugins and no test hooks are in it, signs its three programs with Azure Trusted Signing, and publishes a `.zip` and `SHA256SUMS`. It is never marked Latest: that stays the Mac app's release. The runners cannot start VMs, so first run the `vmtest` tests on a PC (`apps/windows/README.md`).
+
 ## Checking the published plugins
 
 The manual `test-release-install` workflow (Actions → Run workflow) installs every official plugin from its GitHub release download, the way the app does, with emulated Touch ID. Run it after publishing plugins and before tagging the app.
@@ -62,6 +73,12 @@ gh secret set AC_APP_PASSWORD      --env release --repo dlebee/credential-vault
 ```
 
 **2. Repository variables** (not secret): `MACOS_SIGNING_IDENTITY` and `AC_TEAM_ID`, with the same values as in k8s-buddy.
+
+**3. Windows signing**, with the same Azure Trusted Signing account and app registration as k8s-buddy. No secret is stored: Azure trusts this repository's `release-windows` environment.
+
+- An environment named `release-windows` that only tags `windows/v*` may use (Settings → Environments → Deployment branches and tags).
+- Repository variables with the same values as in k8s-buddy: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT`, `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE`.
+- In Azure, on that app registration: a federated credential (Certificates & secrets → Federated credentials → Add → **Other issuer**) with issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange` and exactly this subject, which GitHub makes with the numbers of the account and the repository: `repo:dlebee@36390643/credential-vault@1501389013:environment:release-windows`. The app registration already may sign with the certificate profile.
 
 ## Local signed build (optional)
 

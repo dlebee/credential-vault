@@ -5,7 +5,7 @@
 //	go run ./apps/windows/build [-version 1.2.3] [-test] [-out apps/windows/dist/Credential Vault]
 //
 // It needs Go and Node. Without -version it is a development version, which
-// carries this checkout's plugins. Nothing here is signed.
+// carries this checkout's plugins. Nothing here is signed: release-windows.yml does that.
 package main
 
 import (

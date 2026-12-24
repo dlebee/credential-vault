@@ -76,6 +76,6 @@ gives those a private `AppData`, and Unix sockets do not connect in it. The app'
 
 ## Not there yet
 
-- The programs are not signed, so Windows warns when they were downloaded, and setup cannot tell who made them.
+- Only released versions are signed (`docs/releasing.md`). Setup does not check who made the copy it installs.
 - No updates of itself. Starting a newer copy offers "Finish the update".
 - The Mac's unlock with the account password has no counterpart.
