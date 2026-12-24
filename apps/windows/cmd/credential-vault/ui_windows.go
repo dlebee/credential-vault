@@ -56,6 +56,12 @@ type ui struct {
 	buddy   *application.WebviewWindow
 	tray    *application.SystemTray
 
+	// The buddy's place; only touched on the windows' thread.
+	spot  *spot // where it was left; nil is the default
+	pillX int   // how far its pill is from its window's left
+	pillW int   // how wide the pill is
+	keep  *time.Timer
+
 	lateMu sync.Mutex
 	late   []func() // until both windows are there; then nil
 	up     int
@@ -69,7 +75,6 @@ type ui struct {
 	quitting bool
 	icon     string
 	buddyOn  int // -1 not decided yet
-	pillX    int // how far the buddy's pill is from its window's left
 	login    *bool
 	trayOn   *bool
 }
@@ -102,6 +107,7 @@ func (u *ui) owner() windows.HWND { return windows.HWND(u.mainHwd.Load()) }
 
 func (u *ui) run(s setup) error {
 	u.setup, u.buddyOn = s, -1
+	u.spot = loadSpot(s.profile)
 	u.darkNow.Store(true)
 	u.pages.uiDir = filepath.Join(s.dir, "ui")
 	u.pages.setup.Store(true)
@@ -338,25 +344,30 @@ func (u *ui) deliver(buddy bool, msg string) {
 	case "hideBuddy":
 		u.onMain(func() { u.buddy.Hide() })
 	case "moveBuddy":
-		u.placeBuddy(func(b, _ application.Rect) application.Rect {
-			b.X, b.Y = b.X+int(a[0]), b.Y+int(a[1])
+		u.placeBuddy(func(b box, screens []box) box {
+			to := b
+			to.X, to.Y = b.X+int(a[0]), b.Y+int(a[1])
+			b = buddyDragged(b, to, screens)
+			u.leaveBuddy(spot{b.X + u.pillX, b.Y, max(u.pillW, 1)})
 			return b
 		})
-	case "buddySize":
-		u.placeBuddy(func(b, _ application.Rect) application.Rect {
-			b.X += u.pillX // the bubble went away: back onto the pill
-			u.pillX = 0
-			b.Width, b.Height = int(a[0]), int(a[1])
-			return b
+	case "buddySize": // the pill alone: where it belongs
+		u.placeBuddy(func(_ box, screens []box) box {
+			u.pillX, u.pillW = 0, int(a[0])
+			return buddyHome(u.spot, int(a[0]), int(a[1]), screens)
 		})
 	case "buddyBubble":
-		u.placeBuddy(func(b, screen application.Rect) application.Rect {
+		u.placeBuddy(func(b box, screens []box) box {
 			pill, side := b.X+u.pillX, "right"
-			u.pillX = 0
-			if pill+int(a[2])/2 > screen.X+screen.Width/2 { // opens toward the middle
+			u.pillX, u.pillW = 0, int(a[2])
+			s, ok := screenOf(pill, b.Y, u.pillW, screens)
+			if ok && pill+u.pillW/2 > s.X+s.W/2 { // opens toward the middle
 				u.pillX, side = int(a[0]-a[2]), "left"
 			}
-			b.X, b.Width, b.Height = pill-u.pillX, int(a[0]), int(a[1])
+			b.X, b.W, b.H = pill-u.pillX, int(a[0]), int(a[1])
+			if ok {
+				b = b.within(s)
+			}
 			u.buddy.ExecJS("window.__cvBuddySide && window.__cvBuddySide('" + side + "')")
 			return b
 		})
@@ -371,24 +382,44 @@ func (u *ui) deliver(buddy bool, msg string) {
 	}
 }
 
-// placeBuddy moves the buddy and keeps it on its screen.
-func (u *ui) placeBuddy(f func(b, screen application.Rect) application.Rect) {
+// placeBuddy moves the buddy. f gets where it is and the desktop's screens
+// without their taskbars, the main one first.
+func (u *ui) placeBuddy(f func(b box, screens []box) box) {
 	u.onMain(func() {
-		b := u.buddy.Bounds()
-		area := application.Rect{Width: 1 << 15, Height: 1 << 15}
-		if s, err := u.buddy.GetScreen(); err == nil && s != nil {
-			area = s.WorkArea
+		var screens []box
+		for _, s := range u.app.Screen.GetAll() {
+			a := box{s.WorkArea.X, s.WorkArea.Y, s.WorkArea.Width, s.WorkArea.Height}
+			if screens = append(screens, a); s.IsPrimary {
+				screens[0], screens[len(screens)-1] = a, screens[0]
+			}
 		}
-		b = f(b, area)
-		b.X = max(area.X, min(b.X, area.X+area.Width-b.Width))
-		b.Y = max(area.Y, min(b.Y, area.Y+area.Height-b.Height))
-		u.buddy.SetBounds(b)
+		b := u.buddy.Bounds()
+		n := f(box{b.X, b.Y, b.Width, b.Height}, screens)
+		u.buddy.SetBounds(application.Rect{X: n.X, Y: n.Y, Width: n.W, Height: n.H})
+	})
+}
+
+// leaveBuddy remembers where the person dragged the buddy.
+func (u *ui) leaveBuddy(at spot) {
+	u.spot = &at
+	if u.keep != nil {
+		u.keep.Stop()
+	}
+	u.keep = time.AfterFunc(300*time.Millisecond, func() { // when the drag rests
+		if err := saveSpot(u.profile, at); err != nil {
+			log.Printf("buddy: %v", err)
+		}
 	})
 }
 
 func (u *ui) showBuddy() {
+	u.placeBuddy(func(b box, screens []box) box {
+		if u.pillX != 0 { // its bubble is out
+			return b
+		}
+		return buddyHome(u.spot, b.W, b.H, screens)
+	})
 	u.onMain(func() { u.buddy.Show() })
-	u.placeBuddy(func(b, _ application.Rect) application.Rect { return b })
 }
 
 func (u *ui) openMain() {

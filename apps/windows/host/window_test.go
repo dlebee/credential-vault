@@ -271,6 +271,20 @@ func throughTheWindow(t *testing.T, exe, hello string) {
 		t.Errorf("the page speaks of a Mac:\n%s", x)
 	}
 	buddy.wait("Work")
+	// At the top right of the desktop, until it is dragged.
+	fromTopRight := func(want string) {
+		t.Helper()
+		x := ""
+		for end := time.Now().Add(5 * time.Second); x != want && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			x = buddy.eval(`String(Math.round(screen.availLeft+screen.availWidth-screenX-innerWidth))+" "+String(Math.round(screenY-screen.availTop))`)
+		}
+		if x != want {
+			t.Errorf("the buddy is %s from the top right, not %s", x, want)
+		}
+	}
+	fromTopRight("12 12")
+	buddy.eval(`chrome.webview.postMessage("test:1:moveBuddy:-100:50"); ""`)
+	fromTopRight("112 62")
 	buddy.picture("buddy" + hello)
 	main.click("Lock")
 	main.wait("0 of 1 vaults open")
