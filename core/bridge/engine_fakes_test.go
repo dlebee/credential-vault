@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/fakes/plugindist"
 	"github.com/dlebee/credential-vault/core/fakes/testhome"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"net"
@@ -210,10 +211,8 @@ func requireHello(t *testing.T) (dist, daemon string) {
 		}
 		root := repoRoot(t)
 		helloDist = filepath.Join(root, "plugins", "hello", "dist")
-		cmd := exec.Command("make", "dist")
-		cmd.Dir = filepath.Join(root, "plugins", "hello")
-		if b, err := cmd.CombinedOutput(); err != nil {
-			helloErr = fmt.Errorf("make dist: %v\n%s", err, b)
+		if err := plugindist.Build(root, "hello", helloDist); err != nil {
+			helloErr = err
 			return
 		}
 		dir, err := os.MkdirTemp("", "cv-hellod")

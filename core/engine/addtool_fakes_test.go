@@ -23,6 +23,7 @@ import (
 	"github.com/dlebee/credential-vault/core/engine"
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
+	"github.com/dlebee/credential-vault/core/fakes/plugindist"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
 	"github.com/dlebee/credential-vault/core/fakes/testhome"
@@ -41,14 +42,9 @@ func TestAddToolKubelogin(t *testing.T) {
 	requireWasip1Engine(t)
 	root := repoRoot(t)
 	plugin := filepath.Join(root, "plugins", "azure-cli")
-	dist := t.TempDir()
-	if _, err := exec.LookPath("make"); err != nil {
-		t.Skip("make is not installed")
-	}
-	make := exec.Command("make", "dist", "DIST="+dist)
-	make.Dir = plugin
-	if out, err := make.CombinedOutput(); err != nil {
-		t.Fatalf("make dist: %v\n%s", err, out)
+	dist := filepath.Join(t.TempDir(), "dist")
+	if err := plugindist.Build(root, "azure-cli", dist); err != nil {
+		t.Fatal(err)
 	}
 	cliBin := filepath.Join(t.TempDir(), "cli")
 	build := exec.Command("go", "build", "-trimpath", "-o", cliBin, "./cli")
@@ -223,14 +219,9 @@ func TestAddToolNotRecordedWhenPushFails(t *testing.T) {
 	requireWasip1Engine(t)
 	root := repoRoot(t)
 	plugin := filepath.Join(root, "plugins", "azure-cli")
-	dist := t.TempDir()
-	if _, err := exec.LookPath("make"); err != nil {
-		t.Skip("make is not installed")
-	}
-	make := exec.Command("make", "dist", "DIST="+dist)
-	make.Dir = plugin
-	if out, err := make.CombinedOutput(); err != nil {
-		t.Fatalf("make dist: %v\n%s", err, out)
+	dist := filepath.Join(t.TempDir(), "dist")
+	if err := plugindist.Build(root, "azure-cli", dist); err != nil {
+		t.Fatal(err)
 	}
 	cliBin := filepath.Join(t.TempDir(), "cli")
 	build := exec.Command("go", "build", "-trimpath", "-o", cliBin, "./cli")

@@ -50,7 +50,7 @@ jobs:
       - name: Test
         # Not from Git Bash: for an administrator, as here, it turns on the
         # backup rights, and those pass over the access lists the tests check.
-        # Its folders are only for make and shasum.
+        # Its folders are only for sh, which one test uses.
         shell: pwsh
         env:
           PART: ${{ matrix.part }}
