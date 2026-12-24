@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dlebee/credential-vault/core/testlink"
 )
 
 func sumOf(body []byte) string {
@@ -141,9 +143,7 @@ func TestVerifyDir(t *testing.T) {
 	}
 
 	linked := writeTree(t, files)
-	if err := os.Symlink(filepath.Join(linked, "plugin.wasm"), filepath.Join(linked, "link.wasm")); err != nil {
-		t.Fatal(err)
-	}
+	testlink.Make(t, filepath.Join(linked, "plugin.wasm"), filepath.Join(linked, "link.wasm"))
 	if err := VerifyDir(linked); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("symlink: %v", err)
 	}

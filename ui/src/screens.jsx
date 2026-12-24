@@ -25,6 +25,7 @@ import {
 } from "./format.js";
 import { FINGERPRINT_ERROR, keepOpenLabel, normalizeDuration, withStoredOption } from "./errors.js";
 import { href } from "./routes.js";
+import { onWindows } from "./shell.js";
 import { Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
   CopyButton,
@@ -210,6 +211,7 @@ function methodRows(options) {
   return ["touchid", "macpassword", "fido2", "passkey"]
     .map((kind) => methods.find((m) => pick(m, "kind", "Kind") === kind))
     .filter(Boolean)
+    .filter((m) => !onWindows() || pick(m, "kind", "Kind") !== "macpassword") // never there
     .map((m) => {
       const kind = pick(m, "kind", "Kind");
       const plain = pick(m, "name", "Name") || kind;

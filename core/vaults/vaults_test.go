@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -329,7 +330,7 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != want {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != want {
 		t.Fatalf("%s mode %o, want %o", path, info.Mode().Perm(), want)
 	}
 }

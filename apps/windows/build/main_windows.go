@@ -1,0 +1,181 @@
+//go:build windows
+
+// Command build makes the whole Windows app in one folder, ready to start:
+//
+//	go run ./apps/windows/build [-version 1.2.3] [-out apps/windows/dist/Credential Vault]
+//
+// It needs Go and Node. Without -version it is a development version, which
+// carries this checkout's plugins. Nothing here is signed.
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dlebee/credential-vault/apps/windows/install"
+)
+
+func main() {
+	version := flag.String("version", "", "the released version; empty is a development one")
+	out := flag.String("out", filepath.Join("apps", "windows", "dist", "Credential Vault"), "the app's folder")
+	flag.Parse()
+	if err := build(*version, *out); err != nil {
+		fmt.Fprintln(os.Stderr, "build:", err)
+		os.Exit(1)
+	}
+	fmt.Println(*out)
+}
+
+// shown is the version the page names.
+var shown = "dev"
+
+func run(dir, name string, args ...string) error {
+	c := exec.Command(name, args...)
+	c.Dir = dir
+	c.Env = append(os.Environ(), "CV_VERSION="+shown)
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return nil
+}
+
+func build(version, out string) error {
+	dev := version == ""
+	if dev {
+		id, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+		if err != nil {
+			return fmt.Errorf("git: %w", err)
+		}
+		// The time too: the installed copy notices every new build.
+		version = "dev+" + strings.TrimSpace(string(id)) + "." + time.Now().UTC().Format("20060102150405")
+	}
+	if !dev {
+		shown = version
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	steps := map[string]func() error{
+		"page": func() error {
+			if _, err := os.Stat("ui/node_modules"); err != nil {
+				if err := run("ui", "npm.cmd", "ci", "--no-audit", "--no-fund"); err != nil {
+					return err
+				}
+			}
+			if err := run("ui", "npm.cmd", "run", "build"); err != nil {
+				return err
+			}
+			return fresh("ui/dist", filepath.Join(out, install.UIDir))
+		},
+		"images": func() error {
+			from := "apps/windows/images/out"
+			if err := run(".", "go", "run", "./apps/windows/images"); err != nil {
+				return err
+			}
+			return fresh(from, filepath.Join(out, install.ImagesDir))
+		},
+		"programs": func() error {
+			var errs []error
+			for _, p := range []struct{ exe, pkg, flags, name string }{
+				{install.WindowExe, "./apps/windows/cmd/credential-vault", "-H windowsgui", "Credential Vault"},
+				{install.ServiceExe, "./apps/windows/cmd/cv-service", "", "Credential Vault service"},
+				{install.HelperExe, "./cmd/cv", "", "Credential Vault helper"},
+			} {
+				exe := filepath.Join(out, p.exe)
+				err := run(".", "go", "build", "-trimpath", "-tags", "production", "-ldflags", strings.TrimSpace("-s -w "+p.flags), "-o", exe, p.pkg)
+				if err == nil {
+					err = dress(exe, "ui/src/assets/app-icon.png", p.name, version)
+				}
+				errs = append(errs, err)
+			}
+			return errors.Join(errs...)
+		},
+		"plugins": func() error {
+			to := filepath.Join(out, install.PluginsDir)
+			if !dev {
+				return os.RemoveAll(to)
+			}
+			return run(".", "go", "run", "./apps/windows/plugins", "-out", to)
+		},
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var errs []error
+	for name, f := range steps {
+		wg.Go(func() {
+			if err := f(); err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("%s: %w", name, err))
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	// Last: a folder without it is not a whole app.
+	return os.WriteFile(filepath.Join(out, install.VersionTxt), []byte(version+"\n"), 0o644)
+}
+
+// fresh makes to a copy of from.
+func fresh(from, to string) error {
+	if err := os.RemoveAll(to); err != nil {
+		return err
+	}
+	return os.CopyFS(to, os.DirFS(from))
+}
+
+// shrink draws src at size×size, averaging.
+func shrink(src *image.NRGBA, size int) *image.NRGBA {
+	n := src.Bounds().Dx()
+	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
+	for y := range size {
+		for x := range size {
+			var r, g, b, a, count int
+			for sy := y * n / size; sy < max((y+1)*n/size, y*n/size+1); sy++ {
+				for sx := x * n / size; sx < max((x+1)*n/size, x*n/size+1); sx++ {
+					p := src.Pix[src.PixOffset(sx, sy):]
+					w := int(p[3])
+					r, g, b, a, count = r+int(p[0])*w, g+int(p[1])*w, b+int(p[2])*w, a+w, count+1
+				}
+			}
+			if a > 0 {
+				copy(dst.Pix[dst.PixOffset(x, y):], []byte{byte(r / a), byte(g / a), byte(b / a), byte(a / count)})
+			}
+		}
+	}
+	return dst
+}
+
+func icons(file string) (sizes []int, pngs [][]byte, err error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	src := image.NewNRGBA(img.Bounds())
+	draw.Draw(src, src.Bounds(), img, img.Bounds().Min, draw.Src)
+	for _, s := range []int{16, 24, 32, 48, 64, 256} {
+		var b bytes.Buffer
+		if err := png.Encode(&b, shrink(src, s)); err != nil {
+			return nil, nil, err
+		}
+		sizes, pngs = append(sizes, s), append(pngs, b.Bytes())
+	}
+	return sizes, pngs, nil
+}

@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"regexp"
 	"sync"
-	"syscall"
 
 	"golang.org/x/term"
 
@@ -42,7 +40,7 @@ func runShell(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	inFile, isFile := stdin.(*os.File)
 	tty := isFile && term.IsTerminal(int(inFile.Fd()))
 	if tty {
-		if w, h, err := term.GetSize(int(inFile.Fd())); err == nil && w > 0 && h > 0 {
+		if w, h, err := termSize(inFile, stdout); err == nil && w > 0 && h > 0 {
 			cols, rows = w, h
 		}
 		fmt.Fprintln(stderr, "Approve the shell in the Credential Vault prompt…")
@@ -66,16 +64,11 @@ func runShell(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if old, err := term.MakeRaw(int(inFile.Fd())); err == nil {
 			defer term.Restore(int(inFile.Fd()), old)
 		}
-		winch := make(chan os.Signal, 1)
-		signal.Notify(winch, syscall.SIGWINCH)
-		defer signal.Stop(winch)
-		go func() {
-			for range winch {
-				if w, h, err := term.GetSize(int(inFile.Fd())); err == nil {
-					_ = send(wire.ShellResize, wire.ShellSize(w, h))
-				}
+		defer onResize(stdout, func() {
+			if w, h, err := termSize(inFile, stdout); err == nil {
+				_ = send(wire.ShellResize, wire.ShellSize(w, h))
 			}
-		}()
+		})()
 	}
 	go func() {
 		buf := make([]byte, 8<<10)

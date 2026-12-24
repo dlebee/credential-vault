@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/guest/agent"
 )
@@ -136,7 +137,7 @@ func (e *Engine) Processes(ctx context.Context, vault string) (ProcessList, erro
 		Name:   "Connection relay",
 		State:  ProcRunning,
 		Since:  started,
-		Detail: fmt.Sprintf("%d of %d connections open from this Mac, over %d streams", rs.Open, rs.Max, rs.Streams),
+		Detail: fmt.Sprintf("%d of %d connections open from "+device.This+", over %d streams", rs.Open, rs.Max, rs.Streams),
 	})
 
 	// plugin.wasm per installed plugin.

@@ -4,6 +4,8 @@ go 1.27.5
 
 require (
 	github.com/Code-Hex/vz/v3 v3.8.0
+	github.com/Microsoft/go-winio v0.6.4
+	github.com/coder/websocket v1.8.14
 	github.com/fxamacker/cbor/v2 v2.9.0
 	github.com/klauspost/compress v1.21.0
 	github.com/tetratelabs/wazero v1.9.0
@@ -18,7 +20,6 @@ require (
 
 require (
 	github.com/Code-Hex/go-infinity-channel v1.0.0 // indirect
-	github.com/coder/websocket v1.8.14 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/go-logr/logr v1.4.2 // indirect

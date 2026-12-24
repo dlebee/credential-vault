@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/dlebee/credential-vault/core/dirsync"
 )
 
 const (
@@ -236,6 +238,12 @@ func writeAtomic(path string, data []byte) error {
 		tmp.Close()
 		return fmt.Errorf("channels: chmod temp: %w", err)
 	}
+	if name := filepath.Base(path); name == caKeyName || name == serverKeyName {
+		if err := hide(tmpName); err != nil {
+			tmp.Close()
+			return fmt.Errorf("channels: protect temp: %w", err)
+		}
+	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return fmt.Errorf("channels: write: %w", err)
@@ -262,7 +270,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("channels: open dir: %w", err)
 	}
-	syncErr := d.Sync()
+	syncErr := dirsync.Sync(d)
 	closeErr := d.Close()
 	if syncErr != nil && !ignorableDirSync(syncErr) {
 		return fmt.Errorf("channels: sync dir: %w", syncErr)

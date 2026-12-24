@@ -1,0 +1,64 @@
+# Windows app
+
+A separate app from `apps/macos`; both share `core/`, `ui/` and the vault image. Windows 11, Home included, amd64.
+
+## How it fits together
+
+- **The service** (`cv-service.exe`, account `NT SERVICE\CredentialVault`) holds everything: engine, plugins, keys, disks
+  and VMs. For each signed-in person it starts one process, and that one starts a process for every open vault.
+- **The window** (`Credential Vault.exe`) runs as the person. It draws the page, the tray icon and the buddy, and asks
+  Windows Hello or a security key when the service needs an approval. It holds no vault.
+- **`cv.exe`** is the helper for git, MCP clients and shells, as on the Mac.
+- An administrator is needed once, when the app is first set up: it copies the app to Program Files, makes the service
+  and turns on Virtual Machine Platform. If that was off, Windows restarts once. The window checks all of it at every start.
+
+| Folder | What |
+|---|---|
+| `build/` | Builds the whole app: `go run ./apps/windows/build`, into `dist/Credential Vault/`. Needs Go and Node |
+| `cmd/credential-vault/` | The window, tray icon, buddy and first-run page |
+| `cmd/cv-service/` | The service; also `install`, `remove [-all]` and `check` |
+| `host/` | The engine in the service, and the window's connection to it |
+| `install/`, `place/` | Setup and removal; where things are kept |
+| `link/` | The named pipe between the two, and who may use it |
+| `keys/`, `webauthn/` | Unlocking with Windows Hello and security keys; Windows' own prompts for them |
+| `prompt/` | The app's own prompts: secrets, PINs, approvals, recovery code |
+| `whp/`, `images/`, `plugins/` | The VM on the Windows Hypervisor Platform, its image, plugins for development versions |
+| `fakeperson/`, `keys/simtest/` | Test stand-ins. Only builds with the `fakes` tag contain them |
+
+## Tests
+
+They need [fido2-simulator](https://github.com/dlebee/fido2-simulator) next to this repository, and Virtual Machine
+Platform on. The simulated keys confirm by themselves; nobody has to be at the PC.
+
+```sh
+go test -tags fakes ./core/... ./spec/... ./cmd/cv ./apps/windows/...
+go run ./apps/windows/images
+go test -tags vmtest ./apps/windows/whp            # real VMs
+go test -tags 'vmtest fakes' ./apps/windows/host   # the whole app: window, service, VMs, plugins, keys
+```
+
+`CV_WINDOW_PICTURES` and `CV_PROMPT_PICTURES` name folders for pictures of the windows. To test an installed service,
+put the `host` test program in the app's folder as `Credential Vault.exe`, install it, and run it with
+`CV_TEST_INSTALLED=1` and `CV_FIDO2_SIMULATOR` naming a built simulator. What needs a person is in [MANUAL.md](MANUAL.md).
+
+Point `TMP` and `TEMP` outside `AppData` when the tests are started from a packaged (MSIX) app such as Claude: Windows
+gives those a private `AppData`, and Unix sockets do not connect in it. The app's own files are in
+`C:\ProgramData\CredentialVault` for the same reason: a helper started by such an app must reach the socket.
+
+## Facts that shape the design
+
+- Windows runs one VM with memory per process (a second fails with `0xc0370008`), so each open vault has its own process.
+- Any program of the same user can read another's memory, or start it and control it. So the VMs belong to a service with
+  its own account (credential-vault-lab e32 and e33).
+- That account may not look at the person's processes. The service reads who is on the pipe while it acts as them, and
+  otherwise relies on the access lists of the pipe and the sockets.
+- A normal user cannot make symlinks. `~/.kube/config` is a file the app keeps equal to the export
+  (`core/engine/kubelink_windows.go`).
+- File modes mean nothing. Folders get access lists instead (`core/winsec`): the person may read exports, channel
+  certificates and pairing codes, and connect to sockets, nothing else.
+
+## Not there yet
+
+- The programs are not signed, so Windows warns when they were downloaded, and setup cannot tell who made them.
+- No updates of itself. Starting a newer copy offers "Finish the update".
+- The Mac's unlock with the account password, and its throwaway login window, have no counterpart.

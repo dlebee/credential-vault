@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -34,8 +36,8 @@ func TestKubeHookupOnOff(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if dest, err := os.Readlink(k.path); err != nil || dest != k.target {
-		t.Fatalf("link %q %v", dest, err)
+	if !k.linked() {
+		t.Fatal("not linked")
 	}
 	if raw, _ := os.ReadFile(k.aside()); string(raw) != orig {
 		t.Fatalf("aside %q", raw)
@@ -48,6 +50,9 @@ func TestKubeHookupOnOff(t *testing.T) {
 	if err := os.WriteFile(k.target, []byte(shared), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := k.refresh(); err != nil {
+		t.Fatal(err)
+	}
 	if raw, _ := os.ReadFile(k.path); string(raw) != shared {
 		t.Fatalf("through link %q", raw)
 	}
@@ -56,28 +61,30 @@ func TestKubeHookupOnOff(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(k.path)
 	fi, _ := os.Lstat(k.path)
-	if string(raw) != orig || fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm() != 0o600 {
+	if string(raw) != orig || fi.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("after off %q %v", raw, fi.Mode())
 	}
 	if _, err := os.Lstat(k.aside()); err == nil {
 		t.Fatal("aside left behind")
 	}
 
-	// The person's own link (a kubeconfig kept elsewhere) is set aside and
-	// put back as the same link.
-	mine := filepath.Join(home, "configs", "kube.yaml")
-	_ = os.MkdirAll(filepath.Dir(mine), 0o755)
-	_ = os.WriteFile(mine, []byte(orig), 0o600)
-	_ = os.Remove(k.path)
-	_ = os.Symlink(mine, k.path)
-	if err := k.on(); err != nil {
-		t.Fatal(err)
-	}
-	if err := k.off(); err != nil {
-		t.Fatal(err)
-	}
-	if dest, _ := os.Readlink(k.path); dest != mine {
-		t.Fatalf("own link now %q", dest)
+	if runtime.GOOS != "windows" { // a normal Windows user has no symlinks
+		// The person's own link (a kubeconfig kept elsewhere) is set aside and
+		// put back as the same link.
+		mine := filepath.Join(home, "configs", "kube.yaml")
+		_ = os.MkdirAll(filepath.Dir(mine), 0o755)
+		_ = os.WriteFile(mine, []byte(orig), 0o600)
+		_ = os.Remove(k.path)
+		_ = os.Symlink(mine, k.path)
+		if err := k.on(); err != nil {
+			t.Fatal(err)
+		}
+		if err := k.off(); err != nil {
+			t.Fatal(err)
+		}
+		if dest, _ := os.Readlink(k.path); dest != mine {
+			t.Fatalf("own link now %q", dest)
+		}
 	}
 
 	// No file at all: on links, off removes the link and nothing else.
@@ -131,7 +138,7 @@ func TestKubeMacHookupRequest(t *testing.T) {
 	if got := call("on"); !strings.Contains(got, `"state":"on"`) {
 		t.Fatalf("on %s", got)
 	}
-	if len(appr.reqs) != 1 || !strings.Contains(appr.reqs[0].Reason, "kubectl on this Mac") {
+	if len(appr.reqs) != 1 || !strings.Contains(appr.reqs[0].Reason, "kubectl on "+device.This) {
 		t.Fatalf("on asked %+v", appr.reqs)
 	}
 	if got := call("off"); !strings.Contains(got, `"state":"off"`) {

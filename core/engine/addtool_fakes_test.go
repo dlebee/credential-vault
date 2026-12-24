@@ -41,6 +41,9 @@ func TestAddToolKubelogin(t *testing.T) {
 	root := repoRoot(t)
 	plugin := filepath.Join(root, "plugins", "azure-cli")
 	dist := t.TempDir()
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make is not installed")
+	}
 	make := exec.Command("make", "dist", "DIST="+dist)
 	make.Dir = plugin
 	if out, err := make.CombinedOutput(); err != nil {
@@ -220,6 +223,9 @@ func TestAddToolNotRecordedWhenPushFails(t *testing.T) {
 	root := repoRoot(t)
 	plugin := filepath.Join(root, "plugins", "azure-cli")
 	dist := t.TempDir()
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make is not installed")
+	}
 	make := exec.Command("make", "dist", "DIST="+dist)
 	make.Dir = plugin
 	if out, err := make.CombinedOutput(); err != nil {

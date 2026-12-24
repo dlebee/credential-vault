@@ -37,7 +37,7 @@ func TestMCPSockFromTokenFile(t *testing.T) {
 		t.Fatalf("socket %q", got)
 	}
 	t.Setenv("CV_ROOT", "/elsewhere")
-	if got, _ := mcpSockPath(file); got != "/elsewhere/run/app.sock" {
+	if got, _ := mcpSockPath(file); got != filepath.Join("/elsewhere", "run", "app.sock") {
 		t.Fatalf("CV_ROOT ignored: %q", got)
 	}
 }

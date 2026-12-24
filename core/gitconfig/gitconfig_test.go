@@ -12,7 +12,7 @@ import (
 )
 
 func TestRenderGitConfig(t *testing.T) {
-	helper := "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"
+	helper := testHelper
 	pub := "ssh-ed25519 AAAATEST work@prod"
 	cases := []struct {
 		name       string
@@ -203,7 +203,7 @@ func TestValidateRefusesInjection(t *testing.T) {
 		Vault: "prod", GitAddr: "127.0.0.1:41913", Local: "0123abcd",
 		Hosts:   []gitconfig.Host{{Patterns: []string{"github.com", "*.visualstudio.com"}}},
 		Signing: gitconfig.Signing{Public: "ssh-ed25519 AAAAC3Nza work@prod", Sign: true},
-		Helper:  "/Applications/Credential Vault.app/Contents/MacOS/cv-helper",
+		Helper:  testHelper,
 	}
 	if err := gitconfig.Validate(good); err != nil {
 		t.Fatal(err)

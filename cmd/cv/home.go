@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 )
 
-// rootDir is ~/.cv, or $CV_HOME (tests) or $CV_ROOT (the app's own
+// rootDir is defaultRoot (~/.cv on a Mac), or $CV_HOME (tests) or $CV_ROOT (the app's own
 // setting) when set.
 func rootDir() (string, error) {
 	if h := os.Getenv("CV_HOME"); h != "" {
@@ -14,11 +14,7 @@ func rootDir() (string, error) {
 	if h := os.Getenv("CV_ROOT"); h != "" {
 		return h, nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".cv"), nil
+	return defaultRoot()
 }
 
 func sockPath() (string, error) {
@@ -38,7 +34,7 @@ func mcpSockPath(tokenFile string) (string, error) {
 		if abs, err := filepath.Abs(tokenFile); err == nil && filepath.Base(filepath.Dir(abs)) == "mcp" {
 			root := filepath.Dir(filepath.Dir(abs))
 			sock := filepath.Join(root, "run", "app.sock")
-			if info, err := os.Lstat(sock); err == nil && info.Mode()&os.ModeSocket != 0 {
+			if info, err := os.Lstat(sock); err == nil && isSocket(info) {
 				return sock, nil
 			}
 		}

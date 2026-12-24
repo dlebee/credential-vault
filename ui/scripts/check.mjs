@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Fail the build if forbidden APIs, remote URLs, or inline handlers appear.
+import { fileURLToPath } from "node:url";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCAN = ["src"];
 const FORBIDDEN = [
   { name: "dangerouslySetInnerHTML", re: /dangerouslySetInnerHTML/ },

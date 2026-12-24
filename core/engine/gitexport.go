@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/gitconfig"
 	"github.com/dlebee/credential-vault/core/installer"
@@ -40,7 +41,7 @@ const gitConfigSince = "0.2.0"
 
 // gitUpdateMessage is what an older Git's tab says, and what its refused
 // export is answered with.
-const gitUpdateMessage = "Update Git: this version of Credential Vault needs Git " + gitConfigSince + " or newer to set up git on this Mac."
+var gitUpdateMessage = "Update Git: this version of Credential Vault needs Git " + gitConfigSince + " or newer to set up git on " + device.This + "."
 
 // pluginNotice is the sentence the plugin's tab shows when this installed
 // version must be updated to work with this app, or "".
@@ -147,7 +148,7 @@ func isSharedGitName(name string) bool {
 // by git itself, and both readers agree on every key and value.
 func (e *Engine) filterGitConfig(name string, body []byte) error {
 	shared := isSharedGitName(name)
-	helper := strings.TrimSpace(e.helper)
+	helper := filepath.ToSlash(strings.TrimSpace(e.helper)) // as gitconfig renders it
 	entries, err := parseGitConfigStrict(body, shared)
 	if err != nil {
 		return err

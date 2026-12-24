@@ -9,14 +9,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type fakeHandler struct {
@@ -95,6 +95,9 @@ func (f *fakeHandler) Status(ctx context.Context) (Status, error) {
 
 func shortDir(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		return privateTempDir(t)
+	}
 	dir, err := os.MkdirTemp("/tmp", "cvas")
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +133,7 @@ func TestListenPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dirInfo.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && dirInfo.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %o", dirInfo.Mode().Perm())
 	}
 	sockInfo, err := os.Lstat(path)
@@ -140,7 +143,7 @@ func TestListenPermissions(t *testing.T) {
 	if sockInfo.Mode()&os.ModeSocket == 0 {
 		t.Fatal("not a socket")
 	}
-	if sockInfo.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && sockInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("socket mode %o", sockInfo.Mode().Perm())
 	}
 }
@@ -154,8 +157,15 @@ func TestListenRefusesWritableDir(t *testing.T) {
 	if err := os.Chmod(run, 0o777); err != nil {
 		t.Fatal(err)
 	}
+	want := "writable"
+	if runtime.GOOS == "windows" { // access lists, not modes: let Users write
+		want = "open to"
+		if out, err := exec.Command("icacls", run, "/grant", "*S-1-5-32-545:(M)").CombinedOutput(); err != nil {
+			t.Fatalf("icacls: %v: %s", err, out)
+		}
+	}
 	_, err := Listen(filepath.Join(run, "app.sock"), &fakeHandler{})
-	if err == nil || !strings.Contains(err.Error(), "writable") {
+	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -172,7 +182,7 @@ func TestListenCreatesDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Fatalf("created dir mode %o", info.Mode().Perm())
 	}
 }
@@ -227,7 +237,7 @@ func TestLiveSocketNotRemoved(t *testing.T) {
 
 func TestStatusAndSSHAgentFor(t *testing.T) {
 	h := &fakeHandler{
-		agentSock: "/tmp/vault-agent.sock",
+		agentSock: filepath.Join(os.TempDir(), "vault-agent.sock"),
 		status: Status{
 			Version: "1.2.3",
 			Vaults:  []Vault{{Name: "prod", State: "open"}, {Name: "dev", State: "locked"}},
@@ -536,15 +546,12 @@ func TestPeerUIDSelf(t *testing.T) {
 
 func leaveStaleSocket(t *testing.T, path string) {
 	t.Helper()
-	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: path}); err != nil {
-		unix.Close(fd)
-		t.Fatal(err)
-	}
-	if err := unix.Close(fd); err != nil {
+	ln.SetUnlinkOnClose(false)
+	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(path); err != nil {
@@ -586,7 +593,8 @@ func TestShellOp(t *testing.T) {
 
 // closedByPeer reports a write that failed because the other end closed.
 func closedByPeer(err error) bool {
-	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) ||
+		runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10054)) // WSAECONNRESET
 }
 
 // The refusal itself, in a fixed order: the server checks the peer, closes

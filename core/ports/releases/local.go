@@ -208,7 +208,11 @@ func (f *LocalFolder) absDir() (string, error) {
 }
 
 func fileURL(abs string) string {
-	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String()
+	p := filepath.ToSlash(abs)
+	if filepath.VolumeName(abs) != "" {
+		p = "/" + p // file:///C:/folder
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
 }
 
 func filePath(raw string) (string, error) {
@@ -225,7 +229,11 @@ func filePath(raw string) (string, error) {
 	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
 		return "", fmt.Errorf("releases: file url host %s refused", u.Host)
 	}
-	p := filepath.Clean(filepath.FromSlash(u.Path))
+	path := u.Path
+	if rest := strings.TrimPrefix(path, "/"); filepath.VolumeName(filepath.FromSlash(rest)) != "" {
+		path = rest // file:///C:/folder
+	}
+	p := filepath.Clean(filepath.FromSlash(path))
 	if !filepath.IsAbs(p) {
 		return "", fmt.Errorf("releases: file url is not absolute")
 	}

@@ -83,7 +83,7 @@ func TestGitFilterRefusesBypasses(t *testing.T) {
 	for mode, git := range modes {
 		t.Run(mode, func(t *testing.T) {
 			withGit(t, git)
-			e := &Engine{root: t.TempDir(), helper: "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"}
+			e := &Engine{root: t.TempDir(), helper: testHelper}
 			for _, c := range gitBypassBodies {
 				name := "prod.gitconfig"
 				if c.shared {
@@ -181,7 +181,7 @@ func renderedConfigs(helper string) []gitconfig.File {
 
 // What the app renders passes both layers, and git lists only allowed keys.
 func TestGitFilterAcceptsRenderedConfigs(t *testing.T) {
-	helper := "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"
+	helper := testHelper
 	modes := map[string]string{"strict-only": ""}
 	if g := findGit(); g != "" {
 		modes["with-git"] = g
@@ -216,7 +216,7 @@ func TestGitFilterAcceptsRenderedConfigs(t *testing.T) {
 
 func TestGitListsOnlyAllowedKeysForRenderedConfigs(t *testing.T) {
 	git := requireGit(t)
-	helper := "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"
+	helper := testHelper
 	allowed := func(key string) bool {
 		switch {
 		case key == "user.signingkey", key == "gpg.format", key == "commit.gpgsign", key == "gpg.ssh.program":
@@ -240,7 +240,7 @@ func TestGitListsOnlyAllowedKeysForRenderedConfigs(t *testing.T) {
 			if !allowed(ent.fullKey()) {
 				t.Errorf("config %d: git lists %s", i, ent.fullKey())
 			}
-			if ent.fullKey() == "gpg.ssh.program" && ent.value != helper {
+			if ent.fullKey() == "gpg.ssh.program" && ent.value != filepath.ToSlash(helper) {
 				t.Errorf("config %d: gpg.ssh.program = %q", i, ent.value)
 			}
 		}

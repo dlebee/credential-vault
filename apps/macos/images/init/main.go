@@ -246,7 +246,9 @@ func loadModules() {
 		"virtio_blk", "rng-core", "virtio-rng",
 		"crc16", "crc32c-cryptoapi", "mbcache", "jbd2", "ext4", "overlay",
 		"encrypted-keys", "dm-mod", "dm-crypt", "cryptd", "authenc", "essiv",
-		"aes-ce-blk", "aesni-intel",
+		// aesni-intel does not load without gf128mul, and disk encryption then
+		// falls back to slow code.
+		"aes-ce-blk", "gf128mul", "aesni-intel",
 	}
 	for _, m := range mods {
 		load("/mods/" + m + ".ko")

@@ -533,6 +533,8 @@ main.page { padding: 14px 20px; gap: 10px; }
 .info-pop.tab-pop.end { left: auto; right: 0; }
 .info-pop.up { top: auto; bottom: calc(100% + 6px); }
 .um-rec { font-size: 11px; padding: 1px 7px; }
+/* "Windows Hello" and its badge are wider than "Touch ID". */
+.windows .setup-methods .um-row { grid-template-columns: minmax(230px, 1fr) minmax(0, auto) auto; }
 .setup-methods.um-list { display: block; gap: 0; margin: 12px 0 8px; text-align: left; }
 
 /* Adding a method: the steps listed up front. */

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -20,7 +21,8 @@ import (
 // and a copy is kept in <root>/kube-hookup/backup. Then the link is made.
 // Off: the link is removed and the original is renamed back, so the file
 // is exactly as it was. Anything at ~/.kube/config that is not the app's
-// own link is never removed.
+// own link is never removed. On Windows the "link" is a file the app keeps
+// equal to the export (kubelink_windows.go).
 
 const kubeAsideSuffix = ".credential-vault-original"
 
@@ -28,6 +30,9 @@ type kubeHookup struct {
 	path   string // ~/.kube/config
 	target string // <root>/exports/kubernetes/kube/config
 	backup string // <root>/kube-hookup/backup
+	// inHome runs what touches path with the person's rights (Engine.inHome).
+	// target and backup are the app's own and stay outside it.
+	inHome func(func() error) error
 }
 
 func (e *Engine) kubeHookupFor(home string) kubeHookup {
@@ -35,19 +40,41 @@ func (e *Engine) kubeHookupFor(home string) kubeHookup {
 		path:   filepath.Join(home, ".kube", "config"),
 		target: filepath.Join(e.root, "exports", "kubernetes", "kube", "config"),
 		backup: filepath.Join(e.root, "kube-hookup", "backup"),
+		inHome: e.inHome,
 	}
 }
 
 func (k kubeHookup) aside() string { return k.path + kubeAsideSuffix }
 
+func (k kubeHookup) home(f func() error) error {
+	if k.inHome == nil {
+		return f()
+	}
+	return k.inHome(f)
+}
+
+func (k kubeHookup) exists(path string) error {
+	return k.home(func() error { _, err := os.Lstat(path); return err })
+}
+
+func (k kubeHookup) rename(from, to string) error {
+	return k.home(func() error { return os.Rename(from, to) })
+}
+
+// open opens a file of the person's. It stays usable afterwards.
+func (k kubeHookup) open(path string, flag int, mode os.FileMode) (f *os.File, err error) {
+	err = k.home(func() (err error) { f, err = os.OpenFile(path, flag, mode); return err })
+	return f, err
+}
+
 // state is on (our link is there), conflict (our original is set aside
 // but ~/.kube/config is something else: put back by hand or replaced by a
 // tool) or off.
 func (k kubeHookup) state() string {
-	if dest, err := os.Readlink(k.path); err == nil && dest == k.target {
+	if k.linked() {
 		return "on"
 	}
-	if _, err := os.Lstat(k.aside()); err == nil {
+	if err := k.exists(k.aside()); err == nil {
 		return "conflict"
 	}
 	return "off"
@@ -60,27 +87,27 @@ func (k kubeHookup) on() error {
 	case "conflict":
 		return fmt.Errorf("%s is still there from an earlier switch: move it back to %s yourself first", k.aside(), k.path)
 	}
-	if err := os.MkdirAll(filepath.Dir(k.path), 0o755); err != nil {
+	if err := k.home(func() error { return os.MkdirAll(filepath.Dir(k.path), 0o755) }); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(k.target), 0o700); err != nil {
 		return err
 	}
 	had := false
-	if _, err := os.Lstat(k.path); err == nil {
+	if err := k.exists(k.path); err == nil {
 		had = true
 		if err := k.keepBackup(); err != nil {
 			return fmt.Errorf("back up %s: %w", k.path, err)
 		}
-		if err := os.Rename(k.path, k.aside()); err != nil {
+		if err := k.rename(k.path, k.aside()); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Symlink(k.target, k.path); err != nil {
+	if err := k.link(); err != nil {
 		if had {
-			_ = os.Rename(k.aside(), k.path)
+			_ = k.rename(k.aside(), k.path)
 		}
 		return err
 	}
@@ -93,7 +120,7 @@ func (k kubeHookup) keepBackup() error {
 	if err := os.MkdirAll(filepath.Dir(k.backup), 0o700); err != nil {
 		return err
 	}
-	src, err := os.Open(k.path)
+	src, err := k.open(k.path, os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil // a link to nothing: nothing to copy
 	}
@@ -116,11 +143,11 @@ func (k kubeHookup) off() error {
 	if k.state() != "on" {
 		return nil
 	}
-	if err := os.Remove(k.path); err != nil {
+	if err := k.unlink(); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(k.aside()); err == nil {
-		return os.Rename(k.aside(), k.path)
+	if err := k.exists(k.aside()); err == nil {
+		return k.rename(k.aside(), k.path)
 	}
 	return nil
 }
@@ -145,13 +172,25 @@ func (e *Engine) kubeMacHookup(vault, plugin, home, op string, req protocol.Requ
 	return marshalResp(req.ID, map[string]any{"state": k.state(), "file": tildePath(k.path, home), "include": tildePath(k.target, home), "original": tildePath(k.aside(), home)}, 0, "")
 }
 
+// refreshKubeHookup brings ~/.kube/config up to the shared export where it is
+// a copy and not a link.
+func (e *Engine) refreshKubeHookup() {
+	home, err := e.hookupHome()
+	if err != nil {
+		return
+	}
+	if err := e.kubeHookupFor(home).refresh(); err != nil {
+		log.Printf("kubernetes: update ~/.kube/config: %v", err)
+	}
+}
+
 // kubeHookupOffIfLast turns the hookup off when Kubernetes leaves its last
 // vault, so ~/.kube/config never stays a link to a file that is gone.
 func (e *Engine) kubeHookupOffIfLast(vault string) {
 	if len(e.vaultsWith("kubernetes", vault)) > 0 {
 		return
 	}
-	home, err := hookupHome()
+	home, err := e.hookupHome()
 	if err != nil {
 		return
 	}

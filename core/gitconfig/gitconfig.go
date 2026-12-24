@@ -256,13 +256,13 @@ func Render(f File) string {
 		}
 	}
 	helper := strings.TrimSpace(f.Helper)
-	useHelper := helper != "" && strings.HasPrefix(helper, "/")
+	useHelper := helper != "" && filepath.IsAbs(helper)
 	if f.Signing.Sign && f.Signing.Public != "" {
 		b.WriteString("[gpg]\n\tformat = ssh\n")
 		if useHelper {
 			// gpg.ssh.program is section gpg, subsection ssh, key program.
 			// [gpg] ssh.program is a different key and git rejects the file.
-			fmt.Fprintf(&b, "[gpg \"ssh\"]\n\tprogram = %s\n", Quote(helper))
+			fmt.Fprintf(&b, "[gpg \"ssh\"]\n\tprogram = %s\n", Quote(filepath.ToSlash(helper)))
 		}
 		fmt.Fprintf(&b, "[user]\n\tsigningkey = %s\n", Quote(f.Signing.Public))
 		if useHelper {

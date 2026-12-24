@@ -12,6 +12,9 @@ func TestStartParamsHelper(t *testing.T) {
 	}{
 		{"", true},
 		{"/Applications/Credential Vault.app/Contents/MacOS/cv-helper", true},
+		{"C:/Program Files/Credential Vault/cv.exe", true},
+		{`C:\Program Files\Credential Vault\cv.exe`, false},
+		{"C:cv.exe", false},
 		{"/usr/local/bin/cv", true},
 		{"relative/cv", false},
 		{"/tmp/a\"b", false},

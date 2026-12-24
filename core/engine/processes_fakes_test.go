@@ -4,8 +4,8 @@ package engine_test
 
 import (
 	"context"
+	"os"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -61,7 +61,9 @@ func TestProcessesListsServicesWasmAndDaemons(t *testing.T) {
 	// Kill the daemon (a process this test's fake vault started): the
 	// supervisor restarts it and the list flags it for the banner.
 	d := byKind(list, engine.KindDaemon)[0]
-	if err := syscall.Kill(d.PID, syscall.SIGKILL); err != nil {
+	if p, err := os.FindProcess(d.PID); err != nil {
+		t.Fatal(err)
+	} else if err := p.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool {

@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -783,7 +784,7 @@ func assertChannelDir(t *testing.T, dir string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s mode %o", e.Name(), info.Mode().Perm())
 		}
 	}
@@ -840,7 +841,7 @@ func assertPerm(t *testing.T, path string, want os.FileMode) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != want {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != want {
 		t.Fatalf("%s mode %o, want %o", path, info.Mode().Perm(), want)
 	}
 }

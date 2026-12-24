@@ -676,7 +676,7 @@ func keysTab() []any {
 	ssh := string(pdk.GetVar(varSSHAddr))
 	helper := strings.TrimSpace(string(pdk.GetVar(varHelper)))
 	vault := string(pdk.GetVar(varVault))
-	if helper != "" && strings.HasPrefix(helper, "/") {
+	if helper != "" {
 		cli := helper + " ssh-keygen --vault " + vault
 		out = append(out,
 			map[string]any{"text": map[string]any{"value": "Use to sign commits writes gpg.format, user.signingkey, commit.gpgsign and gpg.ssh.program into this vault's gitconfig. Those settings replace your own signing key in every repo. git runs the helper with ssh-keygen's arguments (-Y sign -n git -f <public key> <file>). The helper finds the open vault whose agent holds that public key, sets SSH_AUTH_SOCK to that vault's ssh channel, and runs ssh-keygen.", "tone": "muted"}},

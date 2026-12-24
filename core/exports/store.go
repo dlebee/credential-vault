@@ -118,6 +118,7 @@ type Store struct {
 	root     string
 	auditors map[string]Auditor
 	plugins  map[string]*sync.Mutex
+	changed  func(plugin string)
 }
 
 // Open opens the export directory at root, creating it at mode 0700 if
@@ -141,7 +142,7 @@ func Open(root string) (*Store, error) {
 	case err != nil:
 		return nil, fmt.Errorf("exports: stat %s: %w", root, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isLink(info) {
 		return nil, fmt.Errorf("%w: root", ErrSymlink)
 	}
 	if !info.IsDir() {
@@ -195,7 +196,9 @@ func (s *Store) Put(m *manifest.Manifest, vault, name string, content []byte, va
 	}
 	mu := s.lockPlugin(m.ID)
 	defer mu.Unlock()
-	return s.put(m, vault, name, content, vaults, merge)
+	err := s.put(m, vault, name, content, vaults, merge)
+	s.notify(m.ID)
+	return err
 }
 
 // RemoveVault deletes vault's per-vault exports and rebuilds shared exports
@@ -211,7 +214,9 @@ func (s *Store) RemoveVault(m *manifest.Manifest, removed Vault, remain []Vault,
 	}
 	mu := s.lockPlugin(m.ID)
 	defer mu.Unlock()
-	return s.removeVault(m, removed, remain, merge)
+	err := s.removeVault(m, removed, remain, merge)
+	s.notify(m.ID)
+	return err
 }
 
 // RemovePlugin deletes the plugin directory. Every regular file under it is
@@ -228,7 +233,20 @@ func (s *Store) RemovePlugin(m *manifest.Manifest, vaults []Vault) error {
 	}
 	mu := s.lockPlugin(m.ID)
 	defer mu.Unlock()
-	return s.removePlugin(m, vaults)
+	err := s.removePlugin(m, vaults)
+	s.notify(m.ID)
+	return err
+}
+
+// OnChange has fn called after each Put, RemoveVault and RemovePlugin, also a
+// failed one, which may have changed some files. Set it before first use. fn
+// must not call the Store.
+func (s *Store) OnChange(fn func(plugin string)) { s.changed = fn }
+
+func (s *Store) notify(plugin string) {
+	if s.changed != nil {
+		s.changed(plugin)
+	}
 }
 
 func checkManifest(m *manifest.Manifest) error {
@@ -413,7 +431,7 @@ func (s *Store) removePlugin(m *manifest.Manifest, vaults []Vault) error {
 	if err != nil {
 		return fmt.Errorf("exports: remove plugin %s: %w", m.ID, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isLink(info) {
 		return fmt.Errorf("exports: remove plugin %s: %w", m.ID, ErrSymlink)
 	}
 	if !info.IsDir() {
@@ -514,7 +532,7 @@ func (s *Store) pluginFiles(plugin string) ([]diskFile, error) {
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if isLink(info) {
 			return fmt.Errorf("%w: %s", ErrSymlink, path)
 		}
 		if info.IsDir() {

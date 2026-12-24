@@ -3,11 +3,13 @@ package channels_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/channels"
+	"github.com/dlebee/credential-vault/core/testlink"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -158,9 +160,7 @@ func TestOpenRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
+	testlink.Make(t, real, link)
 	if _, err := channels.Open(link); err == nil {
 		t.Fatal("symlink root accepted")
 	}
@@ -172,7 +172,7 @@ func TestOpenRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Fatalf("root mode %o", info.Mode().Perm())
 	}
 	if err := svc.SetAuditor("v", nil); err == nil {
