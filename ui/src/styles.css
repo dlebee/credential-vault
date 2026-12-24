@@ -678,4 +678,4 @@ main.page.flow-page > .um-flow { width: 100%; max-width: 880px; }
 
 /* Windows draws scroll bars that are wide, light and always there. A Mac's
    hide by themselves and stay as they are. */
-html.windows { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+html.windows * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
