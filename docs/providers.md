@@ -19,7 +19,7 @@ Each provider lives in `src/providers/<name>/` and has:
 | Provider | Inside the vault | What the host sees | Notes |
 |---|---|---|---|
 | `kube-context` | Real kubeconfigs and their auth plugins (for example kubelogin), plus a reverse proxy that supports upgrades | A kubeconfig per context: `server: http://127.0.0.1:<port>/clusters/<name>`, no credentials | The proxy adds fresh tokens, checks upstream TLS, supports exec/attach/port-forward (SPDY and WebSocket), `logs -f` and watch, and drops incoming `Authorization` and `Impersonate-*` headers |
-| `azure-cli` | `az` and its login cache (device-code login done once, inside) | `cv run <vault> -- az …` | Raw token commands denied. An ARM proxy for the host's `az` is possible but brittle, so not planned |
+| `azure-cli` | `az` and its login cache (device-code login done once, inside) | Your own `az` with placeholder tokens, through the vault's proxy (off by default) | The proxy adds the token only for Microsoft's own hosts, see [the plugin's README](../plugins/azure-cli/README.md#az-on-the-mac) |
 
 ## One vault, several providers
 

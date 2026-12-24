@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -148,18 +147,40 @@ func (d *daemon) gitCredential(ctx context.Context, host string) (gitCredentialA
 	return out, nil
 }
 
-// devOpsToken runs az account get-access-token for Azure DevOps.
+// devOpsToken is az's token for Azure DevOps.
 func (c *azClient) devOpsToken(ctx context.Context) (string, time.Time, error) {
-	res, err := c.runner.Run(ctx, c.azBin, []string{"account", "get-access-token", "--resource", azureDevOpsResource, "-o", "json"}, c.env, nil)
+	return c.accessToken(ctx, azureDevOpsResource, "")
+}
+
+// entraError is Entra's own error number, safe to repeat; the rest of az's
+// output is not.
+var entraError = regexp.MustCompile(`AADSTS[0-9]{4,8}`)
+
+// accessToken runs az account get-access-token for resource, in tenant or,
+// when it is empty, in the default subscription's.
+func (c *azClient) accessToken(ctx context.Context, resource, tenant string) (string, time.Time, error) {
+	args := []string{"account", "get-access-token", "--resource", resource, "-o", "json", "--only-show-errors"}
+	if tenant != "" {
+		args = append(args, "--tenant", tenant)
+	}
+	name := resource
+	if resource == azureDevOpsResource {
+		name = "Azure DevOps"
+	}
+	res, err := c.runner.Run(ctx, c.azBin, args, c.env, nil)
 	if err != nil {
-		return "", time.Time{}, errors.New("Azure CLI could not get an Azure DevOps token: sign in again")
+		why := ""
+		if code := entraError.Find(append(append([]byte(nil), res.Stdout...), res.Stderr...)); code != nil {
+			why = " (" + string(code) + ")"
+		}
+		return "", time.Time{}, fmt.Errorf("Azure CLI could not get a token for %s%s: sign in again from its Azure CLI tab", name, why)
 	}
 	var raw struct {
 		AccessToken string `json:"accessToken"`
 		ExpiresOn   int64  `json:"expires_on"`
 	}
 	if err := json.Unmarshal(res.Stdout, &raw); err != nil || raw.AccessToken == "" {
-		return "", time.Time{}, errors.New("Azure CLI gave no Azure DevOps token")
+		return "", time.Time{}, fmt.Errorf("Azure CLI gave no token for %s", name)
 	}
 	var exp time.Time
 	if raw.ExpiresOn > 0 {

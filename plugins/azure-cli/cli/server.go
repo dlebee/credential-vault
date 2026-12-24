@@ -28,23 +28,30 @@ const (
 type config struct {
 	Vault         string
 	ControlSocket string
-	ConfigDir     string
-	ToolsDir      string
-	PluginsDir    string
-	AZBin         string
-	KubeloginBin  string
-	HTTPSProxy    string
-	SSLCertFile   string
-	Runner        Runner
-	CodeWait      time.Duration
-	Poll          time.Duration
-	Now           func() time.Time
+	// AZSocket is the in-vault end of the az channel (az on the Mac).
+	// Empty serves no proxy.
+	AZSocket string
+	// DataDir is the daemon's own folder in the vault.
+	DataDir      string
+	ConfigDir    string
+	ToolsDir     string
+	PluginsDir   string
+	AZBin        string
+	KubeloginBin string
+	HTTPSProxy   string
+	SSLCertFile  string
+	Runner       Runner
+	CodeWait     time.Duration
+	Poll         time.Duration
+	Now          func() time.Time
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
 	cfg := config{
 		Vault:         strings.TrimSpace(getenv("CV_VAULT")),
 		ControlSocket: strings.TrimSpace(getenv("CV_CONTROL_SOCKET")),
+		AZSocket:      strings.TrimSpace(getenv("CV_CHANNEL_AZ_SOCKET")),
+		DataDir:       strings.TrimSpace(getenv("CV_DATA_DIR")),
 		ConfigDir:     strings.TrimSpace(getenv("AZURE_CONFIG_DIR")),
 		ToolsDir:      strings.TrimSpace(getenv("CV_TOOLS_DIR")),
 		PluginsDir:    strings.TrimSpace(getenv("CV_PLUGINS_DIR")),
@@ -119,6 +126,8 @@ type daemon struct {
 	orgs   []string
 	orgsAt time.Time
 	orgsOf string
+	// mac serves az on the Mac.
+	mac macState
 }
 
 // controlConn serializes writes: replies and notifications share it.
@@ -179,6 +188,23 @@ func serve(ctx context.Context, cfg config) error {
 	defer os.Remove(cfg.ControlSocket)
 
 	d := newDaemon(cfg)
+	if cfg.AZSocket != "" {
+		if err := removeStaleSocket(cfg.AZSocket); err != nil {
+			return fmt.Errorf("az socket: %w", err)
+		}
+		aln, err := net.Listen("unix", cfg.AZSocket)
+		if err != nil {
+			return fmt.Errorf("listen az: %w", err)
+		}
+		defer aln.Close()
+		defer os.Remove(cfg.AZSocket)
+		go func() {
+			if err := serveMac(ctx, aln, d); err != nil {
+				fmt.Fprintf(os.Stderr, "cli: az on the Mac: %v\n", err)
+				_ = aln.Close()
+			}
+		}()
+	}
 	errc := make(chan error, 1)
 	go func() {
 		errc <- serveControl(ctx, control, d)
@@ -332,6 +358,22 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		return st, nil
+	case "macSetup":
+		var p struct {
+			On bool `json:"on"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "on is required"}
+		}
+		d.mac.on.Store(p.On)
+		if !p.On {
+			return macFiles{}, nil
+		}
+		files, err := d.macSetup()
+		if err != nil {
+			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+		}
+		return files, nil
 	case callGitHosts:
 		return d.gitHosts(ctx), nil
 	case callGitCredential:
@@ -418,6 +460,7 @@ const (
 
 // forget drops the cached status, so the next one runs az again.
 func (d *daemon) forget() {
+	d.forgetMacTokens()
 	d.mu.Lock()
 	d.cached = nil
 	// Tool versions too: an optional tool (kubelogin) may have been added

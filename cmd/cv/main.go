@@ -1,7 +1,8 @@
 // cv is the Credential Vault command-line helper. The macOS app writes
 // its path to <root>/run/helper. The released Claude Desktop extension
 // runs `cv mcp --token-file <root>/mcp/claude-desktop.token`. git runs
-// the same binary as gpg.ssh.program with ssh-keygen's arguments.
+// the same binary as gpg.ssh.program with ssh-keygen's arguments. Started
+// under the name az it is the az wrapper (az.go).
 package main
 
 import (
@@ -20,9 +21,15 @@ Usage:
 
 git's gpg.ssh.program is this binary. git execs it with ssh-keygen's
 arguments (-Y sign -n git -f <public key> <file>) and no subcommand.
+
+Started as az (<root>/bin/az, a link the app makes), it runs your az with an
+open vault's Azure sign-in. CV_VAULT=<name> picks the vault.
 `
 
 func main() {
+	if isAZ(os.Args[0]) {
+		os.Exit(runAZ(os.Args, os.Stderr))
+	}
 	os.Exit(runIO(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 

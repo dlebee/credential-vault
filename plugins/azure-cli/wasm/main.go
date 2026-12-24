@@ -6,8 +6,10 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sync/atomic"
 
 	pdk "github.com/extism/go-pdk"
@@ -25,6 +27,11 @@ const (
 	refreshID  = "azure-refresh"
 	addKubeID  = "add-kubelogin"
 	dropKubeID = "remove-kubelogin"
+	azOnMacID  = "az-on-mac"
+	varAZ      = "az"      // the az channel's address
+	varWritten = "written" // what the exports hold, to write only changes
+	varMac     = "mac"     // the "az in Terminal" switch: on, off, or unknown
+	varMacFile = "macFile" // the file the switch edits
 )
 
 var nextID atomic.Int64
@@ -67,6 +74,8 @@ func start() int32 {
 		return fail(fmt.Errorf("start params: %w", err))
 	}
 	pdk.SetVar(varVault, []byte(params.Vault))
+	pdk.SetVar(varAZ, []byte(params.Channels["az"].Address))
+	pdk.SetVar(varWritten, nil)
 	if err := refresh(); err != nil {
 		pdk.SetVar(varError, []byte(err.Error()))
 	}
@@ -83,6 +92,9 @@ func stop() int32 {
 	pdk.SetVar(varVault, nil)
 	pdk.SetVar(varView, nil)
 	pdk.SetVar(varError, nil)
+	pdk.SetVar(varAZ, nil)
+	pdk.SetVar(varWritten, nil)
+	pdk.SetVar(varMac, nil)
 	if err := pdk.OutputJSON(map[string]any{}); err != nil {
 		return fail(err)
 	}
@@ -108,6 +120,20 @@ func ui() int32 {
 		if err := handleClick(ev.ID); err != nil {
 			pdk.SetVar(varError, []byte(err.Error()))
 		}
+	case protocol.UIToggle:
+		if ev.ID == azOnMacID && ev.On != nil {
+			op := "off"
+			if *ev.On {
+				op = "on"
+			}
+			err := macHookup(op)
+			if err == nil {
+				err = writeMacFiles()
+			}
+			if err != nil {
+				pdk.SetVar(varError, []byte(err.Error()))
+			}
+		}
 	case protocol.UINotify:
 		// The daemon says the sign-in state changed: read it again.
 		if err := refresh(); err != nil {
@@ -121,7 +147,8 @@ func ui() int32 {
 	return 0
 }
 
-// merge is exported because the host requires it. This plugin has no exports.
+// merge is exported because the host requires it. Every export of this
+// plugin belongs to one vault, so there is nothing to merge.
 //
 //go:wasmexport merge
 func merge() int32 {
@@ -186,7 +213,138 @@ func refresh() error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("status: %w", err)
 	}
+	_ = macHookup("get") // the switch is hidden when this fails
+	return writeMacFiles()
+}
+
+// channelAddress is what a plain TCP channel's address looks like.
+var channelAddress = regexp.MustCompile(`^127\.0\.0\.1:[0-9]{1,5}$`)
+
+// writeMacFiles writes what az on the Mac needs to go through this vault:
+// the channel's address, the vault's certificate, and az's own files with a
+// placeholder where the token would be. Signed out, az's files are empty.
+// With the switch off every file is empty and the vault serves the Mac's az
+// nothing.
+func writeMacFiles() error {
+	vault, addr := string(pdk.GetVar(varVault)), string(pdk.GetVar(varAZ))
+	if vault == "" || !channelAddress.MatchString(addr) {
+		return nil
+	}
+	on := string(pdk.GetVar(varMac)) == "on"
+	params, err := json.Marshal(map[string]bool{"on": on})
+	if err != nil {
+		return err
+	}
+	raw, err := daemonCall("macSetup", params)
+	if err != nil {
+		return err
+	}
+	if string(pdk.GetVar(varWritten)) == addr+string(raw) {
+		return nil
+	}
+	var files struct {
+		Profile string `json:"profile"`
+		Cache   string `json:"cache"`
+		CA      string `json:"ca"`
+	}
+	if err := json.Unmarshal(raw, &files); err != nil {
+		return fmt.Errorf("az on this Mac: %w", err)
+	}
+	proxy := ""
+	if on {
+		proxy = "http://" + addr + "\n"
+	}
+	// proxy goes last: it is what says the others are there.
+	for _, f := range [][2]string{
+		{"ca.pem", files.CA},
+		{"azureProfile.json", files.Profile},
+		{"msal_token_cache.json", files.Cache},
+		{"proxy", proxy},
+	} {
+		if err := exportFile("az/"+vault+"/"+f[0], []byte(f[1])); err != nil {
+			return fmt.Errorf("az on this Mac: %w", err)
+		}
+	}
+	pdk.SetVar(varWritten, []byte(addr+string(raw)))
 	return nil
+}
+
+// exportFile asks the host to write one exported file.
+func exportFile(name string, body []byte) error {
+	_, err := hostRequest(protocol.MethodExport, protocol.ExportParams{
+		Name:          name,
+		ContentBase64: base64.StdEncoding.EncodeToString(body),
+	})
+	return err
+}
+
+// macHookup asks the app to read, turn on or turn off "az in Terminal".
+// Only the app edits the person's shell file.
+func macHookup(op string) error {
+	raw, err := hostRequest("macHookup", map[string]string{"op": op})
+	if err != nil {
+		if op == "get" {
+			pdk.SetVar(varMac, nil)
+		}
+		return fmt.Errorf("az in Terminal: %w", err)
+	}
+	var st struct {
+		State string `json:"state"`
+		File  string `json:"file"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return err
+	}
+	pdk.SetVar(varMac, []byte(st.State))
+	pdk.SetVar(varMacFile, []byte(st.File))
+	return nil
+}
+
+// hostRequest sends one request to the app and returns its result.
+func hostRequest(method string, params any) (json.RawMessage, error) {
+	req, err := protocol.NewRequest(protocol.NumberID(nextID.Add(1)), method, params)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := callHost(req)
+	if err != nil {
+		return nil, err
+	}
+	msg, err := protocol.Decode(reply)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := msg.Response()
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return nil, fmt.Errorf("%s", resp.Error.Message)
+	}
+	return resp.Result, nil
+}
+
+// macSection is the switch for az on the Mac. It is one switch for the
+// whole Mac, shown in every vault with this plugin.
+func macSection() []any {
+	state := string(pdk.GetVar(varMac))
+	if state == "" || len(pdk.GetVar(varAZ)) == 0 {
+		return nil
+	}
+	vault := string(pdk.GetVar(varVault))
+	hint := "Off: az in Terminal uses your own az login. On adds one line to " + string(pdk.GetVar(varMacFile)) + ", for new Terminal windows."
+	if state == "on" {
+		hint = "For the whole Mac. While " + vault + " is the one open vault with Azure CLI, az uses its sign-in; with none open, your own az login. The token stays in the vault. With two open, name one: CV_VAULT=" + vault + " az …"
+	}
+	return []any{map[string]any{"section": map[string]any{
+		"title": "On this Mac",
+		"children": []any{map[string]any{"switch": map[string]any{
+			"id":    azOnMacID,
+			"label": "Use this sign-in for az in Terminal",
+			"value": state == "on",
+			"hint":  hint,
+		}}},
+	}}}
 }
 
 func daemonCall(method string, params json.RawMessage) ([]byte, error) {
@@ -349,7 +507,16 @@ func callHost(msg any) (json.RawMessage, error) {
 	return json.RawMessage(found.ReadBytes()), nil
 }
 
+// view is the state's page with the Mac's switch at the end.
 func view() map[string]any {
+	tree := stateView()
+	if stack, ok := tree["stack"].([]any); ok {
+		tree["stack"] = append(stack, macSection()...)
+	}
+	return tree
+}
+
+func stateView() map[string]any {
 	var st daemonStatus
 	_ = json.Unmarshal(pdk.GetVar(varView), &st)
 	errText := string(pdk.GetVar(varError))

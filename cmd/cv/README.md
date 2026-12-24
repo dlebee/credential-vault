@@ -46,6 +46,13 @@ arguments. Verify modes exec `/usr/bin/ssh-keygen` directly. If no open
 vault holds the key, the helper prints `open the vault that holds this
 key`.
 
+Started under the name `az` (`<root>/bin/az`, a link the app makes when "Use
+this sign-in for az in Terminal" is on), it runs the next `az` on PATH and
+never itself: `<root>/bin` leaves PATH first. With one open vault with Azure
+CLI, az gets that vault's folder and proxy; with none, nothing is changed;
+with two or more it stops and names them. `CV_VAULT=<name>` picks one. See
+`plugins/azure-cli/README.md`.
+
 `cv status` prints the app's status JSON.
 
 The helper never reads keys or tokens other than the pairing token file.
