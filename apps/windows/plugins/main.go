@@ -19,7 +19,7 @@ func main() {
 	flag.Parse()
 	ids := flag.Args()
 	if len(ids) == 0 {
-		ids = []string{"azure-cli", "digitalocean", "git", "github-cli", "kubernetes", "linode"}
+		ids = []string{"azure-cli", "digitalocean", "git", "github-cli", "kubernetes", "linode", "wrangler"}
 	}
 	errs := make([]error, len(ids))
 	slots := make(chan struct{}, 3)

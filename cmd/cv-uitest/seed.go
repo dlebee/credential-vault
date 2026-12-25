@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -150,7 +151,7 @@ func (h *harness) seedAllPlugins() error {
 	if err := h.unlockVault("prod"); err != nil {
 		return err
 	}
-	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "git", "kubernetes"}
+	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "wrangler", "git", "kubernetes"}
 	for _, id := range order {
 		if err := h.installPlugin("prod", id, nil); err != nil {
 			return err
@@ -166,6 +167,9 @@ func (h *harness) seedAllPlugins() error {
 		return err
 	}
 	if err := h.signInToken("linode", "linode-signin", inetfake.DefaultLinodeToken); err != nil {
+		return err
+	}
+	if err := h.signInWrangler(); err != nil {
 		return err
 	}
 	return h.addLabCluster()
@@ -224,6 +228,27 @@ func (h *harness) signInGitHub() error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("cv-uitest: github did not sign in")
+}
+
+func (h *harness) signInWrangler() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := h.Engine.PluginEvent(ctx, "prod", "wrangler", protocol.UIParams{Kind: protocol.UIClick, ID: "wrangler-sign-in"}); err != nil {
+		return fmt.Errorf("cv-uitest: wrangler sign-in: %w", err)
+	}
+	if err := h.Inet.ApproveCloudflare(); err != nil {
+		return err
+	}
+	for ; ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
+		view, err := h.Engine.PluginView(ctx, "prod", "wrangler")
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(view), "Signed in to Cloudflare") {
+			return nil
+		}
+	}
+	return errors.New("cv-uitest: wrangler did not sign in")
 }
 
 func (h *harness) signInToken(plugin, clickID, token string) error {

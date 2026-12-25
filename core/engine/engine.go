@@ -115,6 +115,9 @@ type Config struct {
 	// AzPath puts the app's az first on the system PATH, which takes an
 	// administrator (Windows). It does nothing when that is done already.
 	AzPath func(ctx context.Context) error
+	// WranglerEnv sets the person's CLOUDFLARE_API_BASE_URL and
+	// CLOUDFLARE_API_TOKEN (Windows). Empty values take the app's out again.
+	WranglerEnv func(ctx context.Context, base, token string) error
 	// DaemonFile, when set, replaces the daemon binary pushed into the vault.
 	// Tests pass a host-built daemon. The real app leaves this nil and pushes
 	// the linux asset the installer stored.
@@ -165,6 +168,7 @@ type Engine struct {
 	home         func() (string, error)
 	asUser       func(func() error) error
 	azPath       func(context.Context) error
+	wranglerEnv  func(ctx context.Context, base, token string) error
 	clock        vaults.Clock
 	sources      *toolsrc.Resolver
 
@@ -279,6 +283,7 @@ func New(cfg Config) (*Engine, error) {
 		home:         cfg.Home,
 		asUser:       cfg.AsUser,
 		azPath:       cfg.AzPath,
+		wranglerEnv:  cfg.WranglerEnv,
 		arch:         arch,
 		approver:     keys.Approver(cfg.Approver),
 		baseApprover: cfg.Approver,

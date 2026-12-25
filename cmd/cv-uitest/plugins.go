@@ -16,8 +16,8 @@ import (
 	"syscall"
 )
 
-// pluginIDs are the six shipped plugins, in catalog order.
-var pluginIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode"}
+// pluginIDs are the seven shipped plugins, in catalog order.
+var pluginIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler"}
 
 // pluginBuild is the host-side output of one plugin: a release folder and
 // the darwin daemons the fake VM runs in-process.

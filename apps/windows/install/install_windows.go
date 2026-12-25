@@ -397,6 +397,7 @@ func (l Layout) Leave() error {
 	if l.StartMenu != "" {
 		_ = os.Remove(l.shortcutPath())
 	}
+	dropWrangler()
 	err = errors.Join(l.dropAz(), os.RemoveAll(l.azDir()), os.RemoveAll(filepath.Join(l.Program, PluginsDir)))
 	// What replace put aside. Windows deletes one still in use at its next start.
 	_ = filepath.WalkDir(l.Program, func(p string, e fs.DirEntry, err error) error {

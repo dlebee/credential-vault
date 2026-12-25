@@ -32,9 +32,9 @@ Build (needs mke2fs 1.47.1+ with -d, zstd for packaging, Go):
     make -C apps/macos/images/loginbox ARCH=amd64     # or ARCH=arm64
     make -C apps/macos/images/loginbox install ROOT=<app data root>
 
-A dev build uses the image installed this way. A release build gets it on
-first use (core/boximage): the "Open in a throwaway browser" button
-downloads release `loginbox/v<VERSION>` (Intel Macs:
+A dev build uses the image installed this way. Without one, and always in a
+release build, the app gets the published image on first use (core/boximage):
+the "Open in a throwaway browser" button downloads release `loginbox/v<VERSION>` (Intel Macs:
 `loginbox-amd64/v<VERSION>`) from the official
 repository (its id pinned, the release immutable), shows the progress,
 checks every asset against `SHA256SUMS` and the joined, decompressed files

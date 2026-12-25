@@ -61,6 +61,9 @@ type Desktop struct {
 	Claude  Claude
 	// AzPath puts the app's az first on the system PATH, if it is not yet.
 	AzPath func(context.Context) error
+	// WranglerEnv sets the person's environment variables for wrangler, or
+	// takes the app's out again when token is empty.
+	WranglerEnv func(base, token string) error
 	// Browser shows the throwaway browser at the other end of conn, until
 	// either side closes it (loginbox.Show).
 	Browser func(title string, conn io.ReadWriteCloser) error
@@ -186,6 +189,13 @@ func (d Desktop) handle(ctx context.Context, op string, raw json.RawMessage) (an
 	}
 	if op == opAzPath && d.AzPath != nil {
 		return nil, d.AzPath(ctx)
+	}
+	if op == opWranglerEnv && d.WranglerEnv != nil {
+		r, err := in[wranglerRequest](raw)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.WranglerEnv(r.Base, r.Token)
 	}
 	if op == opBrowser && d.Browser != nil {
 		title, err := in[string](raw)

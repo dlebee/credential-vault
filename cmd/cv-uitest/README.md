@@ -53,6 +53,7 @@ Loopback only, on the same origin as the UI, under `/__test/`.
 | GET | `/__test/channels?vault=&plugin=&channel=` | Channel listen address |
 | POST | `/__test/github/approve` | Completes the fake GitHub device flow |
 | POST | `/__test/entra/approve` | Completes the fake Entra device flow |
+| POST | `/__test/cloudflare/approve` | Completes the fake Cloudflare device flow |
 
 Touch ID and the native prompts wait until an answer is scripted, so a
 scenario can assert the waiting state and then supply the answer.

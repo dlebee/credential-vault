@@ -1,0 +1,30 @@
+manifest: 1
+id: wrangler
+name: Wrangler
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/wrangler
+description: wrangler on your computer, signed in through Cloudflare's own page; the login stays in the vault
+
+runtimes:
+  - certs
+
+daemons:
+  cli:                         # signs in, keeps the login, answers wrangler
+    channels:
+      api:                     # wrangler's API calls: plain HTTP in, the vault adds the sign-in
+        type: tcp
+        http: true             # locked: wrangler is told so, not a dropped connection
+
+networkRules:
+  static:
+    - api.cloudflare.com:443
+    - dash.cloudflare.com:443   # the sign-in
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  cli-linux-arm64: "sha256:…"
+  cli-linux-amd64: "sha256:…"

@@ -265,7 +265,7 @@ func (u *ui) reach() (*host.Window, setupState) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	w, err := host.Open(ctx, u.layout.Pipe, u.check, host.Desktop{Keys: u.keys, Prompts: u.prompts,
-		Claude: newClaude(filepath.Join(u.layout.Program, "cv.exe")), AzPath: u.azPath, Browser: loginbox.Show, Message: u.toPage})
+		Claude: newClaude(filepath.Join(u.layout.Program, "cv.exe")), AzPath: u.azPath, WranglerEnv: install.SetWrangler, Browser: loginbox.Show, Message: u.toPage})
 	if err != nil {
 		return nil, trouble(err)
 	}

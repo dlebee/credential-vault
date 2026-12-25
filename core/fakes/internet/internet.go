@@ -108,19 +108,20 @@ type connKey struct{}
 // Create one with Start and call Close when the test is done.
 // Methods on a nil Internet return an error and do not dial the real network.
 type Internet struct {
-	cfg    Config
-	pool   *x509.CertPool
-	caCert *x509.Certificate
-	caKey  *ecdsa.PrivateKey
-	caPEM  []byte
-	sign   *ecdsa.PrivateKey
-	addrs  map[string]string
-	srvs   []*httptest.Server
-	sw     map[string]*switches
-	github deviceFlow
-	entra  deviceFlow
-	once   sync.Once
-	noLKE  atomic.Bool
+	cfg        Config
+	pool       *x509.CertPool
+	caCert     *x509.Certificate
+	caKey      *ecdsa.PrivateKey
+	caPEM      []byte
+	sign       *ecdsa.PrivateKey
+	addrs      map[string]string
+	srvs       []*httptest.Server
+	sw         map[string]*switches
+	github     deviceFlow
+	entra      deviceFlow
+	cloudflare deviceFlow
+	once       sync.Once
+	noLKE      atomic.Bool
 }
 
 // Start generates a CA, serves every host in Hosts, and returns a dialer for them.
@@ -162,6 +163,7 @@ func newInternet(cfg Config) (*Internet, error) {
 			ServiceAKS:          {},
 			ServiceDigitalOcean: {},
 			ServiceLinode:       {},
+			ServiceCloudflare:   {},
 		},
 	}, nil
 }
@@ -175,6 +177,8 @@ func (n *Internet) serveAll() error {
 		AKSHost:                     n.aksHandler(),
 		"api.digitalocean.com":      n.digitalOceanHandler(),
 		"api.linode.com":            n.linodeHandler(),
+		"api.cloudflare.com":        n.cloudflareHandler(),
+		"dash.cloudflare.com":       n.cloudflareSignInHandler(),
 	}
 	for _, host := range hostNames() {
 		h, ok := handlers[host]
@@ -385,6 +389,16 @@ func (n *Internet) ApproveEntra() error {
 		return errors.New("internet: nil")
 	}
 	n.entra.approve()
+	return nil
+}
+
+// ApproveCloudflare makes the current Cloudflare device flow succeed on the
+// next poll. A later call to the device-code endpoint starts a new flow.
+func (n *Internet) ApproveCloudflare() error {
+	if n == nil {
+		return errors.New("internet: nil")
+	}
+	n.cloudflare.approve()
 	return nil
 }
 

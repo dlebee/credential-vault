@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -1122,7 +1123,13 @@ func httpRefuse(ep *endpoint, c net.Conn, msg string) {
 // writeRefusal reads the client's request and answers 503 with msg.
 func writeRefusal(c net.Conn, msg string) {
 	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-	_, _ = http.ReadRequest(bufio.NewReader(c))
-	body, _ := json.Marshal(map[string]string{"message": "credential-vault: " + msg})
+	req, _ := http.ReadRequest(bufio.NewReader(c))
+	answer := map[string]any{"message": "credential-vault: " + msg}
+	if req != nil && strings.HasPrefix(req.URL.Path, "/client/v4/") {
+		// Cloudflare's API: wrangler shows only errors in its own shape.
+		answer = map[string]any{"success": false, "result": nil, "messages": []any{},
+			"errors": []any{map[string]any{"code": http.StatusServiceUnavailable, "message": "credential-vault: " + msg}}}
+	}
+	body, _ := json.Marshal(answer)
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 }

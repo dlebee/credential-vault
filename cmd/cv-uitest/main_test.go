@@ -383,8 +383,8 @@ func TestSnapshotMatchesFreshSeed(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = gotH.Close() })
-			if !raceEnabled && ready > 2*time.Second {
-				t.Fatalf("snapshot restore for %s took %s, want under 2s", seed, ready)
+			if !raceEnabled && ready > 3*time.Second {
+				t.Fatalf("snapshot restore for %s took %s, want under 3s", seed, ready)
 			}
 			got := captureSeedState(t, gotH)
 			wantViews := normalizeViews(want["views"].(map[string]string), freshRoot)

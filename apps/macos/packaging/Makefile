@@ -18,7 +18,7 @@ BUILD_NUMBER ?= 1
 
 # Official catalog plugins. A dev build bundles them, built from this
 # checkout, so the catalog installs without published releases.
-DEV_PLUGINS := kubernetes azure-cli github-cli git digitalocean linode
+DEV_PLUGINS := kubernetes azure-cli github-cli git digitalocean linode wrangler
 
 .PHONY: app release ui images native bins devplugins bundle sign check clean
 

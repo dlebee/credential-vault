@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -29,14 +28,7 @@ import (
 // azHookupFile is what the switch edits, as the approval names it.
 const azHookupFile = "~/.zshrc"
 
-const (
-	azHookupBegin = "# >>> credential-vault: az through your open vault (the app adds and removes this block)"
-	azHookupEnd   = "# <<< credential-vault"
-	// What the block's first line adds when the app had to do more than
-	// append, so off can undo that too.
-	azHookupMadeFile = " [new file]"
-	azHookupMadeLine = " [new line]"
-)
+const azHookupBegin = "# >>> credential-vault: az through your open vault (the app adds and removes this block)"
 
 type azHookup struct {
 	profile string // ~/.zshrc
@@ -58,81 +50,22 @@ func (e *Engine) azHookupFor(home string) azHookup {
 
 // pathDir is <root>/bin as the block's line writes it.
 func (a azHookup) pathDir() string {
-	dir := filepath.Dir(a.link)
-	if t := tildePath(dir, a.home); strings.HasPrefix(t, "~/") {
-		return `"$HOME"/` + shellQuote(strings.TrimPrefix(t, "~/"))
-	}
-	return shellQuote(dir)
+	return shellPath(filepath.Dir(a.link), a.home)
 }
 
-// ours reports whether a block belongs to this app's data folder. Another
-// copy of the app, with its own folder, may have a block of its own.
-func (a azHookup) ours(block string) bool { return strings.Contains(block, a.pathDir()+":") }
+func (a azHookup) block() rcBlock {
+	return rcBlock{file: a.profile, begin: azHookupBegin, ours: a.pathDir() + ":",
+		line: "export PATH=" + a.pathDir() + `:"$PATH"`}
+}
 
 // state is on when our block is in the person's file, else off.
-func (a azHookup) state() string {
-	raw, err := os.ReadFile(a.profile)
-	if err != nil {
-		return "off"
-	}
-	text := string(raw)
-	for at := 0; ; {
-		start, end := azBlock(text, at)
-		if start < 0 {
-			return "off"
-		}
-		if end > 0 && a.ours(text[start:end]) {
-			return "on"
-		}
-		at = max(end, start+len(azHookupBegin))
-	}
-}
-
-// azBlock finds the next block from at. start is -1 when there is none; end
-// is -1 when its last line is missing.
-func azBlock(text string, at int) (start, end int) {
-	for {
-		i := strings.Index(text[at:], azHookupBegin)
-		if i < 0 {
-			return -1, -1
-		}
-		start = at + i
-		if start == 0 || text[start-1] == '\n' {
-			break
-		}
-		at = start + len(azHookupBegin)
-	}
-	size := strings.Index(text[start:], "\n"+azHookupEnd)
-	if size < 0 {
-		return start, -1
-	}
-	end = start + size + len("\n"+azHookupEnd)
-	if end < len(text) && text[end] == '\n' {
-		end++
-	}
-	return start, end
-}
+func (a azHookup) state() string { return a.block().state() }
 
 func (a azHookup) on() error {
 	if err := a.relink(); err != nil {
 		return err
 	}
-	if a.state() == "on" {
-		return nil
-	}
-	raw, err := os.ReadFile(a.profile)
-	begin := azHookupBegin
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		begin += azHookupMadeFile
-	case err != nil:
-		return err
-	case len(raw) > 0 && raw[len(raw)-1] != '\n':
-		begin += azHookupMadeLine
-		raw = append(raw, '\n')
-	}
-	line := "export PATH=" + a.pathDir() + `:"$PATH"`
-	return writeThroughLink(a.profile, string(raw)+begin+"\n"+line+"\n"+azHookupEnd+"\n")
+	return a.block().add()
 }
 
 func (a azHookup) off() error {
@@ -144,42 +77,7 @@ func (a azHookup) off() error {
 	if err := os.RemoveAll(a.config); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(a.profile)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	text, madeFile := string(raw), false
-	for at := 0; ; {
-		start, end := azBlock(text, at)
-		if start < 0 {
-			break
-		}
-		if end < 0 {
-			return fmt.Errorf("the block in %s was changed: remove its lines yourself", a.profile)
-		}
-		if !a.ours(text[start:end]) {
-			at = end
-			continue
-		}
-		first, _, _ := strings.Cut(text[start:], "\n")
-		before, after := text[:start], text[end:]
-		// The line break the app added goes too, unless something follows.
-		if strings.HasSuffix(first, azHookupMadeLine) && after == "" {
-			before = strings.TrimSuffix(before, "\n")
-		}
-		madeFile = madeFile || strings.HasSuffix(first, azHookupMadeFile)
-		text, at = before+after, len(before)
-	}
-	if text == string(raw) {
-		return nil
-	}
-	if text == "" && madeFile {
-		return os.Remove(a.profile)
-	}
-	return writeThroughLink(a.profile, text)
+	return a.block().remove()
 }
 
 // relink points <root>/bin/az at the app's helper, wherever the app is now.
@@ -209,17 +107,6 @@ func (a azHookup) relink() error {
 	}
 	return os.Rename(tmp, a.link)
 }
-
-// writeThroughLink replaces path's text. A link (a dotfiles repository)
-// stays a link: the file it leads to is written.
-func writeThroughLink(path, text string) error {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
-	return writeKeepingMode(path, text)
-}
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 func (e *Engine) azMacHookup(_ context.Context, vault, plugin, home, op string, req protocol.Request) (json.RawMessage, error) {
 	a := e.azHookupFor(home)

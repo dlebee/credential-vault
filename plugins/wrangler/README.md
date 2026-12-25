@@ -1,0 +1,81 @@
+# Wrangler plugin
+
+First-party plugin. Signs in to Cloudflare the way `wrangler login` does, keeps the login in the vault, and lets the `wrangler` on your computer use it. wrangler itself is not in the vault: a deploy needs your project's folder, and each project brings its own wrangler, which you update as usual (`npm i -D wrangler@latest`).
+
+## Layout
+
+```
+plugins/wrangler/
+├── cvplugin.yaml
+├── Makefile
+├── wasm/        plugin.wasm (Go, wasip1, Extism ABI)
+├── cli/         daemon
+└── dist/        release folder, gitignored
+```
+
+## Sign-in
+
+**Sign in to Cloudflare** is `wrangler login --device` done by the vault: the daemon asks Cloudflare for a code, and you approve it on `dash.cloudflare.com`, in your own browser or in the throwaway one. It uses wrangler's own client id and permissions (4.177.0), so Cloudflare shows it as Wrangler.
+
+The access and refresh tokens stay in `CV_DATA_DIR/login` (0600) on the vault's disk, never in a view, a log or an audit field. The daemon renews the access token when it ends soon. **Sign out** removes them and ends the sign-in at Cloudflare, as `wrangler logout` does. When Cloudflare cannot be reached then, only the vault's copy is removed.
+
+The plugin reaches `api.cloudflare.com` and `dash.cloudflare.com`, nothing else.
+
+## wrangler on the computer
+
+**Use this sign-in for wrangler in Terminal** (off by default, asks for approval) sets two environment variables for new terminals:
+
+| Variable | Holds |
+|---|---|
+| `CLOUDFLARE_API_BASE_URL` | the vault's `api` channel, `http://127.0.0.1:<port>/client/v4` |
+| `CLOUDFLARE_API_TOKEN` | a placeholder, `cv-vault-…` |
+
+They reach every wrangler: `npx wrangler`, `npm run deploy`, a global one. An address names one vault, so the switch is on for one vault at a time.
+
+- macOS: a marked line in `~/.zshrc` reads `<root>/wrangler/env.sh` (0600). A terminal that already has a Cloudflare token or key of your own keeps it.
+- Windows: the two are your own environment variables. If you already have a `CLOUDFLARE_API_TOKEN` there, the switch refuses.
+
+Off, removing the plugin or removing the vault takes them out again (`core/engine/wranglerhookup.go`).
+
+What the proxy (`cli/apiproxy.go`) does with a request:
+
+| Request | Answer |
+|---|---|
+| with this vault's placeholder | gets the vault's access token and goes to `api.cloudflare.com` |
+| `/user/tokens/verify` with the placeholder | answered here: wrangler asks it about any token, and Cloudflare knows only API tokens there |
+| with another token | sent on unchanged: uploads of files use a short-lived token of their own |
+| with no token, an old placeholder, or outside `/client/v4/` | refused |
+| signed out, or the vault is locked | an error that names the vault, in the form wrangler shows |
+
+Cookies and `X-Auth-*` headers are dropped.
+
+Limits:
+
+- A vault that was not opened since the app started has no address yet, so wrangler only says that the fetch failed. Unlock the vault.
+- The variables win over a `CLOUDFLARE_API_TOKEN` in a project's `.env`. Other programs that read `CLOUDFLARE_API_TOKEN` (Terraform) get the placeholder, which Cloudflare refuses.
+- `wrangler r2 sql query` sends the token to another host, so it fails with the placeholder.
+- `wrangler login` and `wrangler logout` are not used while the switch is on, and `wrangler whoami` says "User API Token".
+- Any program running as you can use the address while the vault is open, as with git, kubectl, gh and az.
+
+## Daemon protocol (control)
+
+Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
+
+| Method | Result |
+|---|---|
+| `status` | `{signedIn, busy, email, accounts, error, signIn}`, where `signIn` has the code, its page and times, or how the last sign-in failed; asks Cloudflare at most every 5 minutes |
+| `refresh` | `{started}`, then a `refreshDone` notification |
+| `signIn` | status with the code; a `signInDone` notification follows when it ends |
+| `cancel` | status |
+| `signOut` | status |
+| `macSetup` | `{token}`, the placeholder |
+| `uninstall` | `{signedOut}` |
+
+## Tests
+
+```
+cd plugins/wrangler
+go test -race -tags fakes ./...
+```
+
+`CV_WRANGLER=<path to a wrangler>` also runs the real wrangler: here against the fake Cloudflare (`whoami`, and a deploy with a file), and in `itest/vm` `TestHostWranglerThroughVault` through a real vault. No Cloudflare account is used.
