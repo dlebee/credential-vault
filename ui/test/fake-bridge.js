@@ -171,7 +171,7 @@ function defaultState() {
     ],
     settings: {
       general: { lockOnSleep: true, maxUnlock: "8h", startAtLogin: true, appearance: "dark", menuBar: true },
-      buddy: { show: "always", vaults: "all", keepOpenAdds: "15m", remindBefore: "2m", notify: false },
+      buddy: { show: "always", vaults: "all", size: "normal", keepOpenAdds: "15m", remindBefore: "2m", notify: false },
       catalog: { checkUpdates: "daily", installUpdates: "ask", developerFolder: false },
     },
     activity: {

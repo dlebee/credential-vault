@@ -195,6 +195,7 @@ export function BuddyContainer({ vaults, listed, now, settings, reminder, onDism
       working={working}
       keepOpenAdds={duration}
       side={side}
+      slim={buddy.size === "slim"}
       bubbleHidden={bubbleHidden}
       onDismissBubble={onDismissBubble}
       note={note}

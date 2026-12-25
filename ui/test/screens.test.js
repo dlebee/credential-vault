@@ -658,6 +658,19 @@ describe("screens", () => {
     expect(text(root)).not.toContain("Keep open adds");
   });
 
+  it("saves the slim size, and the sample and the buddy both follow it", async () => {
+    const { root, bridge } = await mount("#/DSetBuddy");
+    expect(root.querySelector(".buddy-preview .buddy-wrap.slim")).toBeNull();
+    const size = root.querySelector("#buddy-size");
+    size.value = "slim";
+    size.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => root.querySelector(".buddy-preview .buddy-wrap.slim"));
+    expect(bridge.state.settings.buddy).toMatchObject({ size: "slim", show: "always", remindBefore: "2m" });
+    document.body.innerHTML = "";
+    const buddy = await mount("#/buddy", bridge);
+    await waitFor(() => buddy.root.querySelector(".buddy-wrap.slim"));
+  });
+
   it("shows 12:40 left from the engine clock on the sidebar and the buddy", async () => {
     const bridge = createFakeBridge();
     const openUntil = "2026-12-18T15:12:40.000Z";

@@ -401,6 +401,21 @@ main.page { padding: 14px 20px; gap: 10px; }
 @media (prefers-reduced-motion: reduce) { .bud-bubble { animation: none; } }
 .buddy-preview .buddy-wrap.has-bubble { display: flex; flex-direction: row; align-items: flex-start; }
 
+/* The slim buddy: the same column, about half as wide. The window is exactly
+ * as wide as the pill, so nothing may reach past it. */
+.slim .buddy.bud { width: 36px; border-radius: 18px; padding: 6px 0; gap: 9px; box-sizing: border-box; }
+.slim .buddy.bud .empty { font-size: 8.5px; line-height: 11px; margin: 0 3px; }
+.slim .dial { gap: 1px; }
+.slim .dial-face { width: 28px; height: 28px; }
+.slim .dial-face > .lk { left: 1px; top: 1px; }
+.slim .dial-name { font-size: 8.5px; line-height: 10px; max-width: 32px; margin-top: 1px; }
+.slim .dial-time { font-size: 8.5px; line-height: 10px; letter-spacing: -.02em; }
+.slim .dial-keep, .slim .dial-q { width: 15px; height: 15px; right: -3px; top: -3px; }
+.slim .dial-keep svg, .slim .dial-q svg { width: 10px; height: 10px; }
+.slim .bud-ib { width: 24px; height: 24px; }
+.slim .bud-ib svg { width: 12px; height: 12px; }
+.slim .bud-bubble { margin-top: 28px; }
+
 /* Sortable table headers (Rules): the label is a button, compact. */
 .th-sort { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; color: inherit; font: inherit; }
 .th-sort:hover, .th-sort.on { color: var(--fg, inherit); }

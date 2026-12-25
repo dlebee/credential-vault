@@ -1746,7 +1746,7 @@ export function SettingsBuddy({ settings, vaults, now, onSave, onLock, onUnlock,
       <SettingsTabs screen="DSetBuddy" />
       <TabPanel labelledBy={settingsTabId("DSetBuddy")}>
       {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
-      <BuddyPreview now={now} keepOpenAdds={b.keepOpenAdds || "15m"} />
+      <BuddyPreview now={now} keepOpenAdds={b.keepOpenAdds || "15m"} slim={b.size === "slim"} />
       <section>
         <h2 class="h" style={{ fontSize: "16px" }}>
           Buddy
@@ -1761,6 +1761,17 @@ export function SettingsBuddy({ settings, vaults, now, onSave, onLock, onUnlock,
             { value: "never", label: "Never" },
           ]}
           onChange={(v) => onSave({ ...b, show: v })}
+        />
+        <SettingSelect
+          id="buddy-size"
+          label="Size"
+          hint="Slim is about half as wide."
+          value={b.size || "normal"}
+          options={[
+            { value: "normal", label: "Normal" },
+            { value: "slim", label: "Slim" },
+          ]}
+          onChange={(v) => onSave({ ...b, size: v })}
         />
         <SettingSelect
           id="buddy-vaults"
@@ -1813,7 +1824,7 @@ function reminderBody(name) {
 // BuddyPreview is a fixed sample of the buddy for Settings: made-up vaults,
 // never the user's own, so it looks the same with or without vaults.
 // The buddy is on the left and the reminder it slides in is on the right.
-function BuddyPreview({ now, keepOpenAdds }) {
+function BuddyPreview({ now, keepOpenAdds, slim }) {
   const t = typeof now === "number" ? now : Date.now();
   const iso = (ms) => new Date(t + ms).toISOString();
   const sample = [
@@ -1826,7 +1837,7 @@ function BuddyPreview({ now, keepOpenAdds }) {
     <section class="buddy-preview" aria-label="Vault buddy preview">
       <div class="buddy-preview-col">
         <div class="lbl">Buddy</div>
-        <BuddyCard vaults={sample} now={t} onLock={none} onUnlock={none} onKeep={none} onOpen={none} keepOpenAdds={keepOpenAdds} preview />
+        <BuddyCard vaults={sample} now={t} onLock={none} onUnlock={none} onKeep={none} onOpen={none} keepOpenAdds={keepOpenAdds} slim={slim} preview />
       </div>
       <div class="buddy-preview-col">
         <div class="lbl">How it works</div>
@@ -1905,7 +1916,7 @@ const IconOpen = () => (
 /** BuddyDial is one vault: its name above, and its lock, which empties with
  * the time left. A press unlocks or locks it. Locking soon adds a small Keep
  * open button at its side. */
-function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, onOpen }) {
+function BuddyDial({ v, now, soon, slim, working, asking, onLock, onUnlock, onKeep, onOpen }) {
   const name = vaultName(v);
   const open = vaultState(v) === "open";
   const state = !open ? "locked" : soon ? "soon" : "open";
@@ -1914,7 +1925,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
   const busy = working === name;
   // One lock for every state, under the button, so it can move from one to
   // the next.
-  const lock = <VaultLock vault={v} now={now} size={40} waiting={asking || (busy && !open)} busy={busy && open} />;
+  const lock = <VaultLock vault={v} now={now} size={slim ? 26 : 40} waiting={asking || (busy && !open)} busy={busy && open} />;
   return (
     <div class={"dial " + state} title={vaultLabel(v) + " · " + status}>
       <div class="dial-face">
@@ -1938,7 +1949,7 @@ function BuddyDial({ v, now, soon, working, asking, onLock, onUnlock, onKeep, on
         {vaultLabel(v)}
       </span>
       <span class="dial-time mono" style={{ color: toneColor(v, now) }}>
-        {asking ? "asking" : busy ? "waiting" : open ? left : "locked"}
+        {asking ? "asking" : busy ? (slim ? "wait" : "waiting") : open ? left : "locked"}
       </span>
       <span class="sr-only">{status}</span>
     </div>
@@ -1991,7 +2002,7 @@ function AskBubble({ approval, side }) {
   );
 }
 
-export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote, approval }) {
+export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onHide, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote, approval, slim }) {
   const anyOpen = vaults.some((v) => vaultState(v) === "open");
   const soonOf = (v) => {
     const open = vaultState(v) === "open";
@@ -2010,7 +2021,7 @@ export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockA
   const showBubble = !ask && bubble;
   const showNote = !ask && !bubble && note;
   return (
-    <div class={"buddy-wrap" + (ask || bubble || showNote ? " has-bubble" : "") + (side === "left" ? " side-left" : "")} ref={cardRef}>
+    <div class={"buddy-wrap" + (slim ? " slim" : "") + (ask || bubble || showNote ? " has-bubble" : "") + (side === "left" ? " side-left" : "")} ref={cardRef}>
       {ask ? <AskBubble approval={ask} side={side} /> : null}
       {showBubble ? <BuddyBubble v={bubble} now={now} side={side} working={working} keepOpenAdds={keepOpenAdds} onKeep={onKeep} onDismiss={onDismissBubble} /> : null}
       {showNote ? (
@@ -2045,7 +2056,7 @@ export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockA
         {vaults.map((v) => {
           const name = vaultName(v);
           const soon = soonOf(v);
-          return <BuddyDial key={name} v={v} now={now} soon={soon} working={working} asking={!!ask && ask.vault === name} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
+          return <BuddyDial key={name} v={v} now={now} soon={soon} slim={slim} working={working} asking={!!ask && ask.vault === name} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
         })}
         <span class="bud-line" />
         <div class="bud-foot">
