@@ -30,6 +30,7 @@ created, err := m.Create(ctx, "prod", vaults.Options{
 diskKey, err := m.Unlock(ctx, "prod", "unlock prod for kubectl", 0)
 list, err := m.List() // Locked, or Open with OpenUntil
 err = m.KeepOpen(ctx, "prod", 15*time.Minute)
+err = m.Extend(ctx, "prod", reason, 5*time.Minute) // an app asked; always asks for approval
 err = m.Lock("prod")
 err = m.Destroy(ctx, "prod", "Destroy vault prod")
 err = m.DestroyAll(ctx, "Destroy all vaults")

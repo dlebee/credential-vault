@@ -68,7 +68,6 @@ func (m *MCPEngine) DescribeVault(_ context.Context, name string) (mcp.VaultInfo
 // Unlock implements mcp.Engine. app is the paired name from the pairing
 // record. The reason text is never parsed for the app name.
 func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, window time.Duration) (mcp.UnlockResult, error) {
-	window = clampWindow(window)
 	already := false
 	if list, err := m.eng.ListVaults(); err == nil {
 		for _, v := range list {
@@ -111,6 +110,38 @@ func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, windo
 		}
 	}
 	return mcp.UnlockResult{Result: "unlocked", Until: until}, nil
+}
+
+// Extend implements mcp.Engine: more time for an open vault, after an
+// approval. The banner shows while the prompt is up, as for an unlock.
+func (m *MCPEngine) Extend(ctx context.Context, vault, app, reason string, window time.Duration) (mcp.UnlockResult, error) {
+	m.eng.ApprovalPending(vault, app, reason)
+	err := m.eng.Extend(ctx, vault, reason, window)
+	m.eng.ApprovalDone(vault)
+	switch {
+	case err == nil:
+	case errors.Is(err, vaults.ErrLocked):
+		return mcp.UnlockResult{}, mcp.ErrLocked
+	case errors.Is(err, vaults.ErrNotFound):
+		return mcp.UnlockResult{}, mcp.ErrNoVault
+	case errors.Is(err, vaults.ErrNotApproved) && strings.Contains(err.Error(), string(biometric.TimedOut)):
+		return mcp.UnlockResult{}, mcp.ErrTimeout
+	case errors.Is(err, vaults.ErrNotApproved):
+		return mcp.UnlockResult{}, mcp.ErrDenied
+	default:
+		return mcp.UnlockResult{}, err
+	}
+	res := mcp.UnlockResult{Result: "extended"}
+	list, err := m.eng.ListVaults()
+	if err != nil {
+		return res, err
+	}
+	for _, v := range list {
+		if v.Name == vault {
+			res.Until = v.OpenUntil
+		}
+	}
+	return res, nil
 }
 
 // AddRule implements mcp.Engine. The rule store writes the prompt from the
@@ -205,14 +236,6 @@ func (m *MCPEngine) info(v engine.Vault) mcp.VaultInfo {
 		CanUnlock:     true,
 		CanLock:       true,
 	}
-}
-
-func clampWindow(d time.Duration) time.Duration {
-	// A window the vaults do not offer uses the vault's own window.
-	if d > 0 && vaults.AllowedUnlock(d) {
-		return d
-	}
-	return 0
 }
 
 // UnlockMethods implements mcp.UnlockMethodLister: the methods of the

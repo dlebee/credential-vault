@@ -21,6 +21,8 @@ var (
 	ErrCancelled = errors.New("mcp: unlock cancelled")
 	// ErrAlreadyOpen means the vault was already unlocked.
 	ErrAlreadyOpen = errors.New("mcp: vault already open")
+	// ErrLocked means the vault is locked, so there is no window to extend.
+	ErrLocked = errors.New("mcp: vault is locked")
 	// ErrRuleBlocked means the user blocked the host an app asked for.
 	ErrRuleBlocked = errors.New("mcp: host is blocked")
 	// ErrNoRule means the app asked for no rule for the host that still exists.
@@ -41,6 +43,10 @@ type Engine interface {
 	// naming that app and quoting its reason. A zero window means the
 	// vault's own.
 	Unlock(ctx context.Context, vault, app, reason string, window time.Duration) (UnlockResult, error)
+	// Extend asks for approval with reason and keeps an open vault open
+	// for window from then on. It never shortens the time left. A vault
+	// that is locked, or locks before the answer, is ErrLocked.
+	Extend(ctx context.Context, vault, app, reason string, window time.Duration) (UnlockResult, error)
 	// Lock locks the vault. No Touch ID.
 	Lock(ctx context.Context, vault string) error
 	// AddRule asks the user to let an open vault reach req.Host for a
@@ -128,9 +134,9 @@ type RuleInfo struct {
 
 // UnlockResult is how an unlock finished.
 type UnlockResult struct {
-	// Result is unlocked, already-open, denied, timeout or cancelled.
+	// Result is unlocked, extended, already-open, denied, timeout or cancelled.
 	Result string
-	// Until is the window end when Result is unlocked or already-open.
+	// Until is the window end when Result is unlocked, extended or already-open.
 	Until time.Time
 }
 

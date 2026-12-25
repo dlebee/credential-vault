@@ -167,7 +167,7 @@ the setting unsaved in System Settings. That error is never fatal.
   vault, the paired app name from the pairing record, and the reason,
   then `approval.done` when Touch ID returns, before the VM starts.
   The app name is never parsed from the reason. An already-open vault
-  does not emit those events.
+  does not emit those events, unless the app asks to extend it.
 - The git ssh socket path follows `core/channels`: unix sockets live at
   `<root>/sockets/<vault>/<plugin>/<channel>.sock`.
 - The old SwiftUI app had a dock icon. This app keeps

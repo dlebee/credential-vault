@@ -29,6 +29,7 @@ created, err := e.CreateVault(ctx, "prod", vaults.Options{})
 err = e.Unlock(ctx, "prod", "unlock prod", 0)
 err = e.UnlockAfterApproval(ctx, "prod", reason, 0, afterApproval)
 err = e.KeepOpen(ctx, "prod", 15*time.Minute)
+err = e.Extend(ctx, "prod", reason, 5*time.Minute) // an app asked
 err = e.Lock("prod")
 err = e.Configure(ctx, "prod", vaults.ConfigureOpts{UnlockFor: &window})
 err = e.SetUnlockLimits(time.Hour, 0) // reminderLead 0 turns reminders off

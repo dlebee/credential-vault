@@ -58,11 +58,13 @@ var Tools = []Tool{
 		Schema: obj(map[string]any{})},
 	{Name: "unlock_vault",
 		Desc: "Ask the user to unlock a vault. The approval prompt shows: credential-vault is trying to unlock vault “<vault>” for <N> minutes because <your paired name> asked: “<reason>”. " +
-			"Waits up to 60 seconds for the approval. Returns result unlocked (with until), already-open, denied, timeout, cancelled, busy or paused. " +
+			"Waits up to 60 seconds for the approval. Returns result unlocked (with until), extended, already-open, denied, timeout, cancelled, busy or paused. " +
+			"A vault that is already open answers already-open without a prompt: timeLeft, and with minutes, coversRequest says whether that is enough. Its time is never extended unless you call again with extend true, which asks the user. " +
 			"The vault opens for the user's tools on " + device.This + " (kubectl, git) until its window ends. Never returns credentials.",
 		Schema: obj(map[string]any{"vault": pVault,
 			"reason":  map[string]any{"type": "string", "maxLength": 300, "description": "What you will do, in a few words, e.g. \"run kubectl get pods in prod-eu\". Shown to the user in quotes, cut to 100 characters."},
 			"minutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "A shorter window than the vault's own (optional). Never longer."},
+			"extend":  map[string]any{"type": "boolean", "description": "Only when the vault is open and its time left is not enough for what you will do: ask the user to keep it open for minutes from now (default and most: the vault's own window). Default false."},
 			"method":  map[string]any{"type": "string", "maxLength": 64, "description": "An unlock method id from whoami's unlockMethods to ask instead of the user's primary one (optional), e.g. when the user says to use another of their methods. It never lowers what the user's unlock rule requires."}},
 			"vault", "reason")},
 	{Name: "lock_vault",

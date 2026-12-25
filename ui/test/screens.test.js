@@ -532,6 +532,22 @@ describe("screens", () => {
     expect(text(root)).toContain("TICKED-RULE.example:443");
   });
 
+  it("says when an app asks to keep an open vault open, not to unlock it", async () => {
+    const reason = "keep vault “git” open for 5 minutes from now because Claude Code asked: “push the branch”";
+    const { root, bridge } = await mount("#/buddy");
+    await waitFor(() => !!root.querySelector(".dial"));
+    bridge.emit("approval.pending", { vault: "git", app: "Claude Code", reason });
+    await waitFor(() => !!root.querySelector(".bud-ask"));
+    const bubble = root.querySelector(".bud-ask");
+    expect(bubble.textContent).toContain("Claude Code asks to keep git open for 5 minutes");
+    expect(bubble.textContent).toContain("“push the branch”");
+    expect(bubble.textContent).not.toContain("unlock");
+    location.hash = "#/DVaults";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await waitFor(() => text(root).includes("Claude Code is asking to keep git open:"));
+    bridge.emit("approval.done", { vault: "git" });
+  });
+
   it("shows an app asking to unlock as a bubble, with a question mark on the dial", async () => {
     const { root, bridge } = await mount("#/buddy");
     await waitFor(() => !!root.querySelector(".dial"));

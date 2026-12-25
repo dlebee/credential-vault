@@ -25,6 +25,8 @@ type fakeEngine struct {
 	vaults   map[string]VaultInfo
 	activity map[string][]ActivityEntry
 	unlocks  []unlockCall
+	extends  []unlockCall
+	lockMid  bool // the vault locks while the extend prompt is up
 	ruleAsks []RuleRequest
 	ruleErr  error
 	removals []string
@@ -147,6 +149,32 @@ func (f *fakeEngine) Unlock(ctx context.Context, vault, app, reason string, wind
 	default:
 		return UnlockResult{}, ErrDenied
 	}
+}
+
+func (f *fakeEngine) Extend(ctx context.Context, vault, app, reason string, window time.Duration) (UnlockResult, error) {
+	f.mu.Lock()
+	f.extends = append(f.extends, unlockCall{Vault: vault, App: app, Reason: reason, Window: window, Method: unlockchoice.From(ctx)})
+	f.mu.Unlock()
+	res, err := f.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
+	switch {
+	case err != nil:
+		return UnlockResult{}, err
+	case res == biometric.TimedOut:
+		return UnlockResult{}, ErrTimeout
+	case res != biometric.Approved:
+		return UnlockResult{}, ErrDenied
+	case f.lockMid:
+		return UnlockResult{}, ErrLocked
+	}
+	if err := statemac.RunGate(ctx); err != nil {
+		return UnlockResult{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v := f.vaults[vault]
+	v.OpenUntil = time.Date(2026, 12, 19, 0, 10, 0, 0, time.UTC).Add(window)
+	f.vaults[vault] = v
+	return UnlockResult{Result: "extended", Until: v.OpenUntil}, nil
 }
 
 func (f *fakeEngine) Lock(_ context.Context, vault string) error {
@@ -481,6 +509,83 @@ func TestUnlockPassesNameAndReasonToApprover(t *testing.T) {
 	defer eng.mu.Unlock()
 	if len(eng.unlocks) != 1 || eng.unlocks[0].Reason != want || eng.unlocks[0].App != "Claude Desktop" {
 		t.Fatalf("engine unlock %+v", eng.unlocks)
+	}
+}
+
+// An open vault says whether its time covers the request and is never
+// extended unless extend is true, which always asks. "dev" has 10 of its
+// 15 minutes left.
+func TestUnlockOpenVault(t *testing.T) {
+	const ask = "keep vault “dev” open for 12 minutes from now because Claude Desktop asked: “push”"
+	for name, tc := range map[string]struct {
+		args    map[string]any
+		answer  biometric.Result // "" means no prompt may appear
+		lockMid bool
+		result  string
+		covers  any
+		message string
+		prompt  string
+	}{
+		"no minutes":             {args: map[string]any{}, result: "already-open", message: "10 minutes left"},
+		"enough":                 {args: map[string]any{"minutes": 5}, result: "already-open", covers: true, message: "already open for the time you asked for"},
+		"exactly enough":         {args: map[string]any{"minutes": 10}, result: "already-open", covers: true, message: "already open for the time you asked for"},
+		"not enough":             {args: map[string]any{"minutes": 12}, result: "already-open", covers: false, message: "not for the time you asked for: 10 minutes left"},
+		"extend false":           {args: map[string]any{"minutes": 12, "extend": false}, result: "already-open", covers: false, message: "It was not extended"},
+		"over the window":        {args: map[string]any{"minutes": 60}, result: "already-open", covers: false, message: "at most 15 minutes at a time"},
+		"extend, enough already": {args: map[string]any{"minutes": 5, "extend": true}, result: "already-open", covers: true},
+		"extend":                 {args: map[string]any{"minutes": 12, "extend": true}, answer: biometric.Approved, result: "extended", prompt: ask},
+		"extend, no minutes":     {args: map[string]any{"extend": true}, answer: biometric.Approved, result: "extended", prompt: strings.Replace(ask, "12", "15", 1)},
+		"extend past the window": {args: map[string]any{"minutes": 60, "extend": true}, answer: biometric.Approved, result: "extended", prompt: strings.Replace(ask, "12", "15", 1), message: "at most 15 minutes at a time"},
+		"extend declined":        {args: map[string]any{"minutes": 12, "extend": true}, answer: biometric.Cancelled, result: "denied", prompt: ask, message: "keeps the time it had"},
+		"extend unanswered":      {args: map[string]any{"minutes": 12, "extend": true}, answer: biometric.TimedOut, result: "timeout", prompt: ask, message: "keeps the time it had"},
+		"locked meanwhile":       {args: map[string]any{"minutes": 12, "extend": true}, answer: biometric.Approved, lockMid: true, result: "locked", prompt: ask},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _, eng, approver, paired := setupMCP(t)
+			eng.lockMid = tc.lockMid
+			c := startSession(t, srv, paired.Code)
+			c.rpc("initialize", map[string]any{"protocolVersion": "2025-11-25"})
+			before, until := len(approver.Requests()), eng.vaults["dev"].OpenUntil
+			// before counts any already there. Always script a yes, so a
+			// prompt that should not appear would extend and be noticed.
+			answer := tc.answer
+			if tc.prompt == "" {
+				answer = biometric.Approved
+			}
+			approver.Script(answer)
+			tc.args["vault"], tc.args["reason"] = "dev", "push"
+			text, isErr, raw := c.call("unlock_vault", tc.args)
+			got, _ := raw["structuredContent"].(map[string]any)
+			if isErr || got["result"] != tc.result || got["coversRequest"] != tc.covers || !strings.Contains(text, tc.message) {
+				t.Fatalf("answer: %s", text)
+			}
+			asked := approver.Requests()[before:]
+			if tc.prompt == "" && len(asked) != 0 || tc.prompt != "" && (len(asked) != 1 || asked[0].Reason != tc.prompt) {
+				t.Fatalf("prompts %+v, want %q", asked, tc.prompt)
+			}
+			if moved := !eng.vaults["dev"].OpenUntil.Equal(until); moved != (tc.result == "extended") {
+				t.Fatalf("window moved: %v, result %s", moved, tc.result)
+			}
+			if len(eng.unlocks) != 0 {
+				t.Fatal("an open vault went through Unlock")
+			}
+		})
+	}
+}
+
+// On a locked vault extend changes nothing: it is an ordinary unlock.
+func TestExtendLockedVaultUnlocks(t *testing.T) {
+	srv, _, eng, approver, paired := setupMCP(t)
+	c := startSession(t, srv, paired.Code)
+	c.rpc("initialize", map[string]any{"protocolVersion": "2025-11-25"})
+	if text, isErr, _ := c.call("unlock_vault", map[string]any{"vault": "prod", "reason": "push", "extend": "yes"}); !isErr {
+		t.Fatalf("extend \"yes\" accepted: %s", text)
+	}
+	approver.Script(biometric.Approved)
+	text, isErr, _ := c.call("unlock_vault", map[string]any{"vault": "prod", "reason": "push", "extend": true})
+	reqs := approver.Requests()
+	if isErr || !strings.Contains(text, `"result":"unlocked"`) || len(eng.extends) != 0 || !strings.HasPrefix(reqs[len(reqs)-1].Reason, "unlock vault “prod”") {
+		t.Fatalf("%s %+v", text, eng.extends)
 	}
 }
 

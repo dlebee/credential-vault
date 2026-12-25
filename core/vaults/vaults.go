@@ -574,7 +574,8 @@ func vaultInfo(v storedVault) Vault {
 // Unlock returns the vault's disk key and opens its window for d.
 // d of zero uses the vault's own window, shortened to the app-wide cap
 // when the cap was lowered after the vault was created. Any other d must
-// be one of the five windows and must not exceed the cap.
+// be one of the offered windows and must not exceed the cap, or be whole
+// minutes shorter than the vault's own window.
 //
 // The caller owns the returned slice and should wipe it. The manager does
 // not keep a copy. reason is the Touch ID sentence, passed unchanged to
@@ -803,6 +804,91 @@ func (m *Manager) KeepOpen(ctx context.Context, name string, d time.Duration) er
 	return nil
 }
 
+// Extend gives an open vault d more, counted from the approval, for an app
+// that asked. It always asks for approval, showing reason unchanged. d is
+// whole minutes up to the vault's own window, or 0 for that window. The
+// time left is never shortened. A vault that locked while the prompt was up
+// stays locked, and an answer that comes after ctx ended changes nothing.
+func (m *Manager) Extend(ctx context.Context, name, reason string, d time.Duration) error {
+	if err := m.ready(ctx); err != nil {
+		return err
+	}
+	if err := checkName(name); err != nil {
+		return err
+	}
+	fail := func(err error) error { return fmt.Errorf("vaults: extend %s: %w", name, err) }
+	if err := checkReason(reason); err != nil {
+		return fail(err)
+	}
+	m.mu.Lock()
+	_, err := m.extension(name, d)
+	m.mu.Unlock()
+	if err != nil {
+		return fail(err)
+	}
+
+	if err := m.approve(ctx, name, reason); err != nil {
+		m.noteApproval(name, name, "extend", err)
+		return fail(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	if err := statemac.RunGate(ctx); err != nil {
+		return fail(err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dur, err := m.extension(name, d)
+	if err != nil {
+		return fail(err)
+	}
+	w := m.windows[name]
+	until := m.now().Add(dur)
+	if !until.After(w.until) {
+		return nil
+	}
+	if err := m.audit(name, name, AuditKeptOpen, unlockedFields(dur, reason)); err != nil {
+		return err
+	}
+	m.arm(name, until)
+	m.windows[name].pending = w.pending // still starting: Opened records it
+	m.emit(Event{Kind: EventUnlocked, Name: name, Until: until})
+	return nil
+}
+
+// extension is how long Extend may keep name open: d, or the vault's own
+// window for 0. The window comes from the checked file. The caller holds
+// m.mu.
+func (m *Manager) extension(name string, d time.Duration) (time.Duration, error) {
+	m.expireDue()
+	v, err := loadVault(m.root, name)
+	if err != nil {
+		return 0, err
+	}
+	if m.windows[name] == nil {
+		return 0, ErrLocked
+	}
+	if err := m.verifyVault(v); err != nil {
+		return 0, err
+	}
+	own, err := resolveWindow(v.UnlockFor, m.max, true)
+	if err != nil {
+		return 0, err
+	}
+	if d == 0 {
+		return own, nil
+	}
+	if d < time.Minute || d%time.Minute != 0 {
+		return 0, fmt.Errorf("%s: %w", d, ErrWindow)
+	}
+	if d > own {
+		return 0, fmt.Errorf("%s is longer than the vault's window %s: %w", d, own, ErrAboveMax)
+	}
+	return d, nil
+}
+
 // Lock closes the vault's window. It does not ask for approval.
 // Locking a vault that is already locked is a success and emits nothing.
 func (m *Manager) Lock(name string) error {
@@ -829,6 +915,12 @@ func (m *Manager) Lock(name string) error {
 func (m *Manager) chooseWindow(requested, stored time.Duration) (time.Duration, error) {
 	if requested == 0 {
 		return resolveWindow(stored, m.max, true)
+	}
+	if !allowedUnlock(requested) && requested >= time.Minute && requested%time.Minute == 0 {
+		// An app may ask for less than the vault's own window, to the minute.
+		if own, err := resolveWindow(stored, m.max, true); err == nil && requested < own {
+			return requested, nil
+		}
 	}
 	return resolveWindow(requested, m.max, false)
 }

@@ -25,6 +25,7 @@ import (
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/core/vaults"
 )
 
@@ -701,6 +702,101 @@ func TestKeepOpen(t *testing.T) {
 	}
 	if err := f.m.KeepOpen(context.Background(), "prod", 15*time.Minute); !errors.Is(err, vaults.ErrLocked) {
 		t.Fatalf("locked keep-open error %v", err)
+	}
+}
+
+// An unlock lasts exactly as long as was asked for, also when that is not
+// one of the offered windows, and never longer than the vault's own then.
+func TestUnlockForWholeMinutes(t *testing.T) {
+	t.Parallel()
+	f := newFix(t)
+	f.create("prod", vaults.Options{}) // 15 minutes
+	f.script(biometric.Approved)
+	asked := len(f.bio.Requests())
+	for _, d := range []time.Duration{16 * time.Minute, 90 * time.Second, time.Second, -6 * time.Minute} {
+		if _, err := f.m.Unlock(context.Background(), "prod", "unlock prod", d); !errors.Is(err, vaults.ErrWindow) {
+			t.Fatalf("%s: %v", d, err)
+		}
+	}
+	if len(f.bio.Requests()) != asked {
+		t.Fatal("a refused length asked for approval")
+	}
+	f.unlock("prod", "unlock prod", 6*time.Minute)
+	list, err := f.m.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := f.clock.Now().Add(6 * time.Minute); !list[0].OpenUntil.Equal(want) {
+		t.Fatalf("open until %s, want %s", list[0].OpenUntil, want)
+	}
+}
+
+// Extend always asks, counts from the approval, stays within the vault's
+// own window and never shortens the time left.
+func TestExtend(t *testing.T) {
+	t.Parallel()
+	f := newFix(t)
+	f.create("prod", vaults.Options{})
+	f.script(biometric.Approved, biometric.Cancelled, biometric.Approved, biometric.Approved, biometric.Approved)
+	const why = "keep vault “prod” open for 6 minutes from now because Claude asked: “push”"
+	ctx := context.Background()
+	if err := f.m.Extend(ctx, "prod", why, 6*time.Minute); !errors.Is(err, vaults.ErrLocked) {
+		t.Fatalf("locked: %v", err)
+	}
+	start := f.clock.Now()
+	f.unlock("prod", "unlock prod", 0) // 15 minutes
+	take(t, f.m.Events())
+	until := func() time.Time {
+		t.Helper()
+		list, err := f.m.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list[0].OpenUntil
+	}
+
+	asked := len(f.bio.Requests())
+	for _, d := range []time.Duration{20 * time.Minute, 90 * time.Second, time.Second, -time.Minute} {
+		if err := f.m.Extend(ctx, "prod", why, d); err == nil {
+			t.Fatalf("%s accepted", d)
+		}
+	}
+	if len(f.bio.Requests()) != asked {
+		t.Fatal("a refused length asked for approval")
+	}
+
+	f.clock.Advance(12 * time.Minute)
+	take(t, f.m.Events()) // the reminder
+	if err := f.m.Extend(ctx, "prod", why, 6*time.Minute); !errors.Is(err, vaults.ErrNotApproved) {
+		t.Fatalf("declined: %v", err)
+	}
+	if !until().Equal(start.Add(15 * time.Minute)) {
+		t.Fatalf("declined, but until is %s", until())
+	}
+
+	if err := f.m.Extend(ctx, "prod", why, 6*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	want := f.clock.Now().Add(6 * time.Minute)
+	if ev := take(t, f.m.Events()); ev.Kind != vaults.EventUnlocked || !ev.Until.Equal(want) || !until().Equal(want) {
+		t.Fatalf("event %+v until %s, want %s", ev, until(), want)
+	}
+	reqs := f.bio.Requests()
+	if len(reqs) != asked+2 || reqs[len(reqs)-1].Reason != why {
+		t.Fatalf("prompts %+v", reqs)
+	}
+	if got := lastFields(t, f.root, "prod", vaults.AuditKeptOpen); got["for"] != "6m0s" || got["reason"] != why {
+		t.Fatalf("audit %v", got)
+	}
+
+	if err := f.m.Extend(ctx, "prod", why, 2*time.Minute); err != nil || !until().Equal(want) {
+		t.Fatalf("shorter: %v, until %s want %s", err, until(), want)
+	}
+
+	// Approved, but the app was unpaired while the prompt was up.
+	gone := errors.New("unpaired")
+	if err := f.m.Extend(statemac.WithGate(ctx, func() error { return gone }), "prod", why, 10*time.Minute); !errors.Is(err, gone) || !until().Equal(want) {
+		t.Fatalf("gate: %v, until %s", err, until())
 	}
 }
 
