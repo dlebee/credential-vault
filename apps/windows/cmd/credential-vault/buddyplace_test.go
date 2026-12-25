@@ -18,6 +18,7 @@ func TestBuddyPlace(t *testing.T) {
 		"wider: still at the right":  {nil, 200, 120, one, box{1708, 12, 200, 120}},
 		"where it was left":          {&spot{300, 400, 68}, 68, 120, one, box{300, 400, 68, 120}},
 		"wider on the right half":    {&spot{1800, 400, 68}, 100, 120, one, box{1768, 400, 100, 120}},
+		"slim on the right half":     {&spot{1800, 400, 68}, 36, 120, one, box{1832, 400, 36, 120}},
 		"taller than the room below": {&spot{300, 1000, 68}, 68, 300, one, box{300, 740, 68, 300}},
 		"on the second screen":       {&spot{2000, 40, 68}, 68, 120, two, box{2000, 40, 68, 120}},
 		"that screen is gone":        {&spot{2000, 40, 68}, 68, 120, one, box{1840, 12, 68, 120}},

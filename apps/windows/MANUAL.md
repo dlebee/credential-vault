@@ -25,7 +25,7 @@ Section 1 already worked in a Windows 11 Home test VM; it has not run on a real 
 
 ## 4. Around the desktop
 
-1. Tray icon: left click opens the window, right click shows the menu. The buddy can be dragged and stays on top.
+1. Tray icon: left click opens the window, right click shows the menu. The buddy can be dragged and stays on top. Settings, Buddy, **Size** Slim: it gets narrow at once and nothing is cut off; Normal brings it back.
 2. Unlock a vault, then press Win+L. After signing in, it is locked. The same with sleep.
 3. Settings, **Start at login**, on. Sign out and in: tray icon and buddy, no window.
 4. Two screens with different scaling, if you have them: prompts and windows stay sharp.
