@@ -126,6 +126,19 @@ const (
 	LinodeKubeHost = "101.us-east.linodelke.net"
 )
 
+// The Cloudflare lab.
+const (
+	// DefaultCloudflareToken is the API token api.cloudflare.com takes. It
+	// is a user's; CloudflareAccountToken is an account's.
+	DefaultCloudflareToken = "cloudflare-lab-user-token"
+	CloudflareAccountToken = "cfat_cloudflare-lab-account-token"
+	// CloudflareAccountID and CloudflareAccountName are the one account.
+	CloudflareAccountID   = "0123456789abcdef0123456789abcdef"
+	CloudflareAccountName = "Lab"
+	// CloudflareUploadToken is the short-lived token an upload of files gets.
+	CloudflareUploadToken = "cloudflare-lab-upload-token"
+)
+
 // Service names for the switches. ServiceAll applies to every service.
 const (
 	// ServiceAll applies a switch to every service.
@@ -142,6 +155,8 @@ const (
 	ServiceDigitalOcean = "digitalocean"
 	// ServiceLinode is api.linode.com.
 	ServiceLinode = "linode"
+	// ServiceCloudflare is api.cloudflare.com.
+	ServiceCloudflare = "cloudflare"
 )
 
 // Hosts are the HTTPS names a started Internet dials. Anything else,
@@ -162,5 +177,6 @@ func hostNames() []string {
 		AKSHost,
 		"api.digitalocean.com",
 		"api.linode.com",
+		"api.cloudflare.com",
 	}
 }

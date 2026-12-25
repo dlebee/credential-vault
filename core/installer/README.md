@@ -69,7 +69,7 @@ list, err := ins.Installed("prod")
 - Files are mode `0600` and directories are mode `0700`. The index and the version directory are replaced by a temporary sibling and a rename.
 - The rules store and this package share one audit log per vault. Two logs on one directory are not safe.
 - Plugin ids are tied to a publisher. The first successful install of an id records that manifest repository in `<root>/plugins/publishers.json`. A later plan of the same id from another repository is refused, and the error names both repositories. Removing the plugin does not forget the pin.
-- The catalog ids `kubernetes`, `azure-cli`, `github-cli`, `git`, `digitalocean`, and `linode` are reserved for `github.com/dlebee/credential-vault` even before the first install. A development folder still works for those ids when the manifest repository matches.
+- The catalog ids `kubernetes`, `azure-cli`, `github-cli`, `git`, `digitalocean`, `linode`, and `cloudflare` are reserved for `github.com/dlebee/credential-vault` even before the first install. A development folder still works for those ids when the manifest repository matches.
 - `InstallPlan.Exports` lists every export file for this vault so the install screen can say the plugin writes files the user may feed to other tools.
 
 ## Open issues

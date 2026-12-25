@@ -258,6 +258,7 @@ func start(cfg Config) (_ *app, err error) {
 		Home:           a.home,
 		AsUser:         a.asPerson,
 		AzPath:         a.desk.azPath,
+		WranglerEnv:    a.desk.wranglerEnv,
 		MaxUnlock:      maxUnlock,
 		ReminderLead:   lead,
 		AppVersion:     cfg.Version,

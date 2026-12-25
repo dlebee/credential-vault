@@ -145,6 +145,11 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 		if m.ID == "azure-cli" && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 			e.azHookupOffIfLast(vault)
 		}
+		if m.ID == "cloudflare" && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.wranglerHookupDrop(ctx, vault); err != nil {
+				return fmt.Errorf("engine: wrangler's settings: %w", err)
+			}
+		}
 	}
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)

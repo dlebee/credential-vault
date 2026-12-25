@@ -34,6 +34,9 @@ import (
 // azure-cli: <root>/bin/az becomes a link to the app's helper, and a
 // marked block in ~/.zshrc puts <root>/bin first on PATH (azhookup.go). On
 // Windows it is a program first on the system PATH (azhookup_windows.go).
+//
+// cloudflare: two environment settings send wrangler to one vault's channel
+// (wranglerhookup.go).
 
 const (
 	hookupBegin = "# >>> credential-vault: git through your vaults (the app adds and removes this block)"
@@ -43,6 +46,8 @@ const (
 // macHookupParams is the macHookup request: op get, on or off.
 type macHookupParams struct {
 	Op string `json:"op"`
+	// Token is the placeholder wrangler sends (cloudflare, op on).
+	Token string `json:"token,omitempty"`
 }
 
 // hookupHome is the home folder whose ~/.gitconfig is edited. Tests set HOME.
@@ -74,7 +79,7 @@ func (e *Engine) homeHookupState(path, include, home string) (state string, err 
 }
 
 func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
-	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli") || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli" && m.ID != "cloudflare") || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
 	}
 	var p macHookupParams
@@ -100,6 +105,11 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 			}
 		}
 		return e.azMacHookup(ctx, vault, plugin, home, p.Op, req)
+	}
+	if m.ID == "cloudflare" {
+		return e.wranglerMacHookup(ctx, vault, plugin, home, p, req, func() error {
+			return e.approveHookup(ctx, vault, plugin, m, "wrangler", wranglerHookupFile)
+		})
 	}
 	path := filepath.Join(home, ".gitconfig")
 	include := filepath.Join(e.root, "exports", "git", "config")

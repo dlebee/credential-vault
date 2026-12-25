@@ -29,6 +29,7 @@ var reservedIDs = map[string]struct{}{
 	"git":          {},
 	"digitalocean": {},
 	"linode":       {},
+	"cloudflare":   {},
 }
 
 type publisherFile struct {

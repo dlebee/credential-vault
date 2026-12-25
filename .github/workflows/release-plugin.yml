@@ -41,7 +41,7 @@ jobs:
           id="${rest%%/v*}"
           version="${rest#*/v}"
           case "$id" in
-            kubernetes|azure-cli|github-cli|git|digitalocean|linode) ;;
+            kubernetes|azure-cli|github-cli|git|digitalocean|linode|cloudflare) ;;
             *) echo "::error::$id is not an official plugin"; exit 1 ;;
           esac
           echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "::error::bad version $version"; exit 1; }

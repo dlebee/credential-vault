@@ -1,7 +1,7 @@
 # Manual check that the published plugin releases install and run.
 #
 # Installs every official plugin (kubernetes, azure-cli, github-cli, git,
-# digitalocean, linode) from its GitHub release: cvplugin.yaml, plugin.wasm
+# digitalocean, linode, cloudflare) from its GitHub release: cvplugin.yaml, plugin.wasm
 # and the linux-amd64 daemons are downloaded from github.com and checked by
 # the installer's own SHA256SUMS and manifest digests, exactly as the
 # release app does. Nothing under test is built here; only the engine and

@@ -150,7 +150,7 @@ func (h *harness) seedAllPlugins() error {
 	if err := h.unlockVault("prod"); err != nil {
 		return err
 	}
-	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "git", "kubernetes"}
+	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "cloudflare", "git", "kubernetes"}
 	for _, id := range order {
 		if err := h.installPlugin("prod", id, nil); err != nil {
 			return err
@@ -166,6 +166,9 @@ func (h *harness) seedAllPlugins() error {
 		return err
 	}
 	if err := h.signInToken("linode", "linode-signin", inetfake.DefaultLinodeToken); err != nil {
+		return err
+	}
+	if err := h.signInToken("cloudflare", "cloudflare-sign-in", inetfake.DefaultCloudflareToken); err != nil {
 		return err
 	}
 	return h.addLabCluster()

@@ -162,6 +162,7 @@ func newInternet(cfg Config) (*Internet, error) {
 			ServiceAKS:          {},
 			ServiceDigitalOcean: {},
 			ServiceLinode:       {},
+			ServiceCloudflare:   {},
 		},
 	}, nil
 }
@@ -175,6 +176,7 @@ func (n *Internet) serveAll() error {
 		AKSHost:                     n.aksHandler(),
 		"api.digitalocean.com":      n.digitalOceanHandler(),
 		"api.linode.com":            n.linodeHandler(),
+		"api.cloudflare.com":        n.cloudflareHandler(),
 	}
 	for _, host := range hostNames() {
 		h, ok := handlers[host]
