@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/releases"
@@ -59,7 +60,7 @@ func TestDevBuildSkipsMinApp(t *testing.T) {
 	}
 }
 
-const gitUpdateText = "Update Git: this version of Credential Vault needs Git 0.2.0 or newer to set up git on this Mac."
+var gitUpdateText = "Update Git: this version of Credential Vault needs Git 0.2.0 or newer to set up git on " + device.This + "."
 
 // installRawGit installs an official-looking Git whose plugin.wasm writes
 // git config text at start, as Git 0.1.0 did, at the given version.

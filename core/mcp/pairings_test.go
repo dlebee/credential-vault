@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +69,7 @@ func TestPairingsPairListUnpair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("token mode %o", fi.Mode().Perm())
 	}
 	b, err := os.ReadFile(filepath.Join(root, "mcp", "pairs.json"))
@@ -82,7 +83,7 @@ func TestPairingsPairListUnpair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("pairs.json mode %o", fi.Mode().Perm())
 	}
 
@@ -241,7 +242,7 @@ func TestWriteHelper(t *testing.T) {
 		t.Fatalf("%q", b)
 	}
 	fi, _ := os.Stat(HelperPointer(root))
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("helper mode %o", fi.Mode().Perm())
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -31,7 +32,8 @@ import (
 // put back unchanged when the switch goes off.
 //
 // azure-cli: <root>/bin/az becomes a link to the app's helper, and a
-// marked block in ~/.zshrc puts <root>/bin first on PATH (azhookup.go).
+// marked block in ~/.zshrc puts <root>/bin first on PATH (azhookup.go). On
+// Windows it is a program first on the system PATH (azhookup_windows.go).
 
 const (
 	hookupBegin = "# >>> credential-vault: git through your vaults (the app adds and removes this block)"
@@ -44,11 +46,31 @@ type macHookupParams struct {
 }
 
 // hookupHome is the home folder whose ~/.gitconfig is edited. Tests set HOME.
-func hookupHome() (string, error) {
+func (e *Engine) hookupHome() (string, error) {
+	if e.home != nil {
+		return e.home()
+	}
 	if h := os.Getenv("HOME"); h != "" {
 		return h, nil
 	}
 	return os.UserHomeDir()
+}
+
+// inHome runs f, which works in the person's home folder, with their rights.
+func (e *Engine) inHome(f func() error) error {
+	if e.asUser == nil {
+		return f()
+	}
+	return e.asUser(f)
+}
+
+// homeHookupState is gitHookupState with the person's rights.
+func (e *Engine) homeHookupState(path, include, home string) (state string, err error) {
+	err = e.inHome(func() (err error) {
+		state, err = gitHookupState(path, include, home)
+		return err
+	})
+	return state, err
 }
 
 func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
@@ -59,7 +81,7 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "invalid macHookup params")
 	}
-	home, err := hookupHome()
+	home, err := e.hookupHome()
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
@@ -73,18 +95,18 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 	}
 	if m.ID == "azure-cli" {
 		if p.Op == "on" && e.azHookupFor(home).state() == "off" {
-			if err := e.approveHookup(ctx, vault, plugin, m, "az", "~/.zshrc"); err != nil {
+			if err := e.approveHookup(ctx, vault, plugin, m, "az", azHookupFile); err != nil {
 				return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 			}
 		}
-		return e.azMacHookup(vault, plugin, home, p.Op, req)
+		return e.azMacHookup(ctx, vault, plugin, home, p.Op, req)
 	}
 	path := filepath.Join(home, ".gitconfig")
 	include := filepath.Join(e.root, "exports", "git", "config")
 	switch p.Op {
 	case "get":
 	case "on":
-		state, err := gitHookupState(path, include, home)
+		state, err := e.homeHookupState(path, include, home)
 		if err != nil {
 			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 		}
@@ -94,19 +116,19 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		if err := e.approveHookup(ctx, vault, plugin, m, "git", "~/.gitconfig"); err != nil {
 			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 		}
-		if err := gitHookupOn(path, include, home); err != nil {
+		if err := e.inHome(func() error { return gitHookupOn(path, include, home) }); err != nil {
 			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 		}
 		e.auditHookup(vault, plugin, "on", path)
 	case "off":
-		if err := gitHookupOff(path); err != nil {
+		if err := e.inHome(func() error { return gitHookupOff(path) }); err != nil {
 			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 		}
 		e.auditHookup(vault, plugin, "off", path)
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "op must be get, on or off")
 	}
-	state, err := gitHookupState(path, include, home)
+	state, err := e.homeHookupState(path, include, home)
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
@@ -117,19 +139,19 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 // let plugin's exports be used by tool on this Mac. Only Approved passes.
 func (e *Engine) approveHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, tool, file string) error {
 	if e.approver == nil {
-		return errors.New("Use on this Mac needs an approval, and no approver is set")
+		return errors.New("Use on " + device.This + " needs an approval, and no approver is set")
 	}
 	name := m.Name
 	if name == "" {
 		name = plugin
 	}
-	reason := fmt.Sprintf("Let plugin %s (%s) be used by %s on this Mac: the app adds it to %s.", name, plugin, tool, file)
+	reason := fmt.Sprintf("Let plugin %s (%s) be used by %s on "+device.This+": the app adds it to %s.", name, plugin, tool, file)
 	res, err := e.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
 	if err != nil {
 		return err
 	}
 	if res != biometric.Approved {
-		return errors.New("Use on this Mac was not approved")
+		return errors.New("Use on " + device.This + " was not approved")
 	}
 	return nil
 }
@@ -227,7 +249,7 @@ func quoteGitPath(p string) string {
 
 func tildePath(p, home string) string {
 	if home != "" && strings.HasPrefix(p, home+string(filepath.Separator)) {
-		return "~" + strings.TrimPrefix(p, home)
+		return "~" + filepath.ToSlash(strings.TrimPrefix(p, home))
 	}
 	return p
 }

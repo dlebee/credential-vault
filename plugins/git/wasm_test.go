@@ -401,7 +401,10 @@ func TestPluginWasmSigningHelper(t *testing.T) {
 	t.Cleanup(func() { _ = p.Close() })
 
 	helper := "/Applications/Credential Vault.app/Contents/MacOS/cv-helper"
-	h.helper = helper
+	if runtime.GOOS == "windows" {
+		helper = "C:/Program Files/Credential Vault/cv.exe" // plugins get forward slashes, as the engine sends them
+	}
+	h.helper = filepath.FromSlash(helper)
 	start, err := json.Marshal(protocol.StartParams{
 		Vault:  "prod",
 		Helper: helper,

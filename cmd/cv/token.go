@@ -51,8 +51,8 @@ func readPairingToken(path string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", errors.New("token file is not a regular file")
 	}
-	if info.Mode().Perm() != 0o600 {
-		return "", fmt.Errorf("token file mode is %o, want 0600", info.Mode().Perm())
+	if err := tokenPrivate(info); err != nil {
+		return "", err
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

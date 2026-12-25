@@ -17,7 +17,7 @@ Usage:
   cv mcp --token-file <path>    MCP over stdio for a paired client
   cv ssh-keygen <args>          run ssh-keygen against an open vault's agent
   cv status                     print the running app's status
-  cv shell <vault>              a terminal in an open vault that allows shells (asks Touch ID)
+  cv shell <vault>              a terminal in an open vault that allows shells (asks you first)
 
 git's gpg.ssh.program is this binary. git execs it with ssh-keygen's
 arguments (-Y sign -n git -f <public key> <file>) and no subcommand.

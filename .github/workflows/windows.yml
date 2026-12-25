@@ -1,0 +1,110 @@
+# Checks the Windows app: tests, and a whole release build that is not signed.
+# Also called by release-windows.yml, which signs what this builds.
+#
+# Not covered here, because these runners cannot start VMs: the tests with the
+# vmtest tag (real vaults, the real window). Run them on a PC, see
+# apps/windows/README.md.
+name: windows
+
+on:
+  pull_request:
+    paths: ["apps/windows/**", "core/**", "spec/**", "guest/**", "cmd/**", "ui/**", "plugins/**", "packaging/windows/**", "apps/macos/images/**", "go.mod", "go.sum", ".github/workflows/windows.yml", ".github/workflows/release-windows.yml"]
+  push:
+    branches: [windows-app]
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    # Side by side: engine (in two halves) and bridge are the slow ones.
+    # "rest" is every other package, so a new one is never left out.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [engine-1, engine-2, bridge, rest]
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - name: Vet
+        if: matrix.part == 'rest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./apps/windows/... ./core/...
+          go vet -tags fakes ./apps/windows/...
+          go vet -tags 'vmtest fakes' ./apps/windows/...
+      - name: Test
+        # Not from Git Bash: for an administrator, as here, it turns on the
+        # backup rights, and those pass over the access lists the tests check.
+        # Its folders are only for sh, which one test uses.
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The shared tests keep their folders in /tmp: here, the drive's \tmp.
+          New-Item -ItemType Directory -Force "$((Get-Location).Drive.Name):\tmp" | Out-Null
+          $slow = 'engine', 'bridge' | ForEach-Object { "github.com/dlebee/credential-vault/core/$_" }
+          if ($env:PART -eq 'rest') {
+            $all = @(go list -tags fakes ./apps/windows/... ./core/...)
+            if ($LASTEXITCODE -ne 0) { throw 'go list failed' }
+            $pkgs = @($all | Where-Object { $_ -notin $slow })
+            if ($pkgs.Count -ne $all.Count - $slow.Count) { throw 'a slow package was renamed: fix the list above' }
+          } elseif ($env:PART -eq 'engine-1') {
+            $pkgs = @('-run', '^Test[A-G]', './core/engine')
+          } elseif ($env:PART -eq 'engine-2') {
+            $pkgs = @('-skip', '^Test[A-G]', './core/engine')
+          } else {
+            $pkgs = @("./core/$env:PART")
+          }
+          $env:PATH += ';C:\Program Files\Git\usr\bin;C:\Program Files\Git\usr\bin\core_perl'
+          go test -timeout 10m -tags fakes $pkgs
+          exit $LASTEXITCODE
+
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - name: Build the app
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version || '0.0.0-check' }}
+        run: |
+          set -euo pipefail
+          go run ./apps/windows/build -version "$VERSION" -out "build/Credential Vault"
+          cp LICENSE "build/Credential Vault/"
+          cd "build/Credential Vault"
+          test "$(tr -d '\r\n' < version.txt)" = "$VERSION"
+          test ! -e dev-plugins
+          # No test hooks: neither the stand-ins nor the build for testing by hand.
+          for x in "Credential Vault.exe" cv-service.exe cv.exe; do
+            # Go's build record (go version cannot read a program with an icon).
+            tags="$(grep -a -o -E -- '-tags=[A-Za-z_,]+' "$x" | sort -u)"
+            echo "$x $tags"
+            test "$tags" = "-tags=production"
+          done
+          ls -lR | head -40
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: build
+          if-no-files-found: error
+          retention-days: 1

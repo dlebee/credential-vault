@@ -4,10 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -35,10 +37,10 @@ func TestGitHookupOnOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)
-	if strings.Count(string(raw), hookupBegin) != 1 || !strings.Contains(string(raw), `path = "`+include+`"`) || !strings.HasPrefix(string(raw), orig+"\n") {
+	if strings.Count(string(raw), hookupBegin) != 1 || !strings.Contains(string(raw), `path = `+quoteGitPath(include)) || !strings.HasPrefix(string(raw), orig+"\n") {
 		t.Fatalf("after on:\n%s", raw)
 	}
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode changed to %v", fi.Mode().Perm())
 	}
 	if st, _ := gitHookupState(path, include, home); st != "on" {
@@ -174,11 +176,11 @@ func TestGitMacHookupOnNeedsApproval(t *testing.T) {
 		t.Fatalf("approved on asked %d times", len(appr.reqs))
 	}
 	reason := appr.reqs[0].Reason
-	if appr.reqs[0].Vault != "dev" || !strings.Contains(reason, "Git") || !strings.Contains(reason, "git on this Mac") || !strings.Contains(reason, "~/.gitconfig") {
+	if appr.reqs[0].Vault != "dev" || !strings.Contains(reason, "Git") || !strings.Contains(reason, "git on "+device.This) || !strings.Contains(reason, "~/.gitconfig") {
 		t.Fatalf("reason %q vault %q", reason, appr.reqs[0].Vault)
 	}
 	got, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(got), hookupBegin) || !strings.Contains(string(got), filepath.Join(root, "exports", "git", "config")) {
+	if err != nil || !strings.Contains(string(got), hookupBegin) || !strings.Contains(string(got), quoteGitPath(filepath.Join(root, "exports", "git", "config"))) {
 		t.Fatalf("~/.gitconfig after approved on: %q %v", got, err)
 	}
 

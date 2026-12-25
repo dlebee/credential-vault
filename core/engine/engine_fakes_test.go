@@ -28,6 +28,7 @@ import (
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
 	loginboxfake "github.com/dlebee/credential-vault/core/fakes/loginbox"
+	"github.com/dlebee/credential-vault/core/fakes/plugindist"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
 	"github.com/dlebee/credential-vault/core/fakes/testhome"
@@ -200,10 +201,8 @@ func requireHello(t *testing.T) (dist, daemon string) {
 		}
 		root := repoRoot(t)
 		helloDist = filepath.Join(root, "plugins", "hello", "dist")
-		cmd := exec.Command("make", "dist")
-		cmd.Dir = filepath.Join(root, "plugins", "hello")
-		if b, err := cmd.CombinedOutput(); err != nil {
-			helloErr = fmt.Errorf("make dist: %v\n%s", err, b)
+		if err := plugindist.Build(root, "hello", helloDist); err != nil {
+			helloErr = err
 			return
 		}
 		dir, err := os.MkdirTemp("", "cv-hellod")
@@ -226,6 +225,9 @@ func requireHello(t *testing.T) (dist, daemon string) {
 		}
 	})
 	if helloErr != nil {
+		if os.Getenv("CI") != "" { // there, a skip would hide that nothing ran
+			t.Fatal(helloErr)
+		}
 		t.Skip(helloErr.Error())
 	}
 	return helloDist, hellodBin
@@ -244,7 +246,7 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	t.Helper()
 	dist, daemon := requireHello(t)
 	// Unix channel sockets live under Root; darwin sun_path is 104 bytes.
-	root, err := os.MkdirTemp("/tmp", "cve")
+	root, err := os.MkdirTemp(testhome.TempRoot(), "cve")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1106,7 +1108,7 @@ func (h *holdCreate) Create(ctx context.Context, spec vm.Spec) (vm.Machine, erro
 func TestUnlockAfterApprovalBeforeVM(t *testing.T) {
 	h := newHarness(t)
 	hold := &holdCreate{inner: h.hyper, entered: make(chan struct{}), release: make(chan struct{})}
-	root, err := os.MkdirTemp("/tmp", "cve2")
+	root, err := os.MkdirTemp(testhome.TempRoot(), "cve2")
 	if err != nil {
 		t.Fatal(err)
 	}

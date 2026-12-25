@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -184,7 +183,7 @@ func (s *Server) serveConn(c net.Conn) {
 			_ = writeJSONLine(c, sshAgentReply{Error: oneLine(err.Error())})
 			return
 		}
-		if sock == "" || sock[0] != '/' {
+		if !filepath.IsAbs(sock) {
 			_ = writeJSONLine(c, sshAgentReply{Error: "socket is not an absolute path"})
 			return
 		}
@@ -245,17 +244,7 @@ func checkDir(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("appsock: %s is not a directory", dir)
 	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("appsock: %s is group- or world-writable", dir)
-	}
-	uid, ok := fileUID(info)
-	if !ok {
-		return fmt.Errorf("appsock: cannot read owner of %s", dir)
-	}
-	if uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("appsock: %s is owned by someone else", dir)
-	}
-	return nil
+	return checkDirOwner(dir, info)
 }
 
 func checkSocket(path string) error {
@@ -266,17 +255,7 @@ func checkSocket(path string) error {
 	if info.Mode()&os.ModeSocket == 0 {
 		return fmt.Errorf("appsock: %s is not a socket", path)
 	}
-	if info.Mode().Perm() != sockMode {
-		return fmt.Errorf("appsock: socket mode is %o, want %o", info.Mode().Perm(), sockMode)
-	}
-	uid, ok := fileUID(info)
-	if !ok {
-		return fmt.Errorf("appsock: cannot read owner of %s", path)
-	}
-	if uid != uint32(os.Geteuid()) {
-		return fmt.Errorf("appsock: %s is owned by someone else", path)
-	}
-	return nil
+	return checkSocketOwner(path, info)
 }
 
 func clearStale(path string) error {
@@ -316,12 +295,4 @@ func checkUnixPath(path string) error {
 		return fmt.Errorf("appsock: socket path is %d bytes, over the %d byte limit", len(path), limit)
 	}
 	return nil
-}
-
-func fileUID(info os.FileInfo) (uint32, bool) {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, false
-	}
-	return st.Uid, true
 }

@@ -146,9 +146,12 @@ func (f *fakeApp) Status(ctx context.Context) (appsock.Status, error) {
 	return f.status, nil
 }
 
+// shortBase keeps socket paths short: a Mac's own temporary folder is long.
+var shortBase = map[bool]string{false: "/tmp"}[runtime.GOOS == "windows"]
+
 func shortDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "cvh")
+	dir, err := os.MkdirTemp(shortBase, "cvh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +166,7 @@ func startFakeApp(t *testing.T, h *fakeApp) string {
 	t.Helper()
 	root := shortDir(t)
 	run := filepath.Join(root, "run")
-	if err := os.Mkdir(run, 0o700); err != nil {
+	if err := privateDir(run); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(run, "app.sock")
@@ -251,6 +254,9 @@ func TestReadPairingTokenMode(t *testing.T) {
 	if err != nil || got != "cvp_abc" {
 		t.Fatalf("%q %v", got, err)
 	}
+	if runtime.GOOS == "windows" {
+		return // files have no Unix mode; the service's folder is private
+	}
 	writeToken(t, path, "cvp_abc", 0o644)
 	if _, err := readPairingToken(path); err == nil || !strings.Contains(err.Error(), "0600") {
 		t.Fatalf("world-readable token accepted: %v", err)
@@ -316,6 +322,9 @@ func TestMCPAppNotRunning(t *testing.T) {
 }
 
 func TestMCPRejectsOpenTokenFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("files have no Unix mode")
+	}
 	root := shortDir(t)
 	t.Setenv("CV_HOME", root)
 	token := filepath.Join(root, "t.token")
@@ -358,7 +367,7 @@ func TestStatusAppNotRunning(t *testing.T) {
 
 func buildHelper(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(shortDir(t), "cv")
+	bin := filepath.Join(shortDir(t), "cv.exe") // Windows needs the ending, a Mac does not mind
 	cmd := exec.Command("go", "build", "-o", bin, "github.com/dlebee/credential-vault/cmd/cv")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build helper: %v\n%s", err, out)
@@ -591,6 +600,9 @@ func releasedMCPBScript(t *testing.T) string {
 }
 
 func TestDesktopExtensionLauncher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Mac extension: a shell script")
+	}
 	helper := buildHelper(t)
 	h := &fakeApp{token: "cvp_desktop"}
 	root := startFakeApp(t, h)
@@ -625,6 +637,9 @@ func TestDesktopExtensionLauncher(t *testing.T) {
 }
 
 func TestDesktopExtensionMissingHelper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Mac extension: a shell script")
+	}
 	root := shortDir(t)
 	script := filepath.Join(shortDir(t), "credential-vault-mcp")
 	if err := os.WriteFile(script, []byte(releasedMCPBScript(t)), 0o755); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/spec/vmux"
 	"net"
 	"os"
@@ -1200,7 +1201,7 @@ func (e *Engine) AddUnlockMethod(ctx context.Context, kind, label string) error 
 	if why, ok := st.Enrollable[kind]; !ok {
 		return fmt.Errorf("engine: %q cannot be registered here", kind)
 	} else if why != "" {
-		return fmt.Errorf("engine: %s cannot be set up on this Mac: %s", kind, why)
+		return fmt.Errorf("engine: %s cannot be set up on "+device.This+": %s", kind, why)
 	}
 	// Adding goes into the simple rule (any one method). Check that before
 	// registering: a registration that then cannot join the rule would be

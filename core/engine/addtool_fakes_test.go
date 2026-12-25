@@ -23,8 +23,10 @@ import (
 	"github.com/dlebee/credential-vault/core/engine"
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
+	"github.com/dlebee/credential-vault/core/fakes/plugindist"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
+	"github.com/dlebee/credential-vault/core/fakes/testhome"
 	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -40,11 +42,9 @@ func TestAddToolKubelogin(t *testing.T) {
 	requireWasip1Engine(t)
 	root := repoRoot(t)
 	plugin := filepath.Join(root, "plugins", "azure-cli")
-	dist := t.TempDir()
-	make := exec.Command("make", "dist", "DIST="+dist)
-	make.Dir = plugin
-	if out, err := make.CombinedOutput(); err != nil {
-		t.Fatalf("make dist: %v\n%s", err, out)
+	dist := filepath.Join(t.TempDir(), "dist")
+	if err := plugindist.Build(root, "azure-cli", dist); err != nil {
+		t.Fatal(err)
 	}
 	cliBin := filepath.Join(t.TempDir(), "cli")
 	build := exec.Command("go", "build", "-trimpath", "-o", cliBin, "./cli")
@@ -65,7 +65,7 @@ func TestAddToolKubelogin(t *testing.T) {
 	t.Setenv("PATH", binDir)
 
 	gh := startAzureTools(t)
-	engRoot, err := os.MkdirTemp("/tmp", "cvea")
+	engRoot, err := os.MkdirTemp(testhome.TempRoot(), "cvea")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,11 +219,9 @@ func TestAddToolNotRecordedWhenPushFails(t *testing.T) {
 	requireWasip1Engine(t)
 	root := repoRoot(t)
 	plugin := filepath.Join(root, "plugins", "azure-cli")
-	dist := t.TempDir()
-	make := exec.Command("make", "dist", "DIST="+dist)
-	make.Dir = plugin
-	if out, err := make.CombinedOutput(); err != nil {
-		t.Fatalf("make dist: %v\n%s", err, out)
+	dist := filepath.Join(t.TempDir(), "dist")
+	if err := plugindist.Build(root, "azure-cli", dist); err != nil {
+		t.Fatal(err)
 	}
 	cliBin := filepath.Join(t.TempDir(), "cli")
 	build := exec.Command("go", "build", "-trimpath", "-o", cliBin, "./cli")
@@ -244,7 +242,7 @@ func TestAddToolNotRecordedWhenPushFails(t *testing.T) {
 	t.Setenv("PATH", binDir)
 
 	gh := startAzureTools(t)
-	engRoot, err := os.MkdirTemp("/tmp", "cvef")
+	engRoot, err := os.MkdirTemp(testhome.TempRoot(), "cvef")
 	if err != nil {
 		t.Fatal(err)
 	}

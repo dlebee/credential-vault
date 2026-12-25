@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/dlebee/credential-vault/core/dirsync"
 )
 
 func writeFileAtomic(path string, raw []byte, pattern string) error {
@@ -46,7 +48,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("resolver: open dir %s: %w", dir, err)
 	}
-	syncErr := d.Sync()
+	syncErr := dirsync.Sync(d)
 	closeErr := d.Close()
 	if syncErr != nil && !ignorableDirSync(syncErr) {
 		return fmt.Errorf("resolver: sync dir %s: %w", dir, syncErr)

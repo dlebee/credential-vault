@@ -96,18 +96,25 @@ type StartParams struct {
 	Exports string `json:"exports,omitempty"`
 }
 
+// drive starts an absolute path on a PC, which the app always writes with
+// forward slashes: every tool there reads them, and they need no escaping in
+// the files plugins export.
+var drive = regexp.MustCompile(`^[A-Za-z]:/[^\\]*$`)
+
+func absolute(p string) bool { return strings.HasPrefix(p, "/") || drive.MatchString(p) }
+
 // Validate checks the vault, each channel, each variable and the helper path.
 func (p StartParams) Validate() error {
 	if err := validToken(p.Vault, "vault", slugPattern); err != nil {
 		return err
 	}
 	if p.Helper != "" {
-		if !strings.HasPrefix(p.Helper, "/") || len(p.Helper) > 1024 || strings.ContainsAny(p.Helper, "\x00\n\r\"'`$") {
+		if !absolute(p.Helper) || len(p.Helper) > 1024 || strings.ContainsAny(p.Helper, "\x00\n\r\"'`$") {
 			return fail("helper must be an absolute path without quotes, dollar signs or control characters")
 		}
 	}
 	if p.Exports != "" {
-		if !strings.HasPrefix(p.Exports, "/") || len(p.Exports) > 1024 || strings.ContainsAny(p.Exports, "\x00\n\r\"'`$") {
+		if !absolute(p.Exports) || len(p.Exports) > 1024 || strings.ContainsAny(p.Exports, "\x00\n\r\"'`$") {
 			return fail("exports must be an absolute path without quotes, dollar signs or control characters")
 		}
 	}

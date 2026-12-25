@@ -6,10 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"unicode"
+
+	"github.com/dlebee/credential-vault/core/dirsync"
 )
 
 // safeRel reports whether name is a relative export path that cannot
@@ -124,7 +127,7 @@ func (s *Store) chain(plugin, name string, create bool) (string, error) {
 		} else if err != nil {
 			return "", fmt.Errorf("exports: stat %s: %w", part, err)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if isLink(info) {
 			return "", fmt.Errorf("%w: %s", ErrSymlink, part)
 		}
 		if last {
@@ -153,7 +156,7 @@ func (s *Store) checkRoot() error {
 	if err != nil {
 		return fmt.Errorf("exports: root: %w", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isLink(info) {
 		return fmt.Errorf("%w: root", ErrSymlink)
 	}
 	if !info.IsDir() {
@@ -171,7 +174,7 @@ func (s *Store) readExport(plugin, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isLink(info) {
 		return nil, fmt.Errorf("%w: %s", ErrSymlink, name)
 	}
 	if !info.Mode().IsRegular() {
@@ -270,7 +273,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("exports: open dir: %w", err)
 	}
-	syncErr := d.Sync()
+	syncErr := dirsync.Sync(d)
 	closeErr := d.Close()
 	if syncErr != nil && !ignorableDirSync(syncErr) {
 		return fmt.Errorf("exports: sync dir: %w", syncErr)
@@ -306,7 +309,7 @@ func (s *Store) removeExport(plugin, name string) (size int64, exists bool, err 
 	if err != nil {
 		return 0, false, fmt.Errorf("exports: stat %s: %w", name, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isLink(info) {
 		return 0, false, fmt.Errorf("%w: %s", ErrSymlink, name)
 	}
 	if !info.Mode().IsRegular() {
@@ -336,7 +339,7 @@ func (s *Store) removeEmptyDirs(plugin, name string) {
 			return
 		}
 		info, err := os.Lstat(dir)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if err != nil || isLink(info) || !info.IsDir() {
 			return
 		}
 		if err := os.Remove(dir); err != nil {
@@ -356,7 +359,7 @@ func removeEmptyTree(dir string) error {
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if isLink(info) {
 		return fmt.Errorf("%w: %s", ErrSymlink, filepath.Base(dir))
 	}
 	var dirs []string
@@ -371,7 +374,7 @@ func removeEmptyTree(dir string) error {
 		if err != nil {
 			return err
 		}
-		if st.Mode()&os.ModeSymlink != 0 {
+		if isLink(st) {
 			return fmt.Errorf("%w: %s", ErrSymlink, filepath.Base(path))
 		}
 		if st.IsDir() {
@@ -418,4 +421,9 @@ func clip(s string) string {
 		return s
 	}
 	return s[:maxNameBytes]
+}
+
+// isLink reports a symlink, or a Windows junction (Go calls it irregular).
+func isLink(info os.FileInfo) bool {
+	return info.Mode()&os.ModeSymlink != 0 || runtime.GOOS == "windows" && info.Mode()&os.ModeIrregular != 0
 }

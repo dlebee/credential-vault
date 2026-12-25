@@ -16,16 +16,12 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/appsock"
 )
 
-const (
-	realSSHKeygen = "/usr/bin/ssh-keygen"
-	noVaultKey    = "open the vault that holds this key"
-)
+const noVaultKey = "open the vault that holds this key"
 
 func looksLikeSSHKeygen(args []string) bool {
 	if len(args) == 0 {
@@ -129,18 +125,6 @@ func agentSocketFor(publicKey string) (string, error) {
 		return "", errors.New(noVaultKey)
 	}
 	return agent, nil
-}
-
-func execSSHKeygen(args []string, agentSock string) error {
-	if _, err := os.Stat(realSSHKeygen); err != nil {
-		return fmt.Errorf("%s is missing", realSSHKeygen)
-	}
-	env := os.Environ()
-	if agentSock != "" {
-		env = setEnv(env, "SSH_AUTH_SOCK", agentSock)
-	}
-	argv := append([]string{realSSHKeygen}, args...)
-	return syscall.Exec(realSSHKeygen, argv, env)
 }
 
 func setEnv(env []string, key, value string) []string {

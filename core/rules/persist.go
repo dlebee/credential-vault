@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/dirsync"
 	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
@@ -257,7 +258,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	syncErr := d.Sync()
+	syncErr := dirsync.Sync(d)
 	closeErr := d.Close()
 	if syncErr != nil && !ignorableDirSync(syncErr) {
 		return syncErr

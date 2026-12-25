@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/dirsync"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/spec/manifest"
@@ -549,7 +550,7 @@ func syncDir(dir string) error {
 		}
 		return fmt.Errorf("installer: open dir %s: %w", dir, err)
 	}
-	syncErr := d.Sync()
+	syncErr := dirsync.Sync(d)
 	closeErr := d.Close()
 	if syncErr != nil && !ignorableDirSync(syncErr) {
 		return fmt.Errorf("installer: sync dir %s: %w", dir, syncErr)

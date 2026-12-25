@@ -23,6 +23,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/dlebee/credential-vault/core/dirsync"
 )
 
 const (
@@ -679,7 +681,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("audit: open dir %s: %w", dir, err)
 	}
-	syncErr := d.Sync()
+	syncErr := dirsync.Sync(d)
 	closeErr := d.Close()
 	if syncErr != nil && !ignorableDirSync(syncErr) {
 		return fmt.Errorf("audit: sync dir %s: %w", dir, syncErr)

@@ -622,7 +622,7 @@ func (s *Service) listenOne(vault, plugin, key string, sp chanSpec) (*endpoint, 
 		}
 		ep.ln = ln
 		ep.unix = path
-		ep.info = protocol.Channel{Address: path}
+		ep.info = protocol.Channel{Address: filepath.ToSlash(path)}
 	} else {
 		dir, err := mkdirUnder(s.root, "channels", vault, plugin, sp.name)
 		if err != nil {
@@ -648,9 +648,9 @@ func (s *Service) listenOne(vault, plugin, key string, sp chanSpec) (*endpoint, 
 			ep.tlsCfg = cfg
 			ep.info = protocol.Channel{
 				Address: "https://" + host,
-				CA:      ca,
-				Cert:    cert,
-				Key:     key,
+				CA:      filepath.ToSlash(ca),
+				Cert:    filepath.ToSlash(cert),
+				Key:     filepath.ToSlash(key),
 			}
 		}
 	}

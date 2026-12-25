@@ -869,6 +869,17 @@ describe("primary method and a backup for one request", () => {
     expect(button(card("Security key"), "Set as default")).toBeUndefined();
   });
 
+  it("lists the default first, and moves a new default up", async () => {
+    const bridge = createFakeBridge({ unlock: { ...two, primary: "touchid" } });
+    const { root } = await mount("#/DUnlock", bridge);
+    await waitFor(() => cards(root).length > 0);
+    const names = () => [...root.querySelectorAll("[aria-label='Unlock methods'] > li")].map((c) => c.getAttribute("aria-label"));
+    expect(names()).toEqual(["Touch ID", "Security key"]);
+    button(cards(root).find((c) => c.getAttribute("aria-label") === "Security key"), "Set as default").click();
+    await waitFor(() => names()[0] === "Security key");
+    expect(names()).toEqual(["Security key", "Touch ID"]);
+  });
+
   it("shows the rule's first method as the default when none is set", async () => {
     const bridge = createFakeBridge({ unlock: { ...two } });
     const { root } = await mount("#/DUnlock", bridge);

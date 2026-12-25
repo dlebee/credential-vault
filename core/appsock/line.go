@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 )
 
@@ -298,7 +299,7 @@ func parseSSHAgentReply(line []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if sock == "" || sock[0] != '/' {
+	if !filepath.IsAbs(sock) {
 		return "", fmt.Errorf("%w: socket is not an absolute path", errMalformed)
 	}
 	return sock, nil

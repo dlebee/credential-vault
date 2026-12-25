@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +88,7 @@ func TestInstall(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if info.Mode().Perm() != 0o600 {
+				if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 					t.Fatalf("%s mode %o", name, info.Mode().Perm())
 				}
 			}

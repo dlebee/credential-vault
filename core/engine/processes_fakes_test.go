@@ -4,8 +4,9 @@ package engine_test
 
 import (
 	"context"
+	"os"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -61,7 +62,9 @@ func TestProcessesListsServicesWasmAndDaemons(t *testing.T) {
 	// Kill the daemon (a process this test's fake vault started): the
 	// supervisor restarts it and the list flags it for the banner.
 	d := byKind(list, engine.KindDaemon)[0]
-	if err := syscall.Kill(d.PID, syscall.SIGKILL); err != nil {
+	if p, err := os.FindProcess(d.PID); err != nil {
+		t.Fatal(err)
+	} else if err := p.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool {
@@ -77,10 +80,14 @@ func TestProcessesListsServicesWasmAndDaemons(t *testing.T) {
 		t.Fatalf("problem %q", list.Problem)
 	}
 	// The supervisor left the exit in the daemon's log.
+	killed := "signal: killed"
+	if runtime.GOOS == "windows" {
+		killed = "exit status 1"
+	}
 	logged := false
 	for _, p := range byKind(list, engine.KindDaemon) {
 		for _, l := range p.Logs {
-			if strings.Contains(l.Text, "[supervisor] "+d.Name+" exited (signal: killed)") {
+			if strings.Contains(l.Text, "[supervisor] "+d.Name+" exited ("+killed+")") {
 				logged = true
 			}
 		}

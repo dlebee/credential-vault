@@ -3,6 +3,7 @@
 package bridge_test
 
 import (
+	"github.com/dlebee/credential-vault/core/device"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +62,7 @@ func TestRecoverToAnotherMethod(t *testing.T) {
 	refused("r4", `{"method":"touchid"}`, "Touch ID isn't available on this Mac")
 	refused("r5", `{"method":"macpassword"}`, "") // the words window was cancelled
 	words("legal winner thank year wave sausage worth useful legal winner thank yellow")
-	refused("r6", `{"method":"macpassword"}`, "does not match this Mac")
+	refused("r6", `{"method":"macpassword"}`, "does not match "+device.This)
 	words("legal legal legal legal legal legal legal legal legal legal legal legal")
 	refused("r7", `{"method":"macpassword"}`, "valid recovery words")
 	words(code) // no approval scripted: the password sheet is cancelled

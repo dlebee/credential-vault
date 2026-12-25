@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/testlink"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -28,9 +30,7 @@ func TestOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(parent, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
+	testlink.Make(t, real, link)
 	file := filepath.Join(parent, "file")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -205,9 +205,7 @@ func TestSymlink(t *testing.T) {
 			name: "plugin directory",
 			plant: func(t *testing.T, root, outside string) {
 				t.Helper()
-				if err := os.Symlink(outside, filepath.Join(root, "kubernetes")); err != nil {
-					t.Fatal(err)
-				}
+				testlink.Make(t, outside, filepath.Join(root, "kubernetes"))
 			},
 		},
 		{
@@ -217,9 +215,7 @@ func TestSymlink(t *testing.T) {
 				if err := os.MkdirAll(filepath.Join(root, "kubernetes"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(outside, filepath.Join(root, "kubernetes", "kube")); err != nil {
-					t.Fatal(err)
-				}
+				testlink.Make(t, outside, filepath.Join(root, "kubernetes", "kube"))
 			},
 		},
 		{
@@ -233,9 +229,7 @@ func TestSymlink(t *testing.T) {
 				if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(sentinel, filepath.Join(root, "kubernetes", "kube", "prod.config")); err != nil {
-					t.Fatal(err)
-				}
+				testlink.Make(t, sentinel, filepath.Join(root, "kubernetes", "kube", "prod.config"))
 			},
 		},
 	}
@@ -537,9 +531,7 @@ exports:
 	if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(sentinel, filepath.Join(s.root, "git", "git", "link")); err != nil {
-		t.Fatal(err)
-	}
+	testlink.Make(t, sentinel, filepath.Join(s.root, "git", "git", "link"))
 	if err := s.RemovePlugin(other, []Vault{{Name: "dev"}, {Name: "prod"}}); !errors.Is(err, ErrSymlink) {
 		t.Fatal(err)
 	}
@@ -830,7 +822,7 @@ func assertFile(t *testing.T, path string, want []byte) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		t.Fatalf("%s mode %v", path, info.Mode())
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("%s perm %o", path, info.Mode().Perm())
 	}
 }
@@ -844,7 +836,7 @@ func assertDir(t *testing.T, path string, perm os.FileMode) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		t.Fatalf("%s mode %v", path, info.Mode())
 	}
-	if info.Mode().Perm() != perm {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != perm {
 		t.Fatalf("%s perm %o, want %o", path, info.Mode().Perm(), perm)
 	}
 }

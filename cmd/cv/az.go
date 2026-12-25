@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/appsock"
+	"github.com/dlebee/credential-vault/core/device"
 )
 
 // az mode. The app links <root>/bin/az to this binary and puts <root>/bin
@@ -28,6 +28,8 @@ import (
 //   - Two or more: nothing runs until CV_VAULT names one.
 //
 // This process is replaced by az, so output, signals and exit codes are az's.
+// Windows has no such replacing: there it waits for az and ends as az did
+// (az_windows.go).
 
 const (
 	azVaultEnv = "CV_VAULT"
@@ -42,17 +44,18 @@ type azRun struct {
 	env  []string
 }
 
-func isAZ(argv0 string) bool { return filepath.Base(argv0) == "az" }
-
 func runAZ(argv []string, stderr io.Writer) int {
 	run, err := planAZ(argv[0], argv[1:], os.Environ())
 	if err != nil {
 		fmt.Fprintln(stderr, "credential-vault:", err)
 		return 1
 	}
-	err = syscall.Exec(run.path, append([]string{run.path}, argv[1:]...), run.env)
-	fmt.Fprintf(stderr, "credential-vault: %s: %v\n", run.path, err)
-	return 126
+	code, err := execAZ(run, argv[1:])
+	if err != nil {
+		fmt.Fprintf(stderr, "credential-vault: %s: %v\n", run.path, err)
+		return 126
+	}
+	return code
 }
 
 // planAZ decides which az runs, with what environment.
@@ -91,7 +94,7 @@ func planAZ(argv0 string, args, environ []string) (azRun, error) {
 	return azRun{path: own, env: env.list()}, nil
 }
 
-var errNoAZ = errors.New("az is not installed on this Mac. Install it with: brew install azure-cli")
+var errNoAZ = errors.New("az is not installed on " + device.This + ". Install it with: " + azInstall)
 
 func azOwn(own string, env *azEnviron) (azRun, error) {
 	if own == "" {
@@ -116,35 +119,6 @@ func azSignInVerb(args []string) string {
 	return ""
 }
 
-// azPlace finds the link this process was started through: the app's data
-// folder is the one that holds it.
-func azPlace(argv0, path string) (self, root string, err error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", "", err
-	}
-	if self, err = filepath.EvalSymlinks(exe); err != nil {
-		return "", "", err
-	}
-	links := []string{argv0}
-	if !strings.Contains(argv0, "/") {
-		links = nil
-		for _, dir := range filepath.SplitList(path) {
-			links = append(links, filepath.Join(dir, "az"))
-		}
-	}
-	for _, l := range links {
-		if real, err := filepath.EvalSymlinks(l); err != nil || real != self || filepath.Base(filepath.Dir(l)) != "bin" {
-			continue
-		}
-		if abs, err := filepath.Abs(l); err == nil {
-			return self, filepath.Dir(filepath.Dir(abs)), nil
-		}
-	}
-	root, err = rootDir()
-	return self, root, err
-}
-
 // splitAZPath takes every folder that leads back here out of path and
 // returns the rest with the first az in it.
 func splitAZPath(path, ours, self string) (rest, own string) {
@@ -153,14 +127,12 @@ func splitAZPath(path, ours, self string) (rest, own string) {
 		if dir != "" && filepath.Clean(dir) == ours {
 			continue
 		}
-		file := filepath.Join(dir, "az")
-		if real, err := filepath.EvalSymlinks(file); err == nil {
-			if real == self {
-				continue
-			}
-			if fi, err := os.Stat(real); own == "" && filepath.IsAbs(file) && err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
-				own = file
-			}
+		file, back := azIn(dir, self)
+		if back {
+			continue
+		}
+		if own == "" {
+			own = file
 		}
 		keep = append(keep, dir)
 	}
@@ -197,7 +169,7 @@ func pickAZVault(root, want string) (string, error) {
 		case !known:
 			return "", fmt.Errorf("%s=%s: there is no such vault", azVaultEnv, want)
 		case !served[want]:
-			return "", fmt.Errorf("vault %s has no Azure CLI for this Mac: add the plugin to it, or update it, and open its tab", want)
+			return "", fmt.Errorf("vault %s has no Azure CLI for "+device.This+": add the plugin to it, or update it, and open its tab", want)
 		case s != "open":
 			return "", fmt.Errorf("vault %s is locked. Unlock it, then run the command again", want)
 		}
@@ -216,7 +188,7 @@ func pickAZVault(root, want string) (string, error) {
 	case 1:
 		return open[0], nil
 	}
-	return "", fmt.Errorf("Azure CLI is open in vaults %s. Name the one to use: %s=%s az …", strings.Join(open, " and "), azVaultEnv, open[0])
+	return "", fmt.Errorf("Azure CLI is open in vaults %s. Name the one to use: %s", strings.Join(open, " and "), azNaming(open[0]))
 }
 
 func azVaultStates(root string) (map[string]string, error) {
@@ -247,7 +219,7 @@ func azPrepare(root, vault string, env *azEnviron) error {
 	}
 	addr := strings.TrimSpace(string(proxy))
 	if !strings.HasPrefix(addr, "http://127.0.0.1:") {
-		return fmt.Errorf("vault %s: its address for az is not on this Mac", vault)
+		return fmt.Errorf("vault %s: its address for az is not on "+device.This, vault)
 	}
 	profile, err := os.ReadFile(filepath.Join(exp, "azureProfile.json"))
 	if err != nil {
@@ -260,7 +232,7 @@ func azPrepare(root, vault string, env *azEnviron) error {
 	if err != nil {
 		return err
 	}
-	home := env.get("HOME")
+	home := env.get(azHomeEnv)
 	mine := env.get("AZURE_CONFIG_DIR")
 	if mine == "" && home != "" {
 		mine = filepath.Join(home, ".azure")
@@ -272,7 +244,7 @@ func azPrepare(root, vault string, env *azEnviron) error {
 
 	// az writes in its folder (its command index, the default subscription
 	// picked with az account set), so it gets one of its own.
-	dir := filepath.Join(root, "az-mac", vault)
+	dir := azFolder(root, home, vault)
 	if err := os.MkdirAll(filepath.Join(dir, ".from"), 0o700); err != nil {
 		return err
 	}
@@ -329,7 +301,7 @@ func azWrite(path string, body []byte) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), path)
+		err = azReplace(f.Name(), path)
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
@@ -343,8 +315,8 @@ func azWrite(path string, body []byte) error {
 func azConfig(mine []byte) []byte {
 	var out strings.Builder
 	section, core := "", false
-	const coreOurs = "collect_telemetry = false\nencrypt_token_cache = false\n"
-	drop := map[string]bool{"collect_telemetry": true, "encrypt_token_cache": true}
+	const coreOurs = "collect_telemetry = false\nencrypt_token_cache = false\n" + azCoreMore
+	drop := map[string]bool{"collect_telemetry": true, "encrypt_token_cache": true, "enable_broker_on_windows": true}
 	skipping := false // the continuation lines of a dropped key
 	for _, line := range strings.Split(strings.ReplaceAll(string(mine), "\r\n", "\n"), "\n") {
 		t := strings.TrimSpace(line)
@@ -393,7 +365,7 @@ func (e *azEnviron) list() []string { return e.kv }
 
 func (e *azEnviron) get(k string) string {
 	for _, s := range e.kv {
-		if v, ok := strings.CutPrefix(s, k+"="); ok {
+		if name, v, ok := strings.Cut(s, "="); ok && sameEnv(name, k) {
 			return v
 		}
 	}
@@ -403,7 +375,7 @@ func (e *azEnviron) get(k string) string {
 func (e *azEnviron) unset(k string) {
 	out := e.kv[:0]
 	for _, s := range e.kv {
-		if !strings.HasPrefix(s, k+"=") {
+		if name, _, _ := strings.Cut(s, "="); !sameEnv(name, k) {
 			out = append(out, s)
 		}
 	}

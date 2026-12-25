@@ -106,6 +106,15 @@ type Config struct {
 	// every plugin in start. Empty when there is none (tests, or before the
 	// macOS app exists).
 	Helper string
+	// Home and AsUser are for an app that runs under an account of its own
+	// (Windows): Home is the person's home folder, and AsUser runs f with the
+	// person's rights, on the calling goroutine. Everything the app does in
+	// that folder goes through AsUser. Nil means the app runs as the person.
+	Home   func() (string, error)
+	AsUser func(f func() error) error
+	// AzPath puts the app's az first on the system PATH, which takes an
+	// administrator (Windows). It does nothing when that is done already.
+	AzPath func(ctx context.Context) error
 	// DaemonFile, when set, replaces the daemon binary pushed into the vault.
 	// Tests pass a host-built daemon. The real app leaves this nil and pushes
 	// the linux asset the installer stored.
@@ -153,6 +162,9 @@ type Engine struct {
 	box          loginbox.Box
 	daemonFile   func(plugin, daemon, installedPath string) (string, error)
 	helper       string
+	home         func() (string, error)
+	asUser       func(func() error) error
+	azPath       func(context.Context) error
 	clock        vaults.Clock
 	sources      *toolsrc.Resolver
 
@@ -264,6 +276,9 @@ func New(cfg Config) (*Engine, error) {
 	keys := statemac.New()
 	e := &Engine{
 		root:         cfg.Root,
+		home:         cfg.Home,
+		asUser:       cfg.AsUser,
+		azPath:       cfg.AzPath,
 		arch:         arch,
 		approver:     keys.Approver(cfg.Approver),
 		baseApprover: cfg.Approver,
@@ -368,7 +383,13 @@ func New(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	ex.OnChange(func(plugin string) {
+		if plugin == "kubernetes" {
+			e.refreshKubeHookup()
+		}
+	})
 	e.exports = ex
+	e.refreshKubeHookup() // the export may have changed while the app was closed
 
 	ch, err := channels.Open(cfg.Root)
 	if err != nil {

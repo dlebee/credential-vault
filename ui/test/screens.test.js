@@ -1157,6 +1157,15 @@ describe("buddy double press", () => {
 });
 
 describe("install progress", () => {
+  it("does not say it waits for a person while it downloads", async () => {
+    const { render, h } = await import("preact");
+    const { Shell } = await import("../src/ui.jsx");
+    const root = document.createElement("div");
+    render(h(Shell, { route: { screen: "DVaults" }, vaults: [], now: 0, doing: "Downloading…" }), root);
+    expect(text(root.querySelector(".app-foot"))).toContain("Downloading…");
+    expect(root.querySelector(".touch-wait")).toBeNull();
+  });
+
   it("shows the download bar, then Touch ID, then the copy into the vault", async () => {
     const { render, h } = await import("preact");
     const { InstallProgress } = await import("../src/screens.jsx");

@@ -29,7 +29,7 @@ type rpcMsg struct {
 }
 
 func runMCP(args []string, in io.Reader, out, errw io.Writer) int {
-	path, err := parseTokenFile(args)
+	path, err := mcpTokenFile(args)
 	if err != nil {
 		fmt.Fprintln(errw, "cv mcp:", err)
 		return 2

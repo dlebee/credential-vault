@@ -260,8 +260,8 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 		Vault:     vault,
 		Channels:  chans,
 		Variables: startVariables(rec.Variables),
-		Helper:    e.helper,
-		Exports:   filepath.Join(e.root, "exports", rec.ID),
+		Helper:    filepath.ToSlash(e.helper),
+		Exports:   filepath.ToSlash(filepath.Join(e.root, "exports", rec.ID)),
 	})
 	if err != nil {
 		e.dropPlugin(vault, rec.ID)
@@ -269,7 +269,7 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 		return err
 	}
 	if rec.Variables == nil {
-		params, _ = json.Marshal(protocol.StartParams{Vault: vault, Channels: chans, Variables: map[string][]string{}, Helper: e.helper, Exports: filepath.Join(e.root, "exports", rec.ID)})
+		params, _ = json.Marshal(protocol.StartParams{Vault: vault, Channels: chans, Variables: map[string][]string{}, Helper: filepath.ToSlash(e.helper), Exports: filepath.ToSlash(filepath.Join(e.root, "exports", rec.ID))})
 	}
 	if _, err := e.callPlugin(ctx, vault, rec.ID, run, protocol.MethodStart, params); err != nil {
 		e.dropPlugin(vault, rec.ID)

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/releases"
@@ -17,10 +18,10 @@ import (
 )
 
 // Reasons shown by Touch ID when files on disk are trusted as they are.
-const (
-	adoptReason      = "Trust the plugins, network rules and settings already on this Mac. This is asked once, after an update"
-	adoptAgainReason = "Trust the plugins, network rules and settings on this Mac again. They were trusted before: if you did not reset Credential Vault, cancel"
-	trustReason      = "Trust the changed plugin, network rule and settings files on this Mac as they are now"
+var (
+	adoptReason      = "Trust the plugins, network rules and settings already on " + device.This + ". This is asked once, after an update"
+	adoptAgainReason = "Trust the plugins, network rules and settings on " + device.This + " again. They were trusted before: if you did not reset Credential Vault, cancel"
+	trustReason      = "Trust the changed plugin, network rule and settings files on " + device.This + " as they are now"
 )
 
 // StateKeys returns the keyring that authenticates the data files. The
@@ -75,7 +76,7 @@ func (e *Engine) adoptState(ctx context.Context, vault string) error {
 		return fmt.Errorf("engine: trust files: %w", err)
 	}
 	if res != biometric.Approved {
-		return fmt.Errorf("engine: the files on this Mac were not trusted (approval %s), so the vault stays locked", res)
+		return fmt.Errorf("engine: the files on "+device.This+" were not trusted (approval %s), so the vault stays locked", res)
 	}
 	files, err := e.sealAll()
 	if err != nil {

@@ -100,7 +100,9 @@ func prepareDisk(ctx context.Context, key []byte) error {
 		} else {
 			say("formatting a new LUKS2 data disk")
 		}
-		if err := cryptsetup(ctx, key, "luksFormat", "--type", "luks2", "--pbkdf", "pbkdf2", "--batch-mode", "--key-file=-", diskDevice); err != nil {
+		// The key is 32 random bytes, so stretching it adds no safety. Without
+		// a fixed count cryptsetup aims at 2 s, paid again at every unlock.
+		if err := cryptsetup(ctx, key, "luksFormat", "--type", "luks2", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000", "--batch-mode", "--key-file=-", diskDevice); err != nil {
 			return err
 		}
 	}

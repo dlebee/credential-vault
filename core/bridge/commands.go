@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
 	"sort"
 	"strings"
@@ -478,7 +479,7 @@ func (b *Bridge) unlockAdopt(ctx context.Context, args json.RawMessage) (any, er
 	}
 	if err := b.core.AdoptUnlockRule(ctx); err != nil {
 		if errors.Is(err, engine.ErrMoveDisabled) {
-			return nil, errf("The move to the new unlock settings is turned off on this Mac.")
+			return nil, errf("The move to the new unlock settings is turned off on %s.", device.This)
 		}
 		return nil, mapApprove(err)
 	}
@@ -1448,7 +1449,7 @@ func mapUserErr(err error) error {
 		return errf("Add another unlock method and make it the default first.")
 	}
 	if errors.Is(err, vaults.ErrWrongCode) {
-		return errf("That recovery code does not match this Mac.")
+		return errf("That recovery code does not match %s.", device.This)
 	}
 	if errors.Is(err, vaults.ErrNotApproved) || errors.Is(err, mcp.ErrNotApproved) {
 		return errf("Not approved. Nothing was changed.")

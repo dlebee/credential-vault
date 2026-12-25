@@ -10,10 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
-// Use makes a new home folder and points HOME at it. Go keeps its toolchain
+// Use makes a new home folder and points HOME (on Windows, USERPROFILE too) at it. Go keeps its toolchain
 // and caches, so tests started by go test can still build. Call remove when the program ends.
 func Use() (remove func(), err error) {
 	names := []string{"GOROOT", "GOPATH", "GOMODCACHE", "GOCACHE"}
@@ -31,8 +32,27 @@ func Use() (remove func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Setenv("HOME", dir); err != nil {
-		return nil, err
+	for _, name := range []string{"HOME", "USERPROFILE"} { // Windows asks for the second
+		if err := os.Setenv(name, dir); err != nil {
+			return nil, err
+		}
+	}
+	if runtime.GOOS == "windows" {
+		// The fake VM starts the plugins' daemons here, under the names they
+		// have in the guest, without .exe: "." lets a name be the whole name.
+		if err := os.Setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD;."); err != nil {
+			return nil, err
+		}
 	}
 	return func() { _ = os.RemoveAll(dir) }, nil
+}
+
+// TempRoot is where tests make a folder that sockets go in: a socket's path
+// must be short, and macOS' own temporary folder is long. Windows has no
+// /tmp; there it is the usual temporary folder.
+func TempRoot() string {
+	if runtime.GOOS == "windows" {
+		return os.TempDir()
+	}
+	return "/tmp"
 }

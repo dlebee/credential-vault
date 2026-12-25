@@ -3,6 +3,8 @@ package mcp
 import (
 	"fmt"
 	"regexp"
+
+	"github.com/dlebee/credential-vault/core/device"
 )
 
 // mcpVersion is the serverInfo version the old server advertised.
@@ -12,7 +14,7 @@ const mcpVersion = "1"
 // initialize echoes a known asked version; otherwise it answers 2025-06-18.
 var mcpProtocols = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
-const mcpInstructions = "credential-vault keeps the user's cloud, cluster and git credentials in locked vaults on this Mac. " +
+var mcpInstructions = "credential-vault keeps the user's cloud, cluster and git credentials in locked vaults on " + device.This + ". " +
 	"These tools show which vaults exist, what each can reach (account names, Kubernetes contexts, git hosts) and whether it is open. " +
 	"They never return credentials, tokens or command output. unlock_vault asks the user to approve with their primary unlock method (or the one named in method), " +
 	"showing your paired name and your reason in quotes: give a short, honest reason naming what you will run. " +
@@ -57,7 +59,7 @@ var Tools = []Tool{
 	{Name: "unlock_vault",
 		Desc: "Ask the user to unlock a vault. The approval prompt shows: credential-vault is trying to unlock vault “<vault>” for <N> minutes because <your paired name> asked: “<reason>”. " +
 			"Waits up to 60 seconds for the approval. Returns result unlocked (with until), already-open, denied, timeout, cancelled, busy or paused. " +
-			"The vault opens for the user's tools on this Mac (kubectl, git) until its window ends. Never returns credentials.",
+			"The vault opens for the user's tools on " + device.This + " (kubectl, git) until its window ends. Never returns credentials.",
 		Schema: obj(map[string]any{"vault": pVault,
 			"reason":  map[string]any{"type": "string", "maxLength": 300, "description": "What you will do, in a few words, e.g. \"run kubectl get pods in prod-eu\". Shown to the user in quotes, cut to 100 characters."},
 			"minutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "A shorter window than the vault's own (optional). Never longer."},

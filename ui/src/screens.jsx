@@ -25,9 +25,11 @@ import {
 } from "./format.js";
 import { FINGERPRINT_ERROR, keepOpenLabel, normalizeDuration, withStoredOption } from "./errors.js";
 import { href } from "./routes.js";
+import { onWindows } from "./shell.js";
 import { Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
   CopyButton,
+  CatalogIcon,
   Empty,
   ErrorBox,
   Loading,
@@ -210,6 +212,7 @@ function methodRows(options) {
   return ["touchid", "macpassword", "fido2", "passkey"]
     .map((kind) => methods.find((m) => pick(m, "kind", "Kind") === kind))
     .filter(Boolean)
+    .filter((m) => !onWindows() || pick(m, "kind", "Kind") !== "macpassword") // never there
     .map((m) => {
       const kind = pick(m, "kind", "Kind");
       const plain = pick(m, "name", "Name") || kind;
@@ -609,10 +612,18 @@ export function PluginsScreen({
       <TabPanel labelledBy={vaultTabId(name, screen)}>
         {vaultState(vault) !== "open" ? (
           <UnlockCard vault={vault} pending={pending} onUnlock={onUnlock} />
+        ) : plugins.length === 0 ? (
+          <div class="empty-plugins">
+            <CatalogIcon />
+            <h2 class="h">No plugins in this vault yet</h2>
+            <p>A plugin puts a tool's credentials in this vault, so you can use the tool without the credentials leaving it.</p>
+            <a href={href("DCatalog", name)} class="btn p">
+              Add plugin
+            </a>
+          </div>
         ) : (
           <>
             <div class="plugin-tabs">
-              {plugins.length === 0 ? <Empty text="No plugins in this vault yet." /> : null}
               {plugins.map((p) => {
                 const id = pluginId(p);
                 const on = id === (rec && pluginId(rec));
@@ -2577,6 +2588,10 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimar
     return "";
   };
   const keyCount = methods.filter((m) => pick(m, "kind", "Kind") === "fido2").length;
+  // The default comes first; security keys are one method, so they move together.
+  const top = ruleFormat && ruleCount > 0 && inRule.has(primary) ? methods.find((m) => pick(m, "id", "ID") === primary) : null;
+  const isTop = (m) => !!top && (m === top || (pick(top, "kind", "Kind") === "fido2" && pick(m, "kind", "Kind") === "fido2"));
+  const ordered = [...methods.filter(isTop), ...methods.filter((m) => !isTop(m))];
   // Adding a security key is its own flow, apart from setup and other methods.
   if (keyFlow && keyFlow.flow) {
     return (
@@ -2666,7 +2681,7 @@ export function UnlockScreen({ unlock, loading, pending, onMove, onAdd, onPrimar
               </p>
             ) : null}
             <ul class="um-list" aria-label="Unlock methods" role="list">
-              {methods.map((m) => {
+              {ordered.map((m) => {
                 const id = pick(m, "id", "ID");
                 const kind = pick(m, "kind", "Kind");
                 if (kind === "fido2") {

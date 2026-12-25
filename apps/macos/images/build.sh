@@ -114,7 +114,7 @@ build_arch() { # alpine-arch goarch kernel-out
            drivers/char/hw_random/virtio-rng lib/crc/crc16 crypto/crc32c-cryptoapi \
            fs/mbcache fs/jbd2/jbd2 fs/ext4/ext4 fs/overlayfs/overlay \
            security/keys/encrypted-keys/encrypted-keys drivers/md/dm-mod drivers/md/dm-crypt \
-           crypto/cryptd crypto/authenc crypto/essiv arch/arm64/crypto/aes-ce-blk arch/x86/crypto/aesni-intel \
+           crypto/cryptd crypto/authenc crypto/essiv lib/crypto/gf128mul arch/arm64/crypto/aes-ce-blk arch/x86/crypto/aesni-intel \
            drivers/char/hw_random/rng-core; do
     if [ -f "$K/$m.ko.gz" ]; then
       gunzip -c "$K/$m.ko.gz" > "$R/mods/$(basename "$m").ko"
