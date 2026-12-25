@@ -286,6 +286,32 @@ func throughTheWindow(t *testing.T, exe, hello string) {
 	buddy.eval(`chrome.webview.postMessage("test:1:moveBuddy:-100:50"); ""`)
 	fromTopRight("112 62")
 	buddy.picture("buddy" + hello)
+	// The slim buddy: at once, its window as narrow as the pill, its right
+	// edge where it was, and nothing cut off.
+	vault := main.eval("location.hash")
+	size := func(to, want string) {
+		t.Helper()
+		main.eval("location.hash = '#/DSetBuddy'")
+		main.wait("Which vaults")
+		main.eval(`(() => { const e = document.querySelector("#buddy-size"); e.value = "` + to + `"; e.dispatchEvent(new Event("change", { bubbles: true })); return ""; })()`)
+		x := ""
+		for end := time.Now().Add(5 * time.Second); x != want && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			x = buddy.eval(`String(innerWidth)`)
+		}
+		if x != want {
+			t.Errorf("the %s buddy's window is %s wide, not %s", to, x, want)
+		}
+		fromTopRight("112 62")
+		if x := buddy.eval(`[...document.querySelectorAll(".buddy.bud, .buddy.bud *")].filter((e) => { const r = e.getBoundingClientRect();
+			return !e.closest(".sr-only") && !e.closest("svg") && r.width && (r.left < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1); }).map((e) => e.tagName + "." + (e.getAttribute("class") || "")).join(" ")`); x != "" {
+			t.Errorf("the %s buddy's window cuts off %s", to, x)
+		}
+		pic("buddy-settings-" + to)
+		buddy.picture("buddy" + hello + "-" + to)
+	}
+	size("slim", "48")
+	size("normal", "68")
+	main.eval("location.hash = " + fmt.Sprintf("%q", vault))
 	main.click("Lock")
 	main.wait("0 of 1 vaults open")
 	for end := time.Now().Add(5 * time.Second); strings.Contains(main.text(), "Waiting for"); time.Sleep(50 * time.Millisecond) {
