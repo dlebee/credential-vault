@@ -102,6 +102,12 @@ jobs:
             test "$tags" = "-tags=production"
           done
           ls -lR | head -40
+      - name: Install, update and remove it with an MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./packaging/windows/build-msi.ps1 -AppDir 'build/Credential Vault' -Out "$env:RUNNER_TEMP/check.msi"
+          ./packaging/windows/test-msi.ps1 "$env:RUNNER_TEMP/check.msi"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned
