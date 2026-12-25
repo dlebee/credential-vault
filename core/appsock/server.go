@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/dlebee/credential-vault/core/sockend"
 )
 
 const (
@@ -162,51 +164,52 @@ func (s *Server) serveConn(c net.Conn) {
 		return
 	}
 
-	_ = c.SetDeadline(time.Now().Add(openWait))
-	line, err := readLimitedLine(c, MaxOpenLine)
-	_ = c.SetDeadline(time.Time{})
+	conn := sockend.Conn(c)
+	_ = conn.SetDeadline(time.Now().Add(openWait))
+	line, err := readLimitedLine(conn, MaxOpenLine)
+	_ = conn.SetDeadline(time.Time{})
 	if err != nil {
 		return
 	}
 	open, err := parseOpen(line)
 	if err != nil {
-		_ = writeJSONLine(c, sshAgentReply{Error: oneLine(err.Error())})
+		_ = writeJSONLine(conn, sshAgentReply{Error: oneLine(err.Error())})
 		return
 	}
 
 	switch open.Op {
 	case opMCP:
-		_ = s.handler.MCP(s.ctx, open.Token, uc)
+		_ = s.handler.MCP(s.ctx, open.Token, conn)
 	case opSSHAgentFor:
 		sock, err := s.handler.SSHAgentFor(s.ctx, open.PublicKey)
 		if err != nil {
-			_ = writeJSONLine(c, sshAgentReply{Error: oneLine(err.Error())})
+			_ = writeJSONLine(conn, sshAgentReply{Error: oneLine(err.Error())})
 			return
 		}
 		if !filepath.IsAbs(sock) {
-			_ = writeJSONLine(c, sshAgentReply{Error: "socket is not an absolute path"})
+			_ = writeJSONLine(conn, sshAgentReply{Error: "socket is not an absolute path"})
 			return
 		}
-		_ = writeJSONLine(c, sshAgentReply{Socket: sock})
+		_ = writeJSONLine(conn, sshAgentReply{Socket: sock})
 	case opShell:
 		run, err := s.handler.Shell(s.ctx, open.Vault, open.Cols, open.Rows)
 		if err != nil {
-			_ = writeJSONLine(c, sshAgentReply{Error: oneLine(err.Error())})
+			_ = writeJSONLine(conn, sshAgentReply{Error: oneLine(err.Error())})
 			return
 		}
-		if err := writeJSONLine(c, sshAgentReply{}); err != nil {
+		if err := writeJSONLine(conn, sshAgentReply{}); err != nil {
 			return
 		}
-		_ = run(uc)
+		_ = run(conn)
 	case opStatus:
 		st, err := s.handler.Status(s.ctx)
 		if err != nil {
-			_ = writeJSONLine(c, sshAgentReply{Error: oneLine(err.Error())})
+			_ = writeJSONLine(conn, sshAgentReply{Error: oneLine(err.Error())})
 			return
 		}
-		_ = writeJSONLineMax(c, st.normalized(), MaxStatusLine)
+		_ = writeJSONLineMax(conn, st.normalized(), MaxStatusLine)
 	default:
-		_ = writeJSONLine(c, sshAgentReply{Error: "unknown op"})
+		_ = writeJSONLine(conn, sshAgentReply{Error: "unknown op"})
 	}
 }
 

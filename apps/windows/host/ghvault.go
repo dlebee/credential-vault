@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dlebee/credential-vault/core/sockend"
 )
 
 // vaultGitHub lends the release lookups an open vault's GitHub sign-in when
@@ -76,7 +78,11 @@ type socketRoute string
 func (s socketRoute) RoundTrip(req *http.Request) (*http.Response, error) {
 	t := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", string(s))
+			c, err := (&net.Dialer{}).DialContext(ctx, "unix", string(s))
+			if err != nil {
+				return nil, err
+			}
+			return sockend.Conn(c), nil
 		},
 		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 30 * time.Second,

@@ -73,6 +73,8 @@ gives those a private `AppData`, and Unix sockets do not connect in it. The app'
 - The VM's CMOS clock answers in BCD: Linux on x86 reads it so whatever the clock says about itself.
 - File modes mean nothing. Folders get access lists instead (`core/winsec`): the person may read exports, channel
   certificates and pairing codes, and connect to sockets, nothing else.
+- Windows sometimes does not tell a waiting read that the other end of a unix socket closed. Reads go through
+  `core/sockend`, which asks anew every second. TCP and pipes do not need it.
 
 ## Not there yet
 

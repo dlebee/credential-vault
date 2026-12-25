@@ -19,6 +19,7 @@ import (
 
 	"github.com/dlebee/credential-vault/apps/windows/link"
 	"github.com/dlebee/credential-vault/apps/windows/place"
+	"github.com/dlebee/credential-vault/core/sockend"
 )
 
 // defaultRoot is this person's folder in the service's.
@@ -123,6 +124,7 @@ func agentPipe(sock string) (string, func(), error) {
 				if err != nil {
 					return
 				}
+				a = sockend.Conn(a)
 				defer a.Close()
 				go func() { _, _ = io.Copy(a, c); _ = a.Close() }()
 				_, _ = io.Copy(c, a)
