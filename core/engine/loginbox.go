@@ -26,13 +26,36 @@ func (e *Engine) offerBox(url, name string) bool {
 	if (loginbox.Request{URL: url}).Validate() != nil {
 		return false
 	}
-	return e.box.Available()
+	return e.boxOffered()
+}
+
+// SetLoginBoxGetter gives the engine the way to install the login box's
+// image. get returns once it is installed, or why it is not; the app shows
+// the progress and the error. Without it, only an installed box is offered.
+func (e *Engine) SetLoginBoxGetter(get func(context.Context) error) { e.boxGetter.Store(&get) }
+
+func (e *Engine) boxOffered() bool {
+	return e.box != nil && (e.box.Available() || e.boxGetter.Load() != nil)
 }
 
 // startBoxSecret opens the box and returns at once; the rest runs in the
 // background, since making a token can outlast a plugin event. It does the
-// slow-to-fail part (the vault's key) before returning.
+// slow-to-fail part (the vault's key) before returning. A box that is not
+// installed is got first, and opens when it is there.
 func (e *Engine) startBoxSecret(vault, plugin, name, url, daemon, channel, label string) error {
+	if get := e.boxGetter.Load(); !e.box.Available() && get != nil {
+		if !e.boxGetting.CompareAndSwap(false, true) {
+			return nil // already on its way
+		}
+		go func() {
+			err := (*get)(context.Background())
+			e.boxGetting.Store(false)
+			if err == nil && e.box.Available() {
+				_ = e.startBoxSecret(vault, plugin, name, url, daemon, channel, label)
+			}
+		}()
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), BoxTokenLimit+time.Minute)
 	opened := make(chan error, 1)
 	go func() {

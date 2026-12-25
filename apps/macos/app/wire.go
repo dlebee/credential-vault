@@ -132,11 +132,12 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	vaultGh := &vaultGitHub{root: root}
 	// The throwaway login box. Its image lives in <root>/loginbox
 	// (apps/macos/images/loginbox, make install ROOT=<root>); without it
-	// neither the device-code component nor the token prompt offers it.
-	// A release build also wants the image version this app uses.
+	// the app gets the published one on first use, in dev builds too.
+	// A release build also wants the image version this app uses; a dev
+	// build takes whatever is there, such as one built locally.
 	image := boxImage(root, vaultGh.routes)
 	boxCfg := loginbox.Config{Dir: filepath.Join(root, "loginbox"), Logf: log.Printf}
-	if image != nil {
+	if appVersion != "dev" {
 		boxCfg.Ready = image.Installed
 	}
 	box := loginbox.New(boxCfg)
@@ -227,6 +228,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		_ = lock.Close()
 		return nil, err
 	}
+	eng.SetLoginBoxGetter(br.GetLoginBox)
 	mcpEng := NewMCPEngine(eng, eng.Approver())
 	srv := mcp.NewServer(mcpEng, pairs)
 
@@ -337,15 +339,10 @@ func securityKeyPort(root string) fido2port.Token {
 	return securityKeys(root)
 }
 
-// boxImage gets the login box's image on first use: release builds download
+// boxImage gets the login box's image on first use: it downloads
 // loginbox/v<boximage.Version> (Intel: loginbox-amd64/v...) from the
-// official repository (its id pinned, the release immutable, every file checked). A dev build uses a
-// locally built image (make -C apps/macos/images/loginbox install) and
-// downloads nothing.
+// official repository (its id pinned, the release immutable, every file checked).
 func boxImage(root string, signedIn func() []http.RoundTripper) bridge.BoxImage {
-	if appVersion == "dev" {
-		return nil
-	}
 	f := &boximage.Fetcher{
 		Dir:    filepath.Join(root, "loginbox"),
 		Source: officialGitHub(signedIn),

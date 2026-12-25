@@ -62,6 +62,7 @@ type BoxImage interface {
 // boxGet is the image download's state, guarded by Bridge.mu.
 type boxGet struct {
 	running     bool
+	end         chan struct{} // closed when the download ends
 	done, total int64
 	err         string
 	pushed      time.Time
@@ -144,17 +145,51 @@ func (b *Bridge) loginBoxGet(args json.RawMessage) (any, error) {
 		b.mu.Unlock()
 		return b.loginBoxView(), nil
 	}
-	b.boxGet = boxGet{running: true}
+	b.startBoxGet()
 	b.mu.Unlock()
-	go b.runBoxGet()
 	b.pushLoginBox()
 	return b.loginBoxView(), nil
+}
+
+// startBoxGet runs one download. The caller holds b.mu and none runs.
+func (b *Bridge) startBoxGet() {
+	b.boxGet = boxGet{running: true, end: make(chan struct{})}
+	go b.runBoxGet(b.boxGet.end)
+}
+
+// GetLoginBox installs the box's image and returns when it is there, or why
+// it is not. It joins a download that already runs. The engine calls it for
+// a plugin's token (engine.SetLoginBoxGetter); the UI shows the progress.
+func (b *Bridge) GetLoginBox(ctx context.Context) error {
+	if b.box == nil || b.boxImage == nil {
+		return loginbox.ErrUnavailable
+	}
+	if b.box.Available() {
+		return nil
+	}
+	b.mu.Lock()
+	if !b.boxGet.running {
+		b.startBoxGet()
+	}
+	end := b.boxGet.end
+	b.mu.Unlock()
+	b.pushLoginBox()
+	select {
+	case <-end:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if !b.box.Available() {
+		return loginbox.ErrUnavailable
+	}
+	return nil
 }
 
 // boxGetTimeout bounds one download.
 const boxGetTimeout = 2 * time.Hour
 
-func (b *Bridge) runBoxGet() {
+func (b *Bridge) runBoxGet(end chan struct{}) {
+	defer close(end)
 	ctx, cancel := context.WithTimeout(context.Background(), boxGetTimeout)
 	defer cancel()
 	err := b.boxImage.Fetch(ctx, func(p boximage.Progress) {

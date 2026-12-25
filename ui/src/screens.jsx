@@ -1,6 +1,6 @@
 import { StepFlow, approveTitle } from "./stepflow.jsx";
 import { AddSecurityKey } from "./addkey.jsx";
-import { SecretWait } from "./components/components.jsx";
+import { BoxGetting, SecretWait } from "./components/components.jsx";
 import { createContext } from "preact";
 import { authName, waitingFor, withMethod } from "./authname.js";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -673,6 +673,7 @@ export function PluginsScreen({
                 {loading ? <Loading text="Loading plugin…" /> : null}
                 {viewError ? <ErrorBox text={viewError} onDismiss={onDismissError} recovery={viewError === FINGERPRINT_ERROR} /> : null}
                 {secretWait ? <SecretWait /> : null}
+                <BoxGetting key={pluginId(rec)} box={loginBox} view={view} />
                 {view ? <PluginScreen tree={view} onEvent={onEvent} loginBox={loginBox} /> : null}
                 <p class="mut" style={{ margin: 0, fontSize: "12px" }}>
                   Everything inside the box is drawn by the plugin from the shared component set. The app draws the rest.

@@ -690,6 +690,29 @@ function BoxButton({ box, url, code }) {
   );
 }
 
+// BoxGetting shows the throwaway browser's download over a plugin that asks
+// for a token: the browser opens by itself when it is there. A device code
+// shows its own (BoxButton). An error shows only for a download seen here.
+export function BoxGetting({ box, view }) {
+  const seen = useRef(false);
+  if (!box) return null;
+  if (box.getting) seen.current = true;
+  if (JSON.stringify(view || null).includes('"deviceCode"')) return null;
+  if (box.getting) {
+    return (
+      <div class="cv-text muted" role="status">
+        {"Getting the throwaway browser" + (box.total ? " (" + bytesText(box.done) + " of " + bytesText(box.total) + ")" : "") + ". It opens when it is ready."}
+      </div>
+    );
+  }
+  if (!seen.current || !box.getError) return null;
+  return (
+    <div class="cv-text error" role="alert">
+      {box.getError}
+    </div>
+  );
+}
+
 export function DeviceCode({ url, code, expiresAt, nextCheckAt, every, box }) {
   const [copied, setCopied] = useState(false);
   const [shownAt] = useState(() => Date.now());

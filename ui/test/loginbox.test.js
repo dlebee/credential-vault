@@ -176,3 +176,23 @@ describe("loginBoxFor", () => {
     expect(calls[1]).toEqual(["loginbox.close", {}]);
   });
 });
+
+describe("throwaway browser download over a token sign-in", () => {
+  it("shows progress, then an error only for a download seen there", async () => {
+    const { render, h } = await import("preact");
+    const { BoxGetting } = await import("../src/components/components.jsx");
+    const root = document.createElement("div");
+    const token = { stack: [{ button: { id: "x", label: "Create one in a throwaway browser" } }] };
+    const show = (box, view = token) => render(h(BoxGetting, { box, view }), root);
+    show({ available: false, getError: "An old error." });
+    expect(text(root)).toBe("");
+    show({ available: false, getting: true, done: 34_000_000, total: 340_000_000 });
+    expect(text(root)).toBe("Getting the throwaway browser (34 MB of 340 MB). It opens when it is ready.");
+    show({ available: false, getting: true }, { deviceCode: { code: "AB12" } });
+    expect(text(root)).toBe("");
+    show({ available: false, getError: "The download stopped." });
+    expect(text(root)).toBe("The download stopped.");
+    show({ available: true, getError: "" });
+    expect(text(root)).toBe("");
+  });
+});

@@ -4,8 +4,10 @@ package engine_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,5 +101,50 @@ func TestAskSecretViaLoginBox(t *testing.T) {
 				t.Fatal("the token reached the audit log")
 			}
 		}
+	}
+}
+
+// A box that is not installed is offered when the app can get it: asking
+// gets it once, and it opens by itself when it is there.
+func TestAskSecretGetsTheLoginBox(t *testing.T) {
+	h := newHarness(t)
+	h.createAndUnlock()
+	if err := h.installHello(h.dist); err != nil {
+		t.Fatal(err)
+	}
+	var gets atomic.Int32
+	gate := make(chan error)
+	h.eng.SetLoginBoxGetter(func(context.Context) error {
+		gets.Add(1)
+		return <-gate
+	})
+	click := func() {
+		t.Helper()
+		view, err := h.eng.PluginEvent(context.Background(), "prod", "hello", protocol.UIParams{Kind: protocol.UIClick, ID: "ask-secret-box"})
+		if err != nil || !strings.Contains(string(view), "opened") {
+			t.Fatalf("%v %s", err, view)
+		}
+	}
+	click()
+	click() // a second click while it is on its way asks for nothing more
+	gate <- errors.New("no network")
+	time.Sleep(50 * time.Millisecond)
+	if n := len(h.box.TokenRequests()); n != 0 || gets.Load() != 1 {
+		t.Fatalf("%d boxes opened, %d gets", n, gets.Load())
+	}
+	click()
+	h.box.Token = "box-made-token"
+	h.box.Avail = true
+	gate <- nil
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if got, _ := os.ReadFile(h.secretOut); string(got) == "box-made-token" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the token did not arrive")
+		}
+	}
+	if gets.Load() != 2 {
+		t.Fatalf("%d gets", gets.Load())
 	}
 }

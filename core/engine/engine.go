@@ -163,6 +163,8 @@ type Engine struct {
 	hyper        vm.Hypervisor
 	prompt       prompt.Prompter
 	box          loginbox.Box
+	boxGetter    atomic.Pointer[func(context.Context) error]
+	boxGetting   atomic.Bool
 	daemonFile   func(plugin, daemon, installedPath string) (string, error)
 	helper       string
 	home         func() (string, error)

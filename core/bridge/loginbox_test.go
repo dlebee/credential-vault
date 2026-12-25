@@ -321,3 +321,30 @@ func TestLoginBoxGetWithoutASource(t *testing.T) {
 		t.Fatalf("get %v", r)
 	}
 }
+
+// The engine's way in: GetLoginBox joins a running download and returns when
+// it ends.
+func TestGetLoginBoxWaitsForTheImage(t *testing.T) {
+	box := &fakeBox{}
+	img := &fakeImage{box: box, gate: make(chan struct{})}
+	b, err := bridge.New(bridge.Config{Core: newStub(), ActivityEvery: -1, LoginBox: box, BoxImage: img})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	mem := bridge.NewMemory()
+	t.Cleanup(mem.Close)
+	if err := b.Attach(mem); err != nil {
+		t.Fatal(err)
+	}
+	call(t, mem, "1", "loginbox.get", "")
+	got := make(chan error, 1)
+	go func() { got <- b.GetLoginBox(context.Background()) }()
+	img.gate <- struct{}{}
+	if err := <-got; err != nil || !box.Available() || img.calls != 1 {
+		t.Fatalf("%v, %d fetches", err, img.calls)
+	}
+	if err := b.GetLoginBox(context.Background()); err != nil || img.calls != 1 {
+		t.Fatalf("installed: %v, %d fetches", err, img.calls)
+	}
+}

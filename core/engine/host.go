@@ -105,9 +105,10 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 	case "macHookup":
 		return e.hostMacHookup(ctx, vault, plugin, m, req)
 	case "loginBox":
-		// Whether the throwaway login box is installed, so a plugin shows
-		// its "Create one in a throwaway browser" button only when it works.
-		return marshalResp(req.ID, map[string]bool{"available": e.box != nil && e.box.Available()}, 0, "")
+		// Whether the throwaway login box is installed or can be got, so a
+		// plugin shows its "Create one in a throwaway browser" button only
+		// when it works.
+		return marshalResp(req.ID, map[string]bool{"available": e.boxOffered()}, 0, "")
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "method not found")
 	}

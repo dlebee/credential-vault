@@ -15,7 +15,7 @@ plugins/cloudflare/
 
 ## Sign-in
 
-An API token, a user's or an account's, typed in the app's own prompt. The daemon checks it with Cloudflare, then keeps it in `CV_DATA_DIR/token` (0600) on the vault's disk. It is never in a view, a log or an audit field. The throwaway browser opens Cloudflare's page for a new token with the permissions of its "Edit Cloudflare Workers" template filled in, as far as that page's address can name them: Workers scripts, KV, routes and R2, and reading the account's settings. Add D1, Pages, Workers Tail and others there if you use them.
+An API token, a user's or an account's, typed in the app's own prompt. The daemon checks it with Cloudflare, then keeps it in `CV_DATA_DIR/token` (0600) on the vault's disk. It is never in a view, a log or an audit field. **Create one in a throwaway browser** does it without your own browser: sign in there, create the token, paste it in the bar and send it to the vault. It opens Cloudflare's page for a new token with the permissions of its "Edit Cloudflare Workers" template filled in, as far as that page's address can name them: Workers scripts, KV, routes and R2, and reading the account's settings. Add D1, Pages, Workers Tail and others there if you use them.
 
 ## wrangler on the computer
 

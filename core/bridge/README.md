@@ -199,5 +199,7 @@ to the link, never required. One box is open at a time. It closes when the
 person closes its window or presses Cancel in it, when the plugin's view no
 longer shows the code, when the vault locks, and after 15 minutes. Every
 open and close is pushed as `loginbox.changed` with `{available, open,
-vault, plugin}`.
+vault, plugin}`. When a plugin asks for a token through a box that is not
+installed yet, the engine gets the image through `Bridge.GetLoginBox`, so the
+same events show that download.
 

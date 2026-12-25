@@ -293,6 +293,7 @@ func start(cfg Config) (_ *app, err error) {
 	if err != nil {
 		return nil, err
 	}
+	a.eng.SetLoginBoxGetter(a.br.GetLoginBox)
 	if err := a.br.Attach(a); err != nil {
 		return nil, err
 	}
