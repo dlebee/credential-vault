@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/dlebee/credential-vault/core/dirsync"
+	"github.com/dlebee/credential-vault/core/sockend"
 )
 
 const (
@@ -146,7 +147,7 @@ func listenUnix(path string) (net.Listener, error) {
 		os.Remove(path)
 		return nil, fmt.Errorf("channels: chmod socket: %w", err)
 	}
-	return ln, nil
+	return sockend.Listener(ln), nil
 }
 
 func removeStale(path string) error {

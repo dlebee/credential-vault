@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/dlebee/credential-vault/core/sockend"
 )
 
 const (
@@ -146,7 +148,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return parseStatusReply(line)
 }
 
-func (c *Client) dial(ctx context.Context) (*net.UnixConn, error) {
+func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -158,12 +160,7 @@ func (c *Client) dial(ctx context.Context) (*net.UnixConn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("appsock: dial: %w", err)
 	}
-	uc, ok := nc.(*net.UnixConn)
-	if !ok {
-		nc.Close()
-		return nil, errors.New("appsock: not a unix connection")
-	}
-	return uc, nil
+	return sockend.Conn(nc), nil
 }
 
 func writeOpen(ctx context.Context, conn net.Conn, v any) error {

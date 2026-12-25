@@ -28,6 +28,7 @@ import (
 	"github.com/dlebee/credential-vault/core/channels"
 	fakevm "github.com/dlebee/credential-vault/core/fakes/vm"
 	portvm "github.com/dlebee/credential-vault/core/ports/vm"
+	"github.com/dlebee/credential-vault/core/sockend"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 	"github.com/dlebee/credential-vault/spec/wire"
@@ -899,7 +900,7 @@ func dialRaw(t *testing.T, ch protocol.Channel) net.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c
+	return sockend.Conn(c)
 }
 
 func expectClosed(t *testing.T, ch protocol.Channel) {

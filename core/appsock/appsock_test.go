@@ -591,6 +591,29 @@ func TestShellOp(t *testing.T) {
 	}
 }
 
+// An answered connection leaves the server's list, or the list only grows.
+func TestAnsweredConnectionIsForgotten(t *testing.T) {
+	path, s := listenFake(t, &fakeHandler{status: Status{Version: "ok"}})
+	c, err := Dial(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		s.mu.Lock()
+		n := len(s.conns)
+		s.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d connections kept", n)
+		}
+	}
+}
+
 // closedByPeer reports a write that failed because the other end closed.
 func closedByPeer(err error) bool {
 	return errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) ||
