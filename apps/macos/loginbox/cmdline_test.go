@@ -11,11 +11,11 @@ import (
 
 func TestCmdline(t *testing.T) {
 	got := cmdline(port.Request{URL: "https://github.com/login/device", Code: "ABCD-1234"}, 2)
-	want := "console=hvc0 quiet cvmode=device cvurl=https://github.com/login/device cvcode=ABCD-1234"
+	want := "console=hvc0 quiet ipv6.disable=1 cvmode=device cvurl=https://github.com/login/device cvcode=ABCD-1234"
 	if got != want {
 		t.Fatalf("cmdline = %q", got)
 	}
-	if got := cmdline(port.Request{URL: "https://example.com/"}, 1); got != "console=hvc0 quiet cvmode=device cvurl=https://example.com/ cvscale=1" {
+	if got := cmdline(port.Request{URL: "https://example.com/"}, 1); got != "console=hvc0 quiet ipv6.disable=1 cvmode=device cvurl=https://example.com/ cvscale=1" {
 		t.Fatalf("cmdline = %q", got)
 	}
 }
@@ -54,7 +54,7 @@ func TestAvailable(t *testing.T) {
 func TestTokenCmdline(t *testing.T) {
 	key := strings.Repeat("A", 43) + "="
 	got := tokenCmdline(port.TokenRequest{URL: "https://cloud.linode.com/profile/tokens", Label: "Linode CLI", Key: key}, 2)
-	want := "console=hvc0 quiet cvmode=token cvurl=https://cloud.linode.com/profile/tokens cvkey=" + key + " cvlabel=Linode_CLI"
+	want := "console=hvc0 quiet ipv6.disable=1 cvmode=token cvurl=https://cloud.linode.com/profile/tokens cvkey=" + key + " cvlabel=Linode_CLI"
 	if got != want {
 		t.Fatalf("tokenCmdline = %q", got)
 	}
