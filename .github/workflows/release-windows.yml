@@ -2,8 +2,9 @@
 # windows/v0.1.0-rc.1, also on a pull request's branch, publishes a prerelease.
 #
 #   app      windows.yml: tests and builds, with no access to signing
-#   sign     signs the three programs with Azure Trusted Signing
-#   publish  a GitHub Release with the zip and SHA256SUMS
+#   sign     signs the three programs with Azure Trusted Signing, packs them in
+#            an MSI and signs that too
+#   publish  a GitHub Release with the MSI, a zip and SHA256SUMS
 #
 # Azure trusts this repository's environment "release-windows" (a federated
 # credential: no secret is stored) and only windows/v* tags may use that
@@ -113,6 +114,14 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path 'build/Credential Vault' -DestinationPath "dist/credential-vault-$env:VERSION-windows-amd64.zip"
 
+      - name: Build and sign the MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = "dist/credential-vault-$env:VERSION-windows-amd64.msi"
+          ./packaging/windows/build-msi.ps1 -AppDir 'build/Credential Vault' -Out $msi
+          ./packaging/windows/sign-file.ps1 $msi
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
@@ -138,12 +147,13 @@ jobs:
           set -euo pipefail
           case "$VERSION" in *-*) pre=true ;; *) pre=false ;; esac
           cd dist
+          test -s "credential-vault-$VERSION-windows-amd64.msi"
           test -s "credential-vault-$VERSION-windows-amd64.zip"
-          sha256sum -- *.zip > SHA256SUMS
+          sha256sum -- *.msi *.zip > SHA256SUMS
           cat > "$RUNNER_TEMP/notes.md" <<'EOF2'
-          Unzip it and start **Credential Vault.exe**. Windows asks for an administrator once, to set up the app's protected service. Windows 11, Home included, on an Intel or AMD processor. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md.
+          Download and open the **.msi**. Windows asks for an administrator, to set up the app's protected service. A newer one updates the app, and Windows Settings → Apps removes it; your vaults stay both times. The .zip is the same app without an installer: unzip it and start Credential Vault.exe. Windows 11, Home included, on an Intel or AMD processor. Plugins install from their own releases in this repository. Known risks: see docs/known-risks.md.
           EOF2
           # Never Latest: the Mac app's release is, and it is what that app and its notes look for.
-          gh release create "$GITHUB_REF_NAME" ./*.zip SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag \
+          gh release create "$GITHUB_REF_NAME" ./*.msi ./*.zip SHA256SUMS -R "$GITHUB_REPOSITORY" --verify-tag \
             --latest=false --prerelease="$pre" \
             --title "credential-vault $VERSION for Windows" --notes-file "$RUNNER_TEMP/notes.md"

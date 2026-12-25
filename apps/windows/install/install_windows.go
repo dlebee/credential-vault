@@ -177,6 +177,9 @@ func (l Layout) Install(from string) (restart bool, err error) {
 	if err := l.copyProgram(from); err != nil {
 		return false, err
 	}
+	if err := l.dropDev(); err != nil {
+		return false, err
+	}
 	if err := l.refreshAz(); err != nil {
 		return false, err
 	}
@@ -276,6 +279,20 @@ func (l Layout) copyProgram(from string) error {
 	})
 }
 
+// dropDev takes away what only a development version carries, once a released
+// one is in its place: the service uses the plugins and the throwaway browser
+// it finds there.
+func (l Layout) dropDev() error {
+	v, err := os.ReadFile(filepath.Join(l.Program, VersionTxt))
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(string(v), "dev") {
+		return nil
+	}
+	return errors.Join(os.RemoveAll(filepath.Join(l.Program, PluginsDir)), os.RemoveAll(filepath.Join(l.Program, ImagesDir, "loginbox")))
+}
+
 func setProgramACL(dir string) error {
 	if err := setACL(dir, windows.SE_FILE_OBJECT, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"); err != nil {
 		return fmt.Errorf("the program folder: %w", err)
@@ -359,6 +376,16 @@ func (l Layout) drop(m *mgr.Mgr) error {
 // Remove takes the service and the program away. The vaults stay unless
 // everything is true.
 func (l Layout) Remove(everything bool) error {
+	err := errors.Join(l.Leave(), os.RemoveAll(l.Program))
+	if everything {
+		err = errors.Join(err, os.RemoveAll(l.Data))
+	}
+	return err
+}
+
+// Leave takes away all that Install made except the program's own files, which
+// Windows Installer removes when it put them there. The vaults stay.
+func (l Layout) Leave() error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -370,9 +397,13 @@ func (l Layout) Remove(everything bool) error {
 	if l.StartMenu != "" {
 		_ = os.Remove(l.shortcutPath())
 	}
-	err = errors.Join(l.dropAz(), os.RemoveAll(l.Program))
-	if everything {
-		err = errors.Join(err, os.RemoveAll(l.Data))
-	}
+	err = errors.Join(l.dropAz(), os.RemoveAll(l.azDir()), os.RemoveAll(filepath.Join(l.Program, PluginsDir)))
+	// What replace put aside. Windows deletes one still in use at its next start.
+	_ = filepath.WalkDir(l.Program, func(p string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() && strings.Contains(e.Name(), ".old-") {
+			_ = os.Remove(p)
+		}
+		return nil
+	})
 	return err
 }

@@ -11,6 +11,9 @@ Section 1 already worked in a Windows 11 Home test VM; it has not run on a real 
 3. Press it again and answer **Yes**. The app comes back by itself and shows first-run setup. If Virtual Machine Platform
    was off, it asks for a restart first.
 
+Or with the MSI: open it, answer **Yes** once, press Finish, and the app opens. Open a newer one with the app running:
+it closes by itself, no restart of Windows is asked for, and your vaults are still there.
+
 ## 2. Windows Hello
 
 1. Write down the recovery code, choose **Windows Hello**, and confirm the prompts. They name Credential Vault.
@@ -43,6 +46,7 @@ Section 1 already worked in a Windows 11 Home test VM; it has not run on a real 
 
 ## 6. Removal (administrator PowerShell)
 
+From the MSI: Windows Settings, Apps, Credential Vault, Uninstall. The vaults stay. From the zip:
 `& "$env:ProgramFiles\Credential Vault\cv-service.exe" remove` keeps the vaults; `remove -all` deletes them too.
 Afterwards the system PATH no longer has `Credential Vault\bin`.
 

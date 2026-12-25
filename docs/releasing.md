@@ -44,7 +44,7 @@ git tag windows/v0.1.0
 git push origin windows/v0.1.0
 ```
 
-The `release-windows` workflow tests and builds the app, checks that no plugins and no test hooks are in it, signs its three programs with Azure Trusted Signing, and publishes a `.zip` and `SHA256SUMS`. It is never marked Latest: that stays the Mac app's release. The runners cannot start VMs, so first run the `vmtest` tests on a PC (`apps/windows/README.md`).
+The `release-windows` workflow tests and builds the app, checks that no plugins and no test hooks are in it, signs its three programs with Azure Trusted Signing, packs them in an `.msi` and signs that too, and publishes it with a `.zip` and `SHA256SUMS`. An MSI knows only numbers: `0.2.0-rc.1` installs as 0.2.0, and the real 0.2.0 replaces it. It is never marked Latest: that stays the Mac app's release. The runners cannot start VMs, so first run the `vmtest` tests on a PC (`apps/windows/README.md`).
 
 ## Checking the published plugins
 

@@ -77,5 +77,7 @@ gives those a private `AppData`, and Unix sockets do not connect in it. The app'
 ## Not there yet
 
 - Only released versions are signed (`docs/releasing.md`). Setup does not check who made the copy it installs.
-- No updates of itself. Starting a newer copy offers "Finish the update".
+- No updates of itself. A newer MSI updates it; so does starting a newer copy from the zip ("Finish the update").
+- The MSI (`packaging/windows/`) only places the files. The service comes from the same code as from the zip
+  (`cv-service msi-install`). `packaging/windows/test-msi.ps1` tries an MSI on a test machine, and the pipeline runs it.
 - The Mac's unlock with the account password has no counterpart.

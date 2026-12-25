@@ -7,6 +7,8 @@
 //	cv-service install <folder>  copies the app from folder and makes the service (administrator)
 //	cv-service remove [-all]     takes it away; -all deletes every vault too (administrator)
 //	cv-service az-path           puts the app's az first on the system PATH (administrator)
+//	cv-service msi-install       the MSI's half of install: it has placed the files already
+//	cv-service msi-remove        and of remove: it takes them away itself
 //	cv-service check             says what is missing
 package main
 
@@ -71,6 +73,16 @@ func run(args []string) int {
 		}
 	case "remove":
 		if err := l.Remove(len(args) == 2 && args[1] == "-all"); err != nil {
+			return fail(err)
+		}
+	case "msi-install":
+		// Not restartCode: to Windows Installer that is a failure. The app
+		// itself says when Windows must restart.
+		if _, err := l.Install(l.Program); err != nil {
+			return fail(err)
+		}
+	case "msi-remove":
+		if err := l.Leave(); err != nil {
 			return fail(err)
 		}
 	case install.AzArg:
