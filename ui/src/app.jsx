@@ -194,6 +194,10 @@ export function App({ bridge }) {
       if (v) setReminder({ ...v });
       refreshVaults().catch(() => {});
     });
+    // The other window saved settings: the buddy follows its own at once.
+    const offSettings = bridge.on("settings.changed", (data) => {
+      if (data) setSettings(data);
+    });
     const offPending = bridge.on("approval.pending", (data) => {
       setApproval(data || {});
     });
@@ -220,6 +224,7 @@ export function App({ bridge }) {
       offView();
       offTick();
       offRemind();
+      offSettings();
       offPending();
       offDone();
       if (media && media.removeEventListener) media.removeEventListener("change", onScheme);

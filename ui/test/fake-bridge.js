@@ -481,9 +481,11 @@ export function createFakeBridge(overrides = {}) {
         return state.settings;
       case "settings.general":
         state.settings.general = args;
+        emit("settings.changed", structuredClone(state.settings));
         return state.settings.general;
       case "settings.buddy":
         state.settings.buddy = args;
+        emit("settings.changed", structuredClone(state.settings));
         return state.settings.buddy;
       case "mcp.state":
         return state.mcp;

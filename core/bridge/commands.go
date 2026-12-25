@@ -1146,6 +1146,7 @@ func (b *Bridge) settingsGeneral(args json.RawMessage) (any, error) {
 	if err := b.applyLimits(s); err != nil {
 		return nil, err
 	}
+	b.settingsChanged(s)
 	return s.General, nil
 }
 
@@ -1165,7 +1166,14 @@ func (b *Bridge) settingsBuddy(args json.RawMessage) (any, error) {
 	if err := b.applyLimits(s); err != nil {
 		return nil, err
 	}
+	b.settingsChanged(s)
 	return s.Buddy, nil
+}
+
+// settingsChanged tells every window the saved settings: the buddy is a
+// window of its own and does not see what the main one saved.
+func (b *Bridge) settingsChanged(s Settings) {
+	b.send(Event{Event: "settings.changed", Data: s})
 }
 
 func (b *Bridge) applyLimits(s Settings) error {
