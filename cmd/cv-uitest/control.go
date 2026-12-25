@@ -28,6 +28,7 @@ func (h *harness) controlHandler() http.Handler {
 	mux.HandleFunc("/__test/channels", h.handleChannels)
 	mux.HandleFunc("/__test/github/approve", h.handleGitHubApprove)
 	mux.HandleFunc("/__test/entra/approve", h.handleEntraApprove)
+	mux.HandleFunc("/__test/cloudflare/approve", h.handleCloudflareApprove)
 	mux.HandleFunc("/__test/approval", h.handleApproval)
 	mux.HandleFunc("/__test/nobiometry", h.handleNoBiometry)
 	mux.HandleFunc("/__test/nopassword", h.handleNoPassword)
@@ -259,6 +260,22 @@ func (h *harness) handleGitHubApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Inet.ApproveGitHub(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (h *harness) handleCloudflareApprove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.Inet == nil {
+		http.Error(w, "internet fake is not running", http.StatusInternalServerError)
+		return
+	}
+	if err := h.Inet.ApproveCloudflare(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

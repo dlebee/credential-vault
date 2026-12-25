@@ -13,7 +13,7 @@ git push origin plugins/git/v0.1.0
 
 The `release-plugin` workflow checks that the tag's version matches the manifest, runs `make -C plugins/<id> dist` twice and fails unless both builds are byte-identical, checks `SHA256SUMS` (every file listed, nothing extra, no placeholder digest left), and publishes the files as the release's assets. Plugin releases are never marked Latest, so the repository's Latest release stays the app.
 
-The official plugins are kubernetes, azure-cli, github-cli, git, digitalocean and linode.
+The official plugins are kubernetes, azure-cli, github-cli, git, digitalocean, linode and wrangler.
 
 ## 2. The app
 

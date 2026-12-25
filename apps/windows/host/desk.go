@@ -33,7 +33,8 @@ const (
 	opDesktopInstall   = "claudedesktop.install"
 	opDesktopInstalled = "claudedesktop.installed"
 
-	opAzPath = "az.path"
+	opAzPath      = "az.path"
+	opWranglerEnv = "wrangler.env"
 
 	opBrowser = "browser.show" // a stream: the throwaway browser's screen
 )
@@ -231,6 +232,17 @@ func (d *desk) AskPIN(ctx context.Context, r prompt.PINRequest) ([]byte, error) 
 // azPath has the window put the app's az on the system PATH: only a program in
 // front of the person can ask for an administrator.
 func (d *desk) azPath(ctx context.Context) error { return d.call(ctx, opAzPath, nil, nil) }
+
+type wranglerRequest struct {
+	Base  string `json:"base"`
+	Token string `json:"token"` // a placeholder
+}
+
+// wranglerEnv has the window set the person's environment variables for
+// wrangler: the service has an environment of its own.
+func (d *desk) wranglerEnv(ctx context.Context, base, token string) error {
+	return d.call(ctx, opWranglerEnv, wranglerRequest{base, token}, nil)
+}
 
 // browser opens the window of the throwaway browser.
 func (d *desk) browser(ctx context.Context, title string) (io.ReadWriteCloser, error) {

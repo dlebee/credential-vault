@@ -479,6 +479,9 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 			return fmt.Errorf("engine: destroy %s: remove %s exports: %w", vault, m.ID, err)
 		}
 	}
+	if err := e.wranglerHookupDrop(ctx, vault); err != nil {
+		return fmt.Errorf("engine: destroy %s: wrangler's settings: %w", vault, err)
+	}
 	return nil
 }
 
@@ -495,7 +498,13 @@ func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 		_ = e.teardown(v.Name, true)
 		e.stopChannels(v.Name)
 	}
-	return e.vaults.DestroyAll(ctx, reason)
+	if err := e.vaults.DestroyAll(ctx, reason); err != nil {
+		return err
+	}
+	if v := e.wranglerVault(); v != "" {
+		return e.wranglerHookupDrop(ctx, v)
+	}
+	return nil
 }
 
 // Recover asks for the recovery code in a native prompt, then sets up method

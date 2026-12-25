@@ -48,6 +48,10 @@ export class ControlAPI {
     await this.post("/__test/github/approve", {});
   }
 
+  async approveCloudflare(): Promise<void> {
+    await this.post("/__test/cloudflare/approve", {});
+  }
+
   async approveEntra(): Promise<void> {
     await this.post("/__test/entra/approve", {});
   }

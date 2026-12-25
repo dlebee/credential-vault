@@ -31,7 +31,7 @@ import (
 )
 
 var officialPlugins = []string{
-	"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode",
+	"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler",
 }
 
 type sealBridge struct{ a biometric.Approver }

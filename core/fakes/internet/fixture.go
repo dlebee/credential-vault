@@ -126,6 +126,26 @@ const (
 	LinodeKubeHost = "101.us-east.linodelke.net"
 )
 
+// The Cloudflare lab.
+const (
+	// DefaultCloudflareToken is the access token a sign-in gets and
+	// api.cloudflare.com takes. CloudflareRefreshToken renews it.
+	DefaultCloudflareToken = "cloudflare-lab-access-token"
+	CloudflareRefreshToken = "cloudflare-lab-refresh-token"
+	// CloudflareUserCode is the code the person approves at
+	// CloudflareVerificationURL; a client polls with CloudflareDeviceCode.
+	CloudflareUserCode        = "eLabCode"
+	CloudflareDeviceCode      = "lab-cloudflare-device"
+	CloudflareVerificationURL = "https://dash.cloudflare.com/oauth2/device/verify"
+	// CloudflareEmail is the user's.
+	CloudflareEmail = "lab@example.com"
+	// CloudflareAccountID and CloudflareAccountName are the one account.
+	CloudflareAccountID   = "0123456789abcdef0123456789abcdef"
+	CloudflareAccountName = "Lab"
+	// CloudflareUploadToken is the short-lived token an upload of files gets.
+	CloudflareUploadToken = "cloudflare-lab-upload-token"
+)
+
 // Service names for the switches. ServiceAll applies to every service.
 const (
 	// ServiceAll applies a switch to every service.
@@ -142,6 +162,8 @@ const (
 	ServiceDigitalOcean = "digitalocean"
 	// ServiceLinode is api.linode.com.
 	ServiceLinode = "linode"
+	// ServiceCloudflare is api.cloudflare.com and dash.cloudflare.com.
+	ServiceCloudflare = "cloudflare"
 )
 
 // Hosts are the HTTPS names a started Internet dials. Anything else,
@@ -162,5 +184,7 @@ func hostNames() []string {
 		AKSHost,
 		"api.digitalocean.com",
 		"api.linode.com",
+		"api.cloudflare.com",
+		"dash.cloudflare.com",
 	}
 }

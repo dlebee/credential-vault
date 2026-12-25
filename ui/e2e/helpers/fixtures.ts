@@ -66,6 +66,7 @@ const catalogNameByDescription: Record<string, string> = {
   "git over HTTPS with tokens only for your hosts, and commit signing": "Git",
   "doctl, your account and DOKS clusters": "DigitalOcean",
   "linode-cli, your account and LKE clusters": "Linode",
+  "Cloudflare's wrangler on your computer; its login stays in the vault": "Wrangler",
 };
 
 /** Catalog card named by the plugin, matching DCatalog. */
