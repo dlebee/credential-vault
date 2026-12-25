@@ -1890,12 +1890,16 @@ export function MainReminder({ vault, now, name, time, onKeep, onLock }) {
   );
 }
 
+// An app asks either to unlock a vault or to keep an open one open longer;
+// the approval text starts with which.
+const asksToExtend = (reason) => String(reason || "").startsWith("keep vault ");
+
 export function ApprovalBanner({ app, vault, reason }) {
   return (
     <div class="banner ask-banner" role="status">
       <Lock id={"ask " + vault} size={34} waiting calm />
       <span>
-        {app} is asking to unlock {vault}: {reason}
+        {app} is asking to {asksToExtend(reason) ? "keep " + vault + " open" : "unlock " + vault}: {reason}
       </span>
     </div>
   );
@@ -1989,7 +1993,7 @@ function BuddyBubble({ v, now, side, working, keepOpenAdds, onKeep, onDismiss })
 }
 
 /** AskBubble is the speech bubble beside the pill while an app asks to
- * unlock a vault: who asks, for which vault, and why. Touch ID answers. */
+ * unlock a vault, or to keep it open longer: who asks, for which vault, and why. Touch ID answers. */
 function AskBubble({ approval, side }) {
   const app = approval.app || "An app";
   const vault = approval.vault || "a vault";
@@ -1999,11 +2003,13 @@ function AskBubble({ approval, side }) {
   const asked = reason.match(/asked: “([^]*)”\s*$/);
   const why = asked ? asked[1] : reason;
   const span = reason.match(/ for (\d+ (?:minutes?|hours?))/);
+  const extend = asksToExtend(reason);
   return (
-    <div class={"bud-bubble bud-ask " + (side === "left" ? "to-right" : "to-left")} role="status" aria-label={app + " asks to unlock " + vault}>
+    <div class={"bud-bubble bud-ask " + (side === "left" ? "to-right" : "to-left")} role="status" aria-label={app + " asks to " + (extend ? "keep " + vault + " open" : "unlock " + vault)}>
       <div class="bub-top">
         <span>
-          <b>{app}</b> asks to unlock <b>{vault}</b>
+          <b>{app}</b> asks to {extend ? "keep" : "unlock"} <b>{vault}</b>
+          {extend ? " open" : ""}
           {span ? " for " + span[1] : ""}
         </span>
       </div>

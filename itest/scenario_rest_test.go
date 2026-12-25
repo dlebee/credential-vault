@@ -897,6 +897,44 @@ func TestScenarioMCPApproval(t *testing.T) {
 		t.Fatalf("already-open vault emitted approval events: before %d after %d", before, after)
 	}
 
+	// More time on the open vault: only with extend, and only after a yes.
+	// 6 minutes is not one of the vault's window sizes; it is granted as asked.
+	openUntil := func() time.Time {
+		t.Helper()
+		list, err := h.Engine.ListVaults()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range list {
+			if v.Name == "prod" {
+				return v.OpenUntil
+			}
+		}
+		return time.Time{}
+	}
+	first := openUntil()
+	h.Clock.Advance(first.Sub(h.Clock.Now()) - 2*time.Minute)
+	args := map[string]any{"vault": "prod", "reason": "push", "minutes": 6}
+	asked := len(h.Bio.Requests())
+	text, isErr, _ = cli.call("unlock_vault", args)
+	if isErr || !strings.Contains(text, `"coversRequest":false`) || len(h.Bio.Requests()) != asked || !openUntil().Equal(first) {
+		t.Fatalf("too little time left: %s", text)
+	}
+	args["extend"] = true
+	h.Bio.Script(biometric.Cancelled)
+	text, isErr, _ = cli.call("unlock_vault", args)
+	if isErr || !strings.Contains(text, `"result":"denied"`) || !openUntil().Equal(first) {
+		t.Fatalf("declined extension: %s", text)
+	}
+	h.Approve(1)
+	text, isErr, _ = cli.call("unlock_vault", args)
+	if want := h.Clock.Now().Add(6 * time.Minute); isErr || !strings.Contains(text, `"result":"extended"`) || !openUntil().Equal(want) {
+		t.Fatalf("extension: %s, until %s want %s", text, openUntil(), want)
+	}
+	if p, d := countBridgeEvents(mem, "approval.pending"), countBridgeEvents(mem, "approval.done"); p != 3 || d != 3 {
+		t.Fatalf("banner events: %d pending, %d done, want 3 each", p, d)
+	}
+
 	if err := h.Engine.Lock("prod"); err != nil {
 		t.Fatal(err)
 	}
@@ -905,7 +943,7 @@ func TestScenarioMCPApproval(t *testing.T) {
 	if _, err := NewMCPEngine(h.Engine, h.Bio).Unlock(context.Background(), "prod", "Claude Desktop", spoof, 0); err != nil {
 		t.Fatal(err)
 	}
-	pending = waitBridgeEvent(t, mem, "approval.pending", 1)
+	pending = waitBridgeEvent(t, mem, "approval.pending", 3)
 	if pending["data"].(map[string]any)["app"] != "Claude Desktop" {
 		t.Fatalf("direct unlock app %v", pending)
 	}

@@ -164,7 +164,8 @@ var newTools = []string{"add_temporary_rule", "remove_temporary_rule"}
 // else may differ from the old schemas.
 var addedSinceOld = map[string][]string{
 	// The unlock method to ask instead of the user's primary one.
-	"unlock_vault": {"method"},
+	// extend asks for more time on an open vault; without it nothing is extended.
+	"unlock_vault": {"method", "extend"},
 }
 
 func withoutAddedOptional(t *testing.T, tool string, schema any) any {

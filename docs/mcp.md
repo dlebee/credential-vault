@@ -51,7 +51,7 @@ Every MCP request is authenticated, over either transport. Until the engine acce
 | `describe_vault` | `vault` | The same for one vault, plus its network rules (host, why, from which plugin) and git setup (SSH, HTTPS, global or folders, hosts with preset, push switch and Azure DevOps orgs) |
 | `get_vault_activity` | `vault`, `limit` 1-50 (default 20) | Recent audit entries for the vault, filtered by an allow-list: unlocks (who asked, via, reason, window, until), locks, create and settings changes, plugin events, identity changes, refused network connections. Never commands, output, errors, repo paths or byte counts |
 | `whoami` | none | The pairing's name, scope, `canUnlock`, `canLock`, `pairedAt`, and `promptSays`, the exact template of the unlock prompt |
-| `unlock_vault` | `vault`, `reason` (≤ 300 characters), `minutes` (optional, 1-1440, can only shorten) | `{"vault","result","until","message","kubeconfig"}` where `result` is `unlocked`, `already-open`, `denied`, `timeout`, `cancelled`, `busy` or `paused` |
+| `unlock_vault` | `vault`, `reason` (≤ 300 characters), `minutes` (optional, 1-1440, can only shorten), `extend` (optional, default false) | `{"vault","result","until","message","kubeconfig"}` where `result` is `unlocked`, `extended`, `already-open`, `denied`, `timeout`, `cancelled`, `busy` or `paused` |
 | `add_temporary_rule` | `vault`, `host` (a name, or name:port), `minutes` (1-1440), `reason` (≤ 300 characters) | `{"vault","host","result","until","message"}` where `result` is `allowed`, `already-allowed`, `locked`, `blocked`, `denied`, `timeout` or `cancelled`. Asks for approval; the rule ends by itself and its connections are closed |
 | `remove_temporary_rule` | `vault`, `host` | `{"vault","host","result","message"}` where `result` is `removed`, `no-rule` or `locked`. Only rules the same pairing name asked for. No approval |
 | `lock_vault` | `vault` | `{"vault","result":"locked"}` or `already-locked`. No Touch ID |
@@ -59,7 +59,7 @@ Every MCP request is authenticated, over either transport. Until the engine acce
 - Each schema has `additionalProperties: false`, and unknown arguments are refused. There is no `client` or `name` argument: the name always comes from the pairing the token belongs to. The vault name must match `^[a-z0-9][a-z0-9-]{0,31}$`.
 - A vault that doesn't exist and one outside the pairing's scope get the same answer (`no vault "x" for Claude`). Every pairing sees every vault today; per-vault scoping is in the record (`vaults`) but not in the app yet.
 - Read tools carry `readOnlyHint: true`. `unlock_vault`, `lock_vault`, `add_temporary_rule` and `remove_temporary_rule` carry `readOnlyHint: false, destructiveHint: false, idempotentHint: true`.
-- **Not exposed:** running commands, shells, reading credentials or kubeconfig contents, sign-ins, any setting (window, size, permanent rules, git, plugins), create, destroy, recover, reset, extend.
+- **Not exposed:** running commands, shells, reading credentials or kubeconfig contents, sign-ins, any setting (window, size, permanent rules, git, plugins), create, destroy, recover, reset.
 
 ### The identity card ("Signs in as")
 
@@ -88,7 +88,9 @@ Wording: "because Claude asked" is accurate. The vault opens for every tool on t
 
 **Waiting:** the tool waits up to **60 s** (`unlockWait` in `mcp.go`) for a touch. Then the prompt is withdrawn (`LAContext.invalidate()`, through `cv_enclave_cancel`), and the result is `timeout`. If the client sends `notifications/cancelled` or disconnects, the prompt is withdrawn and the result is `cancelled`. If the client sent a `progressToken`, the server sends `notifications/progress` every 10 s while it waits.
 
-**Limits:** one MCP prompt at a time (`busy`). Three `denied` or `timeout` results in a row pause that client's unlock requests for 10 minutes (`paused`, no prompt, audited as `mcp.paused`). An open vault answers `already-open` with no prompt. Extending a window stays an app action.
+**Limits:** one MCP prompt at a time (`busy`). Three `denied` or `timeout` results in a row pause that client's unlock requests for 10 minutes (`paused`, no prompt, audited as `mcp.paused`). An open vault answers `already-open` with no prompt.
+
+**A vault that is already open:** the answer has `timeLeft` and, when `minutes` was given, `coversRequest`: whether the time left is enough for them. Nothing is extended. If it is not enough, the app may call again with `extend: true`, which always asks for approval ("keep vault “dev” open for 5 minutes from now because Claude asked: …"). The time counts from the approval, never shortens what is left, and is at most the vault's own window. Declined or unanswered, the vault keeps the time it had. If the vault locked before the answer, the result is `locked`. When the time left already covers the request, `extend` asks nothing.
 
 ### Client timeouts
 

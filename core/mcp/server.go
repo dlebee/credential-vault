@@ -377,7 +377,14 @@ func (s *Server) callTool(ctx context.Context, pair Pair, name string, args map[
 			// rule, its threshold and a cancel are unchanged.
 			ctx = unlockchoice.With(ctx, method)
 		}
-		return s.unlock(ctx, pair, vname, why, minutes)
+		extend := false
+		if v, present := args["extend"]; present {
+			var ok bool
+			if extend, ok = v.(bool); !ok {
+				return nil, errors.New("extend must be true or false")
+			}
+		}
+		return s.unlock(ctx, pair, vname, why, minutes, extend)
 
 	case "add_temporary_rule":
 		if !showNames {
@@ -463,13 +470,17 @@ func (s *Server) viewOf(v VaultInfo, showNames, full bool) VaultInfo {
 }
 
 type unlockJSON struct {
-	Vault   string    `json:"vault"`
-	Result  string    `json:"result"`
-	Until   time.Time `json:"until,omitzero"`
-	Message string    `json:"message"`
+	Vault  string    `json:"vault"`
+	Result string    `json:"result"`
+	Until  time.Time `json:"until,omitzero"`
+	// TimeLeft and CoversRequest are for already-open. CoversRequest is
+	// left out when no minutes were asked for.
+	TimeLeft      string `json:"timeLeft,omitempty"`
+	CoversRequest *bool  `json:"coversRequest,omitempty"`
+	Message       string `json:"message"`
 }
 
-func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minutes int) (unlockJSON, error) {
+func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minutes int, extend bool) (unlockJSON, error) {
 	v, err := s.findVault(ctx, name, pair)
 	if err != nil {
 		return unlockJSON{}, err
@@ -478,21 +489,30 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 	if err != nil {
 		return unlockJSON{}, err
 	}
-	if v.State == "open" {
-		return unlockJSON{Vault: name, Result: "already-open", Until: v.OpenUntil, Message: "already open; no touch needed"}, nil
+
+	own := v.Window
+	if own <= 0 {
+		own = time.Duration(v.WindowMinutes) * time.Minute
+	}
+	if own <= 0 {
+		own = 15 * time.Minute
+	}
+	asked := time.Duration(minutes) * time.Minute
+	window := own
+	if asked > 0 && asked < own {
+		window = asked
 	}
 
-	window := v.Window
-	if window <= 0 {
-		window = time.Duration(v.WindowMinutes) * time.Minute
+	open := v.State == "open"
+	if open {
+		need := asked
+		if extend {
+			need = window
+		}
+		if !extend || v.OpenUntil.Sub(s.clock.Now()) >= need {
+			return s.alreadyOpen(name, v.OpenUntil, asked, own), nil
+		}
 	}
-	if window <= 0 {
-		window = 15 * time.Minute
-	}
-	if minutes > 0 && time.Duration(minutes)*time.Minute < window {
-		window = time.Duration(minutes) * time.Minute
-	}
-	reason := unlockReason(pair.Name, name, humanDuration(window), clean)
 
 	wctx, cancel := context.WithTimeout(ctx, s.wait)
 	defer cancel()
@@ -501,38 +521,91 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 	// before the vault starts.
 	pairID := pair.ID
 	wctx = statemac.WithGate(wctx, func() error { return s.pairings.Confirm(pairID) })
-	res, err := s.engine.Unlock(wctx, name, pair.Name, reason, window)
+	var res UnlockResult
+	nothing := "nothing was opened"
+	if open {
+		nothing = "the vault keeps the time it had"
+		res, err = s.engine.Extend(wctx, name, pair.Name, extendReason(pair.Name, name, humanDuration(window), clean), window)
+	} else {
+		res, err = s.engine.Unlock(wctx, name, pair.Name, unlockReason(pair.Name, name, humanDuration(window), clean), window)
+	}
+	result := res.Result
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrDenied):
-			return unlockJSON{Vault: name, Result: "denied", Message: "the user didn't approve; nothing was opened"}, nil
+			result = "denied"
 		case errors.Is(err, ErrTimeout) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil):
-			return unlockJSON{Vault: name, Result: "timeout", Message: fmt.Sprintf("no answer within %d seconds; nothing was opened", int(s.wait.Seconds()))}, nil
+			result = "timeout"
 		case errors.Is(err, ErrCancelled) || errors.Is(err, context.Canceled):
-			return unlockJSON{Vault: name, Result: "cancelled", Message: "the request was cancelled; nothing was opened"}, nil
+			result = "cancelled"
 		case errors.Is(err, ErrAlreadyOpen):
-			return unlockJSON{Vault: name, Result: "already-open", Until: res.Until, Message: "already open; no touch needed"}, nil
+			result = "already-open"
+		case errors.Is(err, ErrLocked):
+			return unlockJSON{Vault: name, Result: "locked", Message: "the vault locked before the user approved; call unlock_vault again to unlock it"}, nil
 		case errors.Is(err, ErrNoVault):
 			return unlockJSON{}, errNoVault(name, pair)
+		case open:
+			return unlockJSON{}, fmt.Errorf("the vault couldn't be extended: %w", err)
 		default:
 			return unlockJSON{}, fmt.Errorf("the vault couldn't open: %w", err)
 		}
 	}
-	switch res.Result {
+	switch result {
 	case "unlocked", "":
-		until := res.Until
-		return unlockJSON{Vault: name, Result: "unlocked", Until: until, Message: "unlocked; it locks by itself at until"}, nil
+		return unlockJSON{Vault: name, Result: "unlocked", Until: res.Until, Message: "unlocked; it locks by itself at until"}, nil
+	case "extended":
+		msg := "extended; it locks by itself at until"
+		if asked > own {
+			msg += ". " + mostTime(own)
+		}
+		return unlockJSON{Vault: name, Result: result, Until: res.Until, Message: msg}, nil
 	case "already-open":
-		return unlockJSON{Vault: name, Result: "already-open", Until: res.Until, Message: "already open; no touch needed"}, nil
+		// Opened by someone else since the list was read.
+		until := res.Until
+		if until.IsZero() {
+			if now, err := s.findVault(ctx, name, pair); err == nil {
+				until = now.OpenUntil
+			}
+		}
+		return s.alreadyOpen(name, until, asked, own), nil
 	case "denied":
-		return unlockJSON{Vault: name, Result: "denied", Message: "the user didn't approve; nothing was opened"}, nil
+		return unlockJSON{Vault: name, Result: result, Message: "the user didn't approve; " + nothing}, nil
 	case "timeout":
-		return unlockJSON{Vault: name, Result: "timeout", Message: fmt.Sprintf("no answer within %d seconds; nothing was opened", int(s.wait.Seconds()))}, nil
+		return unlockJSON{Vault: name, Result: result, Message: fmt.Sprintf("no answer within %d seconds; %s", int(s.wait.Seconds()), nothing)}, nil
 	case "cancelled":
-		return unlockJSON{Vault: name, Result: "cancelled", Message: "the request was cancelled; nothing was opened"}, nil
+		return unlockJSON{Vault: name, Result: result, Message: "the request was cancelled; " + nothing}, nil
 	default:
-		return unlockJSON{Vault: name, Result: res.Result, Until: res.Until, Message: res.Result}, nil
+		return unlockJSON{Vault: name, Result: result, Until: res.Until, Message: result}, nil
 	}
+}
+
+// alreadyOpen answers for a vault that is open: whether the time left
+// covers the time asked for. Nothing is asked and nothing changes. asked
+// of zero means the app named no time.
+func (s *Server) alreadyOpen(name string, until time.Time, asked, own time.Duration) unlockJSON {
+	out := unlockJSON{Vault: name, Result: "already-open", Until: until}
+	left := until.Sub(s.clock.Now())
+	out.TimeLeft = timeLeft(left)
+	if asked <= 0 {
+		out.Message = "already open, with " + out.TimeLeft + " left; no approval needed"
+		return out
+	}
+	covers := left >= asked
+	out.CoversRequest = &covers
+	if covers {
+		out.Message = "already open for the time you asked for, with " + out.TimeLeft + " left; no approval needed"
+		return out
+	}
+	out.Message = "already open, but not for the time you asked for: " + out.TimeLeft + " left. It was not extended. " +
+		"If that is not enough, call again with extend true, which asks the user"
+	if asked > own {
+		out.Message += ". " + mostTime(own)
+	}
+	return out
+}
+
+func mostTime(own time.Duration) string {
+	return "This vault stays open for at most " + humanDuration(own) + " at a time"
 }
 
 // checkedReason is the app's words made safe to quote, or an error when

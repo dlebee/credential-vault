@@ -436,6 +436,15 @@ func (e *Engine) KeepOpen(ctx context.Context, vault string, d time.Duration) er
 	return e.vaults.KeepOpen(ctx, vault, d)
 }
 
+// Extend gives an open vault more time for an app that asked, after an
+// approval that shows reason (see [vaults.Manager.Extend]).
+func (e *Engine) Extend(ctx context.Context, vault, reason string, d time.Duration) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	return e.vaults.Extend(ctx, vault, reason, d)
+}
+
 // Lock stops plugins, closes channels, stops the VM, and locks the vault.
 func (e *Engine) Lock(vault string) error {
 	if e == nil {

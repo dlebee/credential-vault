@@ -115,6 +115,38 @@ func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, windo
 	return mcp.UnlockResult{Result: "unlocked", Until: until}, nil
 }
 
+// Extend implements mcp.Engine: more time for an open vault, after an
+// approval. The banner shows while the prompt is up, as for an unlock.
+func (m *MCPEngine) Extend(ctx context.Context, vault, app, reason string, window time.Duration) (mcp.UnlockResult, error) {
+	m.eng.ApprovalPending(vault, app, reason)
+	err := m.eng.Extend(ctx, vault, reason, window)
+	m.eng.ApprovalDone(vault)
+	switch {
+	case err == nil:
+	case errors.Is(err, vaults.ErrLocked):
+		return mcp.UnlockResult{}, mcp.ErrLocked
+	case errors.Is(err, vaults.ErrNotFound):
+		return mcp.UnlockResult{}, mcp.ErrNoVault
+	case errors.Is(err, vaults.ErrNotApproved) && strings.Contains(err.Error(), string(biometric.TimedOut)):
+		return mcp.UnlockResult{}, mcp.ErrTimeout
+	case errors.Is(err, vaults.ErrNotApproved):
+		return mcp.UnlockResult{}, mcp.ErrDenied
+	default:
+		return mcp.UnlockResult{}, err
+	}
+	res := mcp.UnlockResult{Result: "extended"}
+	list, err := m.eng.ListVaults()
+	if err != nil {
+		return res, err
+	}
+	for _, v := range list {
+		if v.Name == vault {
+			res.Until = v.OpenUntil
+		}
+	}
+	return res, nil
+}
+
 // AddRule implements mcp.Engine. The rule store writes the prompt from the
 // request, so the app's words are always shown as the app's.
 func (m *MCPEngine) AddRule(ctx context.Context, vault string, req mcp.RuleRequest) (mcp.RuleResult, error) {

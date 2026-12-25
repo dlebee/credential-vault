@@ -30,6 +30,42 @@ func unlockReason(app, vault, dur, why string) string {
 	return r
 }
 
+// extendReason is the approval sentence for more time on an open vault.
+// The time counts from the approval; it is not added to what is left.
+//
+//	keep vault “dev” open for 5 minutes from now because Claude Desktop asked: “push the branch”
+func extendReason(app, vault, dur, why string) string {
+	r := fmt.Sprintf("keep vault “%s” open for %s from now because %s asked", vault, dur, app)
+	if why != "" {
+		r += ": “" + why + "”"
+	}
+	return r
+}
+
+// timeLeft is d to the second, rounded down: "4 minutes 10 seconds".
+func timeLeft(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	unit := func(n int, name string) string {
+		if n == 1 {
+			return "1 " + name
+		}
+		return fmt.Sprintf("%d %ss", n, name)
+	}
+	var parts []string
+	if h := int(d / time.Hour); h > 0 {
+		parts = append(parts, unit(h, "hour"))
+	}
+	if m := int(d % time.Hour / time.Minute); m > 0 {
+		parts = append(parts, unit(m, "minute"))
+	}
+	if s := int(d % time.Minute / time.Second); s > 0 || len(parts) == 0 {
+		parts = append(parts, unit(s, "second"))
+	}
+	return strings.Join(parts, " ")
+}
+
 func pairReason(name string) string {
 	return "pair " + name + " with credential-vault"
 }
