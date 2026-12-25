@@ -705,6 +705,32 @@ func TestKeepOpen(t *testing.T) {
 	}
 }
 
+// An unlock lasts exactly as long as was asked for, also when that is not
+// one of the offered windows, and never longer than the vault's own then.
+func TestUnlockForWholeMinutes(t *testing.T) {
+	t.Parallel()
+	f := newFix(t)
+	f.create("prod", vaults.Options{}) // 15 minutes
+	f.script(biometric.Approved)
+	asked := len(f.bio.Requests())
+	for _, d := range []time.Duration{16 * time.Minute, 90 * time.Second, time.Second, -6 * time.Minute} {
+		if _, err := f.m.Unlock(context.Background(), "prod", "unlock prod", d); !errors.Is(err, vaults.ErrWindow) {
+			t.Fatalf("%s: %v", d, err)
+		}
+	}
+	if len(f.bio.Requests()) != asked {
+		t.Fatal("a refused length asked for approval")
+	}
+	f.unlock("prod", "unlock prod", 6*time.Minute)
+	list, err := f.m.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := f.clock.Now().Add(6 * time.Minute); !list[0].OpenUntil.Equal(want) {
+		t.Fatalf("open until %s, want %s", list[0].OpenUntil, want)
+	}
+}
+
 // Extend always asks, counts from the approval, stays within the vault's
 // own window and never shortens the time left.
 func TestExtend(t *testing.T) {

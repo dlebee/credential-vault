@@ -574,7 +574,8 @@ func vaultInfo(v storedVault) Vault {
 // Unlock returns the vault's disk key and opens its window for d.
 // d of zero uses the vault's own window, shortened to the app-wide cap
 // when the cap was lowered after the vault was created. Any other d must
-// be one of the five windows and must not exceed the cap.
+// be one of the offered windows and must not exceed the cap, or be whole
+// minutes shorter than the vault's own window.
 //
 // The caller owns the returned slice and should wipe it. The manager does
 // not keep a copy. reason is the Touch ID sentence, passed unchanged to
@@ -914,6 +915,12 @@ func (m *Manager) Lock(name string) error {
 func (m *Manager) chooseWindow(requested, stored time.Duration) (time.Duration, error) {
 	if requested == 0 {
 		return resolveWindow(stored, m.max, true)
+	}
+	if !allowedUnlock(requested) && requested >= time.Minute && requested%time.Minute == 0 {
+		// An app may ask for less than the vault's own window, to the minute.
+		if own, err := resolveWindow(stored, m.max, true); err == nil && requested < own {
+			return requested, nil
+		}
 	}
 	return resolveWindow(requested, m.max, false)
 }

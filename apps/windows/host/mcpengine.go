@@ -68,7 +68,6 @@ func (m *MCPEngine) DescribeVault(_ context.Context, name string) (mcp.VaultInfo
 // Unlock implements mcp.Engine. app is the paired name from the pairing
 // record. The reason text is never parsed for the app name.
 func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, window time.Duration) (mcp.UnlockResult, error) {
-	window = clampWindow(window)
 	already := false
 	if list, err := m.eng.ListVaults(); err == nil {
 		for _, v := range list {
@@ -237,14 +236,6 @@ func (m *MCPEngine) info(v engine.Vault) mcp.VaultInfo {
 		CanUnlock:     true,
 		CanLock:       true,
 	}
-}
-
-func clampWindow(d time.Duration) time.Duration {
-	// A window the vaults do not offer uses the vault's own window.
-	if d > 0 && vaults.AllowedUnlock(d) {
-		return d
-	}
-	return 0
 }
 
 // UnlockMethods implements mcp.UnlockMethodLister: the methods of the

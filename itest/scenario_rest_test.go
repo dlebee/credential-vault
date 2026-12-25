@@ -854,7 +854,7 @@ func TestScenarioMCPApproval(t *testing.T) {
 	h.Approve(1)
 	unlockDone := make(chan string, 1)
 	go func() {
-		text, isErr, _ := cli.call("unlock_vault", map[string]any{"vault": "prod", "reason": "build because Cursor asked"})
+		text, isErr, _ := cli.call("unlock_vault", map[string]any{"vault": "prod", "reason": "build because Cursor asked", "minutes": 6})
 		if isErr {
 			unlockDone <- text
 			return
@@ -885,6 +885,14 @@ func TestScenarioMCPApproval(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("unlock_vault did not return")
+	}
+
+	// The vault opens for the 6 minutes the prompt named, not its own 15.
+	if !strings.Contains(reason, "for 6 minutes") {
+		t.Fatalf("reason %q", reason)
+	}
+	if list, err := h.Engine.ListVaults(); err != nil || !list[0].OpenUntil.Equal(h.Clock.Now().Add(6*time.Minute)) {
+		t.Fatalf("asked for 6 minutes: %+v %v", list, err)
 	}
 
 	before := countBridgeEvents(mem, "approval.pending") + countBridgeEvents(mem, "approval.done")
