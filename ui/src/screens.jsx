@@ -1765,7 +1765,7 @@ export function SettingsBuddy({ settings, vaults, now, onSave, onLock, onUnlock,
         <SettingSelect
           id="buddy-size"
           label="Size"
-          hint="Slim is about half as wide."
+          hint="Slim is about a third narrower."
           value={b.size || "normal"}
           options={[
             { value: "normal", label: "Normal" },
@@ -1925,7 +1925,7 @@ function BuddyDial({ v, now, soon, slim, working, asking, onLock, onUnlock, onKe
   const busy = working === name;
   // One lock for every state, under the button, so it can move from one to
   // the next.
-  const lock = <VaultLock vault={v} now={now} size={slim ? 26 : 40} waiting={asking || (busy && !open)} busy={busy && open} />;
+  const lock = <VaultLock vault={v} now={now} size={slim ? 32 : 40} waiting={asking || (busy && !open)} busy={busy && open} />;
   return (
     <div class={"dial " + state} title={vaultLabel(v) + " · " + status}>
       <div class="dial-face">
