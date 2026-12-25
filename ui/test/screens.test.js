@@ -671,6 +671,17 @@ describe("screens", () => {
     await waitFor(() => buddy.root.querySelector(".buddy-wrap.slim"));
   });
 
+  it("changes the size of a buddy that is already showing", async () => {
+    const { root, bridge } = await mount("#/buddy");
+    await waitFor(() => root.querySelector(".buddy-wrap"));
+    expect(root.querySelector(".buddy-wrap.slim")).toBeNull();
+    // The main window saves; the buddy only hears the event.
+    await bridge.call("settings.buddy", { ...bridge.state.settings.buddy, size: "slim" });
+    await waitFor(() => root.querySelector(".buddy-wrap.slim"));
+    await bridge.call("settings.buddy", { ...bridge.state.settings.buddy, size: "normal" });
+    await waitFor(() => !root.querySelector(".buddy-wrap.slim"));
+  });
+
   it("shows 12:40 left from the engine clock on the sidebar and the buddy", async () => {
     const bridge = createFakeBridge();
     const openUntil = "2026-12-18T15:12:40.000Z";

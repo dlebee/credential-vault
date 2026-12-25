@@ -195,6 +195,26 @@ func TestStubListCreateAndSettings(t *testing.T) {
 	}
 }
 
+// The buddy is a window of its own: saving a setting tells every window.
+func TestSavedSettingsReachEveryWindow(t *testing.T) {
+	_, mem := startBridge(t, newStub())
+	got := call(t, mem, "b1", "settings.buddy", `{"show":"always","vaults":"all","size":"slim","keepOpenAdds":"15m","remindBefore":"2m","notify":false}`)
+	if got["ok"] != true {
+		t.Fatalf("settings.buddy %v", got)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		for _, raw := range mem.Sent() {
+			m := string(raw)
+			if strings.Contains(m, `"event":"settings.changed"`) && strings.Contains(m, `"size":"slim"`) && strings.Contains(m, `"general":{`) {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("settings.changed not delivered")
+}
+
 func TestEventsFromStub(t *testing.T) {
 	core := newStub()
 	_, mem := startBridge(t, core)

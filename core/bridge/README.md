@@ -103,6 +103,7 @@ Folder installs are refused unless `settings.catalog.developerFolder` is on.
 | `rules.changed` | A temporary rule ended or an app's rule was approved (`vault`) |
 | `approval.pending` | Touch ID started by an MCP app (`vault`, `app`, `reason`) |
 | `approval.done` | that MCP Touch ID prompt ended (`vault`) |
+| `settings.changed` | `settings.general` or `settings.buddy` saved: the whole settings, so every window (the buddy too) follows at once |
 | `loginbox.changed` | the login box opened or closed (`available`, `open`, `vault`, `plugin`) |
 
 ## API
