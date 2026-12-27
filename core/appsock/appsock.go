@@ -26,11 +26,18 @@ type Handler interface {
 	MCP(ctx context.Context, token string, stream io.ReadWriteCloser) error
 	SSHAgentFor(ctx context.Context, publicKey string) (string, error)
 	Status(ctx context.Context) (Status, error)
+	// MCP serves one mcp connection. A stream with an Admitted() method
+	// wants it called once the pairing code (token) has been accepted:
+	// until then the connection has a few seconds in all.
+	//
 	// Shell is {"op":"shell","vault":"...","cols":80,"rows":24}: a
 	// terminal in an open vault that allows shells. The app asks for Touch
 	// ID before it answers. On success the server replies {} and calls run
 	// with the connection, which then carries spec/wire shell frames until
-	// the shell ends. An error is sent back as {"error":"..."}.
+	// the shell ends. An error is sent back as {"error":"..."}. When the
+	// person was asked and did not approve, the error is ErrNotApproved:
+	// the server asks for one shell at a time and pauses shell requests
+	// after a few of those in a row.
 	Shell(ctx context.Context, vault string, cols, rows int) (run func(stream io.ReadWriter) error, err error)
 }
 

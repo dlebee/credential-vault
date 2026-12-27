@@ -10,6 +10,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/dlebee/credential-vault/core/appsock"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/spec/wire"
 )
@@ -27,7 +28,9 @@ func openShell(ctx context.Context, eng *engine.Engine, vault string, cols, rows
 		return nil, err
 	}
 	if err := eng.Approve(ctx, vault, "Open a shell in vault "+vault+" from a terminal"); err != nil {
-		return nil, errors.New("the shell was not approved")
+		// The socket counts these: it asks for one shell at a time and
+		// pauses the requests after a few that were not approved.
+		return nil, appsock.ErrNotApproved
 	}
 	var (
 		mu      sync.Mutex

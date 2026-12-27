@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/appsock"
 	"github.com/dlebee/credential-vault/core/engine"
 )
 
@@ -14,11 +15,12 @@ type shellStub struct {
 	stubEngine
 	asked  []string
 	opened []string
+	refuse error // what Approve answers
 }
 
 func (s *shellStub) Approve(_ context.Context, vault, reason string) error {
 	s.asked = append(s.asked, reason)
-	return nil
+	return s.refuse
 }
 
 func (s *shellStub) OpenShell(_ context.Context, vault string, _, _ int, _ engine.ShellSink) (*engine.Shell, error) {
@@ -56,5 +58,25 @@ func TestShellChecksTheVaultBeforeAsking(t *testing.T) {
 	}
 	if len(eng.asked) != 1 || eng.asked[0] != "Open a shell in vault dev from a terminal" || len(eng.opened) != 1 {
 		t.Fatalf("asked %q, opened %q", eng.asked, eng.opened)
+	}
+}
+
+// A shell that was asked for and not approved is told apart from every
+// other refusal, so the socket can count it towards its pause.
+func TestShellNotApprovedIsTheSocketsError(t *testing.T) {
+	eng := &shellStub{refuse: errors.New("engine: not approved"), stubEngine: stubEngine{vaults: []engine.Vault{
+		{Name: "dev", State: "open", Shells: true},
+		{Name: "prod", State: "locked", Shells: true},
+	}}}
+	h := &Handler{Engine: eng}
+	if _, err := h.Shell(context.Background(), "dev", 80, 24); !errors.Is(err, appsock.ErrNotApproved) {
+		t.Fatalf("refused prompt: %v", err)
+	}
+	if len(eng.opened) != 0 {
+		t.Fatal("a shell opened without approval")
+	}
+	// A refusal that showed no prompt is not that error.
+	if _, err := h.Shell(context.Background(), "prod", 80, 24); err == nil || errors.Is(err, appsock.ErrNotApproved) {
+		t.Fatalf("locked vault: %v", err)
 	}
 }

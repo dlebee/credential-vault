@@ -8,6 +8,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/dlebee/credential-vault/core/appsock"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/spec/wire"
 )
@@ -17,6 +18,8 @@ import (
 // socket, so each shell opened this way asks for Touch ID first. The vault
 // must exist, be open and allow shells: that is checked before anything is
 // asked, so a prompt only ever names a vault a shell can open in.
+// The socket asks for one shell at a time and pauses these requests after
+// a few in a row that were not approved (see appsock.ErrNotApproved).
 func (h *Handler) Shell(ctx context.Context, vault string, cols, rows int) (func(io.ReadWriter) error, error) {
 	if h == nil || h.Engine == nil {
 		return nil, errors.New("engine is not ready")
@@ -36,7 +39,9 @@ func (h *Handler) Shell(ctx context.Context, vault string, cols, rows int) (func
 		return nil, err
 	}
 	if err := eng.Approve(ctx, vault, "Open a shell in vault "+vault+" from a terminal"); err != nil {
-		return nil, errors.New("the shell was not approved")
+		// The socket counts these: it asks for one shell at a time and
+		// pauses the requests after a few that were not approved.
+		return nil, appsock.ErrNotApproved
 	}
 	var (
 		mu      sync.Mutex

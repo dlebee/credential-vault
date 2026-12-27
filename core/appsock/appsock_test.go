@@ -44,6 +44,10 @@ func (f *fakeHandler) MCP(ctx context.Context, token string, stream io.ReadWrite
 		_, _ = io.WriteString(stream, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"not paired"}}`+"\n")
 		return nil
 	}
+	// The token is this handler's to accept: it says so, as the app does.
+	if a, ok := stream.(interface{ Admitted() }); ok {
+		a.Admitted()
+	}
 	br := bufio.NewReader(stream)
 	for {
 		line, err := br.ReadBytes('\n')
