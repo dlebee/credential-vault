@@ -380,3 +380,27 @@ func TestFirstUnlockWithTheRemovalRecord(t *testing.T) {
 		t.Fatal("the sign-in of a plugin that is not installed stayed")
 	}
 }
+
+// Updating a plugin of an open vault keeps what it stored there: its data
+// folder and its sign-in.
+func TestUpdateKeepsThePluginsData(t *testing.T) {
+	h := newRemovalHarness(t)
+	h.write(azTokens, "x")
+	h.write(azData, "x")
+	publishHello(t, h.dist, "9.0.0", "")
+	up, err := h.eng.Update(context.Background(), "prod", "azure-cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.Install(context.Background(), up.Plan, installer.Choices{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := h.eng.Installed("prod")
+	if err != nil || len(recs) != 1 || recs[0].Version != "9.0.0" {
+		t.Fatalf("installed %+v, %v", recs, err)
+	}
+	if !h.has(azData) || !h.has(azTokens) {
+		t.Fatal("an update deleted the plugin's data")
+	}
+}

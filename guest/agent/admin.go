@@ -1136,10 +1136,10 @@ func (a *Agent) stopPlugin(req adminRequest) error {
 		return &wire.ReplyError{Reason: "supervisor is not configured"}
 	}
 	a.closePluginProxies(req.Plugin)
-	// The engine sends "stop" when it replaces a plugin of an open vault, and
-	// "remove" when the plugin leaves the vault. A failed start uses
-	// StopPlugin.
-	return a.sup.RemovePlugin(req.Plugin)
+	// The engine sends "stop" when it replaces a plugin of an open vault. The
+	// new version goes on with what the old one stored, so nothing is
+	// deleted. A plugin that leaves the vault gets "remove".
+	return a.sup.StopPlugin(req.Plugin)
 }
 
 // removeReply follows "ok" on a "remove" and a "remove-others".
