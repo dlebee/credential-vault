@@ -146,6 +146,7 @@ func (e *Engine) agentHas(ctx context.Context, m vm.Machine, kind, name, version
 		return false
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentQuick)()
 	req := map[string]any{"op": "have", "kind": kind, "name": name}
 	if version != "" {
 		req["version"] = version

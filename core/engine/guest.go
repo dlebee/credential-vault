@@ -74,12 +74,42 @@ func (e *Engine) dialAgent(ctx context.Context, m vm.Machine) (net.Conn, error) 
 	return m.Dial(ctx, agent.DefaultVsockPort)
 }
 
+// What the vault sends is read as an untrusted program's output: never
+// more than these sizes, and never waited for longer than these times. A
+// vault that sends more, or nothing, fails the one request and holds
+// nothing else up.
+const (
+	// guestReplyMax is the largest JSON reply read from the vault.
+	guestReplyMax = 1 << 20
+	// guestAckMax is the largest one-line acknowledgement read.
+	guestAckMax = 4 << 10
+	// agentQuick is for requests the agent answers from memory: status,
+	// what is installed, a key for the login box, the first line of an
+	// egress connection.
+	agentQuick = 30 * time.Second
+	// agentWork is for requests that do work in the vault: opening the
+	// disk, starting or stopping daemons, removing a tool.
+	agentWork = 5 * time.Minute
+	// agentPush is for one file sent into the vault and installed there.
+	// A runtime layer is hundreds of megabytes.
+	agentPush = 15 * time.Minute
+)
+
+// bound gives one exchange on c until limit, and ends it when ctx does.
+// The returned func stops watching ctx.
+func bound(ctx context.Context, c net.Conn, limit time.Duration) func() {
+	_ = c.SetDeadline(time.Now().Add(limit))
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	return func() { stop() }
+}
+
 func (e *Engine) agentStatus(c net.Conn) (agent.Status, error) {
+	_ = c.SetDeadline(time.Now().Add(agentQuick))
 	if err := writeJSONLine(c, map[string]any{"op": "status"}); err != nil {
 		return agent.Status{}, err
 	}
 	var st agent.Status
-	dec := json.NewDecoder(c)
+	dec := json.NewDecoder(io.LimitReader(c, guestReplyMax))
 	if err := dec.Decode(&st); err != nil {
 		return agent.Status{}, err
 	}
@@ -92,6 +122,7 @@ func (e *Engine) agentUnlock(ctx context.Context, m vm.Machine, key []byte) erro
 		return err
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentWork)()
 	if err := writeJSONLine(c, map[string]any{
 		"op":  "unlock",
 		"key": base64.StdEncoding.EncodeToString(key),
@@ -107,6 +138,7 @@ func (e *Engine) agentPush(ctx context.Context, m vm.Machine, op string, fields 
 		return err
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentPush)()
 	sum := sha256.Sum256(body)
 	fields["op"] = op
 	fields["sha256"] = hex.EncodeToString(sum[:])
@@ -126,6 +158,7 @@ func (e *Engine) agentStart(ctx context.Context, m vm.Machine, daemons []map[str
 		return err
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentWork)()
 	if err := writeJSONLine(c, map[string]any{"op": "start", "daemons": daemons}); err != nil {
 		return err
 	}
@@ -138,6 +171,7 @@ func (e *Engine) agentStop(ctx context.Context, m vm.Machine, plugin string) err
 		return err
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentWork)()
 	if err := writeJSONLine(c, map[string]any{"op": "stop", "plugin": plugin}); err != nil {
 		return err
 	}
@@ -164,8 +198,12 @@ func readFile(path string) ([]byte, error) {
 // readIdentity reads an egress connection's first line: a proxy identity,
 // or the vmux preface (mux true), after which rest carries smux.
 func readIdentity(c net.Conn) (plugin, daemon string, rest net.Conn, mux bool, err error) {
+	// The first line comes at once from the vault's own proxy. A
+	// connection that sends none is closed instead of kept.
+	_ = c.SetReadDeadline(time.Now().Add(agentQuick))
 	br := bufio.NewReaderSize(c, 4<<10)
 	line, err := readLine(br, 512)
+	_ = c.SetReadDeadline(time.Time{})
 	if err != nil {
 		return "", "", nil, false, err
 	}
