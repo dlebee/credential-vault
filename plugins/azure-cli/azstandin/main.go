@@ -38,6 +38,8 @@ func run(args []string) int {
 			return accountList()
 		case "get-access-token":
 			return accountToken(args[2:])
+		case "clear":
+			return logout()
 		default:
 			fmt.Fprintf(os.Stderr, "azstandin: unknown account %s\n", args[1])
 			return 2

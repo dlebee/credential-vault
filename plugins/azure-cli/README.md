@@ -110,8 +110,8 @@ Control is newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
 |---|---|
 | `status` | snapshot: `state`, account, tenant, subscriptions, picked ids, tool versions, device code while waiting |
 | `login` | starts `az login --use-device-code`, returns once the code is parsed |
-| `logout` | `az logout` |
-| `uninstall` | `az logout`, when the plugin is removed from the vault |
+| `logout` | `az logout`: signs out the default subscription's account |
+| `uninstall` | `az account clear`, when the plugin is removed from the vault: signs out every account |
 | `macSetup` | params `{"on"}`, the switch; the exported files for az on the Mac, empty when off |
 | `cv/kubernetes/v1/cluster-list` | AKS clusters in every enabled subscription, for Kubernetes |
 | `cv/kubernetes/v1/kubeconfig` | params `{"id":"<sub>:<group>:<name>"}`; that cluster's kubeconfig, for Kubernetes |

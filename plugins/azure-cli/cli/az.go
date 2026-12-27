@@ -233,6 +233,15 @@ func (c *azClient) logout(ctx context.Context) error {
 	return nil
 }
 
+// logoutAll signs out every account az has. az logout ends only the one of
+// the default subscription.
+func (c *azClient) logoutAll(ctx context.Context) error {
+	if _, err := c.runner.Run(ctx, c.azBin, []string{"account", "clear"}, c.env, nil); err != nil {
+		return fmt.Errorf("az account clear: %w", err)
+	}
+	return nil
+}
+
 type loginWait struct {
 	proc    Process
 	url     string

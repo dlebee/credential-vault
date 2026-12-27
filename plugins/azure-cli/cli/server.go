@@ -410,13 +410,14 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 		}
 		return kc, nil
 	case "uninstall":
-		// The plugin is being removed from the vault: sign out of Azure.
-		if err := d.logout(ctx); err != nil {
+		// The plugin is being removed from the vault: sign out of Azure,
+		// with every account.
+		if err := d.endSignIn(ctx, d.az.logoutAll); err != nil {
 			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		return map[string]any{"signedOut": true}, nil
 	case "logout":
-		if err := d.logout(ctx); err != nil {
+		if err := d.endSignIn(ctx, d.az.logout); err != nil {
 			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		st, err := d.status(ctx)
@@ -671,10 +672,11 @@ func (d *daemon) stopLogin() {
 	}
 }
 
-func (d *daemon) logout(ctx context.Context) error {
+// endSignIn runs logout and ends what stood for the sign-in.
+func (d *daemon) endSignIn(ctx context.Context, logout func(context.Context) error) error {
 	d.stopLogin()
 	defer d.forget()
-	if err := d.az.logout(ctx); err != nil {
+	if err := logout(ctx); err != nil {
 		return err
 	}
 	return d.endMacPlaceholders()
