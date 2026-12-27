@@ -13,19 +13,20 @@ import (
 // Verify walks every segment and checks the chain against the committed head.
 // It returns nil when the chain is intact. The first broken link is
 // returned as a [*BrokenLink]. A read error is returned as a plain error.
+// A head MAC that does not match is a broken link too; see [Log.Inspect]
+// for what the MAC covers.
 func (l *Log) Verify() error {
-	if l == nil {
-		return errors.New("audit: verify: nil log")
-	}
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	return l.verify()
+	_, err := l.Inspect()
+	return err
 }
 
-func (l *Log) verify() error {
+// verify checks the chain and the shape of the head. It does not check
+// MACs. It returns the committed head, zero for an empty log.
+func (l *Log) verify() (commit, error) {
+	none := commit{}
 	segs, err := loadSegments(l.dir)
 	if err != nil {
-		return fmt.Errorf("audit: verify: %w", err)
+		return none, fmt.Errorf("audit: verify: %w", err)
 	}
 	refs := collectRefs(segs)
 
@@ -37,13 +38,13 @@ func (l *Log) verify() error {
 			if seq == 0 {
 				seq = expect
 			}
-			return &BrokenLink{
+			return none, &BrokenLink{
 				Seq: seq, File: r.file, Line: r.line,
 				Reason: r.reason, Detail: r.detail,
 			}
 		}
 		if r.rec.Seq != expect || r.rec.Prev != prev {
-			return linkageBreak(refs, i, expect, prev)
+			return none, linkageBreak(refs, i, expect, prev)
 		}
 		prev = r.rec.Hash
 		expect++
@@ -52,31 +53,31 @@ func (l *Log) verify() error {
 	c, ok, err := readCommit(l.dir)
 	if err != nil {
 		if errors.Is(err, errBadHead) {
-			return &BrokenLink{
+			return none, &BrokenLink{
 				File: headFile, Line: 1,
 				Reason: BreakEdited, Detail: "head is not a valid commit",
 			}
 		}
-		return fmt.Errorf("audit: verify: %w", err)
+		return none, fmt.Errorf("audit: verify: %w", err)
 	}
 	if !ok {
 		if len(refs) == 0 {
-			return nil
+			return none, nil
 		}
-		return &BrokenLink{
+		return none, &BrokenLink{
 			File: headFile, Line: 1,
 			Reason: BreakTruncated, Detail: "head is missing",
 			Seq: refs[0].rec.Seq,
 		}
 	}
 	if problem := c.problem(); problem != "" {
-		return &BrokenLink{
+		return none, &BrokenLink{
 			File: headFile, Line: 1, Seq: c.Seq,
 			Reason: BreakEdited, Detail: problem,
 		}
 	}
 	if len(refs) == 0 {
-		return &BrokenLink{
+		return none, &BrokenLink{
 			File: c.File, Line: 1, Seq: c.Seq,
 			Reason: BreakTruncated,
 			Detail: "head records a chain but the log is empty",
@@ -84,7 +85,7 @@ func (l *Log) verify() error {
 	}
 	last := refs[len(refs)-1]
 	if c.Seq > last.rec.Seq {
-		return &BrokenLink{
+		return none, &BrokenLink{
 			Seq: last.rec.Seq + 1, File: c.File, Line: last.line + 1,
 			Reason: BreakTruncated,
 			Detail: "log ends before the committed head",
@@ -93,21 +94,21 @@ func (l *Log) verify() error {
 	if c.Seq < last.rec.Seq {
 		for _, r := range refs {
 			if r.rec.Seq == c.Seq+1 {
-				return &BrokenLink{
+				return none, &BrokenLink{
 					Seq: r.rec.Seq, File: r.file, Line: r.line,
 					Reason: BreakExtended,
 					Detail: "record is past the committed head",
 				}
 			}
 		}
-		return &BrokenLink{
+		return none, &BrokenLink{
 			Seq: c.Seq + 1, File: last.file, Line: last.line,
 			Reason: BreakExtended,
 			Detail: "records are past the committed head",
 		}
 	}
 	if c.Hash != last.rec.Hash || c.File != last.file {
-		return &BrokenLink{
+		return none, &BrokenLink{
 			Seq: last.rec.Seq, File: last.file, Line: last.line,
 			Reason: BreakEdited,
 			Detail: "committed head does not match the last record",
@@ -115,7 +116,7 @@ func (l *Log) verify() error {
 	}
 	info, err := os.Stat(filepath.Join(l.dir, c.File))
 	if err != nil {
-		return fmt.Errorf("audit: verify: stat %s: %w", c.File, err)
+		return none, fmt.Errorf("audit: verify: stat %s: %w", c.File, err)
 	}
 	if info.Size() != c.Size {
 		reason := BreakTruncated
@@ -124,12 +125,18 @@ func (l *Log) verify() error {
 			reason = BreakExtended
 			detail = "segment is longer than the committed head"
 		}
-		return &BrokenLink{
+		return none, &BrokenLink{
 			Seq: last.rec.Seq, File: c.File, Line: last.line,
 			Reason: reason, Detail: detail,
 		}
 	}
-	return nil
+	if s := c.Sealed; s != nil && refs[s.Seq-1].rec.Hash != s.Hash {
+		return none, &BrokenLink{
+			File: headFile, Line: 1, Seq: s.Seq,
+			Reason: BreakEdited, Detail: "head's sealed record does not match the log",
+		}
+	}
+	return c, nil
 }
 
 type ref struct {

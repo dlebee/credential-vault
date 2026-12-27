@@ -5,20 +5,26 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 // repairTail fixes the one crash window between a durable record and the
 // head rename, and a torn last line.
 //
-// If the chain through the committed head is intact and exactly one
-// well-formed record follows it, either as more bytes in the head's file
-// or as the only line of the next segment, the head is moved forward to
-// that record.
+// If the chain through the committed head is intact and a run of
+// well-formed records follows it (one batch of Append), either as more
+// bytes in the head's file or as the whole of the next segment, the head
+// is moved forward past them.
 //
 // If the only extra bytes are a cut-off line at the end of the newest
 // segment, and the bytes before that line match the head exactly, the
 // partial line is truncated away. A partial line that is the whole of the
 // next segment removes that file. Anything else is left for Verify.
+//
+// Every repair is written down: a [KindRepaired] record follows what was
+// kept, and the head that covers it has no MAC of its own, so the next
+// append made with the state key reports the kept records as written
+// without it.
 func (l *Log) repairTail() error {
 	c, ok, err := readCommit(l.dir)
 	if err != nil {
@@ -68,23 +74,58 @@ func (l *Log) repairTail() error {
 		return nil
 	}
 	if k == 0 {
-		if torn {
-			return l.dropPartial(c, tail[0])
+		if !torn {
+			return nil
 		}
-		return nil
+		dropped, err := l.dropPartial(c, tail[0])
+		if err != nil || dropped == 0 {
+			return err
+		}
+		return l.markRepair(c, c, 0, dropped)
 	}
 	for _, r := range rest {
 		if r.file != rest[0].file {
 			return nil
 		}
 	}
+	var dropped int64
 	if torn {
 		ok, err := l.cutTorn(rest[0].file, tail[0].raw)
 		if err != nil || !ok {
 			return err
 		}
+		dropped = int64(len(tail[0].raw))
 	}
-	return l.rollHeadMany(c, rest[:k])
+	tip, ok, err := l.adoptedTip(c, rest[:k])
+	if err != nil || !ok {
+		return err
+	}
+	return l.markRepair(c, tip, k, dropped)
+}
+
+// markRepair appends the record that says what a repair did after tip,
+// the head the repair arrived at, and commits it. prior is the head that
+// was on disk; the new head carries its MAC instead of one of its own.
+func (l *Log) markRepair(prior, tip commit, adopted int, dropped int64) error {
+	fields := map[string]string{}
+	if adopted > 0 {
+		fields["adopted"] = strconv.Itoa(adopted)
+	}
+	if dropped > 0 {
+		fields["dropped_bytes"] = strconv.FormatInt(dropped, 10)
+	}
+	rec, line, err := encodeRecord(tip.Seq, tip.Hash, Entry{Vault: l.name(), Kind: KindRepaired, Fields: fields}, l.now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := appendLine(filepath.Join(l.dir, tip.File), line); err != nil {
+		return err
+	}
+	next := commit{Seq: rec.Seq, Hash: rec.Hash, File: tip.File, Size: tip.Size + int64(len(line)), Sealed: prior.Sealed}
+	if prior.MAC != "" {
+		next.Sealed = &sealed{Seq: prior.Seq, Hash: prior.Hash, MAC: prior.MAC}
+	}
+	return writeCommit(l.dir, next)
 }
 
 // cutTorn removes a cut-off last line raw from file when it follows a
@@ -101,9 +142,10 @@ func (l *Log) cutTorn(file string, raw []byte) (bool, error) {
 	return true, truncateFile(l.dir, path, int64(len(data)-len(raw)))
 }
 
-// rollHeadMany commits good, the whole records just past c, when they
-// are exactly what follows c in c's segment or fill the next segment.
-func (l *Log) rollHeadMany(c commit, good []ref) error {
+// adoptedTip returns the head that covers good, the whole records just
+// past c, when they are exactly what follows c in c's segment or fill the
+// next segment.
+func (l *Log) adoptedTip(c commit, good []ref) (commit, bool, error) {
 	var want []byte
 	for _, r := range good {
 		want = append(want, withNL(r.raw)...)
@@ -117,37 +159,38 @@ func (l *Log) rollHeadMany(c commit, good []ref) error {
 	case c.File:
 		data, err := os.ReadFile(filepath.Join(l.dir, c.File))
 		if err != nil {
-			return err
+			return commit{}, false, err
 		}
 		suffix, ok := suffixAfter(data, c)
 		if !ok || !bytes.Equal(suffix, want) {
-			return nil
+			return commit{}, false, nil
 		}
-		return writeCommit(l.dir, commit{Seq: last.rec.Seq, Hash: last.rec.Hash, File: c.File, Size: int64(len(data))})
+		return commit{Seq: last.rec.Seq, Hash: last.rec.Hash, File: c.File, Size: int64(len(data))}, true, nil
 	case next:
 		head, err := os.ReadFile(filepath.Join(l.dir, c.File))
 		if err != nil {
-			return err
+			return commit{}, false, err
 		}
 		suffix, ok := suffixAfter(head, c)
 		if !ok || len(suffix) != 0 || int64(len(head)) != c.Size {
-			return nil
+			return commit{}, false, nil
 		}
 		data, err := os.ReadFile(filepath.Join(l.dir, next))
 		if err != nil {
-			return err
+			return commit{}, false, err
 		}
 		if !bytes.Equal(data, want) {
-			return nil
+			return commit{}, false, nil
 		}
-		return writeCommit(l.dir, commit{Seq: last.rec.Seq, Hash: last.rec.Hash, File: next, Size: int64(len(data))})
+		return commit{Seq: last.rec.Seq, Hash: last.rec.Hash, File: next, Size: int64(len(data))}, true, nil
 	default:
-		return nil
+		return commit{}, false, nil
 	}
 }
 
-// dropPartial removes a torn tail that sits directly on the committed head.
-func (l *Log) dropPartial(c commit, extra ref) error {
+// dropPartial removes a torn tail that sits directly on the committed
+// head, and returns how many bytes it removed.
+func (l *Log) dropPartial(c commit, extra ref) (int64, error) {
 	next, err := nextSegment(c.File)
 	if err != nil {
 		next = ""
@@ -157,37 +200,37 @@ func (l *Log) dropPartial(c commit, extra ref) error {
 		path := filepath.Join(l.dir, c.File)
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		suffix, ok := suffixAfter(data, c)
 		if !ok || len(suffix) == 0 || bytes.Contains(suffix, []byte("\n")) || !bytes.Equal(suffix, extra.raw) {
-			return nil
+			return 0, nil
 		}
-		return truncateFile(l.dir, path, c.Size)
+		return int64(len(suffix)), truncateFile(l.dir, path, c.Size)
 	case next:
 		headPath := filepath.Join(l.dir, c.File)
 		head, err := os.ReadFile(headPath)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		suffix, ok := suffixAfter(head, c)
 		if !ok || len(suffix) != 0 || int64(len(head)) != c.Size {
-			return nil
+			return 0, nil
 		}
 		path := filepath.Join(l.dir, next)
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if len(data) == 0 || bytes.Contains(data, []byte("\n")) || !bytes.Equal(data, extra.raw) {
-			return nil
+			return 0, nil
 		}
 		if err := os.Remove(path); err != nil {
-			return err
+			return 0, err
 		}
-		return syncDir(l.dir)
+		return int64(len(data)), syncDir(l.dir)
 	default:
-		return nil
+		return 0, nil
 	}
 }
 

@@ -5,6 +5,21 @@
 // chain. [Log.Verify] reports the first broken link. [Log.Append] fsyncs
 // every record. When a file reaches its size limit the next record starts
 // a new file and the chain continues.
+//
+// The chain alone is not a secret: a process that can write the directory
+// can rewrite records and recompute every hash. A log opened with
+// [WithKeys] also stores, in head.json, a MAC of its name, the head's
+// sequence number and the head's hash, made with the state key. The key
+// is in memory only after an approval, so a head written before that has
+// no MAC of its own and carries the last head that had one. The first
+// append made with the key then writes a [KindUnsealed] entry naming the
+// records written without it, and MACs the head again. [Log.Inspect]
+// reports the last record a valid MAC covers and fails when a stored MAC
+// does not match.
+//
+// A MAC proves the app wrote a head, not that it is the latest one: a
+// process that kept an earlier copy of the log with its head can put it
+// back, and nothing here can tell.
 package audit
 
 import (
@@ -25,6 +40,7 @@ import (
 	"time"
 
 	"github.com/dlebee/credential-vault/core/dirsync"
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 const (
@@ -41,6 +57,19 @@ const (
 
 	genesis  = "0000000000000000000000000000000000000000000000000000000000000000"
 	headFile = "head.json"
+
+	// KindRepaired is the entry the log writes about itself after it
+	// repaired its own files. Its fields say what was done: "adopted" is
+	// the number of whole records found past the head and kept,
+	// "dropped_bytes" the size of a cut-off line that was removed.
+	KindRepaired = "log.repaired"
+
+	// KindUnsealed is the entry the log writes when it MACs the head
+	// again after records were written without the state key. Fields
+	// "from" and "to" are the first and last such sequence numbers.
+	// "head" is "mismatch" when the stored MAC did not match, so nothing
+	// before this entry is covered by a MAC.
+	KindUnsealed = "log.unsealed"
 )
 
 // BreakReason classifies the first chain failure reported by [Log.Verify].
@@ -184,6 +213,15 @@ func WithMaxBytes(n int64) Option {
 	}
 }
 
+// WithKeys MACs the head with the state keyring k (see the package
+// documentation). A nil k leaves the head without a MAC.
+func WithKeys(k *statemac.Keyring) Option {
+	return func(l *Log) error {
+		l.keys = k
+		return nil
+	}
+}
+
 // Log is the audit log of one vault. Share one Log across goroutines.
 // Do not copy a Log. Do not use two Logs on the same directory at once:
 // a later Open sees what the first has committed, and Append on the
@@ -202,6 +240,18 @@ type Log struct {
 	// calls return it without writing. A cheap tip mismatch on Append
 	// does not set it. Verify always re-reads the files.
 	broken error
+
+	// failed is set when Append finds the files changed under it and
+	// cannot repair them. It stays set until the log is opened again.
+	failed error
+
+	keys *statemac.Keyring
+	// mac is the MAC stored with the current head, or "". anchor is the
+	// last head that had one, kept while mac is "". checked is true when
+	// this process made or checked whichever of the two is set.
+	mac     string
+	anchor  *sealed
+	checked bool
 
 	seq  uint64
 	hash string
@@ -256,7 +306,7 @@ func (l *Log) load() error {
 	if err := l.repairTail(); err != nil {
 		return fmt.Errorf("audit: open: %w", err)
 	}
-	if err := l.verify(); err != nil {
+	if _, err := l.verify(); err != nil {
 		var br *BrokenLink
 		if errors.As(err, &br) {
 			l.broken = err
@@ -275,7 +325,26 @@ func (l *Log) load() error {
 	l.hash = c.Hash
 	l.file = c.File
 	l.size = c.Size
+	l.mac = c.MAC
+	l.anchor = c.Sealed
 	return nil
+}
+
+// Healthy returns nil while the log accepts entries. It returns the
+// reason when it does not: the chain was broken when the log was opened,
+// or the files changed while it was open in a way Append could not
+// repair. Entries appended in that state are lost, so callers that
+// cannot act on each Append error should show this instead.
+func (l *Log) Healthy() error {
+	if l == nil {
+		return errors.New("audit: nil log")
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.broken != nil {
+		return l.broken
+	}
+	return l.failed
 }
 
 // Append writes e to the log and returns the stamped entry.
@@ -285,6 +354,10 @@ func (l *Log) load() error {
 // Append does not re-read the log. It checks that head.json still matches
 // the tip remembered at Open and that the current segment's size is
 // unchanged, then writes. Call Verify to detect tampering.
+//
+// Bytes without a line end found after the last record are removed and a
+// [KindRepaired] entry is written before e. Any other difference makes
+// this and every later Append fail; see [Log.Healthy].
 func (l *Log) Append(e Entry) (Entry, error) {
 	if l == nil {
 		return Entry{}, errors.New("audit: append: nil log")
@@ -350,9 +423,27 @@ func (l *Log) commit(batch []*appendReq) {
 		finish(fmt.Errorf("audit: append: %w", l.broken))
 		return
 	}
-	if err := l.confirmTip(); err != nil {
-		finish(err)
+	if l.failed != nil {
+		finish(l.failed)
 		return
+	}
+	if err := l.confirmTip(); err != nil {
+		var grown *grownError
+		if !errors.As(err, &grown) {
+			l.failed = err
+			finish(err)
+			return
+		}
+		dropped, rerr := l.dropStray(grown.size)
+		if rerr != nil {
+			l.failed = fmt.Errorf("%w: %w", err, rerr)
+			finish(l.failed)
+			return
+		}
+		batch = append([]*appendReq{l.own(KindRepaired, map[string]string{"dropped_bytes": strconv.FormatInt(dropped, 10)})}, batch...)
+	}
+	if note := l.unsealedNote(); note != nil {
+		batch = append([]*appendReq{note}, batch...)
 	}
 	// pending is the run of lines for one segment not yet written. It is
 	// written and committed before the batch moves to a new segment, so a
@@ -378,10 +469,18 @@ func (l *Log) commit(batch []*appendReq) {
 			}
 		}
 		tip := commit{Seq: seq, Hash: hash, File: file, Size: size}
+		tip.MAC = l.sum(seq, hash)
+		if tip.MAC == "" {
+			tip.Sealed = l.carried()
+		}
 		if err := writeCommit(l.dir, tip); err != nil {
 			return err
 		}
 		l.seq, l.hash, l.file, l.size = tip.Seq, tip.Hash, tip.File, tip.Size
+		l.mac, l.anchor = tip.MAC, tip.Sealed
+		if tip.MAC != "" {
+			l.checked = true
+		}
 		for _, r := range pendReqs {
 			close(r.done)
 		}
@@ -404,35 +503,9 @@ func (l *Log) commit(batch []*appendReq) {
 	}
 	for i, r := range batch {
 		now := l.now().UTC()
-		prev := genesis
-		if seq > 0 {
-			prev = hash
-		}
-		rec := stored{
-			Seq:    seq + 1,
-			Time:   now.Format(time.RFC3339Nano),
-			Vault:  r.e.Vault,
-			Plugin: r.e.Plugin,
-			Kind:   r.e.Kind,
-			Fields: copyMap(r.e.Fields),
-			Prev:   prev,
-		}
-		sum, err := hashBody(rec)
+		rec, line, err := encodeRecord(seq, hash, r.e, now)
 		if err != nil {
-			r.err = fmt.Errorf("audit: append: hash: %w", err)
-			close(r.done)
-			continue
-		}
-		rec.Hash = sum
-		raw, err := marshalJSON(rec)
-		if err != nil {
-			r.err = fmt.Errorf("audit: append: encode: %w", err)
-			close(r.done)
-			continue
-		}
-		line := append(raw, '\n')
-		if len(line) > maxRecordBytes {
-			r.err = fmt.Errorf("audit: append: record is %d bytes, limit is %d", len(line), maxRecordBytes)
+			r.err = err
 			close(r.done)
 			continue
 		}
@@ -465,6 +538,51 @@ func (l *Log) commit(batch []*appendReq) {
 		fail(err, len(batch))
 	}
 }
+
+// encodeRecord builds the record that follows the one with sequence seq
+// and hash hash, and its line.
+func encodeRecord(seq uint64, hash string, e Entry, now time.Time) (stored, []byte, error) {
+	prev := genesis
+	if seq > 0 {
+		prev = hash
+	}
+	rec := stored{
+		Seq:    seq + 1,
+		Time:   now.Format(time.RFC3339Nano),
+		Vault:  e.Vault,
+		Plugin: e.Plugin,
+		Kind:   e.Kind,
+		Fields: copyMap(e.Fields),
+		Prev:   prev,
+	}
+	sum, err := hashBody(rec)
+	if err != nil {
+		return stored{}, nil, fmt.Errorf("audit: append: hash: %w", err)
+	}
+	rec.Hash = sum
+	raw, err := marshalJSON(rec)
+	if err != nil {
+		return stored{}, nil, fmt.Errorf("audit: append: encode: %w", err)
+	}
+	line := append(raw, '\n')
+	if len(line) > maxRecordBytes {
+		return stored{}, nil, fmt.Errorf("audit: append: record is %d bytes, limit is %d", len(line), maxRecordBytes)
+	}
+	return rec, line, nil
+}
+
+// own returns a request for an entry the log writes about itself.
+func (l *Log) own(kind string, fields map[string]string) *appendReq {
+	return &appendReq{
+		e:    Entry{Vault: l.name(), Kind: kind, Fields: fields},
+		done: make(chan struct{}),
+		lead: make(chan struct{}),
+	}
+}
+
+// name identifies the log: the last element of its directory, which is
+// the vault's name.
+func (l *Log) name() string { return filepath.Base(l.dir) }
 
 // Query returns matching entries, newest appended first.
 // limit 0 means no limit. A negative limit is an error.
@@ -549,10 +667,24 @@ func (l *Log) confirmTip() error {
 		return fmt.Errorf("audit: append: stat %s: %w", l.file, err)
 	}
 	if info.Size() != l.size {
-		return fmt.Errorf("audit: append: %s is %d bytes, committed %d", l.file, info.Size(), l.size)
+		err := fmt.Errorf("audit: append: %s is %d bytes, committed %d", l.file, info.Size(), l.size)
+		if info.Size() > l.size {
+			return &grownError{err: err, size: info.Size()}
+		}
+		return err
 	}
 	return nil
 }
+
+// grownError is confirmTip finding the current segment longer than the
+// committed head says.
+type grownError struct {
+	err  error
+	size int64
+}
+
+func (e *grownError) Error() string { return e.err.Error() }
+func (e *grownError) Unwrap() error { return e.err }
 
 func appendLine(path string, line []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -596,6 +728,18 @@ type commit struct {
 	Hash string `json:"hash"`
 	File string `json:"file"`
 	Size int64  `json:"size"`
+	// MAC covers the log's name, Seq and Hash. It is empty when the head
+	// was written without the state key.
+	MAC string `json:"mac,omitempty"`
+	// Sealed is the last head that had a MAC, kept while MAC is empty.
+	Sealed *sealed `json:"sealed,omitempty"`
+}
+
+// sealed is a head that was MACed: its sequence, hash and MAC.
+type sealed struct {
+	Seq  uint64 `json:"seq"`
+	Hash string `json:"hash"`
+	MAC  string `json:"mac"`
 }
 
 func (c commit) problem() string {
@@ -610,6 +754,11 @@ func (c commit) problem() string {
 	}
 	if c.Size <= 0 {
 		return "head size is invalid"
+	}
+	if s := c.Sealed; s != nil {
+		if c.MAC != "" || s.MAC == "" || s.Seq == 0 || s.Seq >= c.Seq || !isHexHash(s.Hash) {
+			return "head's sealed record is invalid"
+		}
 	}
 	return ""
 }
