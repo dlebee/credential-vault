@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -108,8 +109,9 @@ func TestPeekHelloTimeout(t *testing.T) {
 }
 
 // clientHello builds one TLS record containing a ClientHello.
-// An empty sni omits the server_name extension.
-func clientHello(sni string) []byte {
+// An empty sni omits the server_name extension. more are whole extensions
+// (type, length, data) placed after it.
+func clientHello(sni string, more ...[]byte) []byte {
 	var exts bytes.Buffer
 	if sni != "" {
 		name := []byte(sni)
@@ -123,6 +125,9 @@ func clientHello(sni string) []byte {
 		_ = binary.Write(&exts, binary.BigEndian, uint16(0))
 		_ = binary.Write(&exts, binary.BigEndian, uint16(data.Len()))
 		exts.Write(data.Bytes())
+	}
+	for _, ext := range more {
+		exts.Write(ext)
 	}
 	var body bytes.Buffer
 	_ = binary.Write(&body, binary.BigEndian, uint16(0x0303))
@@ -161,3 +166,30 @@ func pipePair(t *testing.T) (net.Conn, net.Conn) {
 
 // Ensure the helper compiles against io in case a later test needs it.
 var _ = io.EOF
+
+// echExtension is an encrypted_client_hello extension with some payload.
+func echExtension() []byte {
+	data := []byte{0, 0, 1, 0, 1, 7, 0, 2, 0xaa, 0xbb, 0, 4, 1, 2, 3, 4}
+	ext := []byte{0xfe, 0x0d, 0, byte(len(data))}
+	return append(ext, data...)
+}
+
+// A hello that carries Encrypted Client Hello is refused, wherever the
+// extension sits: its server name is a cover for a name the proxy cannot
+// read.
+func TestEncryptedClientHelloRefused(t *testing.T) {
+	t.Parallel()
+	for name, hello := range map[string][]byte{
+		"after the name": clientHello("example.com", echExtension()),
+		"no name":        clientHello("", echExtension()),
+	} {
+		if _, err := parseClientHello(hello); !errors.Is(err, errECH) {
+			t.Fatalf("%s: %v, want %v", name, err, errECH)
+		}
+	}
+	// Another extension beside the name changes nothing.
+	other := []byte{0, 0x2b, 0, 3, 2, 3, 4}
+	if got, err := parseClientHello(clientHello("example.com", other)); err != nil || got != "example.com" {
+		t.Fatalf("hello with supported_versions: %q %v", got, err)
+	}
+}

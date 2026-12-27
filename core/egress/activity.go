@@ -283,10 +283,41 @@ func (p *Proxy) noteRefusalActivity(id Identity, hostport, rule, reason string, 
 	p.refusals[id.Vault] = list
 }
 
+// maxPendingRefusals is how many different refusals (destination, daemon
+// and reason) of one vault are kept apart within one window. A vault's
+// daemons choose where they connect, so without a cap they choose how many
+// entries the log gets. Past it, the rest of the window is one entry that
+// names no destination.
+const maxPendingRefusals = 64
+
+const reasonManyRefusals = "more refused connections than are listed one by one"
+
+// pendingLocked counts vault's open refusal bursts. The caller holds p.mu.
+func (p *Proxy) pendingLocked(vault string) int {
+	n := 0
+	for key, b := range p.buckets {
+		if b != nil && key.vault == vault {
+			n++
+		}
+	}
+	return n
+}
+
 // bucketRefusal merges a refusal into the pending audit burst, or starts
 // a new one. A burst whose window has closed is written first.
 func (p *Proxy) bucketRefusal(key refusalKey, entry audit.Entry, at time.Time) error {
 	p.mu.Lock()
+	if p.buckets[key] == nil && p.pendingLocked(key.vault) >= maxPendingRefusals {
+		key = refusalKey{vault: key.vault, reason: reasonManyRefusals}
+		fields := make(map[string]string, len(entry.Fields))
+		for k, v := range entry.Fields {
+			fields[k] = v
+		}
+		fields["actor"] = key.vault
+		fields["dst_host"], fields["dst_ip"], fields["dst_port"], fields["rule"] = "", "", "", ""
+		fields["status_detail"] = reasonManyRefusals
+		entry.Plugin, entry.Fields = "", fields
+	}
 	var flush *refusalBucket
 	if b := p.buckets[key]; b != nil {
 		if at.Sub(b.start) < refusalWindow && !at.Before(b.start) {

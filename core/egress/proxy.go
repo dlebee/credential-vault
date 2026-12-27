@@ -405,16 +405,23 @@ func (p *Proxy) Serve(ctx context.Context, conn net.Conn, id Identity) error {
 		_ = writeStatus(conn, 400, "Bad Request", "bad request\n")
 		return nil
 	}
+	// What follows is written by the vault: a name that is not a plugin
+	// or daemon name, a method, a target. None of it is recorded as it
+	// came, and each kind of refusal is one audit entry a minute.
+	if !validName(id.Plugin) || !validName(id.Daemon) {
+		id = Identity{Vault: id.Vault}
+		_ = p.auditMalformed(id, target, "the connection does not name a plugin and a daemon")
+		_ = writeStatus(conn, 403, "Forbidden", "")
+		return nil
+	}
 	if method != "CONNECT" {
-		gen, _ := p.generation(id.Vault)
-		_ = p.auditNow(id, EventRefused, target, "", "", "method is not CONNECT", gen, "refused")
+		_ = p.auditMalformed(id, target, "method is not CONNECT")
 		_ = writeStatus(conn, 405, "Method Not Allowed", "")
 		return nil
 	}
 	host, port, err := splitTarget(target)
 	if err != nil {
-		gen, _ := p.generation(id.Vault)
-		_ = p.auditNow(id, EventRefused, target, "", "", "bad CONNECT target", gen, "refused")
+		_ = p.auditMalformed(id, target, "bad CONNECT target")
 		_ = writeStatus(conn, 400, "Bad Request", "bad CONNECT target\n")
 		return nil
 	}
@@ -824,24 +831,59 @@ func (p *Proxy) auditAllowed(id Identity, host string, port int, ip net.IP, dec 
 	return p.append(id.Vault, entry)
 }
 
-func (p *Proxy) auditNow(id Identity, kind, target, ip, rule, reason string, gen uint64, disposition string) error {
-	host, port := target, 0
-	if h, ps, err := net.SplitHostPort(target); err == nil {
-		host = h
-		port, _ = strconv.Atoi(ps)
+// maxTargetShown is how much of a request's target a refusal keeps.
+const maxTargetShown = 128
+
+// maxNameLen is the longest plugin or daemon name a connection may give.
+const maxNameLen = 64
+
+// validName reports whether s has the shape of a plugin or daemon name.
+func validName(s string) bool {
+	if s == "" || len(s) > maxNameLen || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
 	}
-	var addr net.IP
-	if ip != "" {
-		addr = net.ParseIP(ip)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
 	}
-	entry := p.entry(id, kind, host, port, addr, rule, reason, gen, disposition)
-	if disposition == "refused" {
-		entry.Fields["count"] = "1"
+	return true
+}
+
+// clipTarget makes a request target safe to record: printable ASCII, cut
+// to maxTargetShown bytes.
+func clipTarget(target string) string {
+	cut := false
+	if len(target) > maxTargetShown {
+		target, cut = target[:maxTargetShown], true
 	}
+	b := []byte(target)
+	for i, c := range b {
+		if c < 0x21 || c > 0x7e {
+			b[i] = '?'
+		}
+	}
+	if cut {
+		return string(b) + "..."
+	}
+	return string(b)
+}
+
+// auditMalformed records a request refused before any rule was looked at.
+// Every such request of one identity and one reason within a minute is one
+// entry, whatever its target; the entry shows the latest target, clipped.
+func (p *Proxy) auditMalformed(id Identity, target, reason string) error {
 	if id.Vault == "" {
 		return nil
 	}
-	return p.append(id.Vault, entry)
+	gen, _ := p.generation(id.Vault)
+	at := p.now()
+	shown := clipTarget(target)
+	p.noteRefusalActivity(id, shown, "", reason, gen, at)
+	entry := p.entry(id, EventRefused, shown, 0, nil, "", reason, gen, "refused")
+	key := refusalKey{vault: id.Vault, plugin: id.Plugin, daemon: id.Daemon, reason: reason}
+	return p.bucketRefusal(key, entry, at)
 }
 
 func (p *Proxy) entry(id Identity, kind, host string, port int, ip net.IP, rule, reason string, gen uint64, disposition string) audit.Entry {

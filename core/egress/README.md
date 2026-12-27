@@ -37,7 +37,7 @@ err = p.Close()
 - Anything other than `CONNECT` is answered with 405.
 - A refused destination is answered with 403 and the body `{"error":"refused","reason":"...","host":"...","rule":"..."}`.
 - An allowed destination is resolved once, every address is checked, and the dialer is called with a pinned IP. `DialHost` and `PinnedIPs` read the CONNECT name and the accepted addresses from the dial context.
-- The proxy replies `200 Connection Established`, peeks the TLS ClientHello, and refuses the tunnel when the SNI is missing or does not match the host. A rule with `Options.Plain` may carry a stream that is not TLS. Upstream bytes are copied to the client immediately, so a server-first protocol can deliver its banner while the client is silent. A short client-first prefix that is not TLS is forwarded as soon as it arrives. A stream that is TLS is still checked for SNI.
+- The proxy replies `200 Connection Established`, peeks the TLS ClientHello, and refuses the tunnel when the SNI is missing or does not match the host. A ClientHello that carries Encrypted Client Hello (extension `0xfe0d`) is refused too, whatever its SNI: the name the proxy could read is a cover name. A rule with `Options.Plain` may carry a stream that is not TLS. Upstream bytes are copied to the client immediately, so a server-first protocol can deliver its banner while the client is silent. A short client-first prefix that is not TLS is forwarded as soon as it arrives. A stream that is TLS is still checked for SNI.
 - Bytes are copied both ways and counted. `BytesIn` is traffic from the internet to the daemon. `BytesOut` is traffic from the daemon to the internet.
 
 `Recheck` is called by the rules owner after every change. Tunnels that no longer match are closed. A tunnel whose rule still allows it stays open. If the vault's rules cannot be loaded, every tunnel of that vault is closed.
@@ -70,6 +70,8 @@ A refused entry also carries `count`.
 If the rules cannot be loaded, the generation cannot be read, or the rules call returns an error, the vault fails closed: the connection is refused and the audit entry says why. That entry is written immediately.
 
 Other refusals of the same vault, plugin, daemon, host:port, and reason within one minute stay in memory and become one audit entry when the minute ends. A timer writes that entry when the window ends, even if nothing else runs. `Serve`, `Recheck`, `Snapshot`, and `Flush` also write a window that has closed. `Close` writes every pending bucket, including a window that is still open. The activity snapshot shows the count immediately. Tests inject `WithAfterFunc` so the timer follows the injected clock.
+
+A request refused before any rule is looked at (not `CONNECT`, a target that is not host:port, a plugin or daemon name that is not a name) is merged the same way, by identity and reason alone: the entry shows the latest target, cut to 128 printable bytes, and a name that is not a name is left out. One vault has at most 64 pending entries a minute; refusals beyond that are one entry that names no destination.
 
 An allowed TLS entry is written after the SNI check and before any client bytes are forwarded. A Plain tunnel is audited as allowed when it is accepted, so a server-first stream can be recorded while the client is still silent; a later TLS ClientHello with a missing or mismatched SNI is still refused and the tunnel is closed. If the allowed write fails, the tunnel is closed and no payload is sent upstream.
 

@@ -18,7 +18,15 @@ var (
 	errNoSNI       = errors.New("TLS client hello has no SNI")
 	errSNIMismatch = errors.New("SNI does not match the host")
 	errHelloSize   = errors.New("TLS client hello is too large")
+	errECH         = errors.New("TLS client hello hides its server name (Encrypted Client Hello)")
 )
+
+// extECH is the encrypted_client_hello extension. With it, the name the
+// proxy reads is a cover name and the real one is encrypted for whoever
+// serves the cover: the rule matched would not be the host reached. A
+// hello that carries it is refused, also when the extension is only there
+// as padding (GREASE), since the two cannot be told apart.
+const extECH = 0xfe0d
 
 // maxHelloBody is the largest TLS record payload accepted as a ClientHello.
 // A TLS record cannot be larger than 2^14 bytes.
@@ -271,6 +279,9 @@ func parseClientHello(rec []byte) (string, error) {
 		data, ok := c.take(el)
 		if !ok {
 			return "", errBadHello
+		}
+		if et == extECH {
+			return "", errECH
 		}
 		if et != 0 || sni != "" {
 			continue

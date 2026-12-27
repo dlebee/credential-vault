@@ -1228,3 +1228,145 @@ func readHeadErr(c net.Conn) (int, []byte, error) {
 	}
 	return code, body, nil
 }
+
+// A hello with Encrypted Client Hello is not forwarded, and the refusal
+// says why.
+func TestEncryptedClientHelloNotForwarded(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.install(t, "git", "proxy", "example.com:443")
+	if got := h.forwardHello(t, clientHello("example.com", echExtension())); len(got) != 0 {
+		t.Fatalf("a hello with Encrypted Client Hello was forwarded: %d bytes", len(got))
+	}
+	h.clock.add(time.Minute)
+	if err := h.proxy.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.log.Query(audit.Filter{Kind: EventRefused}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || !strings.Contains(rows[0].Fields["status_detail"], "Encrypted Client Hello") {
+		t.Fatalf("audit %+v", rows)
+	}
+	snap, err := h.proxy.Snapshot("prod", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Refused) != 1 || !strings.Contains(snap.Refused[0].Reason, "Encrypted Client Hello") {
+		t.Fatalf("activity %+v", snap.Refused)
+	}
+}
+
+// send writes one request head as id and returns the status.
+func (h *harness) send(t *testing.T, id Identity, head string) int {
+	t.Helper()
+	client, server := pipePair(t)
+	errc := make(chan error, 1)
+	go func() { errc <- h.proxy.Serve(context.Background(), server, id) }()
+	if _, err := io.WriteString(client, head); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := readHead(t, client)
+	waitServe(t, errc)
+	return code
+}
+
+// Requests refused before any rule is looked at (not CONNECT, a target
+// that is not host:port, a name that is no plugin's) are one audit entry a
+// minute each, however many are sent and whatever they say, and none of
+// the vault's own text is recorded at length.
+func TestMalformedRequestsAreOneEntryEach(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.install(t, "git", "proxy", "example.com:443")
+	long := strings.Repeat("x", 4000)
+	for i := 0; i < 20; i++ {
+		if code := h.send(t, h.id, fmt.Sprintf("GET http://%d.%s/ HTTP/1.1\r\n\r\n", i, long)); code != 405 {
+			t.Fatalf("status %d", code)
+		}
+		if code := h.send(t, h.id, fmt.Sprintf("CONNECT %d-%s HTTP/1.1\r\n\r\n", i, long)); code != 400 {
+			t.Fatalf("status %d", code)
+		}
+		odd := Identity{Vault: "prod", Plugin: fmt.Sprintf("%d%s", i, strings.Repeat("a", 400)), Daemon: "Not A Daemon\x1b[2J"}
+		if code := h.send(t, odd, "CONNECT example.com:443 HTTP/1.1\r\n\r\n"); code != 403 {
+			t.Fatalf("status %d", code)
+		}
+	}
+	if h.dials.Load() != 0 {
+		t.Fatal("a refused request was dialed")
+	}
+	rows, err := h.log.Query(audit.Filter{Kind: EventRefused}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("%d refusals written before the window closed", len(rows))
+	}
+	h.clock.add(time.Minute)
+	if err := h.proxy.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = h.log.Query(audit.Filter{Kind: EventRefused}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("%d audit entries, want one per kind of refusal: %+v", len(rows), rows)
+	}
+	for _, row := range rows {
+		if row.Fields["count"] != "20" {
+			t.Fatalf("count %q, want 20: %+v", row.Fields["count"], row)
+		}
+		if row.Plugin != "" && row.Plugin != "git" {
+			t.Fatalf("entry names plugin %q", row.Plugin)
+		}
+		size := len(row.Plugin)
+		for k, v := range row.Fields {
+			size += len(k) + len(v)
+			if strings.ContainsAny(v, "\x1b\r\n") {
+				t.Fatalf("field %s carries control characters: %q", k, v)
+			}
+		}
+		if size > 600 {
+			t.Fatalf("entry is %d bytes: %+v", size, row)
+		}
+	}
+}
+
+// Refusals of more destinations than maxPendingRefusals within a minute
+// are listed up to that number; the rest are one entry.
+func TestManyRefusedDestinationsAreCapped(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.install(t, "git", "proxy", "example.com:443")
+	extra := 10
+	for i := 0; i < maxPendingRefusals+extra; i++ {
+		if code, _ := h.roundTrip(t, fmt.Sprintf("h%d.example:443", i), false); code != 403 {
+			t.Fatalf("status %d", code)
+		}
+	}
+	h.clock.add(time.Minute)
+	if err := h.proxy.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.log.Query(audit.Filter{Kind: EventRefused}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != maxPendingRefusals+1 {
+		t.Fatalf("%d audit entries, want %d", len(rows), maxPendingRefusals+1)
+	}
+	rest := 0
+	for _, row := range rows {
+		if row.Fields["status_detail"] == reasonManyRefusals {
+			rest++
+			if row.Fields["count"] != fmt.Sprint(extra) || row.Fields["dst_host"] != "" {
+				t.Fatalf("entry for the rest: %+v", row)
+			}
+		}
+	}
+	if rest != 1 {
+		t.Fatalf("%d entries for the rest, want 1", rest)
+	}
+}
