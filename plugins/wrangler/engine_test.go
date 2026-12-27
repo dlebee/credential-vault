@@ -194,6 +194,77 @@ func TestEngineFlow(t *testing.T) {
 	}
 }
 
+// Moving the switch to another open vault ends the first vault's placeholder
+// at once, without its tab being opened.
+func TestMovingTheSwitchEndsTheOtherVault(t *testing.T) {
+	requireWasip1(t)
+	t.Setenv("HOME", t.TempDir())
+	h := newEngineHarness(t)
+	ctx := context.Background()
+	h.approve(1)
+	if err := h.eng.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// on switches it on for a new vault and returns a call with what a
+	// terminal gets.
+	on := func(vault string) func() string {
+		t.Helper()
+		h.approve(1)
+		if _, err := h.eng.CreateVault(ctx, vault, vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+			t.Fatal(err)
+		}
+		h.approve(1)
+		if err := h.eng.Unlock(ctx, vault, "unlock", 0); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := h.eng.Plan(ctx, installer.Source{
+			Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/wrangler"},
+			Folder: &releases.LocalFolder{Dir: h.dist},
+		}, vault, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.approve(1)
+		if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add Wrangler."); err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		h.approve(1)
+		if v, err := h.eng.PluginEvent(ctx, vault, "wrangler", protocol.UIParams{Kind: protocol.UIToggle, ID: "wrangler-terminal", On: &yes}); err != nil || strings.Contains(string(v), `"level":"error"`) {
+			t.Fatalf("switch on for %s: %v %s", vault, err, v)
+		}
+		raw, err := os.ReadFile(filepath.Join(h.root, "wrangler", "env.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := regexp.MustCompile(`(?s)BASE_URL='(http://127[^']+)'.*TOKEN='(cv-vault-[0-9a-f]{64})'`).FindStringSubmatch(string(raw))
+		if found == nil {
+			t.Fatalf("env.sh:\n%s", raw)
+		}
+		return func() string {
+			req, _ := http.NewRequest(http.MethodGet, found[1]+"/accounts", nil)
+			req.Header.Set("Authorization", "Bearer "+found[2])
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			return string(b)
+		}
+	}
+	const off = "is switched off for vault"
+	prod := on("prod")
+	if got := prod(); strings.Contains(got, off) {
+		t.Fatalf("prod, switched on: %s", got)
+	}
+	dev := on("dev")
+	waitUntil(t, func() bool { return strings.Contains(prod(), off) })
+	if got := dev(); strings.Contains(got, off) {
+		t.Fatalf("dev, switched on: %s", got)
+	}
+}
+
 // realWrangler runs the wrangler that CV_WRANGLER names, in a project of its
 // own, with only the two settings. Without CV_WRANGLER it is nil.
 func realWrangler(t *testing.T, base, token string) func(...string) (string, error) {

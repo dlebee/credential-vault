@@ -97,6 +97,7 @@ func (e *Engine) wranglerMacHookup(ctx context.Context, vault, plugin, home stri
 			return fail(err)
 		}
 		e.auditHookup(vault, plugin, p.Op, wranglerHookupFile)
+		e.wranglerTell(before)
 	case "off":
 		if err := e.wranglerHookupDrop(ctx, vault); err != nil {
 			return fail(err)
@@ -113,6 +114,25 @@ func (e *Engine) wranglerMacHookup(ctx context.Context, vault, plugin, home stri
 		state = "other"
 	}
 	return marshalResp(req.ID, map[string]any{"state": state, "vault": now, "file": wranglerHookupFile}, 0, "")
+}
+
+// wranglerTell has the Wrangler plugin of an open vault read the switch again,
+// after it moved to another vault, so that vault stops taking its placeholder.
+// It does not wait: this runs inside a call of the other vault's plugin. A
+// locked vault reads the switch at its next unlock.
+func (e *Engine) wranglerTell(vault string) {
+	run := e.plugin(vault, "wrangler")
+	if !e.officialRun(run) {
+		return
+	}
+	go func() {
+		if run.lock(run.asks) != nil {
+			return // the plugin is stopping
+		}
+		defer run.mu.Unlock()
+		e.deliverNotify(vault, "wrangler", run, protocol.Notification{Method: "wrangler.switch", Params: json.RawMessage(`{}`)})
+		e.flushPlugin(vault, "wrangler", run)
+	}()
 }
 
 // wranglerHookupDrop turns the switch off when it is on for vault: the person
