@@ -457,7 +457,40 @@ func New(cfg Config) (*Engine, error) {
 	e.stopWatch = stopWatch
 	go e.watchVaults(wctx)
 	go e.reconcileLoop(ctx)
+	e.holdPorts()
 	return e, nil
+}
+
+// holdPorts binds the loopback ports and sockets of every installed plugin
+// while its vault is still locked, as they stay bound after a lock: the
+// person's tools keep connecting to those addresses, so no other program
+// may take one between the app's start and the first unlock. A locked
+// vault's port answers nothing. Nothing here is fatal: a port that cannot
+// be bound now is tried again when the vault opens.
+func (e *Engine) holdPorts() {
+	list, err := e.vaults.List()
+	if err != nil {
+		return
+	}
+	for _, v := range list {
+		recs, err := e.installer.Installed(v.Name)
+		if err != nil || len(recs) == 0 {
+			continue
+		}
+		if log, err := e.logFor(v.Name); err == nil {
+			_ = e.channels.SetAuditor(v.Name, log)
+		}
+		_ = e.channels.SetLocked(v.Name, true)
+		for _, rec := range recs {
+			m, err := e.loadManifest(v.Name, rec.ID, rec.Version)
+			if err != nil || m == nil {
+				continue
+			}
+			if _, err := e.channels.Start(v.Name, m); err != nil {
+				e.appendLog(LogLine{Vault: v.Name, Plugin: rec.ID, Level: "warn", Message: "ports not held while locked: " + err.Error()})
+			}
+		}
+	}
 }
 
 // Close stops every open vault and the egress proxy.

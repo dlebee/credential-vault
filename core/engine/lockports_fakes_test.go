@@ -47,3 +47,34 @@ func TestLockKeepsChannelPortBound(t *testing.T) {
 		t.Fatalf("address moved from %s to %s", url, again)
 	}
 }
+
+// After the app starts again, the port is bound before any unlock.
+func TestRestartHoldsChannelPortBeforeUnlock(t *testing.T) {
+	h := newHarness(t)
+	h.createAndUnlock()
+	if err := h.installHello(h.dist); err != nil {
+		t.Fatal(err)
+	}
+	url, _, _, _ := channelFiles(h.root)
+	addr := strings.TrimPrefix(url, "https://")
+	if err := h.eng.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("after the app closed: %v", err)
+	}
+	ln.Close()
+
+	h.eng = h.newEngine()
+	if ln, err := net.Listen("tcp", addr); err == nil {
+		ln.Close()
+		t.Fatalf("after a restart and before any unlock, %s could be bound by another program", addr)
+	}
+	if err := h.unlockWith(1); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, _, _ := channelFiles(h.root); again != url {
+		t.Fatalf("address moved from %s to %s", url, again)
+	}
+}
