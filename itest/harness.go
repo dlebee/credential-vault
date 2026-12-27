@@ -134,16 +134,17 @@ func NewHarness(t *testing.T) *Harness {
 	pr := promptfake.New()
 	enc := sealfake.New(sealBridge{a: bio})
 	hyper := vmfake.New()
-	inet, err := inetfake.Start(inetfake.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = inet.Close() })
-
 	mux, err := newMuxCA()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The harness serves the AKS host itself, under the mux's authority,
+	// and a cluster trusts only the authority its kubeconfig names.
+	inet, err := inetfake.Start(inetfake.Config{AKSCA: mux.pem})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inet.Close() })
 	caFile := filepath.Join(root, "fake-ca.pem")
 	pem := append(append([]byte{}, inet.CACertPEM()...), mux.pem...)
 	if err := os.WriteFile(caFile, pem, 0o600); err != nil {

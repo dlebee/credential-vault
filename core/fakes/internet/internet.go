@@ -50,6 +50,9 @@ type Config struct {
 	// the account still answers, the LKE endpoints answer 401 the way
 	// api.linode.com does for a token that lacks the lke scope.
 	LinodeNoLKE bool
+	// AKSCA is the certificate authority written into AKS kubeconfigs, for
+	// a test that serves the AKS host itself. Empty uses the fake's own.
+	AKSCA []byte
 }
 
 func (c Config) githubToken() string { return orDefault(c.GitHubToken, DefaultGitHubToken) }

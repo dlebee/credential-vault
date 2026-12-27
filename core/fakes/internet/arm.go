@@ -138,7 +138,11 @@ func (n *Internet) armCredential(w http.ResponseWriter, r *http.Request) {
 		armNotFound(w, "managed cluster not found")
 		return
 	}
-	yaml := kubeconfigYAML(name, AKSHost, n.cfg.aksToken(), n.caPEM)
+	ca := n.caPEM
+	if len(n.cfg.AKSCA) > 0 {
+		ca = n.cfg.AKSCA
+	}
+	yaml := kubeconfigYAML(name, AKSHost, n.cfg.aksToken(), ca)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"kubeconfigs": []map[string]string{{
 			"name":  "clusterUser",
