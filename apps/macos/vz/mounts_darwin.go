@@ -74,12 +74,30 @@ func (w *mountWatch) changed() (bool, error) {
 		if err != nil {
 			return true, fmt.Errorf("mount watch: %w", err)
 		}
-		// Any event counts: besides mounts and unmounts the kernel
-		// reports a filesystem that was remounted with other options.
-		w.seen = n > 0
-		return w.seen, nil
+		if n == 0 {
+			return false, nil
+		}
+		// The same listener also hears of a full disk or a file server
+		// that stopped answering, which move no path. Reading took
+		// those away; look again for what came since.
+		if ev[0].Fflags&mountEvents != 0 {
+			w.seen = true
+			return true, nil
+		}
 	}
 }
+
+// The kernel's names for what happened to a filesystem (sys/mount.h):
+// mounted, unmounted, gone for good (a forced unmount), and mounted
+// again with other options.
+const (
+	vqMount   = 0x0008
+	vqUnmount = 0x0010
+	vqDead    = 0x0020
+	vqUpdate  = 0x0100
+
+	mountEvents = vqMount | vqUnmount | vqDead | vqUpdate
+)
 
 func (w *mountWatch) close() {
 	if w == nil {
