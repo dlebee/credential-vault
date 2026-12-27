@@ -352,13 +352,15 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	}
 
 	key, err := e.vaults.UnlockPending(ctx, vault, reason, d)
+	if err == nil {
+		e.mu.Lock()
+		run.approved = true
+		e.mu.Unlock()
+	}
 	notify()
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	run.approved = true
-	e.mu.Unlock()
 	defer wipe(key)
 	// The state key is in memory now: check the files that decide what
 	// this vault may do before anything starts.

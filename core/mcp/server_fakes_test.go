@@ -668,10 +668,14 @@ func TestAddTemporaryRule(t *testing.T) {
 	if len(eng.ruleAsks) != 1 {
 		t.Fatalf("asked %+v", eng.ruleAsks)
 	}
-	for want, err := range map[string]error{"denied": ErrDenied, "timeout": ErrTimeout, "blocked": ErrRuleBlocked, "cancelled": ErrCancelled} {
-		eng.ruleErr = err
-		if text, isErr, _ := c.call("add_temporary_rule", args()); isErr || !strings.Contains(text, `"result":"`+want+`"`) || strings.Contains(text, "until\":") {
-			t.Errorf("%s: %s", want, text)
+	// In this order: the third refusal in a row pauses the pairing.
+	for _, tc := range []struct {
+		want string
+		err  error
+	}{{"blocked", ErrRuleBlocked}, {"denied", ErrDenied}, {"timeout", ErrTimeout}, {"cancelled", ErrCancelled}} {
+		eng.ruleErr = tc.err
+		if text, isErr, _ := c.call("add_temporary_rule", args()); isErr || !strings.Contains(text, `"result":"`+tc.want+`"`) || strings.Contains(text, "until\":") {
+			t.Errorf("%s: %s", tc.want, text)
 		}
 	}
 	eng.ruleErr = nil
