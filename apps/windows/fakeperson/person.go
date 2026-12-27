@@ -22,6 +22,8 @@ type Person struct {
 	reasons  []string
 	Pairing  string
 	Declines bool
+	// Refuses declines only the questions with this in them.
+	Refuses string
 }
 
 func (p *Person) AskSecret(_ context.Context, r prompt.Request) ([]byte, error) {
@@ -64,7 +66,7 @@ func (p *Person) ConfirmApproval(_ context.Context, r prompt.ConfirmRequest) err
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.reasons = append(p.reasons, r.Reason)
-	if p.Declines {
+	if p.Declines || p.Refuses != "" && strings.Contains(r.Reason, p.Refuses) {
 		return prompt.ErrCancelled
 	}
 	return nil

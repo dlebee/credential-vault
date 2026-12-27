@@ -168,6 +168,8 @@ func both(a, b change) change {
 	return func(t *testing.T, root string) { a(t, root); b(t, root) }
 }
 
+const trustQuestion = "Trust the vault settings"
+
 func TestChangedFiles(t *testing.T) {
 	w, p, root := attacked(t)
 	w.quit(p)
@@ -205,11 +207,10 @@ func TestChangedFiles(t *testing.T) {
 		a.do(t, root)
 		p := w.open()
 		before := len(w.who.Reasons())
-		w.decline(a.asks)
+		w.who.Refuses = trustQuestion
 		_, err := p.try("vault.unlock", map[string]any{"vault": "prod"})
-		w.decline(false)
 		asked := strings.Join(w.who.Reasons()[before:], "\n")
-		if q := strings.Contains(asked, "Trust the vault settings"); q != a.asks {
+		if q := strings.Contains(asked, trustQuestion); q != a.asks {
 			t.Errorf("asked %q", asked)
 		}
 		wantLocked := a.locked != "" || a.asks
