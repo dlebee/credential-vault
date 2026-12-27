@@ -389,6 +389,46 @@ func TestPluginWasmAddSourcePartlyApproved(t *testing.T) {
 	}
 }
 
+// A host whose stored token the proxy dropped says so in the Hosts table.
+func TestPluginWasmSaysSetTheTokenAgain(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	h.hosts = []map[string]any{{
+		"id": "git-corp-com", "name": "Custom", "patterns": []string{"git.corp.com", "git-corp.com"},
+		"token": "auto", "push": "denied", "hasPaste": false, "pasteAgain": true,
+	}}
+	p, err := wasmhost.Load(context.Background(), wasm, wasmhost.Limits{Host: h.handle})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	start, err := json.Marshal(protocol.StartParams{
+		Vault: "prod",
+		Channels: map[string]protocol.Channel{
+			"git":    {Address: "127.0.0.1:41913"},
+			"ssh":    {Address: "/tmp/cv-root/sockets/prod/git/ssh.sock"},
+			"secret": {Address: "/tmp/git-secret.sock"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Call(context.Background(), protocol.MethodStart, start); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	view, err := p.Call(context.Background(), protocol.MethodUI, mustUI(t, protocol.UIParams{Kind: protocol.UIOpen}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := components.Validate(view); err != nil {
+		t.Fatalf("open tree: %v\n%s", err, view)
+	}
+	if !strings.Contains(string(view), "set the token again · push denied") {
+		t.Fatalf("the table does not say to set the token again: %s", view)
+	}
+}
+
 func TestPluginWasmSigningHelper(t *testing.T) {
 	requireWasip1(t)
 	wasm := buildPluginWasm(t)

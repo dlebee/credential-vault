@@ -14,7 +14,10 @@ func hostToken(ctx context.Context, cfg *config, h Host, host string) (token str
 	if h.ID == "bitbucket" {
 		user = "x-token-auth"
 	}
-	pasted := cfg.store.pasted(h.ID)
+	// Only a token set for this very host: never one pasted for another
+	// host that happens to share the row id.
+	pasted := cfg.store.pastedFor(h, host)
+	again := pasted == "" && cfg.store.pasteAgain(h.ID)
 	if h.Token != tokenPaste {
 		s, ok := cfg.providers.serving(ctx, host)
 		if ok && !s.SignedIn {
@@ -23,7 +26,7 @@ func hostToken(ctx context.Context, cfg *config, h Host, host string) (token str
 			cfg.providers.forget("")
 			s, ok = cfg.providers.serving(ctx, host)
 		}
-		if ok && (s.SignedIn || pasted == "") {
+		if ok && (s.SignedIn || (pasted == "" && !again)) {
 			if !s.SignedIn {
 				return "", false, user, fmt.Errorf("%s is not signed in in this vault: sign in on its tab", s.Title)
 			}
@@ -36,6 +39,9 @@ func hostToken(ctx context.Context, cfg *config, h Host, host string) (token str
 			}
 			return c.Token, c.Scheme == "bearer", user, nil
 		}
+	}
+	if again {
+		return "", false, user, fmt.Errorf("the token stored for %s could not be tied to one host, so it was deleted: set the token again on Git's Hosts tab", host)
 	}
 	if pasted == "" {
 		if h.Token == tokenPaste {

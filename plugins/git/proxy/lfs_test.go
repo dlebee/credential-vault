@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -49,12 +50,14 @@ func lfsProxy(t *testing.T, up http.HandlerFunc, push string, patterns ...string
 		}
 		h.Push = push
 		hosts = append(hosts, h)
-		if err := cfg.store.pasteToken(h.ID, lfsTestToken); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if err := cfg.store.setHosts(hosts); err != nil {
 		t.Fatal(err)
+	}
+	for _, h := range hosts {
+		if err := cfg.store.pasteToken(h.ID, lfsTestToken); err != nil {
+			t.Fatal(err)
+		}
 	}
 	px := httptest.NewServer(gitHandler(cfg))
 	t.Cleanup(px.Close)
@@ -568,6 +571,19 @@ func TestLFSBatchBadHostHeader(t *testing.T) {
 // Real git-lfs against a git host that answers as Gitea does: it downloads,
 // uploads and verifies through the channel with only the local token.
 func TestGitLFSClientThroughTheChannel(t *testing.T) {
+	gitLFSClientThroughTheChannel(t, func(h http.HandlerFunc) http.HandlerFunc { return h })
+}
+
+// The same against a git host that compresses every answer it may.
+func TestGitLFSClientWithACompressingHost(t *testing.T) {
+	var used atomic.Int32
+	gitLFSClientThroughTheChannel(t, func(h http.HandlerFunc) http.HandlerFunc { return gzipUpstream(&used, h) })
+	if used.Load() == 0 {
+		t.Fatal("the git host was never asked for gzip")
+	}
+}
+
+func gitLFSClientThroughTheChannel(t *testing.T, wrap func(http.HandlerFunc) http.HandlerFunc) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git is not installed")
@@ -582,7 +598,7 @@ func TestGitLFSClientThroughTheChannel(t *testing.T) {
 	objects := map[string][]byte{storedOID: stored}
 	var seen, verified []string
 	repo := "https://" + lfsTestHost + "/o/r.git"
-	cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+	cfg, px := lfsProxy(t, wrap(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		mu.Lock()
 		defer mu.Unlock()
@@ -632,7 +648,7 @@ func TestGitLFSClientThroughTheChannel(t *testing.T) {
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}, pushAllow, lfsTestHost)
+	}), pushAllow, lfsTestHost)
 
 	home, work := t.TempDir(), t.TempDir()
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(home, "gitconfig"), "GIT_TERMINAL_PROMPT=0", "GIT_TRACE=1", "GIT_CURL_VERBOSE=1"}

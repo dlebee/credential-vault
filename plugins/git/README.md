@@ -28,7 +28,32 @@ Token sources:
 - `auto` (default): the plugin in the vault that signs in to the host, through the git integration. The proxy reads `CV_INTEGRATION_SOCKET`, lists providers of `v1/git-hosts`, and asks the first signed-in one whose hosts cover the request's host for `v1/git-credential`. GitHub CLI serves `github.com` (`basic`); Azure CLI serves `dev.azure.com` and `*.visualstudio.com` with an Entra token (`bearer`, with expiry). Host lists are reused for 30 s; tokens until 2 min before expiry, at most 2 min; a 401 drops both. With no provider, a pasted token is used. Stored `gh` and `az` sources read as `auto`.
 - `paste`: only a pasted token, `prepareSecret` then `askSecret`. The typed bytes go to the proxy `secret` channel and stay in the vault.
 
+A pasted token belongs to the hosts its row names when it is pasted. The proxy stores those names beside the token (`tokenHosts` in `proxy.json`) and uses the token only for a request to a host one of them covers, and only while the row still has that name. The row id alone never selects a token: `git.corp.com` and `git-corp.com` both give the id `git-corp-com`. A name a row gains later gets the token only after it is pasted again. **Remove** deletes the host's token from `proxy.json` in the same write as the row, drops a paste that was prepared for it, and drops the cached sign-in answers.
+
+A `proxy.json` written before the names were stored (the app up to 0.14.0) is read once at start: a token whose row names one host (or is Azure DevOps' own two names) is bound to it and keeps working; a token with no row (its host was removed earlier) is deleted; a token whose row names several hosts is deleted, the row is marked (`pasteAgain`), the Hosts table shows "set the token again" for it, and git gets "vault: the token stored for <host> could not be tied to one host, so it was deleted: set the token again on Git's Hosts tab". Pasting a token clears the mark.
+
 The proxy requires `X-CV-Token` (the local channel token written into the export). It drops incoming `Authorization` and `Cookie`, adds the host token only for a matching host, maps upstream 401 to 403, and refuses receive-pack unless that host allows push.
+
+Each kind of path takes only the methods git and git-lfs use for it; anything else (`TRACE`, `OPTIONS`, `HEAD`, `DELETE`, ...) gets 405 before a token is read, so a method that makes a server repeat the request never carries one:
+
+| Path | Methods |
+|---|---|
+| `info/refs` | `GET` |
+| `git-upload-pack`, `git-receive-pack` | `POST` |
+| `info/lfs/objects/batch`, `info/lfs/verify` | `POST` |
+| `info/lfs/objects/<oid>[/<size>]`, `gitlab-lfs/objects/<oid>[/<size>]` | `GET`, `PUT` |
+| `info/lfs/locks` | `GET`, `POST` |
+| `info/lfs/locks/verify`, `info/lfs/locks/<id>/unlock` | `POST` |
+
+No answer that holds the token the proxy added goes to the Mac. The proxy knows the token in three forms: as it is, the `Authorization` value it sent, and the base64 of `user:token`. For every answer, whatever the path and status:
+
+- a header name or value that holds it: the answer is refused with a 502, "vault: the answer from <host> contains the vault's token, so it was not passed on: ask the host's administrator", and none of the answer's headers are passed on;
+- every body is read as plain bytes: the proxy removes the caller's `Accept-Encoding`, so Go's transport asks the host for gzip itself and undoes it. git on the Mac gets the answer uncompressed (it travels over loopback). An answer in an encoding the transport did not undo is refused with a 502 ("is compressed in a way the vault cannot read");
+- an answer of a text, JSON, XML or `message/*` content type, or with no content type, that fits in 64 KiB is read whole before any byte is sent, and refused with the same clean 502 when it holds the token (a JSON answer is also read as JSON, so escapes do not hide it);
+- every other body, pack data and LFS objects included, and the rest of a longer text answer, is searched while it streams. The proxy passes bytes on as they arrive. Only bytes at the end that are the beginning of one of the token forms wait for the next ones (usually none do), so a token that comes in pieces is found before its first byte goes out, and a short progress line is not delayed. On a match it stops, closes the host's answer and breaks the connection to the caller: git sees a cut-off answer (an error, never a complete answer) and no part of the token that completes it. Nothing else is buffered;
+- a trailer that holds it is dropped (the body has gone by then), and interim `1xx` answers are not passed on, because their headers cannot be checked.
+
+A token shorter than 8 characters is not searched for as it is (it would be found by chance in honest pack data and break every fetch); its `Authorization` value and base64 form are still searched for. Real host tokens are 20 characters or more.
 
 Git LFS: a host's answer to `info/lfs/objects/batch` names the follow-up requests, and some hosts (Gitea, Forgejo, GitLab) put a credential in each one, sometimes the very `Authorization` the proxy sent. The proxy reads every batch answer (up to 8 MiB) before it goes to the Mac:
 
@@ -36,7 +61,7 @@ Git LFS: a host's answer to `info/lfs/objects/batch` names the follow-up request
 - A link to any other host (a presigned storage link, as GitHub uses) keeps its href and headers. Only an `Authorization` that holds the vault's token is removed, there and anywhere else in the answer.
 - The answer is refused with a 502 and a "vault: the Git LFS answer from <host> ..." message when it is over the limit, is not a JSON object (for a 2xx status), uses a content encoding the proxy cannot read, or still holds the vault's token after the rewrite. An answer with nothing to remove goes on byte for byte, and so do the host's error answers.
 
-Every other response is streamed without being read.
+Every other response gets the checks above.
 
 ## Hosts
 
@@ -111,7 +136,7 @@ Each daemon keeps state in `CV_DATA_DIR`.
 
 ## Wildcard hosts
 
-The proxy matches `*.domain` at request time (one label, then the suffix). git's `url.<base>.insteadOf` rewrites a URL that **starts with** a literal prefix. It has no glob. `insteadOf = https://visualstudio.com/` does not match `https://org.visualstudio.com/`. `insteadOf = https://` would send every HTTPS remote through the vault, including hosts this vault does not serve, and those remotes would fail while the vault is locked. `http.https://*.domain/.proxy` can name a wildcard host, but that path is HTTP CONNECT: git would TLS to the real host and the vault could not add a token. So the export writes `insteadOf` only for exact hosts. A `*.domain` entry still appears on the Hosts tab and still matches if a request reaches the proxy (for example after the person adds an `insteadOf` for one concrete subdomain).
+The proxy matches `*.domain` at request time (one label, then the suffix). A row that names the host exactly decides before any `*.domain` row that also covers it, whichever was added first: with `*.visualstudio.com` (push allowed) and `prod.visualstudio.com` (push denied, or switched off) in the table, `prod.visualstudio.com` is refused as its own row says, and only that row's token is used for it. git's `url.<base>.insteadOf` rewrites a URL that **starts with** a literal prefix. It has no glob. `insteadOf = https://visualstudio.com/` does not match `https://org.visualstudio.com/`. `insteadOf = https://` would send every HTTPS remote through the vault, including hosts this vault does not serve, and those remotes would fail while the vault is locked. `http.https://*.domain/.proxy` can name a wildcard host, but that path is HTTP CONNECT: git would TLS to the real host and the vault could not add a token. So the export writes `insteadOf` only for exact hosts. A `*.domain` entry still appears on the Hosts tab and still matches if a request reaches the proxy (for example after the person adds an `insteadOf` for one concrete subdomain).
 
 ## Daemon protocol
 
@@ -124,8 +149,8 @@ Control is newline-delimited JSON-RPC 2.0.
 | `ping` | `{pong, vault, time}` |
 | `status` | hosts (no secrets), local channel token, git version |
 | `setHosts` | merge host patterns (older installs passed a `hosts` variable; current Git declares none) |
-| `listHosts` / `addHost` / `saveHost` / `removeHost` | host table |
-| `prepareSecret` | remember which host the next secret belongs to |
+| `listHosts` / `addHost` / `saveHost` / `removeHost` | host table; `removeHost` also deletes the host's pasted token |
+| `prepareSecret` | remember which host the next secret belongs to; the secret is refused if that host is gone when it arrives |
 | `gitVersion` | `git --version` through the Runner |
 | `export` | local token and public host list |
 
@@ -167,7 +192,7 @@ go test -race -count=1 ./...
 go test -race -count=1 -tags fakes ./...
 ```
 
-Daemon tests use unix sockets in `t.TempDir()` and stand-in `git` / `az` binaries. GitHub smart-HTTP tests (`-tags fakes`) talk to `core/fakes/internet` through `HTTPS_PROXY`. The wasm test builds `plugin.wasm` and runs it through `core/wasmhost`: without a helper the export has no `gpgsign`; with a helper it sets `gpgsign` and `gpg.ssh.program`. Both wasm signing exports are parsed with real `git config --file --list`. `render_test.go` renders a helper path that contains a space, parse it with git, and run `git commit -S` through the testdata stand-in helper (skipped clearly if git or ssh-keygen is missing). The dist test checks SHA256SUMS and that no file contains `/Users/` or the home directory. The engine scenario (`-tags fakes`) installs `dist/` on fakes, builds the daemons with `-tags fakes`, and drives unlock, view, paste token, fetch through the proxy, signing, a plain commit, and lock. With no helper the export has no `gpgsign` and a plain commit works while `SSH_AUTH_SOCK` is not the vault. With the testdata stand-in helper, `git config --file` reports `gpg.ssh.program` as the helper path and `git commit -S` signs through the exported config (skipped clearly if `ssh-keygen` is missing). Pasted-token delivery is checked with the daemon's `hasPaste` flag and a successful authenticated fetch, not a secret sink. `proxy/lfs_test.go` checks Git LFS batch answers against stand-in hosts that answer as Gitea, GitLab and GitHub do, and runs real `git lfs` (download, upload, verify) through the proxy with only the local token (skipped clearly if git-lfs is missing).
+Daemon tests use unix sockets in `t.TempDir()` and stand-in `git` / `az` binaries. GitHub smart-HTTP tests (`-tags fakes`) talk to `core/fakes/internet` through `HTTPS_PROXY`. The wasm test builds `plugin.wasm` and runs it through `core/wasmhost`: without a helper the export has no `gpgsign`; with a helper it sets `gpgsign` and `gpg.ssh.program`. Both wasm signing exports are parsed with real `git config --file --list`. `render_test.go` renders a helper path that contains a space, parse it with git, and run `git commit -S` through the testdata stand-in helper (skipped clearly if git or ssh-keygen is missing). The dist test checks SHA256SUMS and that no file contains `/Users/` or the home directory. The engine scenario (`-tags fakes`) installs `dist/` on fakes, builds the daemons with `-tags fakes`, and drives unlock, view, paste token, fetch through the proxy, signing, a plain commit, and lock. With no helper the export has no `gpgsign` and a plain commit works while `SSH_AUTH_SOCK` is not the vault. With the testdata stand-in helper, `git config --file` reports `gpg.ssh.program` as the helper path and `git commit -S` signs through the exported config (skipped clearly if `ssh-keygen` is missing). Pasted-token delivery is checked with the daemon's `hasPaste` flag and a successful authenticated fetch, not a secret sink. `proxy/lfs_test.go` checks Git LFS batch answers against stand-in hosts that answer as Gitea, GitLab and GitHub do, and runs real `git lfs` (download, upload, verify) through the proxy with only the local token (skipped clearly if git-lfs is missing). `proxy/answer_test.go` checks the method list and that answers holding the token (header, text or JSON body, trailer, interim answer) do not reach the caller while honest answers pass unchanged. `proxy/scan_test.go` checks the streaming search (a token split across reads, at the very end, in a gzip answer; a multi-megabyte answer passed on while it arrives; a very short token) and runs real `git` clone, fetch and push against `git http-backend` behind a stand-in that gzips its answers (skipped clearly if git or `git-http-backend` is missing). `proxy/state_test.go` checks that a removed host's token leaves `proxy.json`, that a token is used only for the hosts it was pasted for, the three first-run cases for an older `proxy.json`, and that an exact row decides before a `*.domain` row.
 
 ## Decisions
 

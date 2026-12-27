@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -28,38 +27,15 @@ var channelHostRE = regexp.MustCompile(`^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0
 // the git host are sent back through the proxy instead, which adds the
 // token itself, so no credential for the git host is passed on.
 type lfsBatch struct {
-	// host is the git host the request was for.
-	host string
+	// sent is the credential the proxy added; its host is the git host
+	// the request was for.
+	*sent
 	// base is where the request came in, with the host: http://<channel>/<host>.
 	base string
-	// secrets are the forms of the credential the proxy added.
-	secrets []string
 }
 
-func newLFSBatch(channel, host, user, token, authorization string) *lfsBatch {
-	f := &lfsBatch{host: host, base: "http://" + channel + "/" + host}
-	pair := []byte(user + ":" + token)
-	for _, s := range []string{
-		token,
-		authorization,
-		base64.RawStdEncoding.EncodeToString(pair),
-		base64.RawURLEncoding.EncodeToString(pair),
-	} {
-		if s != "" {
-			f.secrets = append(f.secrets, s)
-		}
-	}
-	return f
-}
-
-// carries reports whether s holds the credential the proxy added.
-func (f *lfsBatch) carries(s string) bool {
-	for _, secret := range f.secrets {
-		if strings.Contains(s, secret) {
-			return true
-		}
-	}
-	return false
+func newLFSBatch(channel string, c *sent) *lfsBatch {
+	return &lfsBatch{sent: c, base: "http://" + channel + "/" + c.host}
 }
 
 // filter replaces resp's body with the checked answer, or with a refusal
@@ -198,33 +174,8 @@ func (f *lfsBatch) sameHost(u *url.URL) bool {
 	return false
 }
 
-// carriesAny reports whether any name or text value in v holds the
-// credential the proxy added.
-func (f *lfsBatch) carriesAny(v any) bool {
-	switch x := v.(type) {
-	case string:
-		return f.carries(x)
-	case map[string]any:
-		for k, c := range x {
-			if f.carries(k) || f.carriesAny(c) {
-				return true
-			}
-		}
-	case []any:
-		for _, c := range x {
-			if f.carriesAny(c) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (f *lfsBatch) refuse(resp *http.Response, why string) {
-	_ = resp.Body.Close()
-	resp.StatusCode, resp.Status = http.StatusBadGateway, "502 Bad Gateway"
-	resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
-	setBody(resp, []byte("vault: the Git LFS answer from "+f.host+" "+why+", so it was not passed on: fetch the files another way or ask the host's administrator\n"))
+	f.sent.refuse(resp, "the Git LFS answer from "+f.host+" "+why+", so it was not passed on: fetch the files another way or ask the host's administrator")
 }
 
 // setBody makes b the whole body of resp.

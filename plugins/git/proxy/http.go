@@ -63,13 +63,14 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 	}
 	// A batch answer names the follow-up requests. Those to the git host
 	// are sent back to the address this request came in on.
+	added := newSent(d.Host, user, token, auth)
 	var batch *lfsBatch
 	if kind == lfsBatchKind {
 		if !channelHostRE.MatchString(r.Host) {
 			text(w, http.StatusBadRequest, "vault: bad Host header")
 			return
 		}
-		batch = newLFSBatch(r.Host, d.Host, user, token, auth)
+		batch = newLFSBatch(r.Host, added)
 	}
 	tr := http.DefaultTransport
 	if cfg.client != nil && cfg.client.Transport != nil {
@@ -87,12 +88,23 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 				pr.Out.Header.Del(k)
 			}
 			pr.Out.Header.Set("Authorization", auth)
-			if kind == lfsBatchKind {
-				pr.Out.Header.Del("Accept-Encoding")
-			}
+			// The transport asks for gzip itself and undoes it, so every
+			// answer is checked as plain bytes.
+			pr.Out.Header.Del("Accept-Encoding")
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("Set-Cookie")
+			// No answer that holds the token the proxy added goes to the
+			// Mac, whatever the path and the status.
+			if added.inHeader(resp.Header) || added.inHeader(resp.Trailer) {
+				added.refuseAnswer(resp)
+				return nil
+			}
+			// An encoding the transport did not undo cannot be searched.
+			if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+				added.refuse(resp, "the answer from "+d.Host+" is compressed in a way the vault cannot read, so it was not passed on: ask the host's administrator")
+				return nil
+			}
 			if resp.StatusCode == http.StatusUnauthorized {
 				cfg.providers.forget(d.Host)
 				resp.Header.Del("WWW-Authenticate")
@@ -108,6 +120,14 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 			}
 			if batch != nil {
 				batch.filter(resp)
+				return nil
+			}
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				return nil
+			}
+			added.checkBody(resp)
+			if resp.Body != nil && resp.Body != http.NoBody {
+				resp.Body = &trailerCheck{ReadCloser: resp.Body, resp: resp, c: added}
 			}
 			return nil
 		},
@@ -115,7 +135,7 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 			text(w, http.StatusBadGateway, "vault: cannot reach "+d.Host+": "+err.Error())
 		},
 	}
-	rp.ServeHTTP(w, r)
+	rp.ServeHTTP(finalOnly{w}, r)
 }
 
 func decide(method, path, service string, hosts []Host) decision {
@@ -146,7 +166,7 @@ func decide(method, path, service string, hosts []Host) decision {
 	case d.Kind == "info/refs" && service != "git-upload-pack" && service != "git-receive-pack":
 		d.Code, d.Reason = http.StatusForbidden, "vault: dumb HTTP is not supported"
 		return d
-	case (d.Kind == "info/refs" && method != http.MethodGet) || ((d.Kind == "git-upload-pack" || d.Kind == "git-receive-pack") && method != http.MethodPost):
+	case !methodAllowed(d.Kind, method):
 		d.Code, d.Reason = http.StatusMethodNotAllowed, "vault: method not allowed"
 		return d
 	}
@@ -158,6 +178,28 @@ func decide(method, path, service string, hosts []Host) decision {
 		d.Code, d.Reason = http.StatusForbidden, "vault: pushing to "+d.Host+" is turned off in this vault"
 	}
 	return d
+}
+
+// methodAllowed reports whether git or git-lfs uses method for this kind
+// of path. Any other method is refused before a token is read, so a
+// method that makes a server repeat the request (TRACE) never carries one.
+func methodAllowed(kind, method string) bool {
+	switch {
+	case kind == "info/refs":
+		return method == http.MethodGet
+	case kind == "git-upload-pack", kind == "git-receive-pack", kind == lfsBatchKind, kind == "info/lfs/verify":
+		return method == http.MethodPost
+	case kind == "info/lfs/locks":
+		// List locks, take a lock.
+		return method == http.MethodGet || method == http.MethodPost
+	case strings.HasPrefix(kind, "info/lfs/locks/"):
+		// locks/verify and locks/<id>/unlock.
+		return method == http.MethodPost
+	case strings.HasPrefix(kind, "info/lfs/objects/"), strings.HasPrefix(kind, "gitlab-lfs/objects/"):
+		// Download and upload of one object.
+		return method == http.MethodGet || method == http.MethodPut
+	}
+	return false
 }
 
 func text(w http.ResponseWriter, code int, msg string) {
