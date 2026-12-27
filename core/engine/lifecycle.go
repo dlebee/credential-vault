@@ -372,10 +372,16 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	defer wipe(key)
 	// A lock that came between the approval and this point found nothing
 	// to end: nothing is started for a window that is closed again.
-	if !e.vaultOpen(vault) {
+	lockedMeanwhile := func() bool {
+		if e.vaultOpen(vault) {
+			return false
+		}
 		e.mu.Lock()
 		run.ended = true
 		e.mu.Unlock()
+		return true
+	}
+	if lockedMeanwhile() {
 		return errLockedWhileStarting
 	}
 	// The state key is in memory now: check the files that decide what
@@ -451,9 +457,13 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	// A lock, an expiry or a destroy while the vault was starting ended
 	// this unlock (ctx) and found no session to stop: stop the machine
 	// here, before anything of the vault is opened to this computer.
-	if ctx.Err() != nil || !e.vaultOpen(vault) {
+	if lockedMeanwhile() {
 		_ = router.Close()
 		return fail(errLockedWhileStarting)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = router.Close()
+		return fail(err)
 	}
 	if err := e.channels.SetMachine(vault, machine); err != nil {
 		_ = router.Close()
