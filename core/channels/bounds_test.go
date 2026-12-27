@@ -86,17 +86,25 @@ func TestRefusalsAnsweredAtOnceAreCapped(t *testing.T) {
 		c := dialRaw(t, got["api"])
 		defer c.Close()
 	}
-	time.Sleep(200 * time.Millisecond)
-	c := dialRaw(t, got["api"])
-	defer c.Close()
-	_, _ = io.WriteString(c, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-	_ = c.SetReadDeadline(time.Now().Add(time.Second))
-	body, err := io.ReadAll(c)
-	if isTimeout(err) {
-		t.Fatal("a refusal over the cap was kept waiting")
-	}
-	if len(body) != 0 {
-		t.Fatalf("a refusal over the cap was answered: %q", body)
+	// Once the service has taken both, one more is closed with no answer.
+	// Until then (a busy machine) a third client may still be answered.
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for {
+		c := dialRaw(t, got["api"])
+		_, _ = io.WriteString(c, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		body, err := io.ReadAll(c)
+		c.Close()
+		if isTimeout(err) {
+			t.Fatal("a refusal over the cap was kept waiting")
+		}
+		if len(body) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a refusal over the cap was answered: %q", body)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
