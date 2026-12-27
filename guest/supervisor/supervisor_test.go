@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -753,4 +754,22 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+// A daemon's PATH is the configured one, whatever the supervisor's own
+// PATH is: the vault's init keeps the tools folder off its own PATH and
+// still gives it to the daemons.
+func TestDaemonPathIsConfigured(t *testing.T) {
+	t.Setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+	env := buildEnv("prod", "http://127.0.0.1:1", "/run/c", "/data", "/root", "/root/.cv/tools:/usr/bin:/bin", nil)
+	if !slices.Contains(env, "PATH=/root/.cv/tools:/usr/bin:/bin") {
+		t.Fatalf("env %q", env)
+	}
+	env = buildEnv("prod", "http://127.0.0.1:1", "/run/c", "/data", "/root", "", nil)
+	if !slices.Contains(env, "PATH=/usr/sbin:/usr/bin:/sbin:/bin") {
+		t.Fatalf("without a configured path: %q", env)
+	}
+	if _, err := New(Config{Vault: "prod", Dir: t.TempDir(), Path: "/bin\n/evil"}); err == nil {
+		t.Fatal("a path with a line break was accepted")
+	}
 }

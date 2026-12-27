@@ -70,8 +70,11 @@ type LogEntry struct {
 }
 
 type adminRequest struct {
-	Op       string
-	Key      string
+	Op  string
+	Key string
+	// New is the host saying the vault has not finished a first unlock:
+	// its disk may be formatted (unlock).
+	New      bool
 	Name     string
 	Plugin   string
 	SHA      string
@@ -119,7 +122,7 @@ func (a *Agent) serveAdmin(ctx context.Context, conn net.Conn, body *bufio.Reade
 			_ = writeResult(conn, &wire.ReplyError{Reason: "invalid key"})
 			return
 		}
-		err = a.unlock(ctx, key)
+		err = a.unlock(ctx, key, req.New)
 		_ = writeResult(conn, err)
 	case "tool":
 		_ = writeResult(conn, a.installTool(body, req))
@@ -176,14 +179,20 @@ func parseAdmin(fields map[string]json.RawMessage) (adminRequest, error) {
 	}
 	switch op {
 	case "unlock":
-		if err := onlyFields(fields, "op", "key"); err != nil {
+		if err := onlyFields(fields, "op", "key", "new"); err != nil {
 			return adminRequest{}, err
 		}
 		key, err := jsonString(fields["key"])
 		if err != nil || key == "" {
 			return adminRequest{}, &wire.ReplyError{Reason: "invalid key"}
 		}
-		return adminRequest{Op: op, Key: key}, nil
+		req := adminRequest{Op: op, Key: key}
+		if raw, ok := fields["new"]; ok {
+			if err := json.Unmarshal(raw, &req.New); err != nil {
+				return adminRequest{}, &wire.ReplyError{Reason: "invalid request"}
+			}
+		}
+		return req, nil
 	case "tool":
 		if err := onlyFields(fields, "op", "name", "sha256", "size", "kind", "member", "plugin", "version", "entry", "file", "launcher", "env"); err != nil {
 			return adminRequest{}, err
@@ -497,7 +506,7 @@ func parseSize(raw json.RawMessage) (int64, error) {
 	return n, nil
 }
 
-func (a *Agent) unlock(ctx context.Context, key []byte) error {
+func (a *Agent) unlock(ctx context.Context, key []byte, isNew bool) error {
 	defer func() {
 		for i := range key {
 			key[i] = 0
@@ -506,7 +515,13 @@ func (a *Agent) unlock(ctx context.Context, key []byte) error {
 	if a.disk == nil {
 		return &wire.ReplyError{Reason: "disk is not configured"}
 	}
-	if err := a.disk.Unlock(ctx, key); err != nil {
+	var err error
+	if d, ok := a.disk.(NewDiskUnlocker); ok {
+		err = d.UnlockDisk(ctx, key, isNew)
+	} else {
+		err = a.disk.Unlock(ctx, key)
+	}
+	if err != nil {
 		return err
 	}
 	a.mu.Lock()
