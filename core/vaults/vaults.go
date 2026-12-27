@@ -1153,7 +1153,7 @@ func (m *Manager) logger(name string) (*audit.Log, error) {
 	if l, ok := m.logs[name]; ok {
 		return l, nil
 	}
-	l, err := audit.Open(filepath.Join(m.root, "audit", name), audit.WithClock(m.now))
+	l, err := audit.Open(filepath.Join(m.root, "audit", name), audit.WithClock(m.now), audit.WithKeys(m.keys))
 	if err != nil {
 		return nil, err
 	}

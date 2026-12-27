@@ -269,6 +269,7 @@ func start(cfg Config) (_ *app, err error) {
 	}
 	gh.setOpen(a.openVaults)
 	a.settings.SetKeys(a.eng.StateKeys())
+	a.eng.SetFolderCheck(a.settings.CheckDeveloperFolder)
 	if dev {
 		a.eng.RefreshRules()
 	}

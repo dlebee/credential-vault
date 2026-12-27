@@ -102,6 +102,9 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 	case protocol.MethodExport:
 		return e.hostExport(vault, plugin, m, run, req)
 	case protocol.MethodGitConfig:
+		if !e.officialRun(run) {
+			return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "method not found")
+		}
 		return e.hostGitConfig(vault, plugin, m, run, req)
 	case protocol.MethodAskHost:
 		return e.hostAsk(ctx, vault, plugin, req)
@@ -118,6 +121,9 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 	case "askSecret":
 		return e.hostSecret(ctx, vault, plugin, m, run, req)
 	case "macHookup":
+		if !e.officialRun(run) {
+			return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
+		}
 		return e.hostMacHookup(ctx, vault, plugin, m, req)
 	case "loginBox":
 		// Whether the throwaway login box is installed, so a plugin shows
@@ -771,4 +777,11 @@ func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req prot
 		added = []string{}
 	}
 	return marshalResp(req.ID, map[string]any{"added": added}, 0, "")
+}
+
+// officialRun reports whether a running plugin may use what only the
+// catalog's own plugins may: its installed record, not its manifest's
+// word, says where it came from.
+func (e *Engine) officialRun(run *pluginRun) bool {
+	return run != nil && e.installer.Official(run.record)
 }

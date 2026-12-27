@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/gitconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,24 +217,14 @@ func gitHookupOff(path string) error {
 	if err != nil {
 		return err
 	}
-	lines := strings.SplitAfter(string(raw), "\n")
-	var out strings.Builder
-	in := false
-	for _, l := range lines {
-		t := strings.TrimRight(l, "\r\n")
-		switch {
-		case t == hookupBegin:
-			in = true
-		case in && t == hookupEnd:
-			in = false
-		case !in:
-			out.WriteString(l)
-		}
+	out, err := gitconfig.RemoveBlock(string(raw), hookupBegin, hookupEnd)
+	if err != nil {
+		return fmt.Errorf("the block in %s was changed: remove its lines yourself", path)
 	}
-	if out.Len() == len(raw) {
+	if out == string(raw) {
 		return nil
 	}
-	return writeKeepingMode(path, out.String())
+	return writeKeepingMode(path, out)
 }
 
 // writeKeepingMode replaces path atomically, keeping its mode (0644 new).

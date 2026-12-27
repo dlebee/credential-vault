@@ -175,9 +175,11 @@ type Engine struct {
 	vaults    *vaults.Manager
 	rules     *rules.Store
 	installer *installer.Installer
-	exports   *exports.Store
-	channels  *channels.Service
-	egress    *egress.Proxy
+	// folderCheck says whether installing from a folder is on (SetFolderCheck).
+	folderCheck func(context.Context) error
+	exports     *exports.Store
+	channels    *channels.Service
+	egress      *egress.Proxy
 
 	mu   sync.Mutex
 	open map[string]*session
@@ -403,6 +405,9 @@ func New(cfg Config) (*Engine, error) {
 		Releases:   cfg.Releases,
 		Clock:      clock.Now,
 		AppVersion: cfg.AppVersion,
+		FolderAllowed: func(ctx context.Context) error {
+			return e.folderAllowed(ctx, cfg.AppVersion)
+		},
 	})
 	if err != nil {
 		return nil, err

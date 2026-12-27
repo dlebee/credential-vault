@@ -315,3 +315,30 @@ func digestFiles(dir string) (map[string]string, error) {
 func (e *Engine) refusePlugin(vault, id string, err error) {
 	e.auditStartFailure(vault, id, err)
 }
+
+// SetFolderCheck sets what says whether installing from a folder is on
+// (the app's authenticated switch). The installer asks it before a first
+// install from a folder and before every update of one.
+func (e *Engine) SetFolderCheck(check func(context.Context) error) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.folderCheck = check
+	e.mu.Unlock()
+}
+
+// folderAllowed answers the installer. Without a check, a release build
+// refuses: nothing vouches for the switch.
+func (e *Engine) folderAllowed(ctx context.Context, appVersion string) error {
+	e.mu.Lock()
+	check := e.folderCheck
+	e.mu.Unlock()
+	if check != nil {
+		return check(ctx)
+	}
+	if appVersion != "" && appVersion != "dev" {
+		return installer.ErrFolderOff
+	}
+	return nil
+}
