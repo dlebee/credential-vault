@@ -1,6 +1,12 @@
 package engine
 
-import "github.com/dlebee/credential-vault/spec/protocol"
+import (
+	"context"
+	"time"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
 
 // StopVaultEvents makes the engine stop reading vault events, as when the
 // vault manager drops one.
@@ -23,4 +29,48 @@ func (e *Engine) PluginNote(vault, plugin string, note protocol.Notification) er
 		return nil
 	}
 	return e.handleNote(vault, plugin, run, note)
+}
+
+// AgentHasTool asks an open vault whether it holds tool name with digest
+// sum, as an unlock does before pushing it.
+func (e *Engine) AgentHasTool(ctx context.Context, vault, name, sum string) bool {
+	sess := e.session(vault)
+	if sess == nil {
+		return false
+	}
+	return e.agentHas(ctx, vault, sess.machine, "tool", name, "", sum, nil)
+}
+
+// KeepToolRecord records digest as what the vault reported for tool name
+// with digest sum; ToolRecord reads it back.
+func (e *Engine) KeepToolRecord(vault, name, sum, digest string) {
+	e.keepToolRecord(vault, toolRecordKey("tool", name, "", sum, nil), digest)
+}
+
+func (e *Engine) ToolRecord(vault, name, sum string) string {
+	return e.toolRecord(vault, toolRecordKey("tool", name, "", sum, nil))
+}
+
+// ToolRecordPath is where vault's record of installed tools is kept.
+func (e *Engine) ToolRecordPath(vault string) string { return e.toolRecordPath(vault) }
+
+// AppendAudit writes one entry to vault's activity log.
+func (e *Engine) AppendAudit(vault, kind string) error {
+	log, err := e.logFor(vault)
+	if err != nil {
+		return err
+	}
+	_, err = log.Append(audit.Entry{Vault: vault, Kind: kind})
+	return err
+}
+
+// UnlockUnderWay reports whether an unlock of vault has not returned yet.
+func (e *Engine) UnlockUnderWay(vault string) bool { return e.isStarting(vault) }
+
+// SetExportMergeWait sets how long removing exports waits for another
+// vault's plugin and returns the value it had.
+func SetExportMergeWait(d time.Duration) time.Duration {
+	old := exportMergeWait
+	exportMergeWait = d
+	return old
 }

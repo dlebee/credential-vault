@@ -170,24 +170,27 @@ func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 	return nil
 }
 
-// namesVault reports whether reason says "vault <name>" with exactly this
-// vault's name: "vault prod2" does not name vault "prod".
+// namesVault reports whether reason says "vault <name>" (or "Vault
+// <name>") with exactly this vault's name: "vault prod2" does not name
+// vault "prod".
 func namesVault(reason, vault string) bool {
-	want := "vault " + vault
-	for from := 0; ; {
-		i := strings.Index(reason[from:], want)
-		if i < 0 {
-			return false
+	for _, want := range []string{"vault " + vault, "Vault " + vault} {
+		for from := 0; from < len(reason); {
+			i := strings.Index(reason[from:], want)
+			if i < 0 {
+				break
+			}
+			start := from + i
+			end := start + len(want)
+			before := start == 0 || !nameByte(reason[start-1])
+			after := end == len(reason) || !nameByte(reason[end])
+			if before && after {
+				return true
+			}
+			from = start + 1
 		}
-		start := from + i
-		end := start + len(want)
-		before := start == 0 || !nameByte(reason[start-1])
-		after := end == len(reason) || !nameByte(reason[end])
-		if before && after {
-			return true
-		}
-		from = start + 1
 	}
+	return false
 }
 
 // nameByte reports whether c can be part of a word or a vault name.
