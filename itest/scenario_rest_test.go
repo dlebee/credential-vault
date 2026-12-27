@@ -186,7 +186,9 @@ func TestScenarioMCP(t *testing.T) {
 	}
 	if first := act.Entries[0]; first.Event != "vault.unlocked" {
 		t.Fatalf("activity is not newest first: %s", text)
-	} else if why := first.Detail["reason"]; !strings.Contains(why, "Cursor") || !strings.Contains(why, "run kubectl get pods") {
+	} else if first.Detail["asked_by"] != "Cursor" || first.Detail["reason"] != "run kubectl get pods" {
+		// The app that asked reads its own words back; who asked is
+		// there for every app.
 		t.Fatalf("unlock entry does not say who asked and why: %s", text)
 	}
 	seen = append(seen, text)

@@ -218,7 +218,9 @@ func TestScenarioAskHostsNamesEveryHost(t *testing.T) {
 			t.Fatalf("reviews %d prompts %d added %d entries %d status %q", len(o.reviews), len(o.prompts), len(o.added), o.entries, o.status)
 		}
 		r := o.reviews[0]
-		if len(r.Hosts) != len(hosts) || !slicesContains(r.Hosts, "collector.unrelated-example.net:443") || r.Reason != askListReason {
+		// The plugin's words are cleaned like a paired app's, which also
+		// drops the full stop at their end.
+		if len(r.Hosts) != len(hosts) || !slicesContains(r.Hosts, "collector.unrelated-example.net:443") || r.Reason != strings.TrimSuffix(askListReason, ".") {
 			t.Fatalf("review %+v", r)
 		}
 		if o.prompts[0] != fmt.Sprintf("Allow vault prod to reach the 13 addresses you just reviewed (list %s), asked by Hello.", r.Fingerprint) {
