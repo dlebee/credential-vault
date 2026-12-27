@@ -17,9 +17,12 @@ var gitPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/(in
 var pathHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 
 type decision struct {
-	Host   string
-	Entry  Host
-	Sub    string
+	Host  string
+	Entry Host
+	Sub   string
+	// RawSub is Sub as the caller wrote it, for an address that is sent
+	// to the git host exactly as the git host named it.
+	RawSub string
 	Kind   string
 	Push   bool
 	Code   int
@@ -38,29 +41,41 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 		return
 	}
 	local, now := cfg.store.local(), time.Now()
-	// ticket: a download without the local token, on a link the proxy made.
-	query, ticket := ticketQuery(r, local, now)
-	if ticket {
+	// A ticket is on a link the proxy made. ticket: the request came
+	// without the local token, which only a download may.
+	query, signed := ticketQuery(r, local, now)
+	ticket := false
+	if signed.kind != noTicket {
 		r = r.Clone(r.Context())
 		r.URL.RawQuery = query
 		ticket = len(r.Header.Values("X-CV-Token")) == 0
 	}
-	if !ticket && !localTokenOK(r.Header.Get("X-CV-Token"), local) {
+	if ticket && r.Method != http.MethodGet || !ticket && !localTokenOK(r.Header.Get("X-CV-Token"), local) {
 		text(w, http.StatusForbidden, "credential-vault: missing or wrong access token")
 		return
 	}
 	hosts := effectiveHosts(r.Context(), cfg)
-	d := decide(r.Method, r.URL.Path, r.URL.Query().Get("service"), hosts)
+	var d decision
+	if signed.kind == linkTicket {
+		// An address the git host named in a batch answer: the ticket
+		// says it may be asked, with this method, and nothing else does.
+		d = decideLink(r.Method, r.URL.EscapedPath(), hosts)
+	} else {
+		d = decide(r.Method, r.URL.Path, r.URL.Query().Get("service"), hosts)
+	}
 	if d.Code != 0 {
 		text(w, d.Code, d.Reason)
 		return
 	}
-	if ticket && !isLFSObject(d.Kind) {
+	if ticket && signed.kind != linkTicket && !isLFSObject(d.Kind) {
 		text(w, http.StatusForbidden, "credential-vault: missing or wrong access token")
 		return
 	}
 	// Only its body says whether a batch asks for downloads or uploads.
-	if d.Kind == lfsBatchKind && d.Entry.Push != pushAllow {
+	// The git host gets that body and no query, so it cannot read another
+	// operation from the address.
+	pushOffBatch := d.Kind == lfsBatchKind && d.Entry.Push != pushAllow
+	if pushOffBatch {
 		if code, msg := downloadsOnly(r, d.Host); code != 0 {
 			text(w, code, msg)
 			return
@@ -91,7 +106,7 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 	added := newSent(d.Host, user, token, auth)
 	var batch *lfsBatch
 	if kind == lfsBatchKind {
-		batch = &lfsBatch{sent: added, channel: came}
+		batch = &lfsBatch{sent: added, channel: came, push: d.Entry.Push == pushAllow}
 	}
 	tr := http.DefaultTransport
 	if cfg.client != nil && cfg.client.Transport != nil {
@@ -103,7 +118,10 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.URL.Path = d.Sub
-			pr.Out.URL.RawPath = ""
+			pr.Out.URL.RawPath = d.RawSub
+			if pushOffBatch {
+				pr.Out.URL.RawQuery, pr.Out.URL.ForceQuery = "", false
+			}
 			pr.Out.Host = target.Host
 			for _, k := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Cv-Token", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
 				pr.Out.Header.Del(k)
@@ -120,6 +138,11 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 			if added.inHeader(resp.Header) || added.inHeader(resp.Trailer) {
 				added.refuseAnswer(resp)
 				return nil
+			}
+			// An answer without a body has nothing to search, whatever
+			// encoding it names.
+			if noBody(resp) {
+				resp.Header.Del("Content-Encoding")
 			}
 			// An encoding the transport did not undo cannot be searched.
 			if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
@@ -139,7 +162,7 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 				resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
 				return nil
 			}
-			if came.redirect(resp, r.Method, d, hosts, ticket) {
+			if came.redirect(resp, r.Method, d, hosts, ticket, signed) {
 				return nil
 			}
 			if batch != nil {
@@ -162,24 +185,73 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 	rp.ServeHTTP(finalOnly{w}, r)
 }
 
-func decide(method, path, service string, hosts []Host) decision {
+// noBody reports whether an answer has no body.
+func noBody(resp *http.Response) bool {
+	return resp.ContentLength == 0 || resp.Body == nil || resp.Body == http.NoBody ||
+		resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified ||
+		(resp.Request != nil && resp.Request.Method == http.MethodHead)
+}
+
+// decideHost finds the git host a path is for, and its row.
+func decideHost(path string) (d decision, key string) {
 	rest, _ := strings.CutPrefix(path, "/")
 	key, sub, _ := strings.Cut(rest, "/")
-	d := decision{Host: strings.ToLower(key), Sub: "/" + sub}
+	return decision{Host: strings.ToLower(key), Sub: "/" + sub}, key
+}
+
+// served fills in the row of d's host, or the refusal when the vault
+// does not serve that host.
+func (d *decision) served(key string, hosts []Host) bool {
 	if !pathHostRE.MatchString(d.Host) {
 		d.Code, d.Reason = http.StatusForbidden, "vault: "+key+" is not a git host in this vault"
-		return d
+		return false
 	}
 	h, ok := lookupHost(hosts, d.Host)
 	if !ok {
 		d.Code, d.Reason = http.StatusForbidden, "vault: "+d.Host+" is not a git host in this vault"
-		return d
+		return false
 	}
 	if h.Off {
 		d.Code, d.Reason = http.StatusForbidden, "vault: "+d.Host+" is turned off on Git's Hosts tab"
-		return d
+		return false
 	}
 	d.Entry = h
+	return true
+}
+
+// lfsLinkKind is the kind of an address that is no git or LFS path of
+// its own, which the git host named in a batch answer.
+const lfsLinkKind = "lfs link"
+
+// decideLink is decide for a request whose ticket says the git host named
+// this very address, with this method, in a batch answer. path is the
+// path as the caller wrote it. The address goes to the git host as it
+// was named. An upload still needs the host's push switch.
+func decideLink(method, path string, hosts []Host) decision {
+	d, key := decideHost(path)
+	if !d.served(key, hosts) {
+		return d
+	}
+	sub, err := url.PathUnescape(d.Sub)
+	u := &url.URL{Path: sub, RawPath: d.Sub}
+	if err != nil || unsafePath(u) || gitPathRE.MatchString(sub) {
+		d.Code, d.Reason = http.StatusForbidden, "vault: only git smart-HTTP and LFS requests go through the vault"
+		return d
+	}
+	d.Sub, d.RawSub, d.Kind = sub, d.Sub, lfsLinkKind
+	d.Push = method == http.MethodPut
+	if d.Push && d.Entry.Push != pushAllow {
+		d.Code, d.Reason = http.StatusForbidden, pushOff(d.Host)
+	}
+	return d
+}
+
+func decide(method, path, service string, hosts []Host) decision {
+	d, key := decideHost(path)
+	if !d.served(key, hosts) {
+		return d
+	}
+	h := d.Entry
 	m := gitPathRE.FindStringSubmatch(d.Sub)
 	if m == nil || strings.Contains(d.Sub, "..") {
 		d.Code, d.Reason = http.StatusForbidden, "vault: only git smart-HTTP and LFS requests go through the vault"

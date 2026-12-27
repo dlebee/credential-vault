@@ -60,7 +60,38 @@ func openKeys(dir string) (*keyStore, error) {
 	if err := json.Unmarshal(b, &s.keys); err != nil {
 		return nil, fmt.Errorf("parse keys: %w", err)
 	}
+	// Whether a key from before signs without being chosen is decided
+	// here, once, and written down: only a key that is alone and was never
+	// chosen does. It is not asked again when keys are deleted later.
+	if len(s.keys) > 1 || s.chosenLocked() {
+		if s.allNeedUseLocked() {
+			if err := s.saveLocked(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return s, nil
+}
+
+func (s *keyStore) chosenLocked() bool {
+	for _, k := range s.keys {
+		if k.Sign {
+			return true
+		}
+	}
+	return false
+}
+
+// allNeedUseLocked marks every key as one that signs only when chosen,
+// and reports whether that changed any. Every change to the keys does
+// this, so a key that was never chosen cannot start to sign later.
+func (s *keyStore) allNeedUseLocked() (changed bool) {
+	for i := range s.keys {
+		if !s.keys[i].NeedsUse {
+			s.keys[i].NeedsUse, changed = true, true
+		}
+	}
+	return changed
 }
 
 func (s *keyStore) saveLocked() error {
@@ -117,6 +148,7 @@ func (s *keyStore) make(name, vault string, now time.Time) (Key, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys = append(s.keys, k)
+	s.allNeedUseLocked()
 	if err := s.saveLocked(); err != nil {
 		return Key{}, err
 	}
@@ -140,6 +172,7 @@ func (s *keyStore) delete(id string) error {
 		return fmt.Errorf("unknown key")
 	}
 	s.keys = out
+	s.allNeedUseLocked()
 	return s.saveLocked()
 }
 
@@ -158,6 +191,7 @@ func (s *keyStore) use(id string) error {
 	for i := range s.keys {
 		s.keys[i].Sign = s.keys[i].ID == id
 	}
+	s.allNeedUseLocked()
 	return s.saveLocked()
 }
 
@@ -175,8 +209,8 @@ func (s *keyStore) signing() (Key, bool) {
 
 // activeLocked is the key the ssh channel lists and signs with: the one
 // chosen with useKey, or none. A vault from before that rule whose only
-// key was never chosen keeps signing with it, until another key is made
-// or one is chosen.
+// key was never chosen keeps signing with it, until a key is made, chosen
+// or deleted: each of those marks every key (needsUse), for good.
 func (s *keyStore) activeLocked() []Key {
 	for _, k := range s.keys {
 		if k.Sign {

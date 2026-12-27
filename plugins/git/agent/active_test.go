@@ -110,10 +110,12 @@ func oldKeys(t *testing.T, use int, names ...string) (*keyStore, []Key) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, name := range names {
+	for _, name := range names {
 		if _, err := s.make(name, "prod", time.Now()); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for i := range s.keys {
 		s.keys[i].NeedsUse, s.keys[i].Sign = false, i == use
 	}
 	if err := s.saveLocked(); err != nil {
@@ -154,5 +156,70 @@ func TestKeysFromBefore(t *testing.T) {
 	s, keys = oldKeys(t, 1, "a", "b")
 	if listed, signed := agentKeys(t, s, keys...); listed != "b" || signed != "b" {
 		t.Fatalf("second in use: listed %q, signed %q", listed, signed)
+	}
+}
+
+// Deleting a key never makes a key that was not chosen start to sign: a
+// vault from before does not go back to its older rule when one key is
+// left, also after the agent starts again.
+func TestDeletingAKeyNeverMakesAnotherSign(t *testing.T) {
+	again := func(s *keyStore) *keyStore {
+		t.Helper()
+		s, err := openKeys(s.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	none := func(when string, s *keyStore, keys ...Key) {
+		t.Helper()
+		for _, st := range []*keyStore{s, again(s)} {
+			if listed, signed := agentKeys(t, st, keys...); listed != "" || signed != "" {
+				t.Fatalf("%s: listed %q, signed %q", when, listed, signed)
+			}
+		}
+	}
+
+	s, keys := oldKeys(t, 0, "chosen", "never")
+	if listed, signed := agentKeys(t, s, keys...); listed != "chosen" || signed != "chosen" {
+		t.Fatalf("before: listed %q, signed %q", listed, signed)
+	}
+	if err := s.delete(keys[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	none("the chosen key deleted", s, keys...)
+	if _, inUse := s.signing(); inUse {
+		t.Fatal("a key counts as chosen")
+	}
+	if err := s.use(keys[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if listed, signed := agentKeys(t, again(s), keys...); listed != "never" || signed != "never" {
+		t.Fatalf("once chosen: listed %q, signed %q", listed, signed)
+	}
+
+	s, keys = oldKeys(t, -1, "a", "b")
+	if err := s.delete(keys[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	none("two keys, one deleted", s, keys...)
+
+	// A key made and deleted again beside the one key from before.
+	s, keys = oldKeys(t, -1, "only")
+	second, err := s.make("second", "prod", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.delete(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	none("a second key made and deleted", s, keys...)
+
+	// The file of two keys is marked when it is first read, so an edit of
+	// it by hand that removes one changes nothing either.
+	s, keys = oldKeys(t, 1, "a", "b")
+	b, err := os.ReadFile(filepath.Join(s.dir, "keys.json"))
+	if err != nil || strings.Count(string(b), `"needsUse": true`) != 2 {
+		t.Fatalf("keys.json was not marked when read (err %v):\n%s", err, b)
 	}
 }

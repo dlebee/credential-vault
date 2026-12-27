@@ -299,3 +299,71 @@ func TestGitLFSClientWithPushOff(t *testing.T) {
 		}
 	}
 }
+
+// With pushing off the git host gets what the vault read and nothing
+// else that could name an operation: one Content-Type, and no query. An
+// upload named in the body is refused whatever the address says.
+func TestPushOffBatchIsDecidedByItsBodyAlone(t *testing.T) {
+	post := func(cfg *config, target, body string, types ...string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-CV-Token", cfg.store.local())
+		req.Header["Content-Type"] = types
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	const download = `{"operation":"download","objects":[],"x":"&operation=upload&objects[][oid]=1"}`
+	for _, push := range []string{pushDenied, pushAllow} {
+		var seen []string
+		cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			seen = append(seen, strings.Join(r.Header.Values("Content-Type"), " | ")+" "+r.URL.RequestURI()+" "+string(b))
+			lfsJSON(w, 200, map[string]any{})
+		}, push, lfsTestHost)
+		batch := px.URL + answerRepo + "info/lfs/objects/batch"
+		const path = "/o/r.git/info/lfs/objects/batch"
+		if push == pushAllow {
+			// Nothing is read or changed.
+			if code, body := post(cfg, batch+"?operation=upload&a=1", download, lfsJSONType, "application/x-www-form-urlencoded"); code != 200 {
+				t.Fatalf("push on: %d %s", code, body)
+			}
+			if want := lfsJSONType + " | application/x-www-form-urlencoded " + path + "?operation=upload&a=1 " + download; len(seen) != 1 || seen[0] != want {
+				t.Fatalf("push on: the git host saw %q", seen)
+			}
+			continue
+		}
+		if code, body := post(cfg, batch, download, lfsJSONType, "application/x-www-form-urlencoded"); code != 415 || !strings.HasPrefix(body, "vault: ") {
+			t.Errorf("two content types: %d %s", code, body)
+		}
+		if code, body := post(cfg, batch, download, lfsJSONType, lfsJSONType); code != 415 {
+			t.Errorf("the same content type twice: %d %s", code, body)
+		}
+		if code, body := post(cfg, batch+"?operation=download", `{"operation":"upload"}`, lfsJSONType); code != 403 || !strings.Contains(body, "pushing to "+lfsTestHost+" is turned off") {
+			t.Errorf("upload in the body, download in the address: %d %s", code, body)
+		}
+		if len(seen) != 0 {
+			t.Fatalf("the git host saw %q", seen)
+		}
+		for _, query := range []string{"?operation=upload", "?Operation=upload&objects[][oid]=1", "?a=1", "?"} {
+			if code, body := post(cfg, batch+query, download, lfsJSONType); code != 200 {
+				t.Errorf("%s: %d %s", query, code, body)
+			}
+		}
+		for _, got := range seen {
+			if want := lfsJSONType + " " + path + " " + download; got != want {
+				t.Errorf("the git host saw %q, want %q", got, want)
+			}
+		}
+		if len(seen) != 4 {
+			t.Fatalf("the git host saw %q", seen)
+		}
+	}
+}

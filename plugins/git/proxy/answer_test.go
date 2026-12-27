@@ -269,3 +269,35 @@ func TestInterimAnswerIsNotPassedOn(t *testing.T) {
 		t.Fatalf("an interim answer reached the Mac: %q", interim)
 	}
 }
+
+// An answer without a body has nothing to search, so the encoding it
+// names does not get it refused: an upload or a verify call that worked
+// is not reported as failed.
+func TestAnswerWithoutABodyMayNameAnEncoding(t *testing.T) {
+	code, length := 200, "0"
+	cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Encoding", "gzip")
+		if length != "" {
+			w.Header().Set("Content-Length", length)
+		}
+		w.WriteHeader(code)
+	}, pushAllow, lfsTestHost)
+	for _, c := range []int{200, 201, 204, 304} {
+		for _, length = range []string{"0", ""} {
+			if code = c; length == "" && c < 204 {
+				continue // a body of unknown length: not this case
+			}
+			for _, q := range [][3]string{
+				{"POST", "info/lfs/verify", `{"oid":"` + lfsTestOID + `","size":5}`},
+				{"PUT", "info/lfs/objects/" + lfsTestOID, "hello"},
+				{"GET", "info/refs?service=git-upload-pack", ""},
+			} {
+				resp, body := lfsDo(t, cfg, q[0], px.URL+answerRepo+q[1], q[2])
+				if resp.StatusCode != c || body != "" || resp.Header.Get("Content-Encoding") != "" {
+					t.Errorf("%s %s answered %d: the caller got %d %q, encoding %q", q[0], q[1], c, resp.StatusCode, body, resp.Header.Get("Content-Encoding"))
+				}
+			}
+		}
+	}
+}

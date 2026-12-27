@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -239,7 +241,8 @@ func TestLFSBatchGitLabLinks(t *testing.T) {
 }
 
 // GitHub answers with presigned links to its storage hosts. Those links
-// and their headers reach git-lfs as they were sent.
+// and their headers reach git-lfs as they were sent: the answer is
+// written again, and every value in it is the same.
 func TestLFSBatchPresignedLinksAreLeftAlone(t *testing.T) {
 	download := "https://github-cloud.githubusercontent.com/alambic/media/1/4d/7a/" + lfsTestOID + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc%2Fdef&actor_id=1"
 	upload := "https://github-cloud.s3.amazonaws.com/alambic/media/1/4d/7a/" + lfsTestOID + "?x-id=PutObject"
@@ -258,7 +261,12 @@ func TestLFSBatchPresignedLinksAreLeftAlone(t *testing.T) {
 		t.Fatalf("status %d %s", resp.StatusCode, body)
 	}
 	sent, _ := json.Marshal(answer)
-	if body != string(sent)+"\n" {
+	var got, want any
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal(sent, &want)
+	if !reflect.DeepEqual(got, want) || !strings.Contains(body, "12345678901") || !strings.Contains(body, "abc%2Fdef&actor_id=1") {
 		t.Fatalf("answer changed\n got %s\nwant %s", body, sent)
 	}
 	if resp.ContentLength != int64(len(body)) {
@@ -611,19 +619,35 @@ func TestLFSBatchBadHostHeader(t *testing.T) {
 // Real git-lfs against a git host that answers as Gitea does: it downloads,
 // uploads and verifies through the channel with only the local token.
 func TestGitLFSClientThroughTheChannel(t *testing.T) {
-	gitLFSClientThroughTheChannel(t, func(h http.HandlerFunc) http.HandlerFunc { return h })
+	gitLFSClientThroughTheChannel(t, func(h http.HandlerFunc) http.HandlerFunc { return h }, giteaLinks)
 }
+
+// The same against a git host whose links have a shape of their own, as
+// Gogs writes them: git-lfs asks each one through the channel with the
+// ticket the proxy put on it.
+func TestGitLFSClientWithOtherLinkShapes(t *testing.T) {
+	gitLFSClientThroughTheChannel(t, func(h http.HandlerFunc) http.HandlerFunc { return h }, lfsLinks{object: "objects/basic/", verify: "objects/basic/verify"})
+}
+
+// lfsLinks is how a stand-in git host writes its links, under info/lfs/.
+type lfsLinks struct {
+	object, verify string
+	// size: the upload link ends in the object's size.
+	size bool
+}
+
+var giteaLinks = lfsLinks{object: "objects/", verify: "verify", size: true}
 
 // The same against a git host that compresses every answer it may.
 func TestGitLFSClientWithACompressingHost(t *testing.T) {
 	var used atomic.Int32
-	gitLFSClientThroughTheChannel(t, func(h http.HandlerFunc) http.HandlerFunc { return gzipUpstream(&used, h) })
+	gitLFSClientThroughTheChannel(t, func(h http.HandlerFunc) http.HandlerFunc { return gzipUpstream(&used, h) }, giteaLinks)
 	if used.Load() == 0 {
 		t.Fatal("the git host was never asked for gzip")
 	}
 }
 
-func gitLFSClientThroughTheChannel(t *testing.T, wrap func(http.HandlerFunc) http.HandlerFunc) {
+func gitLFSClientThroughTheChannel(t *testing.T, wrap func(http.HandlerFunc) http.HandlerFunc, links lfsLinks) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git is not installed")
@@ -662,28 +686,34 @@ func gitLFSClientThroughTheChannel(t *testing.T, wrap func(http.HandlerFunc) htt
 			for _, o := range in.Objects {
 				actions := map[string]any{}
 				if in.Operation == "download" {
-					actions["download"] = map[string]any{"href": repo + "/info/lfs/objects/" + o.OID, "header": map[string]string{"Authorization": auth}}
+					actions["download"] = map[string]any{"href": repo + "/info/lfs/" + links.object + o.OID, "header": map[string]string{"Authorization": auth}}
 				} else {
-					actions["upload"] = map[string]any{"href": repo + "/info/lfs/objects/" + o.OID + "/" + strconv.FormatInt(o.Size, 10), "header": map[string]string{"Authorization": auth, "Transfer-Encoding": "chunked"}}
-					actions["verify"] = map[string]any{"href": repo + "/info/lfs/verify", "header": map[string]string{"Authorization": auth, "Accept": "application/vnd.git-lfs+json"}}
+					up := repo + "/info/lfs/" + links.object + o.OID
+					if links.size {
+						up += "/" + strconv.FormatInt(o.Size, 10)
+					}
+					actions["upload"] = map[string]any{"href": up, "header": map[string]string{"Authorization": auth, "Transfer-Encoding": "chunked"}}
+					actions["verify"] = map[string]any{"href": repo + "/info/lfs/" + links.verify, "header": map[string]string{"Authorization": auth, "Accept": "application/vnd.git-lfs+json"}}
 				}
 				out = append(out, map[string]any{"oid": o.OID, "size": o.Size, "actions": actions})
 			}
 			lfsJSON(w, 200, map[string]any{"transfer": "basic", "objects": out})
-		case sub == "verify" && r.Method == http.MethodPost:
+		case r.URL.RawQuery != "":
+			t.Errorf("the git host was asked %s", r.URL.RequestURI())
+		case sub == links.verify && r.Method == http.MethodPost:
 			var in struct{ OID string }
 			_ = json.NewDecoder(r.Body).Decode(&in)
 			verified = append(verified, in.OID)
-		case strings.HasPrefix(sub, "objects/") && r.Method == http.MethodGet:
-			b, ok := objects[strings.TrimPrefix(sub, "objects/")]
+		case strings.HasPrefix(sub, links.object) && r.Method == http.MethodGet:
+			b, ok := objects[strings.TrimPrefix(sub, links.object)]
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(b)
-		case strings.HasPrefix(sub, "objects/") && r.Method == http.MethodPut:
-			oid, _, _ := strings.Cut(strings.TrimPrefix(sub, "objects/"), "/")
+		case strings.HasPrefix(sub, links.object) && r.Method == http.MethodPut:
+			oid, _, _ := strings.Cut(strings.TrimPrefix(sub, links.object), "/")
 			objects[oid], _ = io.ReadAll(r.Body)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -735,12 +765,354 @@ func gitLFSClientThroughTheChannel(t *testing.T, wrap func(http.HandlerFunc) htt
 	}
 	want := []string{
 		"POST /o/r.git/info/lfs/objects/batch",
-		"GET /o/r.git/info/lfs/objects/" + storedOID,
+		"GET /o/r.git/info/lfs/" + links.object + storedOID,
 		"POST /o/r.git/info/lfs/objects/batch",
-		"PUT /o/r.git/info/lfs/objects/" + oid + "/" + strconv.Itoa(len(mine)),
-		"POST /o/r.git/info/lfs/verify",
+		"PUT /o/r.git/info/lfs/" + links.object + oid + "/" + strconv.Itoa(len(mine)),
+		"POST /o/r.git/info/lfs/" + links.verify,
+	}
+	if !links.size {
+		want[3] = "PUT /o/r.git/info/lfs/" + links.object + oid
 	}
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("the git host saw\n %q\nwant\n %q", seen, want)
+	}
+}
+
+// otherShapes are batch answers with links on the git host that are not
+// one of the LFS paths the proxy serves by itself, as other products
+// write them. Each has a credential of the host's own.
+var otherShapes = []struct{ name, download, upload, verify, auth string }{
+	{"a path under info/lfs/objects", "/o/r.git/info/lfs/objects/basic/" + lfsTestOID, "/o/r.git/info/lfs/objects/basic/" + lfsTestOID, "/o/r.git/info/lfs/objects/basic/verify", ""},
+	{"a storage path", "/storage/lfs/3/objects/" + lfsTestOID, "/storage/lfs/3/objects/" + lfsTestOID + "?part=1&sig=a%2Fb", "/storage/lfs/3/objects/" + lfsTestOID + "/verify", "RemoteAuth grant-1"},
+	{"a REST path", "/rest/git-lfs/storage/PRJ/r/" + lfsTestOID + "?response-content-disposition=attachment%3B%20filename%3D%22a%20b.bin%22", "/rest/git-lfs/storage/PRJ/r/" + lfsTestOID, "", "JWT abc.def.ghi"},
+	{"a path with escapes", "/My%20Project/_apis/lfs/a+b@c/" + lfsTestOID, "/My%20Project/_apis/lfs/a+b@c/" + lfsTestOID, "/My%20Project/_apis/lfs/verify", ""},
+}
+
+// otherShapeHost answers batches with the links of one shape and records
+// every other request.
+func otherShapeHost(t *testing.T, shape int, push string, extra map[string]any) (cfg *config, px *httptest.Server, actions map[string]lfsAction, seen *[]string) {
+	t.Helper()
+	sh := otherShapes[shape]
+	var mu sync.Mutex
+	seen = new([]string)
+	cfg, px = lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/objects/batch") {
+			out := map[string]any{}
+			for name, link := range map[string]string{"download": sh.download, "upload": sh.upload, "verify": sh.verify} {
+				if link == "" {
+					continue
+				}
+				a := map[string]any{"href": "https://" + lfsTestHost + link, "header": map[string]string{"Authorization": sh.auth, "Cookie": "s=1", "X-Keep": "1"}}
+				for k, v := range extra {
+					a[k] = v
+				}
+				out[name] = a
+			}
+			lfsJSON(w, 200, map[string]any{"objects": []any{map[string]any{"oid": lfsTestOID, "size": 5, "actions": out}}})
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		*seen = append(*seen, r.Method+" "+r.Host+r.URL.RequestURI()+" "+r.Header.Get("Authorization")+" "+string(b))
+		mu.Unlock()
+		_, _ = io.WriteString(w, "hello")
+	}, push, lfsTestHost)
+	resp, body := lfsBatchAnswer(t, cfg, px)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d %s", resp.StatusCode, body)
+	}
+	noVaultToken(t, body)
+	if sh.auth != "" && strings.Contains(body, sh.auth) || strings.Contains(body, "s=1") {
+		t.Fatalf("the host's own credential reached the Mac: %s", body)
+	}
+	return cfg, px, parseLFSAnswer(t, body).Objects[0].Actions, seen
+}
+
+// send sends one request, with the local token or without.
+func send(t *testing.T, method, link, token, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, link, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("X-CV-Token", token)
+	}
+	resp, got := noFollow(t, req)
+	return resp.StatusCode, got
+}
+
+// A link on the git host that is not one of the LFS paths still works
+// through the vault: it comes back with a ticket for that address and
+// the method of its action, and the vault adds its token. The download
+// is asked without the local token, upload and verify with it.
+func TestLFSBatchLinksOfAnotherShape(t *testing.T) {
+	for i, sh := range otherShapes {
+		t.Run(sh.name, func(t *testing.T) {
+			cfg, px, actions, seen := otherShapeHost(t, i, pushAllow, nil)
+			local := cfg.store.local()
+			free := strings.Replace(px.URL, "127.0.0.1", ticketHost, 1) + "/" + lfsTestHost
+			var want []string
+			for _, step := range []struct{ action, method, path, at, token, body string }{
+				{"download", "GET", sh.download, free, "", ""},
+				{"upload", "PUT", sh.upload, px.URL + "/" + lfsTestHost, local, "hello"},
+				{"verify", "POST", sh.verify, px.URL + "/" + lfsTestHost, local, `{"oid":"x"}`},
+			} {
+				if step.path == "" {
+					continue
+				}
+				a := actions[step.action]
+				sep := "?"
+				if strings.Contains(step.path, "?") {
+					sep = "&"
+				}
+				if !strings.HasPrefix(a.Href, step.at+step.path+sep+ticketParam) {
+					t.Fatalf("%s link %q, want %s%s with a ticket", step.action, a.Href, step.at, step.path)
+				}
+				if !reflect.DeepEqual(a.Header, map[string]string{"X-Keep": "1"}) {
+					t.Fatalf("%s header %v", step.action, a.Header)
+				}
+				if code, got := send(t, step.method, a.Href, step.token, step.body); code != 200 || got != "hello" {
+					t.Fatalf("%s: %d %s", step.action, code, got)
+				}
+				want = append(want, step.method+" "+lfsTestHost+step.path+" "+lfsTestAuth+" "+step.body)
+
+				// The same address without its ticket, with the local token.
+				plain := px.URL + "/" + lfsTestHost + step.path
+				if code, got := send(t, step.method, plain, local, step.body); code != 403 || !strings.Contains(got, "only git smart-HTTP and LFS requests") {
+					t.Errorf("%s without a ticket: %d %s", step.action, code, got)
+				}
+				// Upload and verify need the local token beside the ticket.
+				if step.token != "" {
+					if code, got := send(t, step.method, a.Href, "", step.body); code != 403 || !strings.Contains(got, "missing or wrong access token") {
+						t.Errorf("%s without the local token: %d %s", step.action, code, got)
+					}
+				}
+				for name, q := range map[string][2]string{
+					"another method":   {map[string]string{"GET": "POST", "PUT": "GET", "POST": "PUT"}[step.method], a.Href},
+					"another address":  {step.method, strings.Replace(a.Href, lfsTestOID[:8], "00000000", 1)},
+					"a longer address": {step.method, strings.Replace(a.Href, sep+ticketParam, "/x"+sep+ticketParam, 1)},
+					"another query":    {step.method, strings.Replace(a.Href, sep+ticketParam, sep+"x=1&"+ticketParam, 1)},
+					"a later end":      {step.method, strings.Replace(a.Href, ticketParam+"1", ticketParam+"2", 1)},
+				} {
+					if q[1] == a.Href && q[0] == step.method {
+						continue // the verify link of this shape has no object in it
+					}
+					code, got := send(t, q[0], q[1], local, step.body)
+					if code == 200 || !strings.HasPrefix(got, "vault: ") && !strings.Contains(got, "access token") {
+						t.Errorf("%s, %s: %d %s", step.action, name, code, got)
+					}
+				}
+			}
+			if !reflect.DeepEqual(*seen, want) {
+				t.Fatalf("the git host saw\n %q\nwant\n %q", *seen, want)
+			}
+		})
+	}
+}
+
+// The ticket of such a link ends when the git host says the action does,
+// and after a day at the latest.
+func TestLFSBatchLinkTicketEnds(t *testing.T) {
+	end := func(href string) time.Duration {
+		t.Helper()
+		_, rest, _ := strings.Cut(href, ticketParam)
+		until, _, _ := strings.Cut(rest, ".")
+		n, err := strconv.ParseInt(until, 10, 64)
+		if err != nil {
+			t.Fatalf("no end in %q", href)
+		}
+		return time.Until(time.Unix(n, 0)).Round(time.Minute)
+	}
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+		want  time.Duration
+	}{
+		{"no end named", nil, ticketTime},
+		{"expires_in", map[string]any{"expires_in": 600}, 10 * time.Minute},
+		{"expires_in before expires_at", map[string]any{"expires_in": 600, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}, 10 * time.Minute},
+		{"expires_at", map[string]any{"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}, time.Hour},
+		{"other letter case", map[string]any{"Expires_In": 600}, 10 * time.Minute},
+		{"a long time", map[string]any{"expires_in": 30 * 24 * 3600}, ticketTime},
+		{"a year far away", map[string]any{"expires_at": "9999-01-01T00:00:00Z"}, ticketTime},
+		{"not a time", map[string]any{"expires_at": "soon", "expires_in": 0}, ticketTime},
+	} {
+		_, _, actions, _ := otherShapeHost(t, 0, pushAllow, tc.extra)
+		for name, a := range actions {
+			if got := end(a.Href); got != tc.want {
+				t.Errorf("%s, %s: ends in %s, want %s", tc.name, name, got, tc.want)
+			}
+		}
+	}
+
+	// A link whose time is over is refused, and the git host is not asked.
+	cfg, px, actions, seen := otherShapeHost(t, 0, pushAllow, map[string]any{"expires_at": time.Now().Add(-time.Minute).Format(time.RFC3339)})
+	if code, got := send(t, "GET", actions["download"].Href, "", ""); code != 403 {
+		t.Errorf("download after its end: %d %s", code, got)
+	}
+	if code, got := send(t, "PUT", actions["upload"].Href, cfg.store.local(), "hello"); code != 403 {
+		t.Errorf("upload after its end: %d %s", code, got)
+	}
+	u, _ := url.Parse("https://" + lfsTestHost + otherShapes[0].upload)
+	old := channel{addr: strings.TrimPrefix(px.URL, "http://"), host: lfsTestHost, local: cfg.store.local(), now: time.Now()}
+	if code, _ := send(t, "PUT", old.signedLink(u, "PUT", time.Now().Add(time.Minute), false), cfg.store.local(), "hello"); code != 200 {
+		t.Errorf("a link signed for a minute: %d", code)
+	}
+	if code, _ := send(t, "PUT", old.signedLink(u, "PUT", time.Now().Add(-time.Second), false), cfg.store.local(), "hello"); code != 403 {
+		t.Errorf("a link signed until a second ago: %d", code)
+	}
+	if len(*seen) != 1 {
+		t.Fatalf("the git host saw %q", *seen)
+	}
+}
+
+// With pushing off no upload link of another shape is signed, and one
+// signed while pushing was on stops working when it is turned off.
+func TestLFSBatchLinkOfAnotherShapeAndPushOff(t *testing.T) {
+	cfg, px, actions, seen := otherShapeHost(t, 0, pushDenied, nil)
+	local := cfg.store.local()
+	if up := actions["upload"].Href; strings.Contains(up, ticketParam) || !strings.HasPrefix(up, px.URL+"/"+lfsTestHost+"/") {
+		t.Fatalf("upload link %q", up)
+	}
+	if code, got := send(t, "PUT", actions["upload"].Href, local, "hello"); code != 403 {
+		t.Errorf("upload: %d %s", code, got)
+	}
+	if code, got := send(t, "GET", actions["download"].Href, "", ""); code != 200 {
+		t.Errorf("download: %d %s", code, got)
+	}
+	// The download ticket is for GET: it does not upload, with or without
+	// the local token.
+	for _, token := range []string{"", local} {
+		if code, got := send(t, "PUT", actions["download"].Href, token, "hello"); code != 403 {
+			t.Errorf("PUT with the download ticket: %d %s", code, got)
+		}
+	}
+	u, _ := url.Parse("https://" + lfsTestHost + otherShapes[0].upload)
+	c := channel{addr: strings.TrimPrefix(px.URL, "http://"), host: lfsTestHost, local: local, now: time.Now()}
+	if code, got := send(t, "PUT", c.signedLink(u, "PUT", time.Now().Add(time.Hour), false), local, "hello"); code != 403 || !strings.Contains(got, "pushing to "+lfsTestHost+" is turned off") {
+		t.Errorf("an upload link from before: %d %s", code, got)
+	}
+	// A ticket never opens a git address, or one a client may read as
+	// another: only the proxy's own rules do, the push switch included.
+	for _, path := range []string{"/o/r.git/git-receive-pack", "/o/r.git/info/lfs/locks", "/a/%2e%2e/b", "/a/../b", "/a%2Fb", "/a%5Cb"} {
+		u := &url.URL{Path: path}
+		if p, err := url.PathUnescape(path); err == nil && p != path {
+			u = &url.URL{Path: p, RawPath: path}
+		}
+		if code, got := send(t, "POST", c.signedLink(u, "POST", time.Now().Add(time.Hour), false), local, "{}"); code != 403 || !strings.HasPrefix(got, "vault: ") {
+			t.Errorf("a signed link to %s: %d %s", path, code, got)
+		}
+	}
+	if len(*seen) != 1 || !strings.HasPrefix((*seen)[0], "GET ") {
+		t.Fatalf("the git host saw %q", *seen)
+	}
+}
+
+// A link on the git host whose path a client may read as another path
+// could end, behind the channel's address, at another host of the vault.
+// The answer is refused.
+func TestLFSBatchRefusesALinkThatCouldLeadElsewhere(t *testing.T) {
+	const other = "other.example.invalid"
+	object := "/o/r.git/info/lfs/objects/" + lfsTestOID
+	for name, path := range map[string]string{
+		"two dots":              "/../" + other + object,
+		"two dots later":        "/o/r.git/../../" + other + object,
+		"one dot":               "/./" + other + object,
+		"encoded dots":          "/%2e%2e/" + other + object,
+		"encoded dots, capital": "/%2E%2E/" + other + object,
+		"half encoded dots":     "/.%2e/" + other + object,
+		"encoded slash":         "/..%2f" + other + object,
+		"encoded slash only":    "/o%2Fr.git/info/lfs/objects/" + lfsTestOID,
+		"backslash":             `/..\` + other + object,
+		"encoded backslash":     "/..%5c" + other + object,
+		"dots in another shape": "/storage/../" + other + "/lfs/" + lfsTestOID,
+	} {
+		for _, action := range []string{"download", "upload", "verify", "_links"} {
+			var hits []string
+			cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/batch") {
+					hits = append(hits, r.Method+" "+r.Host+r.URL.Path)
+					return
+				}
+				w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+				_, _ = io.WriteString(w, `{"objects":[{"oid":"`+lfsTestOID+`","size":5,"actions":{"`+action+`":{"href":"https://`+lfsTestHost+strings.ReplaceAll(path, `\`, `\\`)+`"}}}]}`)
+			}, pushAllow, lfsTestHost, other)
+			resp, body := lfsBatchAnswer(t, cfg, px)
+			if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "vault: the Git LFS answer from "+lfsTestHost+" names an address on "+lfsTestHost+" that the vault cannot pass on safely") {
+				t.Errorf("%s, %s: %d %s", name, action, resp.StatusCode, body)
+			}
+			if strings.Contains(body, other) || len(hits) != 0 {
+				t.Errorf("%s, %s: answer %s, hosts asked %q", name, action, body, hits)
+			}
+		}
+	}
+	// The same paths on another host are that host's business.
+	cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		lfsJSON(w, 200, map[string]any{"objects": []any{map[string]any{"oid": lfsTestOID, "actions": map[string]any{"download": map[string]any{"href": "https://storage.example.net/a/../b%2Fc"}}}}})
+	}, pushAllow, lfsTestHost)
+	if resp, body := lfsBatchAnswer(t, cfg, px); resp.StatusCode != 200 || !strings.Contains(body, "https://storage.example.net/a/../b%2Fc") {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+}
+
+// git-lfs reads the names of an action in any letter case, takes the
+// last of a repeated name and joins repeated header objects. The proxy
+// reads the answer the same way and writes it again, so a link or a
+// credential cannot hide in a spelling the proxy does not look at.
+func TestLFSBatchIsReadAsGitLFSReadsIt(t *testing.T) {
+	object := "https://" + lfsTestHost + "/o/r.git/info/lfs/objects/" + lfsTestOID
+	const own = "Basic b3RoZXI6Y3JlZGVudGlhbA=="
+	escaped := strings.ReplaceAll(strings.Replace(lfsTestAuth, "B", `\u0042`, 1), "e", `\u0065`)
+	action := func(fields string) string {
+		return `{"objects":[{"oid":"` + lfsTestOID + `","size":5,"actions":{"download":{` + fields + `}}}]}`
+	}
+	cases := []struct {
+		name, answer string
+		// link: the download link goes through the channel.
+		link   bool
+		header map[string]string
+	}{
+		{"capital names", action(`"Href":"` + object + `","Header":{"Authorization":"` + own + `","Cookie":"s=1","X-Keep":"1"}`), true, map[string]string{"X-Keep": "1"}},
+		{"all capitals", action(`"HREF":"` + object + `","HEADER":{"AUTHORIZATION":"` + own + `","X-Keep":"1"}`), true, map[string]string{"X-Keep": "1"}},
+		{"the last link is on the git host", action(`"href":"https://storage.example.net/x","Href":"` + object + `","header":{"Authorization":"` + own + `"}`), true, map[string]string{}},
+		{"the last link is the same name again", action(`"href":"https://storage.example.net/x","href":"` + object + `","header":{"Cookie":"s=1"}`), true, map[string]string{}},
+		{"the last link is on another host", action(`"Href":"` + object + `","href":"https://storage.example.net/x","header":{"Authorization":"` + own + `"}`), false, map[string]string{"Authorization": own}},
+		{"two headers, the first with the vault's token in escapes", action(`"href":"https://storage.example.net/x","header":{"Authorization":"` + escaped + `"},"header":{"X-Other":"y"}`), false, map[string]string{"X-Other": "y"}},
+		{"two headers, the second with the vault's token", action(`"href":"https://storage.example.net/x","header":{"X-Other":"y"},"HEADER":{"authorization":"` + escaped + `"}`), false, map[string]string{"X-Other": "y"}},
+		{"two headers on a link to the git host", action(`"href":"` + object + `","header":{"Authorization":"` + own + `"},"Header":{"Cookie":"s=1","X-Keep":"1"},"header":{"Proxy-Authorization":"` + own + `"}`), true, map[string]string{"X-Keep": "1"}},
+		{"a repeated name elsewhere", `{"objects":[],"objects":[{"oid":"` + lfsTestOID + `","size":5,"actions":{"download":{"href":"` + object + `"}},"actions":{"download":{"Href":"` + object + `","header":{"Cookie":"s=1"}}}}]}`, true, map[string]string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+				_, _ = io.WriteString(w, tc.answer)
+			}, pushAllow, lfsTestHost)
+			resp, body := lfsBatchAnswer(t, cfg, px)
+			if resp.StatusCode != 200 {
+				t.Fatalf("status %d %s", resp.StatusCode, body)
+			}
+			noVaultToken(t, body)
+			// What reaches the Mac names nothing twice, in any letter case.
+			lower := strings.ToLower(body)
+			for _, name := range []string{`"href"`, `"header"`, `"objects"`, `"actions"`} {
+				if strings.Count(lower, name) > 1 {
+					t.Fatalf("%s is there more than once: %s", name, body)
+				}
+			}
+			got := parseLFSAnswer(t, body).Objects[0].Actions["download"]
+			if got.Header == nil {
+				got.Header = map[string]string{}
+			}
+			if !reflect.DeepEqual(got.Header, tc.header) {
+				t.Errorf("header %v, want %v", got.Header, tc.header)
+			}
+			if tc.link {
+				plainLink(t, px, got.Href)
+			} else if got.Href != "https://storage.example.net/x" {
+				t.Errorf("link %q", got.Href)
+			}
+		})
 	}
 }

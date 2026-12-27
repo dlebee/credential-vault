@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -336,6 +337,182 @@ func TestGitLFSClientAndAStorageHost(t *testing.T) {
 			if strings.EqualFold(k, "X-CV-Token") || strings.EqualFold(k, "Authorization") || strings.Contains(v, cfg.store.local()) || strings.Contains(v, ticketParam) {
 				t.Errorf("the storage host got %s: %s", k, v)
 			}
+		}
+	}
+}
+
+// Azure DevOps has two names on one row, and the vault uses one token
+// for both. A redirect from one to the other comes back through the
+// channel under the new name; a name of another row, or of no row, is
+// another host as before.
+func TestRedirectToAnotherNameOfTheSameRow(t *testing.T) {
+	const refs = "info/refs?service=git-upload-pack"
+	object := "info/lfs/objects/" + lfsTestOID
+	var mu sync.Mutex
+	var seen []string
+	to := ""
+	cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, r.Host+r.URL.Path+" "+r.Header.Get("Authorization"))
+		if to != "" {
+			w.Header().Set("Location", to)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "hello")
+	}, pushDenied, "github.com", "wild.example.com", "*.example.org")
+	hosts, _ := cfg.store.snapshot()
+	azure := defaultHosts([]string{"dev.azure.com", "*.visualstudio.com"})
+	// A row of its own for one name the wildcard also covers.
+	own, _ := hostFromPattern("own.visualstudio.com")
+	own.ID = "own"
+	if err := cfg.store.setHosts(append(append(hosts, azure...), own)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"azure-devops", "own"} {
+		if err := cfg.store.pasteToken(id, lfsTestToken); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local := cfg.store.local()
+	get := func(at, target, token string) (*http.Response, string) {
+		t.Helper()
+		to = target
+		req, _ := http.NewRequest("GET", at, nil)
+		if token != "" {
+			req.Header.Set("X-CV-Token", token)
+		}
+		return noFollow(t, req)
+	}
+	for _, tc := range []struct{ name, from, to, want string }{
+		{"old name to new", "/acme.visualstudio.com/p/_git/r/", "https://dev.azure.com/acme/p/_git/r/" + refs, "/dev.azure.com/acme/p/_git/r/" + refs},
+		{"new name to old", "/dev.azure.com/acme/p/_git/r/", "https://acme.visualstudio.com/p/_git/r/" + refs, "/acme.visualstudio.com/p/_git/r/" + refs},
+		{"in capitals, with the port", "/dev.azure.com/acme/p/_git/r/", "https://ACME.VisualStudio.com:443/p/_git/r/" + refs, "/acme.visualstudio.com/p/_git/r/" + refs},
+		{"one wildcard name to another", "/a.example.org/o/r.git/", "https://b.example.org/o/r.git/" + refs, "/b.example.org/o/r.git/" + refs},
+		{"not a git address there", "/acme.visualstudio.com/p/_git/r/", "https://dev.azure.com/acme/_signin", "not a git address"},
+		{"a name with a row of its own", "/dev.azure.com/acme/p/_git/r/", "https://own.visualstudio.com/p/_git/r/" + refs, "sent this request on to own.visualstudio.com, "},
+		{"from the name with a row of its own", "/own.visualstudio.com/p/_git/r/", "https://dev.azure.com/acme/p/_git/r/" + refs, "sent this request on to dev.azure.com, "},
+		{"another row", "/dev.azure.com/acme/p/_git/r/", "https://github.com/acme/r.git/" + refs, "sent this request on to github.com, "},
+		{"to this row from another", "/github.com/acme/r.git/", "https://dev.azure.com/acme/p/_git/r/" + refs, "sent this request on to dev.azure.com, "},
+		{"an unknown host", "/dev.azure.com/acme/p/_git/r/", "https://azure.example.net/acme/p/_git/r/" + refs, "sent this request on to azure.example.net, "},
+		{"two labels under the wildcard", "/dev.azure.com/acme/p/_git/r/", "https://a.b.visualstudio.com/p/_git/r/" + refs, "sent this request on to a.b.visualstudio.com, "},
+		{"another port", "/dev.azure.com/acme/p/_git/r/", "https://acme.visualstudio.com:8443/p/_git/r/" + refs, "sent this request on to acme.visualstudio.com:8443, "},
+	} {
+		resp, body := get(px.URL+tc.from+refs, tc.to, local)
+		if strings.HasPrefix(tc.want, "/") {
+			if resp.StatusCode != 302 || resp.Header.Get("Location") != px.URL+tc.want {
+				t.Errorf("%s: %d to %q %s", tc.name, resp.StatusCode, resp.Header.Get("Location"), body)
+				continue
+			}
+			// The new address is served, and for the new name.
+			seen = nil
+			if resp, body := get(resp.Header.Get("Location"), "", local); resp.StatusCode != 200 || body != "hello" {
+				t.Errorf("%s, followed: %d %s", tc.name, resp.StatusCode, body)
+			}
+			host, _, _ := strings.Cut(strings.TrimPrefix(tc.want, "/"), "/")
+			if len(seen) != 1 || !strings.HasPrefix(seen[0], host+"/") || !strings.HasSuffix(seen[0], " "+lfsTestAuth) {
+				t.Errorf("%s, followed: the git host saw %q", tc.name, seen)
+			}
+			continue
+		}
+		if resp.StatusCode != 403 || resp.Header.Get("Location") != "" || !strings.Contains(body, tc.want) {
+			t.Errorf("%s: %d to %q %s", tc.name, resp.StatusCode, resp.Header.Get("Location"), body)
+		}
+	}
+
+	// A download that came with a ticket gets a ticket for the new name,
+	// and it works there and nowhere else.
+	c := channel{addr: strings.TrimPrefix(px.URL, "http://"), host: "acme.visualstudio.com", local: local, now: time.Now()}
+	first := c.ticketLink(&url.URL{Path: "/p/_git/r/" + object})
+	resp, body := get(first, "https://dev.azure.com/acme/p/_git/r/"+object, "")
+	next := resp.Header.Get("Location")
+	if resp.StatusCode != 302 || plainLink(t, px, next) != px.URL+"/dev.azure.com/acme/p/_git/r/"+object {
+		t.Fatalf("%d to %q %s", resp.StatusCode, next, body)
+	}
+	seen = nil
+	if resp, body := get(next, "", ""); resp.StatusCode != 200 || body != "hello" {
+		t.Errorf("the new ticket: %d %s", resp.StatusCode, body)
+	}
+	if len(seen) != 1 || !strings.HasPrefix(seen[0], "dev.azure.com/acme/p/_git/r/") {
+		t.Errorf("the git host saw %q", seen)
+	}
+	if resp, _ := get(strings.Replace(next, "/dev.azure.com/acme/", "/acme.visualstudio.com/", 1), "", ""); resp.StatusCode != 403 {
+		t.Errorf("the new ticket under the old name: %d", resp.StatusCode)
+	}
+}
+
+// A request for an address the git host named in a batch answer may be
+// sent on to another such address of the same host: the new one gets a
+// ticket for the same method that ends at the same time. A redirect to
+// another host is followed only by a download without the local token.
+func TestRedirectOfALinkOfAnotherShape(t *testing.T) {
+	to := ""
+	var seen []string
+	cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		if to != "" && !strings.HasSuffix(r.URL.Path, "/moved") {
+			w.Header().Set("Location", to)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		_, _ = io.WriteString(w, "hello")
+	}, pushAllow, lfsTestHost)
+	local := cfg.store.local()
+	c := channel{addr: strings.TrimPrefix(px.URL, "http://"), host: lfsTestHost, local: local, now: time.Now()}
+	end := time.Now().Add(10 * time.Minute)
+	u := &url.URL{Path: "/storage/lfs/3/objects/" + lfsTestOID}
+	download, upload := c.signedLink(u, "GET", end, true), c.signedLink(u, "PUT", end, false)
+	do := func(method, link, token string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, link, strings.NewReader("x"))
+		if token != "" {
+			req.Header.Set("X-CV-Token", token)
+		}
+		return noFollow(t, req)
+	}
+	until := "=" + strconv.FormatInt(end.Unix(), 10) + "."
+
+	to = "/storage/lfs/3/moved?a=1"
+	for _, q := range []struct{ method, link, token, at string }{
+		{"GET", download, "", strings.Replace(px.URL, "127.0.0.1", ticketHost, 1)},
+		{"PUT", upload, local, px.URL},
+	} {
+		resp, body := do(q.method, q.link, q.token)
+		next := resp.Header.Get("Location")
+		if resp.StatusCode != 307 || !strings.HasPrefix(next, q.at+"/"+lfsTestHost+to+"&"+ticketParam) || !strings.Contains(next, until) {
+			t.Fatalf("%s: %d to %q %s", q.method, resp.StatusCode, next, body)
+		}
+		seen = nil
+		if resp, body := do(q.method, next, q.token); resp.StatusCode != 200 || body != "hello" {
+			t.Errorf("%s, followed: %d %s", q.method, resp.StatusCode, body)
+		}
+		if want := q.method + " " + to; len(seen) != 1 || seen[0] != want {
+			t.Errorf("the git host saw %q, want %q", seen, want)
+		}
+		if resp, _ := do(map[string]string{"GET": "PUT", "PUT": "GET"}[q.method], next, local); resp.StatusCode != 403 {
+			t.Errorf("%s, followed with another method: %d", q.method, resp.StatusCode)
+		}
+	}
+
+	for name, target := range map[string]string{
+		"dots":          "/storage/%2e%2e/other.example.invalid/x",
+		"encoded slash": "/storage%2Fx",
+		"backslash":     `/storage\..\x`,
+	} {
+		to = target
+		if resp, body := do("PUT", upload, local); resp.StatusCode != 403 || resp.Header.Get("Location") != "" || !strings.Contains(body, "not a git address") {
+			t.Errorf("%s: %d to %q %s", name, resp.StatusCode, resp.Header.Get("Location"), body)
+		}
+	}
+
+	to = "https://storage.example.net/b/x?sig=1"
+	if resp, _ := do("GET", download, ""); resp.StatusCode != 307 || resp.Header.Get("Location") != to {
+		t.Errorf("download to a storage host: %d to %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	for _, q := range [][2]string{{"GET", strings.Replace(download, ticketHost, "127.0.0.1", 1)}, {"PUT", upload}} {
+		if resp, body := do(q[0], q[1], local); resp.StatusCode != 403 || resp.Header.Get("Location") != "" || !strings.Contains(body, "storage.example.net") {
+			t.Errorf("%s with the local token to a storage host: %d to %q %s", q[0], resp.StatusCode, resp.Header.Get("Location"), body)
 		}
 	}
 }
