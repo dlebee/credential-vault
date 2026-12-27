@@ -22,6 +22,17 @@ ephemeral P-256 ECDH, HKDF-SHA256, AES-256-GCM (the same construction
 as `src/core/seal`). The blob is `cvseal1\n` plus the ephemeral public
 key, nonce, and ciphertext. The key label is the GCM additional data.
 
+`CreateKey` returns the new key's public key in the `KeyRef`, from the
+enclave's answer and not from the key file read back. `Wrap` seals to
+the public key in the `KeyRef` it is given and to no other: the key
+file can be rewritten by any process of the user, and sealing asks
+nobody, so a file that names another public key is refused
+(`ErrKeyMismatch`) and a `KeyRef` without one seals nothing
+(`ErrNoPublicKey`). `UnwrapKey` is `Unwrap` that also returns the public
+key the unwrap used (a blob opens only with the enclave key whose
+public key it was sealed to), for references made before they carried
+one; `StoredPublicKey` reads the key file and proves nothing.
+
 `Unwrap` first asks the person: `LAContext.evaluatePolicy` with the
 caller's reason (Touch ID only for a Touch ID key, the Mac password
 sheet for a password key) must succeed. Only then is the enclave key

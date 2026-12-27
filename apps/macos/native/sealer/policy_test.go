@@ -58,7 +58,7 @@ type policyRecorder struct {
 	got *[]Policy
 }
 
-func (r *policyRecorder) create(id, label string, p Policy) error {
+func (r *policyRecorder) create(id, label string, p Policy) ([]byte, error) {
 	*r.got = append(*r.got, p)
 	return r.fakeNative.create(id, label, p)
 }

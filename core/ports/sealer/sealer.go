@@ -16,12 +16,17 @@ import (
 // biometric approval for every call.
 type Sealer interface {
 	// CreateKey makes a key bound to the current biometric enrolment and
-	// returns a reference with no key material. label is the vault name
-	// later sent to the approver as Request.Vault. CreateKey does not prompt.
+	// returns a reference with no secret key material. label is the vault
+	// name later sent to the approver as Request.Vault. The reference
+	// carries the new key's public key, taken from the key as it was just
+	// made and not read back from where the sealer stores it. CreateKey
+	// does not prompt.
 	CreateKey(ctx context.Context, label string) (KeyRef, error)
 
-	// Wrap seals plaintext to key using that key's public key.
-	// Approval is not required.
+	// Wrap seals plaintext to key.PublicKey. Approval is not required,
+	// so nothing but the caller vouches for the key sealed to: a
+	// reference without a public key is ErrNoPublicKey, and a key whose
+	// stored public key is another one is ErrKeyMismatch.
 	Wrap(ctx context.Context, key KeyRef, plaintext []byte) ([]byte, error)
 
 	// Unwrap opens a blob from Wrap. It sends the approver one fresh
@@ -36,13 +41,32 @@ type Sealer interface {
 	Delete(ctx context.Context, key KeyRef) error
 }
 
-// KeyRef names a key held by a Sealer. It contains no key material.
-// Persist ID and Label; both are required to use the key again.
+// KeyRef names a key held by a Sealer. It contains no secret key material.
+// Persist all of it; ID and Label are required to use the key again, and
+// PublicKey to seal to it.
 type KeyRef struct {
 	// ID is an opaque identifier chosen by the sealer.
 	ID string `json:"id"`
 	// Label is the vault name passed to CreateKey.
 	Label string `json:"label"`
+	// PublicKey is the key's public key, base64, as CreateKey returned
+	// it. The caller keeps it where it can vouch for it: where a sealer
+	// stores its keys may be writable by other programs, and Wrap asks
+	// nobody.
+	PublicKey string `json:"publicKey,omitempty"`
+}
+
+// KeyProver is the optional part of a Sealer that can name a key's public
+// key for a reference made before references carried one.
+type KeyProver interface {
+	// UnwrapKey is Unwrap that also returns the public key of the key
+	// that opened the blob, base64. It is the key the approval just used,
+	// from that same use, not a later read of the stored key.
+	UnwrapKey(ctx context.Context, key KeyRef, wrapped []byte, reason string) (plaintext []byte, publicKey string, err error)
+	// StoredPublicKey returns the public key the sealer has stored for
+	// key, without a prompt. Nothing proves it: use it only where there
+	// is no other source.
+	StoredPublicKey(ctx context.Context, key KeyRef) (string, error)
 }
 
 // ErrNotApproved means Unwrap did not receive a fresh Approved result.
@@ -55,6 +79,14 @@ var ErrKeyInvalidated = errors.New("sealer: key invalidated because biometric en
 
 // ErrUnknownKey means the sealer holds no key for that reference.
 var ErrUnknownKey = errors.New("sealer: unknown key")
+
+// ErrNoPublicKey means Wrap was given a reference without a public key.
+var ErrNoPublicKey = errors.New("sealer: the key reference has no public key to seal to")
+
+// ErrKeyMismatch means the public key stored for the key is not the one in
+// the reference: the stored key was changed after the reference was made.
+// Nothing is sealed.
+var ErrKeyMismatch = errors.New("sealer: the stored key is not the one this reference was made for")
 
 // ErrNoBiometry means this Mac cannot use Touch ID right now: it has no
 // sensor (or none paired, such as a Magic Keyboard without Touch ID), or no

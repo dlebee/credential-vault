@@ -11,3 +11,11 @@ const (
 	codeUnavailable int32 = 6
 	codeNoBiometry  int32 = 7
 )
+
+// Result codes made on the Go side only; sealer.swift never returns them.
+const (
+	// codeKeyMismatch: the key file's public key is not the expected one.
+	codeKeyMismatch int32 = 100
+	// codeNoPublicKey: nothing says which public key to seal to.
+	codeNoPublicKey int32 = 101
+)

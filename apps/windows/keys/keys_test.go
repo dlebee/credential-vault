@@ -226,10 +226,23 @@ func TestHello(t *testing.T) {
 	if err != nil || len(desk.seen) != n {
 		t.Fatalf("sealing asked for Hello, or %v", err)
 	}
+	// Sealing goes only to the public key that came with the new key.
+	if k.PublicKey == "" {
+		t.Fatal("the new key came without its public key")
+	}
+	if _, err := h.Wrap(ctx, sealer.KeyRef{ID: k.ID, Label: k.Label}, []byte("master")); !errors.Is(err, sealer.ErrNoPublicKey) {
+		t.Fatalf("sealed without a recorded public key: %v", err)
+	}
+	if _, err := h.Wrap(ctx, sealer.KeyRef{ID: k.ID, Label: k.Label, PublicKey: "AAAA"}, []byte("master")); !errors.Is(err, sealer.ErrKeyMismatch) {
+		t.Fatalf("sealed to another public key: %v", err)
+	}
 	h = keys.NewHello(desk, dir)
-	got, err := h.Unwrap(ctx, k, blob, "Unlock prod")
+	got, used, err := h.UnwrapKey(ctx, k, blob, "Unlock prod")
 	if err != nil || string(got) != "master" || len(desk.why) != 1 || desk.why[0] != "Unlock prod" {
 		t.Fatalf("%q %v %v", got, err, desk.why)
+	}
+	if stored, err := h.StoredPublicKey(ctx, k); err != nil || used != k.PublicKey || stored != k.PublicKey {
+		t.Fatalf("public key: used %q, stored %q, recorded %q (%v)", used, stored, k.PublicKey, err)
 	}
 	if _, err := h.Unwrap(ctx, k, blob, "no"); !errors.Is(err, sealer.ErrNotApproved) {
 		t.Fatal(err)

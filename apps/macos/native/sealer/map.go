@@ -25,6 +25,10 @@ func mapNativeErr(ctx context.Context, op string, code int32, detail string) err
 		return fmt.Errorf("%w (%s)", port.ErrNotApproved, detail)
 	case codeInvalidated:
 		return port.ErrKeyInvalidated
+	case codeKeyMismatch:
+		return fmt.Errorf("%w (%s)", port.ErrKeyMismatch, op)
+	case codeNoPublicKey:
+		return fmt.Errorf("%w (%s)", port.ErrNoPublicKey, op)
 	case codeWithdrawn:
 		if ctx != nil && ctx.Err() != nil {
 			return fmt.Errorf("sealer: %s: %w", op, ctx.Err())
