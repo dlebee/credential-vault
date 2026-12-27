@@ -367,6 +367,9 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 		}
 		d.mac.on.Store(p.On)
 		if !p.On {
+			if err := d.endMacPlaceholders(); err != nil {
+				return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+			}
 			return macFiles{}, nil
 		}
 		files, err := d.macSetup()
@@ -674,7 +677,7 @@ func (d *daemon) logout(ctx context.Context) error {
 	if err := d.az.logout(ctx); err != nil {
 		return err
 	}
-	return nil
+	return d.endMacPlaceholders()
 }
 
 func (d *daemon) kubernetesInstalled() bool {

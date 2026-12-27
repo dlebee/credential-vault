@@ -99,6 +99,7 @@ func newAZLab(t *testing.T) azLab {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 
+	disk := t.TempDir() // outlives a lock
 	guest := func(g vmfake.GuestEnv) {
 		dir, err := os.MkdirTemp("", "cvg")
 		if err != nil {
@@ -108,6 +109,7 @@ func newAZLab(t *testing.T) azLab {
 		sup, err := supervisor.New(supervisor.Config{
 			Vault:      g.Vault(),
 			Dir:        filepath.Join(dir, "run"),
+			DataDir:    filepath.Join(disk, "data"),
 			KillWait:   200 * time.Millisecond,
 			ListenWait: 3 * time.Second,
 		})
@@ -402,6 +404,43 @@ func TestEngineAzureCLIFlow(t *testing.T) {
 		t.Fatalf("a host without a rule: %s %s", resp.Status, said)
 	}
 
+	// A sign-out, and switching off, end what was exported before. The next
+	// files are others, which is how az's folder on the Mac gets them.
+	event := func(ev protocol.UIParams) string {
+		t.Helper()
+		v, err := eng.PluginEvent(context.Background(), "prod", "azure-cli", ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(v)
+	}
+	first := exported("msal_token_cache.json")
+	event(protocol.UIParams{Kind: protocol.UIClick, ID: "azure-sign-out"})
+	if exported("msal_token_cache.json") != "" {
+		t.Fatal("signed out, the files for az on the Mac are still there")
+	}
+	event(protocol.UIParams{Kind: protocol.UIClick, ID: "azure-sign-in"})
+	for deadline := time.Now().Add(5 * time.Second); exported("msal_token_cache.json") == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := eng.PluginView(context.Background(), "prod", "azure-cli"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second := exported("msal_token_cache.json")
+	if !strings.Contains(second, "cv-placeholder-") || second == first {
+		t.Fatal("after a sign-out and a new sign-in the placeholder is the same")
+	}
+	off := false
+	event(protocol.UIParams{Kind: protocol.UIToggle, ID: "az-on-mac", On: &off})
+	if exported("msal_token_cache.json") != "" || exported("proxy") != "" {
+		t.Fatal("switched off, the files for az on the Mac are still there")
+	}
+	approveN(t, bio, 1)
+	event(protocol.UIParams{Kind: protocol.UIToggle, ID: "az-on-mac", On: &on})
+	third := exported("msal_token_cache.json")
+	if !strings.Contains(third, "cv-placeholder-") || third == second {
+		t.Fatal("switched off and on, the placeholder is the same")
+	}
+
 	if err := eng.Lock("prod"); err != nil {
 		t.Fatal(err)
 	}
@@ -414,6 +453,23 @@ func TestEngineAzureCLIFlow(t *testing.T) {
 	}
 	if !strings.Contains(string(view), "not running") {
 		t.Fatalf("locked view %s", view)
+	}
+
+	// A lock ends nothing: az's folder on the Mac is still good.
+	approveN(t, bio, 1)
+	if err := eng.Unlock(context.Background(), "prod", "unlock prod again", 0); err != nil {
+		t.Fatal(err)
+	}
+	if exported("msal_token_cache.json") != third {
+		t.Fatal("after an unlock the placeholder is another one")
+	}
+	resp, err = mac.Get("https://login.microsoftonline.com/common/discovery/instance?api-version=1.1")
+	if err != nil {
+		t.Fatalf("after an unlock: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("after an unlock: %s", resp.Status)
 	}
 }
 

@@ -83,11 +83,14 @@ What the proxy does with a request:
 |---|---|
 | to a Microsoft sign-in host | answered in the vault, never sent on: a placeholder that names the audience |
 | with a placeholder this vault made (Bearer, Basic password, auxiliary tokens, a registry's token exchange) | gets the vault's token for that audience, only for a host in the fixed table in `cli/audiences.go`; otherwise refused with the reason |
+| with a placeholder that has expired or was ended | 401 that says to run the command again |
 | with any other credential, or none | sent on unchanged, no token added; Key Vault's and Storage's 401 challenges come back to az |
 | to a host without a network rule | 403 that names the host and says to add a rule |
 | with a method az does not send (`TRACE`, `CONNECT` inside the tunnel, ...) | 405 before any token is read; `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS` go on |
 
 Placeholders are signed with a secret kept in the vault, so only a program that can read the exported files (mode 0600) can use the channel for a token. Cookies are dropped both ways.
+
+An access placeholder lasts an hour, with five minutes of slack; az gets the next one by itself, also during a long operation. **Sign out** and switching off end the secret, so every placeholder given before is refused from then on. The next sign-in or switch-on makes a new secret and new files, which the wrapper puts in az's folder at the next command. An az that was running meanwhile says to run the command again. A lock changes nothing. A vault that was locked while the switch went off and on again does not notice, and keeps its placeholders.
 
 An answer that holds a token the proxy put in its request (the main one, an auxiliary one, or the one in a registry's exchange) does not reach the Mac: in any header, including an early (1xx) answer's, which is left out. Bodies are read too: the proxy drops the caller's `Accept-Encoding`, the vault's transport asks for gzip and undoes it, and every body that is not an upgraded connection is searched as it passes. Nothing is held back except bytes that could be the start of the token, so logs and downloads stream as before. A small text or JSON answer (at most 64 KiB, of a known length) that holds the token is refused whole with 502; in any other body the answer breaks off before the token (the connection is cut, so the client sees a failed transfer). A trailer that holds it is dropped. A small text answer in a compression other than gzip is refused with 502, since it cannot be read. Answers that were gzip upstream arrive plain, without `Content-Length`. Requests that carried no token of the vault's keep their own `Accept-Encoding`, and their answers are not read.
 

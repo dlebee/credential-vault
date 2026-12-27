@@ -106,6 +106,15 @@ func (d *daemon) macIdentity() (*macIdentity, error) {
 	return d.mac.id, nil
 }
 
+// endMacPlaceholders ends every placeholder az on the Mac was given.
+func (d *daemon) endMacPlaceholders() error {
+	id, err := d.macIdentity()
+	if err != nil {
+		return err
+	}
+	return id.endPlaceholders()
+}
+
 // forgetMacTokens drops the cached tokens: a sign-in, sign-out or Refresh
 // makes the next request ask az again.
 func (d *daemon) forgetMacTokens() {
@@ -728,9 +737,12 @@ func (p *macProxy) swapCredential(to target, v string) (tok string, found bool, 
 // swapToken returns the vault's token for one of our placeholders, when
 // allowed says its audience may go to this host.
 func (p *macProxy) swapToken(to target, placeholder string, allowed func(audience) bool) (string, bool, error) {
-	claims, ours, err := p.id.readPlaceholder(placeholder)
+	claims, ours, err := p.id.readPlaceholder(placeholder, p.d.cfg.Now())
 	if !ours {
 		return "", false, nil
+	}
+	if errors.Is(err, errExpiredPlaceholder) {
+		return "", true, &swapError{http.StatusUnauthorized, "the placeholder az sent has expired. Run the command again: az gets a new one by itself."}
 	}
 	if err != nil {
 		return "", true, &swapError{http.StatusUnauthorized, "az sent a placeholder that vault " + p.d.cfg.Vault + " did not make. Run the command again in a new Terminal window."}
@@ -828,13 +840,22 @@ func (p *macProxy) loginRefused(w http.ResponseWriter, message string) {
 	answerJSON(w, http.StatusBadRequest, map[string]any{"error": "access_denied", "error_description": "credential-vault: " + message})
 }
 
+// placeholderLife is how long an access placeholder works. az asks for the
+// next one with its refresh placeholder.
+var placeholderLife = time.Hour
+
 func (p *macProxy) token(w http.ResponseWriter, r *http.Request, tenant string) {
 	form, err := readForm(r)
 	if err != nil {
 		p.loginRefused(w, "the token request could not be read.")
 		return
 	}
-	if form.Get("grant_type") != "refresh_token" || !p.id.isRefreshPlaceholder(form.Get("refresh_token")) {
+	refresh := form.Get("refresh_token")
+	if form.Get("grant_type") == "refresh_token" && strings.HasPrefix(refresh, placeholderMark) && !p.id.isRefreshPlaceholder(refresh) {
+		p.loginRefused(w, "the sign-in in vault "+p.d.cfg.Vault+" or its switch for az in Terminal has changed since this az started. Run the command again.")
+		return
+	}
+	if form.Get("grant_type") != "refresh_token" || !p.id.isRefreshPlaceholder(refresh) {
 		p.loginRefused(w, "sign in to Azure from vault "+p.d.cfg.Vault+"'s Azure CLI tab, not from Terminal.")
 		return
 	}
@@ -857,8 +878,7 @@ func (p *macProxy) token(w http.ResponseWriter, r *http.Request, tenant string) 
 	if !tenantName.MatchString(tenant) {
 		tenant = "" // common, organizations: the vault's own
 	}
-	const life = time.Hour
-	now := time.Now()
+	life, now := placeholderLife, p.d.cfg.Now()
 	tok, err := p.id.accessPlaceholder(placeholderClaims{Audience: aud, Tenant: tenant, Issued: now.Unix(), Expires: now.Add(life).Unix()})
 	if err != nil {
 		p.loginRefused(w, "no placeholder could be made.")
@@ -866,7 +886,7 @@ func (p *macProxy) token(w http.ResponseWriter, r *http.Request, tenant string) 
 	}
 	answerJSON(w, http.StatusOK, map[string]any{
 		"token_type": "Bearer", "scope": form.Get("scope"), "expires_in": int(life / time.Second),
-		"access_token": tok, "refresh_token": p.id.refreshPlaceholder(), "foci": "1",
+		"access_token": tok, "refresh_token": refresh, "foci": "1",
 	})
 }
 

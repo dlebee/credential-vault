@@ -188,7 +188,7 @@ func (l *macLab) requests() []*http.Request {
 
 func (l *macLab) placeholder(t *testing.T, aud string) string {
 	t.Helper()
-	tok, err := l.id.accessPlaceholder(placeholderClaims{Audience: aud, Tenant: labTenant})
+	tok, err := l.id.accessPlaceholder(placeholderClaims{Audience: aud, Tenant: labTenant, Expires: time.Now().Add(time.Hour).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := id.accessPlaceholder(placeholderClaims{Audience: "https://vault.azure.net", Tenant: labTenant})
+	tok, err := id.accessPlaceholder(placeholderClaims{Audience: "https://vault.azure.net", Tenant: labTenant, Expires: time.Now().Add(time.Hour).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, ours, err := again.readPlaceholder(tok)
+	c, ours, err := again.readPlaceholder(tok, time.Now())
 	if err != nil || !ours || c.Audience != "https://vault.azure.net" || c.Tenant != labTenant {
 		t.Fatalf("read back %+v %v %v", c, ours, err)
 	}
@@ -285,21 +285,21 @@ func TestPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ours, err := other.readPlaceholder(tok); !ours || err == nil {
+	if _, ours, err := other.readPlaceholder(tok, time.Now()); !ours || err == nil {
 		t.Fatal("another vault's placeholder was accepted")
 	}
 	// The audience cannot be rewritten.
 	parts := strings.Split(tok, ".")
 	parts[1] = base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"https://graph.microsoft.com/"}`))
-	if _, ours, err := id.readPlaceholder(strings.Join(parts, ".")); !ours || err == nil {
+	if _, ours, err := id.readPlaceholder(strings.Join(parts, "."), time.Now()); !ours || err == nil {
 		t.Fatal("a rewritten placeholder was accepted")
 	}
 	for _, s := range []string{"", "eyJ.real.token", "abc"} {
-		if _, ours, _ := id.readPlaceholder(s); ours {
+		if _, ours, _ := id.readPlaceholder(s, time.Now()); ours {
 			t.Fatalf("%q passed for a placeholder", s)
 		}
 	}
-	if _, ours, err := id.readPlaceholder(placeholderMark + "x"); !ours || err == nil {
+	if _, ours, err := id.readPlaceholder(placeholderMark+"x", time.Now()); !ours || err == nil {
 		t.Fatal("a bare mark was accepted")
 	}
 	if id.isRefreshPlaceholder(tok) || !id.isRefreshPlaceholder(id.refreshPlaceholder()) {
@@ -453,12 +453,13 @@ func TestChallengeAndRefusalPassThrough(t *testing.T) {
 func TestSwitchedOff(t *testing.T) {
 	t.Parallel()
 	l := newMacLab(t, ok)
+	arm := l.placeholder(t, "https://management.azure.com/")
 	reply := string(l.d.handleRPC([]byte(`{"jsonrpc":"2.0","id":1,"method":"macSetup","params":{"on":false}}`)))
 	if !strings.Contains(reply, `"ca":""`) || !strings.Contains(reply, `"profile":""`) {
 		t.Fatalf("files while off: %s", reply)
 	}
 	for _, u := range []string{"https://management.azure.com/x", "https://login.microsoftonline.com/common/discovery/instance"} {
-		code, body, _ := l.do(t, "GET", u, map[string]string{"Authorization": "Bearer " + l.placeholder(t, "https://management.azure.com/")}, nil)
+		code, body, _ := l.do(t, "GET", u, map[string]string{"Authorization": "Bearer " + arm}, nil)
 		if code != 403 || !strings.Contains(body, "switched off for vault lab") {
 			t.Errorf("%s: %d %s", u, code, body)
 		}
@@ -494,7 +495,7 @@ func TestSignInAnswers(t *testing.T) {
 	}
 	code, m := post(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {l.id.refreshPlaceholder()}, "scope": {"https://management.core.windows.net//.default offline_access openid profile"}})
 	tok, _ := m["access_token"].(string)
-	c, ours, err := l.id.readPlaceholder(tok)
+	c, ours, err := l.id.readPlaceholder(tok, time.Now())
 	if code != 200 || !ours || err != nil || c.Audience != "https://management.core.windows.net/" || c.Tenant != labTenant {
 		t.Fatalf("token %d %v %+v %v", code, m, c, err)
 	}
