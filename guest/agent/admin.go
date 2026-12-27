@@ -102,6 +102,10 @@ type adminRequest struct {
 	Channel string
 	Label   string
 	Sealed  string
+	// Tools and Layers are the host's whole list of what its plugins
+	// need (expect).
+	Tools  []string
+	Layers []expectedLayer
 }
 
 type toolLauncher struct {
@@ -139,6 +143,15 @@ func (a *Agent) serveAdmin(ctx context.Context, conn net.Conn, body *bufio.Reade
 	case "have":
 		reply, err := a.have(req)
 		writeHave(conn, reply, err)
+	case "expect":
+		reply, err := a.expect(req)
+		if err != nil {
+			_ = writeResult(conn, err)
+			return
+		}
+		if writeResult(conn, nil) == nil {
+			_ = json.NewEncoder(conn).Encode(reply)
+		}
 	case "drop-tool":
 		_ = writeResult(conn, a.dropTool(req.Name))
 	case "exec":
@@ -183,6 +196,11 @@ func parseAdmin(fields map[string]json.RawMessage) (adminRequest, error) {
 		return adminRequest{}, &wire.ReplyError{Reason: "invalid op"}
 	}
 	switch op {
+	case "expect":
+		if err := onlyFields(fields, "op", "tools", "runtimes"); err != nil {
+			return adminRequest{}, err
+		}
+		return parseExpect(fields)
 	case "unlock":
 		if err := onlyFields(fields, "op", "key", "new"); err != nil {
 			return adminRequest{}, err
@@ -276,7 +294,7 @@ func parseAdmin(fields map[string]json.RawMessage) (adminRequest, error) {
 			return adminRequest{}, &wire.ReplyError{Reason: "invalid runtime"}
 		}
 		ver, err := jsonString(fields["version"])
-		if err != nil || ver == "" {
+		if err != nil || !validVersion(ver) {
 			return adminRequest{}, &wire.ReplyError{Reason: "invalid runtime"}
 		}
 		pkg, err := jsonString(fields["package"])
@@ -375,7 +393,7 @@ func parseAdmin(fields map[string]json.RawMessage) (adminRequest, error) {
 			return adminRequest{}, &wire.ReplyError{Reason: "invalid runtime"}
 		}
 		ver, err := jsonString(fields["version"])
-		if err != nil || ver == "" {
+		if err != nil || !validVersion(ver) {
 			return adminRequest{}, &wire.ReplyError{Reason: "invalid runtime"}
 		}
 		req := adminRequest{Op: op, Name: name, Version: ver}
@@ -539,7 +557,9 @@ func (a *Agent) unlock(ctx context.Context, key []byte, isNew bool) error {
 	a.mu.Lock()
 	a.unlocked = true
 	a.mu.Unlock()
-	_ = a.rebuildRoot()
+	// The root is not built here: nothing on the disk has been checked
+	// yet. It is built from the runtime layers that pass the host's
+	// check, as they pass and when the host sends its whole list.
 	return nil
 }
 
@@ -820,7 +840,7 @@ func (a *Agent) have(req adminRequest) (haveReply, error) {
 		}
 		return reply, nil
 	case "runtime":
-		if a.runtimes == "" || req.Version == "" || strings.Contains(req.Version, "/") || strings.Contains(req.Version, "..") {
+		if a.runtimes == "" || !validToolName(req.Name) || !validVersion(req.Version) {
 			return haveReply{}, missing
 		}
 		a.toolMu.Lock()
@@ -924,7 +944,7 @@ func (a *Agent) installRuntime(r io.Reader, req adminRequest) error {
 		drainBody(r, req.Size)
 		return &wire.ReplyError{Reason: "tool too large"}
 	}
-	if strings.Contains(req.Version, "/") || strings.Contains(req.Version, "..") {
+	if !validToolName(req.Name) || !validVersion(req.Version) {
 		drainBody(r, req.Size)
 		return &wire.ReplyError{Reason: "invalid runtime"}
 	}

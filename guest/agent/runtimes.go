@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/dlebee/credential-vault/spec/wire"
 )
@@ -20,7 +19,7 @@ func (a *Agent) installRuntimePkg(part string, req adminRequest) error {
 	if a.runtimes == "" {
 		return &wire.ReplyError{Reason: "runtimes directory is not configured"}
 	}
-	if !validToolName(req.Name) || req.Version == "" || req.Package == "" {
+	if !validToolName(req.Name) || !validVersion(req.Version) || req.Package == "" {
 		return &wire.ReplyError{Reason: "invalid runtime"}
 	}
 	dir := filepath.Join(a.runtimes, req.Name, req.Version)
@@ -44,7 +43,7 @@ func (a *Agent) finishRuntime(req adminRequest) (haveReply, error) {
 	if a.runtimes == "" {
 		return haveReply{}, &wire.ReplyError{Reason: "runtimes directory is not configured"}
 	}
-	if !validToolName(req.Name) || req.Version == "" || strings.Contains(req.Version, "/") || strings.Contains(req.Version, "..") {
+	if !validToolName(req.Name) || !validVersion(req.Version) {
 		return haveReply{}, &wire.ReplyError{Reason: "invalid runtime"}
 	}
 	a.toolMu.Lock()
