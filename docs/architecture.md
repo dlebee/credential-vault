@@ -7,12 +7,12 @@
 ┌──────────────────────────────┐   vsock    ┌──────────────────────────────┐
 │ cv daemon (signed, Go)       │◄──────────►│ cv-agent                     │
 │  - Touch ID / Secure Enclave │            │  - unlocks LUKS disk at boot │
-│  - boots VMs (VZ framework)  │            │  - checks signed approvals   │
+│  - boots VMs (VZ framework)  │            │  - checks the disk header    │
 │  - unlock windows, TTLs      │            │  - runs provider plugins     │
 │  - 127.0.0.1 listeners       │            │  - holds the real credentials│
 └──────▲───────────────▲───────┘            └──────────────────────────────┘
        │               │
-   cv CLI         credential-vault mcp (stdio launcher for AI apps) ──► ~/.cv/run/mcp.sock
+   cv CLI         credential-vault mcp (stdio launcher for AI apps) ──► ~/.cv/run/app.sock
 ```
 
 Everything is Go except a small Swift/Objective-C piece for the Secure Enclave and Touch ID (see [../src/README.md](../src/README.md)). `cv` and the runner ship as one signed binary. The runner lives in `cv daemon`, which `launchd` starts.
@@ -20,25 +20,24 @@ Everything is Go except a small Swift/Objective-C piece for the Secure Enclave a
 - **cv-runner** (`src/runner`): boots vaults on Apple's Virtualization.framework. It's the only thing that talks to a vault. It has no console, no ssh, no shared folders and no host-side sockets for the VM. It's signed with a Developer ID, uses the hardened runtime and library validation, and is installed root-owned.
 - **cv-agent** (`src/guest`): runs inside the vault. An initramfs hook receives the disk key over vsock. After boot, the agent serves requests from the runner and loads the provider plugins.
 - **cv** (`src/cli`): the user's command line. It talks to the runner.
-- **MCP server** (`src/cmd/cv/mcp*.go`, see [mcp.md](mcp.md)): served by the engine on `~/.cv/run/mcp.sock`. An AI app starts `credential-vault mcp --token-file …`, the engine's own binary, which relays MCP over stdio to the socket. Tools: `list_vaults`, `describe_vault`, `get_vault_activity`, `whoami`, `unlock_vault(vault, reason, minutes?)` and `lock_vault`. They never return secrets, tokens or command output, and there is no `run` tool.
+- **MCP server** (`core/mcp`, see [mcp.md](mcp.md)): served by the app on its socket, `~/.cv/run/app.sock` (0600 in a 0700 folder; other users are refused). An AI app starts `credential-vault mcp --token-file …`, the app's own helper, which relays MCP over stdio to the socket. There is no HTTP listener. Tools: `list_vaults`, `describe_vault`, `get_vault_activity`, `whoami`, `unlock_vault(vault, reason, minutes?)`, `lock_vault`, `add_temporary_rule` and `remove_temporary_rule`. They never return secrets, tokens or command output, and there is no `run` tool.
 - **Providers** (`src/providers/*`): one plugin per kind of credential. Each provider has a guest part (holds and uses the credential) and an optional host part (the stand-in the user's tools see).
 
 ## Keys and unlock
 
-1. On `cv create`, the runner makes a random 32-byte disk key and formats the guest disk as LUKS2. It wraps the key (ECIES) to a new Secure Enclave P-256 key created with `[.privateKeyUsage, .biometryCurrentSet]`. The key can't be exported and has no passcode fallback. The host stores only the Secure Enclave handle and the wrapped key.
-2. On `cv unlock`, the runner shows Touch ID with the vault's name and the reason, and unwraps the key in memory. It derives `disk_key = HKDF(unwrapped, sha256(kernel ‖ initrd))`, so a tampered boot image gets a wrong key. It boots the VM, sends the key over vsock to the initramfs (`cryptsetup open --key-file=-`), and zeroes its copy. The key never appears in argv, env, logs or files.
-3. VM save/restore is never used, because it would write guest RAM, key included, to disk.
-4. When the window ends, the runner closes listeners, cuts open streams and shuts the VM down.
+1. **Setup** makes one random 32-byte master key for the installation. The unlock rule splits it into shares (Shamir), and each share is sealed to an unlock method: Touch ID is a Secure Enclave P-256 key made with `[.privateKeyUsage, .biometryCurrentSet]`, which can't be exported. The recovery code seals the master key a second time. Each vault has its own random 32-byte disk key, sealed to the master key with AES-256-GCM and bound to the vault's name. The Mac stores the sealed keys and the Secure Enclave handles, never a key in the clear.
+2. **Unlock** asks for approval with the vault's name and the reason, rebuilds the master key in memory, opens that vault's disk key and wipes the master key. The disk key does not depend on the boot image. Instead, a packaged build boots only the kernel and initramfs whose SHA-256 was linked into the app when it was built: it copies both into a private folder as read-only files, hashes the copies, boots them, and looks at the copies again once the vault's agent answers and before the key leaves. A file that doesn't match stops the unlock, and no key is sent. (A development build with no digests linked in boots the files it is given.)
+3. **The key is delivered once**, over vsock, to the agent in the initramfs, and the app's copies are wiped then, or when the start fails. It never appears on the kernel command line. In the vault, the disk's LUKS2 header is read once and checked before the key is used: only what a vault's own format writes passes (one keyslot, `aes-xts-plain64`, no tokens or flags). `cryptsetup` opens the disk from that checked copy (`--header`, `--key-file=-`), and the opened mapping must be `aes-xts-plain64` over the vault's disk before anything is mounted. A disk is formatted only when the Mac says the vault is new; otherwise a missing or refused header fails the unlock.
+4. VM save/restore is never used, because it would write guest RAM, key included, to disk.
+5. **Lock**, or the end of the window, cuts access first: the window closes, open channel connections are cut and the VM is stopped. Only then do the vault's plugins get a bounded time (3 seconds, together) to stop. Every loopback port and socket of an installed plugin stays bound from the app's start and while the vault is locked, so no other program can take one; a locked vault's port passes nothing on.
 
-## Step-up approvals
+## Approvals
 
-Inside a read window, sensitive requests need a fresh touch. Each vault's policy says which ones, for example writes, `exec`/`attach`/`port-forward` and reading secrets. The steps:
+An unlock opens the window. Inside it, some actions ask for a fresh approval of their own: adding, updating or removing a plugin, a new network address, changing the unlock window or the shells switch, keeping a vault open longer, turning MCP on and pairing an app. The prompt's sentence is written by the app; a reason that comes from a plugin or a paired app is cleaned and quoted as theirs.
 
-1. The agent sends a nonce and a short summary of the request.
-2. The runner shows Touch ID with that summary and signs `(nonce, summary)` with a second Secure Enclave key (biometry, no caching).
-3. The agent checks the signature against the public key stored on the encrypted disk.
+An approval means meeting the unlock rule now: each method releases its share, and the rebuilt master key must match the installation's check. A method that only answers "yes" can't approve. Once the state key is in memory ([known-risks R8](known-risks.md)), the rebuilt key must also be the one already in use and the rule must be the one the app recorded.
 
-Host root can't forge an approval without a finger, and a nonce can't be replayed.
+**Approvals are checked on the Mac only.** The agent in the vault does not check them: it acts on what the app sends it. So an approval protects against other programs asking the app for something; it does not protect against code that runs as the app, or root, while a vault is open ([known-risks R1](known-risks.md)).
 
 ## Per-vault limits
 
@@ -46,13 +45,13 @@ Each vault has its own Secure Enclave keys, disk and window. A stopped vault cos
 
 ## Pairing AI apps (MCP)
 
-MCP is off until you turn it on in **Settings → MCP**; only then does the engine listen, on `http://127.0.0.1:7412/mcp` and on `~/.cv/run/mcp.sock`. An app can't just connect: **you** pair it first (details in [mcp.md](mcp.md)):
+MCP is off until you turn it on in **Settings → MCP**, which asks for approval. There is no network listener: an AI app starts the app's helper (`credential-vault mcp --token-file …`), which talks to `~/.cv/run/app.sock`. An app can't just connect: **you** pair it first (details in [mcp.md](mcp.md)):
 
-1. **Add pairing…**: you type its name, such as "Claude Code". The name must be unique ASCII, 32 characters or fewer, and not reserved.
-2. The engine makes a random code, writes it to `~/.cv/mcp/claude-code.token` (0600) and keeps only its SHA-256 in `~/.cv/mcp/pairs.json`. The sheet shows the `claude mcp add --transport http … --header "Authorization: Bearer …"` command, and the URL and header for other apps; **Show code** brings them back. No Touch ID: a pairing can only ask.
-3. Every message on the socket is checked against the pairing again: unpaired or switched off, it stops at once.
+1. **Add pairing…**: you type its name, such as "Claude Code", and approve.
+2. The app makes a random code, writes it to `~/.cv/mcp/<name>.token` (0600) and keeps only its SHA-256 in `~/.cv/mcp/pairs.json`.
+3. Every message is checked against the pairing again: unpaired or switched off, it stops at once.
 
-The client's name in every prompt and audit entry comes from its pairing, never from the request: "unlock vault “dev” for 10 minutes because Claude Code asked: “…”". A paired app can still only *ask*. Each unlock still needs your finger, and runs the app's own unlock code (`unlockLocked`).
+The client's name in every prompt and audit entry comes from its pairing, never from the request: "unlock vault “dev” for 10 minutes because Claude Code asked: “…”". A paired app can still only *ask*; each unlock still needs your approval. Each pairing has one prompt at a time, and three requests in a row that were not approved pause it for 10 minutes.
 
 ## Protected shell
 
@@ -72,16 +71,18 @@ Turned on in the GitHub CLI tab ("gh in Terminal"; lab e19). The app links the e
 
 ## Audit log
 
-Every unlock, lock, step-up, command, refusal, shell session and pairing is written to an append-only log **outside** the vault (`~/.cv/audit.log`), so it can be read while everything is locked. Each entry carries the SHA-256 of the one before, so an edited or deleted entry breaks the chain. `cv audit verify` checks it. Entries name who asked: `you`, or `agent:<name>` for a paired app (see [mcp.md](mcp.md#audit)).
+Unlocks, locks, refused approvals, installs, rule changes and connection decisions are written to an append-only log **outside** the vault, one per vault under `~/.cv/audit/<vault>/` and one for the installation (`~/.cv/audit/_install/`), so they can be read while everything is locked. Each entry carries the SHA-256 of the one before, so an edited or deleted entry breaks the chain. The head of each log carries a MAC from the state key when that key is in memory; entries written without it are marked afterwards (`log.unsealed`), and a log that repaired its own files says so (`log.repaired`). A log put back to an older signed head is not detected ([known-risks R8](known-risks.md)). What a plugin records about itself is kept under `plugin.event.<name>`, so it can't read as one of the app's own entries. Entries from a paired app carry its pairing (see [mcp.md](mcp.md#audit)).
 
 ## Network
 
 A vault has no direct network. All traffic leaves through one egress proxy run by `cv daemon`, which:
 
-- allows only the hosts on the vault's allowlist (for example Azure sign-in, Azure Resource Manager, and your cluster API servers), so even a compromised vault can't send secrets elsewhere;
-- logs each connection: destination, time, bytes, and the command that caused it.
+- allows only the hosts in the vault's network rules (for example Azure sign-in, Azure Resource Manager, and your cluster API servers). A compromised vault can reach only those hosts. That is not the same as "can't send secrets out": an allowed service that many customers share (GitHub, Azure, Cloudflare) can still receive data into someone else's account there;
+- applies the rules to the whole vault: a host any plugin was allowed can be reached by every daemon in the vault, and the plugin and daemon names on a connection are the daemon's own claim. The approval for a rule says so ("Allow vault … to reach …, asked by …");
+- refuses a TLS hello whose server name is missing or differs from the host asked for, and one that carries Encrypted Client Hello, since the name it shows would be a cover name;
+- audits each decision: destination, rule, and the plugin and daemon names the connection gave.
 
-It logs connection details, not content. Logging content would mean intercepting TLS, and the log would then be full of tokens.
+It records connection details, not content. Logging content would mean intercepting TLS, and the log would then be full of tokens.
 
 ## No base image: a vault is the kernel, the agent and its disk
 
@@ -95,7 +96,7 @@ The VM has one disk: the encrypted data disk (`/dev/vda`). The agent stays in th
 
 ### Runtimes
 
-Programs need shared files (glibc, Python, bash, CA roots). These come as **runtimes**: layers of pinned Azure Linux 3 RPMs, listed with URL, size and SHA-256 in `src/cmd/cv/manifest/runtimes.json` (embedded in the engine):
+Programs need shared files (glibc, Python, bash, CA roots). These come as **runtimes**: layers of pinned Azure Linux 3 RPMs, listed with URL, size and SHA-256 in `core/engine/runtimes.json` (embedded in the app):
 
 | Runtime | Depends on | Holds | Download |
 |---|---|---|---|
@@ -130,23 +131,15 @@ A plugin like the others, first in the catalog: runtimes libc and shell, no file
 
 Adding a plugin from the vault's **+** tab (labs e14, e16, decided 2026-12-18):
 
-1. **One Touch ID.** The prompt names the plugin, its pinned version, the runtimes it brings, the download size and the hosts the vault may reach afterwards.
-2. **The engine downloads on the Mac.** The pins (URL, SHA-256, exact size, how to unpack, the tool's check command, the runtimes it needs) are in `src/cmd/cv/manifest/plugins.json` and `runtimes.json`, compiled into the engine binary. Each file is fetched with Go's `net/http` (TLS verified, https-only redirects, capped at the pinned size) into a temporary folder under `~/.cv/downloads`, and its SHA-256 is checked. A mismatch stops the install before anything reaches the vault. The folder is removed afterwards and at every engine start.
+1. **The install screen, then one approval.** A plugin is a release: `cvplugin.yaml`, the files it names and `SHA256SUMS`. Its manifest gives each tool a version range (or an exact pin with URL and SHA-256), not a file. The app asks the tool's publisher (dl.k8s.io, GitHub releases, PyPI, Azure Linux 3 packages) for the newest version in the range and its published checksum, at each install and each update. The install plan the screen is drawn from holds each tool's resolved version and who published its checksum, the daemons and the hosts the vault may reach. The approval prompt itself names the plugin (its name in quotes and its id), the vault, where the plugin comes from when that isn't the official repository, and any optional tools chosen.
+2. **The result is a lock, and the lock is what is installed.** The exact version, URL and SHA-256 of each tool are written to `tools.lock` next to the plugin's files, and covered by the plugin's MAC ([known-risks R8](known-risks.md)). The app downloads each file on the Mac (TLS verified; redirects stay on `http`/`https`) and checks its size and SHA-256 against the lock before anything reaches the vault. Checked files are kept in `~/.cv/cache/downloads` under their SHA-256 and used again only when their bytes still hash to that name. **What is trusted is the publisher at the moment of the install or update:** nothing in the app says which build of a tool is the right one, only that the file matches what the publisher listed then. A tool whose source publishes no checksum is refused. Runtimes are different: their files are pinned in the app.
 3. **Streamed into the vault** over the admin port (vsock 1028, op `runtime-install` for each missing runtime, then `install`: a JSON header, then the files). The vault never gets a download host in its rules.
 4. **The vault checks the SHA-256 again**, unpacks into `/root/.cv/tools/<plugin>/.staging-<version>/` on the encrypted disk (tar.gz, zip, an RPM through the agent's own unpacker, or hashed wheels into an offline venv with `pip --no-index --require-hashes`), and runs the tool's check in the vault's root. It refuses a plugin whose runtimes aren't installed. Only then does it move the folder to `/root/.cv/tools/<plugin>/<version>/` (with `runtimes.json`), switch the `current` symlink atomically, and write shims in `/root/.cv/bin`. The previous version is kept for rollback; older ones are deleted.
 5. **Then the plugin's network rules turn on** (`vault.json` providers).
 
-| Plugin | Pinned tools | Download | Unpacked |
-|---|---|---|---|
-| Kubernetes | kubectl 1.38.0 | 54 MB | binary |
-| Shell | none: runtimes libc and shell | 19 MB with its runtimes | |
-| Azure CLI | Microsoft's az 2.94.1 RPM for Azure Linux 3, kubelogin 0.2.22 | 53 + 21 MB, plus libc, python, certs | RPM (cvexec launcher on the python runtime), zip |
-| GitHub CLI | gh 2.108.0 | 13 MB | tar.gz |
-| DigitalOcean | doctl 2.19.0 | 22 MB | tar.gz |
-| Linode | linode-cli 5.71.0, 20 wheels with locked hashes | 4 MB | offline venv |
-| Git | none: SSH and HTTPS are the agent's own code | | |
+**At later unlocks nothing is resolved again.** Tools and runtime layers stay on the vault's encrypted disk. When one is installed, the vault answers with the digest of the list of files it unpacked (path, mode, size and SHA-256 of each), and the app keeps that digest on the Mac, outside the vault. At each unlock the app sends it back; the vault reads the files again and answers "installed" only when they are the ones on that list, removing files that were added beside them. Otherwise the app pushes the locked file again.
 
-**Update** installs the newly pinned version the same way. If the new version doesn't run (before or after the switch), the vault keeps or switches back to the old one. **Remove** (Touch ID) deletes `/root/.cv/tools/<plugin>`, its shims and its sign-in (`~/.azure`, `~/.config/gh`, `~/.config/doctl`, `~/.config/linode-cli`; for Kubernetes `~/.kube` only when you confirm, which also drops the clusters' approved addresses), then the plugin and its rules. **Staging folders** left by a cut-off install are deleted at every unlock (boot) and before every install.
+**Update** resolves each range again, so it can bring a newer build of a tool. An update that adds hosts or tools shows them first and asks for approval only after that, with a prompt that says how many are new; it then installs exactly the release that was shown. If the new version doesn't run (before or after the switch), the vault keeps or switches back to the old one. **Remove** (Touch ID) deletes `/root/.cv/tools/<plugin>`, its shims and its sign-in (`~/.azure`, `~/.config/gh`, `~/.config/doctl`, `~/.config/linode-cli`; for Kubernetes `~/.kube` only when you confirm, which also drops the clusters' approved addresses), then the plugin and its rules. **Staging folders** left by a cut-off install are deleted at every unlock (boot) and before every install.
 
 **Vaults from before** (made with a base image) boot on the new path: the data disk is the same dm-crypt volume, now `/dev/vda`, so files, sign-ins, SSH keys and the git setup stay. At boot the agent sets aside tool folders without `runtimes.json` (they were built for the old base; deleted at the next boot) and audits it; each plugin's tab then shows **Reinstall needed** with one button (Touch ID, then the same install with its runtimes). Their git hosts are read as presets (github.com becomes the GitHub preset). Nothing downloads without a touch. Tested with a vault made by the previous build (`CV_OLD_VAULT_HOME`, `TestOldVaultMigratesInRealVault`).
 
