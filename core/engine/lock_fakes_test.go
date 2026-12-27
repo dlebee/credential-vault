@@ -30,7 +30,6 @@ const stubbornSource = `//go:build wasip1
 package main
 
 import (
-	"github.com/dlebee/credential-vault/core/device"
 	"encoding/base64"
 	"encoding/json"
 
