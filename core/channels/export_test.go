@@ -9,3 +9,11 @@ func (s *Service) SetFirstDataTimeout(d time.Duration) {
 	s.firstData = d
 	s.mu.Unlock()
 }
+
+// SetRefusalsPerChannel sets how many refusals one channel answers at once
+// and returns the value it had.
+func SetRefusalsPerChannel(n int) int {
+	old := refusalsPerChannel
+	refusalsPerChannel = n
+	return old
+}
