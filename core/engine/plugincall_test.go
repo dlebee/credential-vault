@@ -105,10 +105,16 @@ func TestPluginLabel(t *testing.T) {
 	for _, tt := range []struct{ name, id, want string }{
 		{"Hello", "hello", "Hello"},
 		{"Kubernetes", "kubernetes", "Kubernetes"},
-		{"Kubernetes", "k8s-helper", "Kubernetes (k8s-helper)"},
-		{"Azure CLI", "azure-cli", "Azure CLI (azure-cli)"},
+		{"Kubernetes", "k8s-helper", "“Kubernetes” (k8s-helper)"},
+		{"Azure CLI", "azure-cli", "“Azure CLI” (azure-cli)"},
 		{"", "hello", "hello"},
 		{"  ", "hello", "hello"},
+		// The name is the plugin's own words: quotation marks, direction
+		// marks and line breaks cannot dress it up, and a long one cannot
+		// push the id out of view.
+		{"Git” (git) from vault “prod", "evil", "“Git' (git) from vault 'prod” (evil)"},
+		{"Git\u202e\u200b\nHub", "evil", "“Git Hub” (evil)"},
+		{strings.Repeat("A", 1000), "evil", "“" + strings.Repeat("A", 59) + "…” (evil)"},
 	} {
 		if got := pluginLabel(tt.name, tt.id); got != tt.want {
 			t.Errorf("pluginLabel(%q, %q) = %q, want %q", tt.name, tt.id, got, tt.want)

@@ -177,54 +177,51 @@ func gitHookupState(path, include, home string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	text := string(raw)
-	if strings.Contains(text, hookupBegin) {
-		return "on", nil
+	return gitHookupStateOf(string(raw), include, home), nil
+}
+
+// gitHookupStateOf is gitHookupState for the file's text. "on" is read
+// from the block's first line the way gitHookupOff finds it, so a block
+// that reads as on can be taken out, or is refused as changed, and never
+// silently left.
+func gitHookupStateOf(text, include, home string) string {
+	if gitconfig.HasBlock(text, hookupBegin) {
+		return "on"
 	}
 	for _, p := range []string{include, tildePath(include, home)} {
 		if strings.Contains(text, p) {
-			return "manual", nil
+			return "manual"
 		}
 	}
-	return "off", nil
+	return "off"
 }
 
+// gitHookupOn adds the app's block to the git config at path. The file is
+// changed as git changes it (gitconfig.Edit): under git's own lock, so a
+// git config command at the same moment is not lost, and through a link.
 func gitHookupOn(path, include, home string) error {
-	state, err := gitHookupState(path, include, home)
-	if err != nil {
-		return err
-	}
-	if state != "off" {
-		return nil
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	text := string(raw)
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
-	text += fmt.Sprintf("%s\n[include]\n\tpath = %s\n%s\n", hookupBegin, quoteGitPath(include), hookupEnd)
-	return writeKeepingMode(path, text)
+	return gitconfig.Edit(path, func(text string) (string, error) {
+		if gitHookupStateOf(text, include, home) != "off" {
+			return text, nil
+		}
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		return text + fmt.Sprintf("%s\n[include]\n\tpath = %s\n%s\n", hookupBegin, quoteGitPath(include), hookupEnd), nil
+	})
 }
 
 func gitHookupOff(path string) error {
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	out, err := gitconfig.RemoveBlock(string(raw), hookupBegin, hookupEnd)
-	if err != nil {
-		return fmt.Errorf("the block in %s was changed: remove its lines yourself", path)
-	}
-	if out == string(raw) {
-		return nil
-	}
-	return writeKeepingMode(path, out)
+	return gitconfig.Edit(path, func(text string) (string, error) {
+		out, err := gitconfig.RemoveBlock(text, hookupBegin, hookupEnd)
+		if err != nil {
+			return "", fmt.Errorf("the block in %s was changed: remove its lines yourself", path)
+		}
+		return out, nil
+	})
 }
 
 // writeKeepingMode replaces path atomically, keeping its mode (0644 new).

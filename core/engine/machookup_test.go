@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -194,5 +195,103 @@ func TestGitMacHookupOnNeedsApproval(t *testing.T) {
 	raw, _ = e.hostMacHookup(context.Background(), "dev", "git", m, req("off"))
 	if !strings.Contains(string(raw), `"state":"off"`) || len(appr.reqs) != 1 {
 		t.Fatalf("off: %s asked %d", raw, len(appr.reqs))
+	}
+}
+
+// A block whose marker lines the person indented, or left spaces after,
+// reads as on and is taken out by off: the two agree. A marker inside
+// another line is not the block.
+func TestGitHookupStateAndOffAgree(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".gitconfig")
+	include := filepath.Join(home, ".cv", "exports", "git", "config")
+	edited := "[user]\n\tname = Lab\n  " + hookupBegin + " \n[include]\n\tpath = " + include + "\n\t" + hookupEnd + "\t\n[core]\n"
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := gitHookupState(path, include, home); st != "on" {
+		t.Fatalf("state of an indented block: %s", st)
+	}
+	if err := gitHookupOff(path); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(path); string(raw) != "[user]\n\tname = Lab\n[core]\n" {
+		t.Fatalf("after off:\n%q", raw)
+	}
+	if st, _ := gitHookupState(path, include, home); st != "off" {
+		t.Fatalf("state after off: %s", st)
+	}
+
+	quoted := "# I removed the line \"" + hookupBegin + "\" by hand\n[core]\n"
+	if err := os.WriteFile(path, []byte(quoted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := gitHookupState(path, include, home); st != "off" {
+		t.Fatalf("a marker inside another line reads as %s", st)
+	}
+}
+
+// A ~/.gitconfig that is a link into a dotfiles folder stays a link: on
+// and off write the file it leads to.
+func TestGitHookupKeepsLinkedConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need a privilege on Windows")
+	}
+	home := t.TempDir()
+	real := filepath.Join(home, "dotfiles", "gitconfig")
+	if err := os.MkdirAll(filepath.Dir(real), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte("[user]\n\tname = Lab\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".gitconfig")
+	if err := os.Symlink(real, path); err != nil {
+		t.Fatal(err)
+	}
+	include := filepath.Join(home, ".cv", "exports", "git", "config")
+	if err := gitHookupOn(path, include, home); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("on replaced the link with a file")
+	}
+	if raw, _ := os.ReadFile(real); !strings.Contains(string(raw), hookupBegin) {
+		t.Fatalf("the linked file was not written:\n%s", raw)
+	}
+	if err := gitHookupOff(path); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("off replaced the link with a file")
+	}
+	if raw, _ := os.ReadFile(real); string(raw) != "[user]\n\tname = Lab\n" {
+		t.Fatalf("after off:\n%q", raw)
+	}
+}
+
+// While a git config command holds the file's lock, on does not write
+// over it.
+func TestGitHookupWaitsForGitsLock(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".gitconfig")
+	if err := os.WriteFile(path, []byte("[user]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".lock", []byte("[user]\n[alias]\n\tco = checkout\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		// git finishes: its lock file becomes the config.
+		time.Sleep(150 * time.Millisecond)
+		_ = os.Rename(path+".lock", path)
+	}()
+	include := filepath.Join(home, ".cv", "exports", "git", "config")
+	if err := gitHookupOn(path, include, home); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), "co = checkout") || !strings.Contains(string(raw), hookupBegin) {
+		t.Fatalf("git's change or the block is missing:\n%s", raw)
 	}
 }
