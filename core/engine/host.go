@@ -393,10 +393,10 @@ func (e *Engine) hostAddTool(ctx context.Context, vault, plugin string, m *manif
 	if sess == nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, "vault is locked")
 	}
-	if err := e.installRuntimes(ctx, sess.machine, m); err != nil {
+	if err := e.installRuntimes(ctx, vault, sess.machine, m); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
-	if err := e.pushLockedTool(ctx, sess.machine, plugin, m, locked); err != nil {
+	if err := e.pushLockedTool(ctx, vault, sess.machine, plugin, m, locked); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	// installer.AddOptional records the tool and writes the plugin.addTool

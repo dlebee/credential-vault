@@ -389,6 +389,9 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
+	// The machine has its own copy of the key, which it sends to the vault
+	// when it starts and then wipes. This one is no longer needed.
+	wipe(key)
 	ln, err := machine.Listen(vm.EgressPort)
 	if err != nil {
 		_ = e.vaults.AbortUnlock(vault, "vm", err)
@@ -411,10 +414,6 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	}
 
 	if err := e.waitAgent(ctx, machine); err != nil {
-		return fail(err)
-	}
-	stage = "disk"
-	if err := e.agentUnlock(ctx, machine, key); err != nil {
 		return fail(err)
 	}
 	// The disk is open: only now is the vault recorded as unlocked.
@@ -767,11 +766,11 @@ func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.M
 		}
 		daemonBodies[name] = body
 	}
-	if err := e.installRuntimes(ctx, machine, m); err != nil {
+	if err := e.installRuntimes(ctx, vault, machine, m); err != nil {
 		return nil, err
 	}
 	for _, tool := range lock.Tools {
-		if err := e.pushLockedTool(ctx, machine, rec.ID, m, tool); err != nil {
+		if err := e.pushLockedTool(ctx, vault, machine, rec.ID, m, tool); err != nil {
 			return nil, err
 		}
 	}

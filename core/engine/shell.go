@@ -96,7 +96,7 @@ func (e *Engine) OpenShell(ctx context.Context, vault string, cols, rows int, si
 		rows = 24
 	}
 	// bash, coreutils and the CA bundle; a no-op when already there.
-	if err := e.installRuntimes(ctx, sess.machine, &manifest.Manifest{Runtimes: []string{"shell", "certs"}}); err != nil {
+	if err := e.installRuntimes(ctx, vault, sess.machine, &manifest.Manifest{Runtimes: []string{"shell", "certs"}}); err != nil {
 		return nil, fmt.Errorf("engine: shell runtime: %w", err)
 	}
 	conn, err := e.dialAgent(ctx, sess.machine)

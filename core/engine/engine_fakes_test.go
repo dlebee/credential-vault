@@ -1180,7 +1180,11 @@ func TestFailedDiskOpenIsNotAnUnlock(t *testing.T) {
 	if _, err := h.eng.CreateVault(context.Background(), "prod", vaults.Options{}); err != nil {
 		t.Fatal(err)
 	}
-	h.disk.set(errors.New("luks open /dev/vda: exit status 1: No usable keyslot is available."))
+	// The machine hands the key to the vault as it starts: a disk that
+	// does not open fails the start.
+	if err := h.hyper.FailStart(errors.New("luks open /dev/vda: exit status 1: No usable keyslot is available.")); err != nil {
+		t.Fatal(err)
+	}
 	h.approve(1)
 	err := h.eng.Unlock(context.Background(), "prod", "unlock prod", 0)
 	if err == nil || !strings.Contains(err.Error(), "No usable keyslot") {

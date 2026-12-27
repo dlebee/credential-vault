@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -116,26 +115,17 @@ func (e *Engine) agentStatus(c net.Conn) (agent.Status, error) {
 	return st, nil
 }
 
-func (e *Engine) agentUnlock(ctx context.Context, m vm.Machine, key []byte) error {
-	c, err := e.dialAgent(ctx, m)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	defer bound(ctx, c, agentWork)()
-	if err := writeJSONLine(c, map[string]any{
-		"op":  "unlock",
-		"key": base64.StdEncoding.EncodeToString(key),
-	}); err != nil {
-		return err
-	}
-	return wire.ReadReply(c)
+func (e *Engine) agentPush(ctx context.Context, m vm.Machine, op string, fields map[string]any, body []byte) error {
+	_, err := e.agentPushReply(ctx, m, op, fields, body)
+	return err
 }
 
-func (e *Engine) agentPush(ctx context.Context, m vm.Machine, op string, fields map[string]any, body []byte) error {
+// agentPushReply is agentPush that also returns the digest of the file
+// list the vault reports for what it installed ("" when it reports none).
+func (e *Engine) agentPushReply(ctx context.Context, m vm.Machine, op string, fields map[string]any, body []byte) (string, error) {
 	c, err := e.dialAgent(ctx, m)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer c.Close()
 	defer bound(ctx, c, agentPush)()
@@ -144,12 +134,18 @@ func (e *Engine) agentPush(ctx context.Context, m vm.Machine, op string, fields 
 	fields["sha256"] = hex.EncodeToString(sum[:])
 	fields["size"] = len(body)
 	if err := writeJSONLine(c, fields); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := c.Write(body); err != nil {
-		return err
+		return "", err
 	}
-	return wire.ReadReply(c)
+	if err := wire.ReadReply(c); err != nil {
+		return "", err
+	}
+	if op != "tool" {
+		return "", nil
+	}
+	return installDigest(c), nil
 }
 
 func (e *Engine) agentStart(ctx context.Context, m vm.Machine, daemons []map[string]any) error {

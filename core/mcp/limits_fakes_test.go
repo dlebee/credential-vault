@@ -41,7 +41,7 @@ func setupLimits(t *testing.T) (*Server, *Pairings, *fakeEngine, *biofake.Approv
 	t.Helper()
 	_, pairs, eng, approver, paired := setupMCP(t)
 	clock := &handClock{t: time.Date(2026, 12, 19, 0, 10, 0, 0, time.UTC)}
-	srv := NewServerConfig(eng, pairs, ServerConfig{Clock: clock, UnlockWait: 50 * time.Millisecond})
+	srv := NewServerConfig(eng, pairs, ServerConfig{Clock: clock, UnlockWait: 10 * time.Second})
 	var mu sync.Mutex
 	slept := &[]time.Duration{}
 	srv.sleep = func(_ context.Context, d time.Duration) {

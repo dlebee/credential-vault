@@ -44,7 +44,7 @@ func (e *Engine) liveInstall() bool {
 	return s.KubeBase == "" && s.GitHubAPI == "" && s.PyPIBase == "" && s.AZL3Base == ""
 }
 
-func (e *Engine) installRuntimes(ctx context.Context, machine vm.Machine, m *manifest.Manifest) error {
+func (e *Engine) installRuntimes(ctx context.Context, vault string, machine vm.Machine, m *manifest.Manifest) error {
 	if !e.liveInstall() || m == nil || len(m.Runtimes) == 0 {
 		return nil
 	}
@@ -54,7 +54,7 @@ func (e *Engine) installRuntimes(ctx context.Context, machine vm.Machine, m *man
 	}
 	for _, layer := range layers {
 		// The layer stays on the vault's encrypted disk between unlocks.
-		if e.agentHas(ctx, machine, "runtime", layer.Name, layer.Version, "", nil) {
+		if e.agentHas(ctx, vault, machine, "runtime", layer.Name, layer.Version, "", nil) {
 			continue
 		}
 		pkgs := layer.Packages[e.arch]
@@ -72,9 +72,11 @@ func (e *Engine) installRuntimes(ctx context.Context, machine vm.Machine, m *man
 				return err
 			}
 		}
-		if err := e.agentReady(ctx, machine, layer); err != nil {
+		digest, err := e.agentReady(ctx, machine, layer)
+		if err != nil {
 			return err
 		}
+		e.keepToolRecord(vault, toolRecordKey("runtime", layer.Name, layer.Version, "", nil), digest)
 	}
 	return nil
 }
@@ -116,10 +118,10 @@ func (e *Engine) neededLayers(m *manifest.Manifest) ([]runtimeLayer, error) {
 	return out, nil
 }
 
-func (e *Engine) agentReady(ctx context.Context, m vm.Machine, layer runtimeLayer) error {
+func (e *Engine) agentReady(ctx context.Context, m vm.Machine, layer runtimeLayer) (string, error) {
 	c, err := e.dialAgent(ctx, m)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer c.Close()
 	if err := writeJSONLine(c, map[string]any{
@@ -129,9 +131,12 @@ func (e *Engine) agentReady(ctx context.Context, m vm.Machine, layer runtimeLaye
 		"deps":    layer.Deps,
 		"post":    layer.Post,
 	}); err != nil {
-		return err
+		return "", err
 	}
-	return readOK(c)
+	if err := readOK(c); err != nil {
+		return "", err
+	}
+	return installDigest(c), nil
 }
 
 func loadRuntimeLayers() ([]runtimeLayer, error) {
@@ -170,7 +175,7 @@ func downloadChecked(ctx context.Context, client *http.Client, rawURL, want stri
 	return body, nil
 }
 
-func (e *Engine) pushLockedTool(ctx context.Context, machine vm.Machine, recPlugin string, m *manifest.Manifest, tool resolver.Locked) error {
+func (e *Engine) pushLockedTool(ctx context.Context, vault string, machine vm.Machine, recPlugin string, m *manifest.Manifest, tool resolver.Locked) error {
 	dir, err := os.MkdirTemp("", "cv-tool-")
 	if err != nil {
 		return err
@@ -183,7 +188,7 @@ func (e *Engine) pushLockedTool(ctx context.Context, machine vm.Machine, recPlug
 			env = t.Env
 		}
 	}
-	if e.liveInstall() && e.agentHas(ctx, machine, "tool", tool.Name, "", tool.SHA256, env) {
+	if e.liveInstall() && e.agentHas(ctx, vault, machine, "tool", tool.Name, "", tool.SHA256, env) {
 		return nil
 	}
 	for _, extra := range tool.Files {
@@ -230,5 +235,10 @@ func (e *Engine) pushLockedTool(ctx context.Context, machine vm.Machine, recPlug
 			fields["file"] = filepath.Base(tool.URL)
 		}
 	}
-	return e.agentPush(ctx, machine, "tool", fields, body)
+	digest, err := e.agentPushReply(ctx, machine, "tool", fields, body)
+	if err != nil {
+		return err
+	}
+	e.keepToolRecord(vault, toolRecordKey("tool", tool.Name, "", tool.SHA256, env), digest)
+	return nil
 }

@@ -140,7 +140,7 @@ func (e *Engine) fetchExtra(ctx context.Context, file resolver.LockedFile, dir, 
 // agentHas asks the vault whether a runtime layer (name and version) or a
 // tool (name and the digest of what was pushed) is already installed on
 // its encrypted disk. Any error means no, so the caller pushes again.
-func (e *Engine) agentHas(ctx context.Context, m vm.Machine, kind, name, version, sum string, env []string) bool {
+func (e *Engine) agentHas(ctx context.Context, vault string, m vm.Machine, kind, name, version, sum string, env []string) bool {
 	c, err := e.dialAgent(ctx, m)
 	if err != nil {
 		return false
@@ -157,8 +157,22 @@ func (e *Engine) agentHas(ctx context.Context, m vm.Machine, kind, name, version
 	if len(env) > 0 {
 		req["env"] = env
 	}
+	// The digest of the file list the vault gave when it installed this:
+	// it answers yes only when its files still are the ones on that list.
+	key := toolRecordKey(kind, name, version, sum, env)
+	kept := e.toolRecord(vault, key)
+	if kept != "" {
+		req["manifest"] = kept
+	}
 	if err := writeJSONLine(c, req); err != nil {
 		return false
 	}
-	return wire.ReadReply(c) == nil
+	if wire.ReadReply(c) != nil {
+		return false
+	}
+	if kept == "" {
+		// Installed before the app kept digests: keep what it reports now.
+		e.keepToolRecord(vault, key, installDigest(c))
+	}
+	return true
 }
