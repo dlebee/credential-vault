@@ -42,6 +42,13 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 		text(w, d.Code, d.Reason)
 		return
 	}
+	// Only its body says whether a batch asks for downloads or uploads.
+	if d.Kind == lfsBatchKind && d.Entry.Push != pushAllow {
+		if code, msg := downloadsOnly(r, d.Host); code != 0 {
+			text(w, code, msg)
+			return
+		}
+	}
 	token, bearer, user, err := hostToken(r.Context(), cfg, d.Entry, d.Host)
 	if err != nil || token == "" {
 		msg := "no token for " + d.Host + ": sign in inside the vault"
@@ -173,11 +180,18 @@ func decide(method, path, service string, hosts []Host) decision {
 	// An LFS object is uploaded with PUT, on the LFS path or on the path
 	// GitLab names in its batch answers.
 	lfsObject := d.Kind != lfsBatchKind && (strings.HasPrefix(d.Kind, "info/lfs/objects/") || strings.HasPrefix(d.Kind, "gitlab-lfs/objects/"))
-	d.Push = service == "git-receive-pack" || d.Kind == "git-receive-pack" || (lfsObject && method == http.MethodPut)
+	// Taking or releasing a lock changes the repository's locks for everyone.
+	// Listing them (GET) does not, and git-lfs asks locks/verify itself.
+	lfsLock := method == http.MethodPost && strings.HasPrefix(d.Kind, "info/lfs/locks") && d.Kind != "info/lfs/locks/verify"
+	d.Push = service == "git-receive-pack" || d.Kind == "git-receive-pack" || (lfsObject && method == http.MethodPut) || lfsLock
 	if d.Push && h.Push != pushAllow {
-		d.Code, d.Reason = http.StatusForbidden, "vault: pushing to "+d.Host+" is turned off in this vault"
+		d.Code, d.Reason = http.StatusForbidden, pushOff(d.Host)
 	}
 	return d
+}
+
+func pushOff(host string) string {
+	return "vault: pushing to " + host + " is turned off in this vault"
 }
 
 // methodAllowed reports whether git or git-lfs uses method for this kind

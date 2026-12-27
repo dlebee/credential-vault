@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const lfsBatchKind = "info/lfs/objects/batch"
@@ -17,9 +19,82 @@ const lfsBatchKind = "info/lfs/objects/batch"
 // for 100 objects at a time, which is well under a megabyte.
 const maxLFSBatch = 8 << 20
 
+// maxLFSBatchRequest is the largest batch request the proxy reads when
+// pushing is off. git-lfs puts 100 objects in one, about 100 bytes each.
+const maxLFSBatchRequest = 1 << 20
+
 // channelHostRE is the Host header of a request that came in on the git
 // channel: a name or address with an optional port.
 var channelHostRE = regexp.MustCompile(`^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$`)
+
+// downloadsOnly reads a batch request to a host with pushing off and
+// refuses it (a status and a message) unless it asks for downloads. The
+// host must not be able to read the request as anything else, so it has
+// to be one JSON object, said to be JSON, that names its operation once.
+// The body goes on as it was sent.
+func downloadsOnly(r *http.Request, host string) (int, string) {
+	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	charset := params["charset"]
+	if err != nil || (mt != "application/json" && !strings.HasSuffix(mt, "+json")) || (charset != "" && !strings.EqualFold(charset, "utf-8")) {
+		return http.StatusUnsupportedMediaType, "vault: the Git LFS request is not sent as JSON"
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxLFSBatchRequest+1))
+	if err != nil {
+		return http.StatusBadRequest, "vault: the Git LFS request could not be read in full"
+	}
+	if len(b) > maxLFSBatchRequest {
+		return http.StatusRequestEntityTooLarge, "vault: the Git LFS request is too large to check: ask for fewer files at a time"
+	}
+	op, ok := batchOperation(b)
+	if !ok {
+		return http.StatusBadRequest, "vault: the Git LFS request is not one JSON object that names its operation once"
+	}
+	if op != "download" {
+		return http.StatusForbidden, pushOff(host)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	r.ContentLength = int64(len(b))
+	r.TransferEncoding = nil
+	return 0, ""
+}
+
+// batchOperation is the operation a batch request names, or "" when it
+// names none. It is not ok when b is not one JSON object, or when two
+// servers could read a different operation from it: the name is there
+// twice, or in other letter case.
+func batchOperation(b []byte) (op string, ok bool) {
+	if !utf8.Valid(b) {
+		return "", false
+	}
+	if _, isObject := decodeJSONObject(b); !isObject {
+		return "", false
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if _, err := dec.Token(); err != nil { // the opening brace
+		return "", false
+	}
+	seen := false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			return "", false
+		}
+		name, _ := key.(string)
+		if !strings.EqualFold(name, "operation") {
+			continue
+		}
+		if seen || name != "operation" {
+			return "", false
+		}
+		seen = true
+		op, _ = value.(string)
+	}
+	return op, true
+}
 
 // lfsBatch checks one Git LFS batch answer before it goes to the Mac.
 // Git hosts put credentials in the answer for the follow-up requests,

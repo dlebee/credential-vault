@@ -72,6 +72,9 @@ func lfsDo(t *testing.T, cfg *config, method, target, body string) (*http.Respon
 		t.Fatal(err)
 	}
 	req.Header.Set("X-CV-Token", cfg.store.local())
+	if strings.HasSuffix(target, "/objects/batch") {
+		req.Header.Set("Content-Type", "application/vnd.git-lfs+json; charset=utf-8")
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -536,6 +539,14 @@ func TestDecideLFSActionPaths(t *testing.T) {
 		{"POST", "/git.example.invalid/o/r.git/info/lfs/verify/x", 403, false},
 		{"GET", "/git.example.invalid/o/r.git/gitlab-lfs", 403, false},
 		{"GET", "/git.example.invalid/api/v4/user", 403, false},
+		{"POST", "/git.example.invalid/o/r.git/info/lfs/locks", 0, true},
+		{"POST", "/git.example.invalid/o/r.git/info/lfs/locks/12/unlock", 0, true},
+		{"GET", "/closed.example.com/o/r.git/info/lfs/locks", 0, false},
+		{"POST", "/closed.example.com/o/r.git/info/lfs/locks/verify", 0, false},
+		{"POST", "/closed.example.com/o/r.git/info/lfs/locks", 403, true},
+		{"POST", "/closed.example.com/o/r.git/info/lfs/locks/", 403, true},
+		{"POST", "/closed.example.com/o/r.git/info/lfs/locks/12/unlock", 403, true},
+		{"POST", "/closed.example.com/o/r.git/info/lfs/locks/verify/unlock", 403, true},
 	}
 	for _, tc := range cases {
 		d := decide(tc.method, tc.path, "", hosts)
@@ -551,8 +562,9 @@ func TestLFSBatchBadHostHeader(t *testing.T) {
 	reached := false
 	cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) { reached = true }, pushDenied, lfsTestHost)
 	for _, host := range []string{"evil.example/x?", "a b", "user@127.0.0.1:1", `x"y`} {
-		req, _ := http.NewRequest(http.MethodPost, px.URL+lfsBatchPath, strings.NewReader("{}"))
+		req, _ := http.NewRequest(http.MethodPost, px.URL+lfsBatchPath, strings.NewReader(`{"operation":"download"}`))
 		req.Host = host
+		req.Header.Set("Content-Type", lfsJSONType)
 		req.Header.Set("X-CV-Token", cfg.store.local())
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
