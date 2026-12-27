@@ -60,6 +60,7 @@ current-context: aks-prod
 		"name":          "aks-prod",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	client := unixHTTPClient(cfg.KubeSocket)
 	resp, err := client.Get("http://kubed/aks-prod/api/v1/namespaces")

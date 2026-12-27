@@ -345,6 +345,8 @@ func (d *daemon) dispatch(method string, params json.RawMessage) (any, *rpcError
 		return d.jobs.snapshot(), nil
 	case "removeClusters":
 		return d.removeClusters(params)
+	case "confirmClusters":
+		return d.confirmClusters(params)
 	case "exportConfig":
 		return d.exportConfig(params)
 	default:
@@ -470,41 +472,59 @@ func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
 	return map[string]any{"added": added, "failed": failed}, nil
 }
 
+// importKubeconfig stores the contexts of a kubeconfig file. A context
+// kubed cannot use is left out and reported by name with its reason in
+// "failed"; the others still go in. When no context can be used, nothing
+// is stored and the error says why the first one was refused.
 func (d *daemon) importKubeconfig(content, override string) (any, error) {
 	raw, err := base64.StdEncoding.DecodeString(content)
 	if err != nil {
 		return nil, fmt.Errorf("contentBase64 is invalid")
 	}
-	parts, err := parseKubeconfigContexts(raw)
+	parts, refused, err := parseKubeconfigContexts(raw)
 	if err != nil {
 		return nil, err
 	}
-	// Every context is checked before any is stored: a file that is
-	// refused leaves nothing behind.
-	hosts := make([]string, len(parts))
-	for i, part := range parts {
-		if hosts[i], err = askHostFromServer(part.File.Server); err != nil {
-			return nil, err
-		}
-		name := part.Name
-		if override != "" && len(parts) == 1 {
-			name = override
-		}
-		if _, err := checkClusterName(name); err != nil {
-			return nil, fmt.Errorf("cluster %s: %w", name, err)
-		}
+	// The given name is for a file that holds one cluster.
+	if len(parts)+len(refused) != 1 {
+		override = ""
 	}
-	var added []map[string]string
-	for i, part := range parts {
+	// Every context is checked before any is stored.
+	type ready struct {
+		name, host string
+		file       kubeFile
+	}
+	var good []ready
+	for _, part := range parts {
 		name := part.Name
-		if override != "" && len(parts) == 1 {
+		if override != "" {
 			name = override
 		}
-		name, err = d.store.uniqueName(name)
+		host, err := askHostFromServer(part.File.Server)
+		if err == nil {
+			_, err = checkClusterName(name)
+		}
+		if err != nil {
+			refused = append(refused, refusedContext{What: "cluster", Name: name, Err: err})
+			continue
+		}
+		good = append(good, ready{name: name, host: host, file: part.File})
+	}
+	if len(good) == 0 && len(refused) > 0 {
+		first := refused[0]
+		msg := fmt.Sprintf("%s %s: %v", first.What, shownName(first.Name), first.Err)
+		if more := len(refused) - 1; more > 0 {
+			msg += fmt.Sprintf(" (and %d more context%s that cannot be used)", more, plural(more))
+		}
+		return nil, errors.New(msg)
+	}
+	added := []map[string]string{}
+	for _, g := range good {
+		name, err := d.store.uniqueName(g.name)
 		if err != nil {
 			return nil, err
 		}
-		raw, err := renderKubeconfig(name, part.File)
+		raw, err := renderKubeconfig(name, g.file)
 		if err != nil {
 			return nil, err
 		}
@@ -513,16 +533,54 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 			Where:   "Imported",
 			Version: "",
 			Group:   "Imported",
-			Host:    hosts[i],
-			Server:  part.File.Server,
-			AAD:     kubeconfigNeedsKubelogin(part.File),
+			Host:    g.host,
+			Server:  g.file.Server,
+			AAD:     kubeconfigNeedsKubelogin(g.file),
 		}
 		if err := d.store.put(meta, raw); err != nil {
 			return nil, err
 		}
-		added = append(added, addedEntry(name, hosts[i], "", part.File))
+		added = append(added, addedEntry(name, g.host, "", g.file))
 	}
-	return map[string]any{"added": added}, nil
+	return map[string]any{"added": added, "failed": failedContexts(refused)}, nil
+}
+
+// maxFailedShown keeps the list of refused contexts short enough to read
+// in the tab, whatever the file holds.
+const maxFailedShown = 20
+
+// failedContexts writes the refused contexts as "name: reason" lines.
+func failedContexts(refused []refusedContext) []string {
+	var out []string
+	for i, r := range refused {
+		if i == maxFailedShown {
+			more := len(refused) - i
+			out = append(out, fmt.Sprintf("and %d more context%s", more, plural(more)))
+			break
+		}
+		out = append(out, shownName(r.Name)+": "+r.Err.Error())
+	}
+	return out
+}
+
+// shownName is a context's name as the file wrote it, cut to the length
+// of a cluster name.
+func shownName(name string) string {
+	name = strings.TrimSpace(name)
+	if r := []rune(name); len(r) > 63 {
+		name = string(r[:63]) + "…"
+	}
+	if name == "" {
+		return "(no name)"
+	}
+	return name
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 // addedEntry is what the tab is told about a cluster just stored, to ask
@@ -554,6 +612,23 @@ func (d *daemon) removeClusters(params json.RawMessage) (any, *rpcError) {
 		d.proxy.forget(p.Names)
 	}
 	return map[string]any{"removed": p.Names, "unusedHosts": unusedHosts(before, d.store.list())}, nil
+}
+
+// confirmClusters is called by the tab after the person approved the
+// addresses of new clusters in a prompt that named the ones whose
+// server certificate is not checked. Only then are those clusters used.
+func (d *daemon) confirmClusters(params json.RawMessage) (any, *rpcError) {
+	var p struct {
+		Names []string `json:"names"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, &rpcError{Code: codeInvalidParams, Message: "invalid params"}
+	}
+	confirmed, err := d.store.confirm(p.Names)
+	if err != nil {
+		return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+	}
+	return map[string]any{"confirmed": confirmed}, nil
 }
 
 func (d *daemon) exportConfig(params json.RawMessage) (any, *rpcError) {

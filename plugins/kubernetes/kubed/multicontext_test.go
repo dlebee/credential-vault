@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -72,9 +73,43 @@ func importDaemon(t *testing.T, run Runner) (*daemon, *httptest.Server) {
 	return d, front
 }
 
+// importFile imports kube and, as the tab does once the person approved
+// the new addresses, confirms the clusters whose certificate is not checked.
 func importFile(d *daemon, name, kube string) error {
-	_, err := d.importKubeconfig(base64.StdEncoding.EncodeToString([]byte(kube)), name)
+	_, _, err := importResult(d, name, kube)
 	return err
+}
+
+// importResult is importFile that also returns the names stored and the
+// lines about the contexts left out.
+func importResult(d *daemon, name, kube string) (added, failed []string, err error) {
+	res, err := d.importKubeconfig(base64.StdEncoding.EncodeToString([]byte(kube)), name)
+	if err != nil {
+		return nil, nil, err
+	}
+	var unchecked []string
+	for _, c := range d.store.list() {
+		if c.CertUnconfirmed {
+			unchecked = append(unchecked, c.Name)
+		}
+	}
+	if _, err := d.store.confirm(unchecked); err != nil {
+		return nil, nil, err
+	}
+	raw, _ := json.Marshal(res)
+	var out struct {
+		Added []struct {
+			Name string `json:"name"`
+		} `json:"added"`
+		Failed []string `json:"failed"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, nil, err
+	}
+	for _, a := range out.Added {
+		added = append(added, a.Name)
+	}
+	return added, out.Failed, nil
 }
 
 func getStatus(t *testing.T, url string) string {
@@ -167,7 +202,7 @@ func TestImportKeepsEachContextsOwnServerAndUser(t *testing.T) {
 // kubectl sorts clusters and users by name, each list on its own, so the
 // last user need not be the last cluster's. Order must not matter.
 func TestParseContextsWhateverTheOrder(t *testing.T) {
-	parts, err := parseKubeconfigContexts([]byte(`apiVersion: v1
+	parts, _, err := parseKubeconfigContexts([]byte(`apiVersion: v1
 kind: Config
 clusters:
 - cluster:
@@ -210,9 +245,9 @@ users:
 	}
 }
 
-// A context that names a cluster or user the file does not have refuses
-// the whole file, says which context, and stores nothing.
-func TestImportRefusesContextWithMissingClusterOrUser(t *testing.T) {
+// A context that names a cluster or user the file does not have is left
+// out and named with its reason. The file's other context is stored.
+func TestImportLeavesOutAContextWithMissingClusterOrUser(t *testing.T) {
 	const head = `apiVersion: v1
 clusters:
 - name: one
@@ -228,15 +263,174 @@ contexts:
     cluster: one
     user: one
 `
-	for name, tail := range map[string]string{
-		"missing cluster": "- name: broken-ctx\n  context:\n    cluster: gone\n    user: one\n",
-		"missing user":    "- name: broken-ctx\n  context:\n    cluster: one\n    user: gone\n",
-		"no user":         "- name: broken-ctx\n  context:\n    cluster: one\n",
+	for name, tc := range map[string]struct{ tail, want string }{
+		"missing cluster": {"- name: broken-ctx\n  context:\n    cluster: gone\n    user: one\n", `broken-ctx: cluster "gone" is not in the file`},
+		"missing user":    {"- name: broken-ctx\n  context:\n    cluster: one\n    user: gone\n", `broken-ctx: user "gone" is not in the file`},
+		"no user":         {"- name: broken-ctx\n  context:\n    cluster: one\n", "broken-ctx: it names no user"},
 	} {
 		d, _ := importDaemon(t, &recordRunner{})
-		err := importFile(d, "", head+tail)
-		if err == nil || !strings.Contains(err.Error(), "context broken-ctx") {
-			t.Fatalf("%s: err %v", name, err)
+		added, failed, err := importResult(d, "", head+tc.tail)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(added) != 1 || added[0] != "one" || len(failed) != 1 || failed[0] != tc.want {
+			t.Fatalf("%s: added %v, failed %q", name, added, failed)
+		}
+		if got := d.store.list(); len(got) != 1 || got[0].Name != "one" || got[0].Server != "https://one.example" {
+			t.Fatalf("%s: stored %+v", name, got)
+		}
+		// Alone in its file, the same context refuses the file and says why.
+		d, _ = importDaemon(t, &recordRunner{})
+		alone := strings.Replace(head, "- name: one\n  context:\n    cluster: one\n    user: one\n", "", 1) + tc.tail
+		err = importFile(d, "", alone)
+		if err == nil || err.Error() != "context "+tc.want {
+			t.Fatalf("%s alone: err %v", name, err)
+		}
+		if got := d.store.list(); len(got) != 0 {
+			t.Fatalf("%s alone: stored %+v", name, got)
+		}
+	}
+}
+
+// A person's usual kubeconfig holds contexts for several clouds. The
+// ones kubed cannot use are left out, each named with its reason, and the
+// others are stored. Nothing of a refused context is stored or used.
+func TestImportStoresTheContextsThatPassAndNamesTheOthers(t *testing.T) {
+	var seen seenRequests
+	srv := seen.server(t)
+	ca := base64.StdEncoding.EncodeToString([]byte(pemCert(t, srv)))
+	notCA := base64.StdEncoding.EncodeToString([]byte("not a certificate"))
+	kube := `apiVersion: v1
+kind: Config
+clusters:
+- name: do
+  cluster:
+    server: ` + srv.URL + `
+    certificate-authority-data: ` + ca + `
+- name: eks
+  cluster:
+    server: https://ABC.gr7.us-east-1.eks.amazonaws.com
+- name: gke
+  cluster:
+    server: https://34.1.2.3
+- name: aks
+  cluster:
+    server: https://aks-dns-1.hcp.eastus.azmk8s.io:443
+- name: not-aks
+  cluster:
+    server: https://aks.internal.example
+- name: bad-ca
+  cluster:
+    server: https://bad-ca.example
+    certificate-authority-data: ` + notCA + `
+users:
+- name: do
+  user:
+    token: ` + prodToken + `
+- name: eks
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: aws
+      args: [eks, get-token, --cluster-name, x]
+- name: gke
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: gke-gcloud-auth-plugin
+      provideClusterInfo: true
+- name: azure
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: kubelogin
+      args: [get-token, --login, azurecli, --server-id, ` + aksServerID + `]
+contexts:
+- name: eks
+  context: {cluster: eks, user: eks}
+- name: do
+  context: {cluster: do, user: do}
+- name: gke
+  context: {cluster: gke, user: gke}
+- name: old
+  context: {cluster: gone, user: do}
+- name: aks
+  context: {cluster: aks, user: azure}
+- name: not-aks
+  context: {cluster: not-aks, user: azure}
+- name: ..
+  context: {cluster: do, user: do}
+- name: bad-ca
+  context: {cluster: bad-ca, user: do}
+- name: no-user
+  context: {cluster: do}
+current-context: eks
+`
+	run := &recordRunner{}
+	d, front := importDaemon(t, run)
+	added, failed, err := importResult(d, "", kube)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(added, ",") != "do,aks" {
+		t.Fatalf("added %v", added)
+	}
+	want := []string{
+		"eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used",
+		"gke: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used",
+		`old: cluster "gone" is not in the file`,
+		"not-aks: this kubeconfig asks for an Azure sign-in, but its address is not an AKS address",
+		"bad-ca: the certificate authority in this kubeconfig cannot be read",
+		"no-user: it names no user",
+		"..: a cluster name cannot be only dots: give it another name",
+	}
+	if strings.Join(failed, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("failed:\n%s\nwant:\n%s", strings.Join(failed, "\n"), strings.Join(want, "\n"))
+	}
+	var stored []string
+	for _, c := range d.store.list() {
+		stored = append(stored, c.Name+"="+c.Server)
+	}
+	if strings.Join(stored, ",") != "aks=https://aks-dns-1.hcp.eastus.azmk8s.io:443,do="+srv.URL {
+		t.Fatalf("stored %v", stored)
+	}
+	// The stored context works with its own token; a refused one is not there.
+	if got := getStatus(t, front.URL+"/do/api"); !strings.HasPrefix(got, "200") || seen.all() != "Bearer "+prodToken {
+		t.Fatalf("do: %s, the server saw %q", got, seen.all())
+	}
+	for _, name := range []string{"eks", "gke", "old", "not-aks", "bad-ca", "no-user"} {
+		if got := getStatus(t, front.URL+"/"+name+"/api"); !strings.HasPrefix(got, "404") {
+			t.Fatalf("%s answers %s", name, got)
+		}
+	}
+	if len(run.ran()) != 0 {
+		t.Fatalf("ran %v", run.ran())
+	}
+
+	// No context can be used: nothing is stored, and the message is the
+	// first one's reason.
+	d, _ = importDaemon(t, run)
+	none := strings.Replace(strings.Replace(kube, "- name: do\n  context: {cluster: do, user: do}\n", "", 1), "- name: aks\n  context: {cluster: aks, user: azure}\n", "", 1)
+	err = importFile(d, "", none)
+	if err == nil || err.Error() != "context eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used (and 6 more contexts that cannot be used)" {
+		t.Fatalf("no usable context: %v", err)
+	}
+	if got := d.store.list(); len(got) != 0 {
+		t.Fatalf("stored %+v", got)
+	}
+
+	// Not a kubeconfig, or two clusters of one name: refused whole, also
+	// when a context of the file could be used.
+	for name, file := range map[string]string{
+		"not YAML":               "{{{ not a kubeconfig",
+		"a list":                 "- a\n- b\n",
+		"clusters is a word":     strings.Replace(kube, "clusters:\n", "clusters: none\nold-clusters:\n", 1),
+		"two clusters named eks": strings.Replace(kube, "- name: gke\n  cluster:", "- name: eks\n  cluster:", 1),
+		"two users named eks":    strings.Replace(kube, "- name: gke\n  user:", "- name: eks\n  user:", 1),
+	} {
+		d, _ = importDaemon(t, run)
+		if err := importFile(d, "", file); err == nil {
+			t.Fatalf("%s: imported", name)
 		}
 		if got := d.store.list(); len(got) != 0 {
 			t.Fatalf("%s: stored %+v", name, got)
@@ -244,13 +438,34 @@ contexts:
 	}
 }
 
+// A file with very many unusable contexts gives a list short enough to
+// show, and a context's name is shown cut to the length of a cluster name.
+func TestImportKeepsTheListOfRefusedContextsShort(t *testing.T) {
+	kube := "apiVersion: v1\nclusters:\n- name: one\n  cluster:\n    server: https://one.example\nusers:\n- name: one\n  user:\n    token: t1\ncontexts:\n- name: one\n  context: {cluster: one, user: one}\n"
+	kube += "- name: " + strings.Repeat("x", 500) + "\n  context: {cluster: gone, user: one}\n"
+	for i := 0; i < 300; i++ {
+		kube += fmt.Sprintf("- name: broken-%d\n  context: {cluster: gone, user: one}\n", i)
+	}
+	d, _ := importDaemon(t, &recordRunner{})
+	added, failed, err := importResult(d, "", kube)
+	if err != nil || len(added) != 1 {
+		t.Fatalf("added %v: %v", added, err)
+	}
+	if len(failed) != maxFailedShown+1 || failed[len(failed)-1] != "and 281 more contexts" {
+		t.Fatalf("failed has %d lines, the last is %q", len(failed), failed[len(failed)-1])
+	}
+	if want := strings.Repeat("x", 63) + `…: cluster "gone" is not in the file`; failed[0] != want {
+		t.Fatalf("first line %q", failed[0])
+	}
+}
+
 // Without contexts a file can only stand for one cluster and one user.
 func TestImportWithoutContexts(t *testing.T) {
-	one, err := parseKubeconfigContexts([]byte("clusters:\n- name: c\n  cluster:\n    server: https://c.example\nusers:\n- name: u\n  user:\n    token: tok\n"))
+	one, _, err := parseKubeconfigContexts([]byte("clusters:\n- name: c\n  cluster:\n    server: https://c.example\nusers:\n- name: u\n  user:\n    token: tok\n"))
 	if err != nil || len(one) != 1 || one[0].Name != "imported" || one[0].File.Token != "tok" || one[0].File.Server != "https://c.example" {
 		t.Fatalf("one cluster: %+v %v", one, err)
 	}
-	_, err = parseKubeconfigContexts([]byte("clusters:\n- name: a\n  cluster:\n    server: https://a.example\n- name: b\n  cluster:\n    server: https://b.example\nusers:\n- name: u\n  user:\n    token: tok\n"))
+	_, _, err = parseKubeconfigContexts([]byte("clusters:\n- name: a\n  cluster:\n    server: https://a.example\n- name: b\n  cluster:\n    server: https://b.example\nusers:\n- name: u\n  user:\n    token: tok\n"))
 	if err == nil || !strings.Contains(err.Error(), "no contexts") {
 		t.Fatalf("two clusters, no contexts: %v", err)
 	}
@@ -317,7 +532,7 @@ current-context: lke123-ctx
 		if err := checkExec(got); err != nil {
 			t.Fatal(err)
 		}
-		parts, err := parseKubeconfigContexts([]byte(raw))
+		parts, _, err := parseKubeconfigContexts([]byte(raw))
 		if err != nil || len(parts) != 1 || parts[0].File.Token != want.Token {
 			t.Fatalf("contexts: %+v %v", parts, err)
 		}

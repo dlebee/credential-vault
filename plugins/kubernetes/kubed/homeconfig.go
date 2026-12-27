@@ -69,7 +69,13 @@ func (s *store) writeHomeKubeconfigLocked() error {
 		if err != nil {
 			continue
 		}
-		if m, ok := s.findLocked(name); ok && m.Server != "" && m.Server != k.Server {
+		m, _ := s.findLocked(name)
+		if m.Server != "" && m.Server != k.Server {
+			continue
+		}
+		// kubectl in the vault would send this cluster its credentials
+		// itself: not before the unchecked certificate was approved.
+		if m.CertUnconfirmed {
 			continue
 		}
 		id := name

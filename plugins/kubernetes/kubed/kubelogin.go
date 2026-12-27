@@ -38,6 +38,29 @@ var kubeloginFlags = map[string]string{
 	"-e":            "environment",
 }
 
+// kubeloginDropped are get-token options a person's own file can hold
+// that change nothing in what kubed runs: kubed builds its own arguments
+// and passes none of these. Each takes a value, which is read and dropped.
+// The cache folders are for sign-ins kubelogin keeps itself, --subscription
+// picks among az's accounts, and the last two are for a browser sign-in.
+var kubeloginDropped = map[string]bool{
+	"--cache-dir":       true,
+	"--token-cache-dir": true,
+	"--subscription":    true,
+	"-s":                true,
+	"--redirect-url":    true,
+	"--login-hint":      true,
+}
+
+// kubeloginRefused are options that would change the token itself. kubed
+// cannot honour them, and dropping them would send the cluster another
+// kind of token than the file asks for.
+var kubeloginRefused = map[string]string{
+	"--pop-enabled": "this kubeconfig asks kubelogin for a proof-of-possession token (--pop-enabled), which the vault cannot get: use a kubeconfig without it",
+	"--pop-claims":  "this kubeconfig asks kubelogin for a proof-of-possession token (--pop-claims), which the vault cannot get: use a kubeconfig without it",
+	"--legacy":      "this kubeconfig asks kubelogin for a legacy token (--legacy), which the vault cannot get: use a kubeconfig without it",
+}
+
 // kubeloginEnvironments are the Azure cloud names kubelogin knows, in the
 // spelling kubed passes on.
 var kubeloginEnvironments = map[string]string{
@@ -127,6 +150,18 @@ func kubeloginArgs(ex *execCred) ([]string, error) {
 	rest := ex.Args[1:]
 	for i := 0; i < len(rest); i++ {
 		name, val, inline := strings.Cut(rest[i], "=")
+		if why, refused := kubeloginRefused[name]; refused {
+			return nil, errors.New(why)
+		}
+		if kubeloginDropped[name] {
+			if !inline {
+				if i+1 >= len(rest) {
+					return nil, fmt.Errorf("kubelogin option %s has no value", name)
+				}
+				i++
+			}
+			continue
+		}
 		key, ok := kubeloginFlags[name]
 		if !ok {
 			if !flagNameRE.MatchString(name) {
@@ -146,11 +181,12 @@ func kubeloginArgs(ex *execCred) ([]string, error) {
 		}
 		vals[key] = val
 	}
-	// devicecode is what az aks get-credentials writes. Nobody could
-	// answer a device code from inside the vault, and the vault has az's
-	// sign-in, so both are run as azurecli.
+	// devicecode is what az aks get-credentials writes, and interactive
+	// is what a person's own file may say. Nobody could answer a device
+	// code or a browser from inside the vault, and the vault has az's
+	// sign-in, so all three are run as azurecli.
 	switch vals["login"] {
-	case kubeloginLogin, "devicecode":
+	case kubeloginLogin, "devicecode", "interactive":
 	case "":
 		return nil, errors.New("kubelogin needs --login azurecli")
 	default:

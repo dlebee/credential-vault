@@ -54,6 +54,20 @@ func TestKubeloginArgs(t *testing.T) {
 			"get-token --login azurecli --server-id " + aksServerID},
 		{"short and joined forms", []string{"get-token", "-l", "azurecli", "--server-id=" + aksServerID, "-t", tenant, "-e", "azureusgovernmentcloud"},
 			"get-token --login azurecli --server-id " + aksServerID + " --tenant-id " + strings.ToLower(tenant) + " --environment AzureUSGovernmentCloud"},
+		// A person's own file. A browser sign-in is run as azurecli, like a
+		// device code. Options kubed does not pass are read and dropped.
+		{"what kubelogin convert-kubeconfig -l interactive writes", []string{"get-token", "--login", "interactive", "--server-id", aksServerID, "--client-id", client, "--tenant-id", tenant, "--environment", "AzurePublicCloud"},
+			"get-token --login azurecli --server-id " + aksServerID + " --client-id " + client + " --tenant-id " + strings.ToLower(tenant) + " --environment AzurePublicCloud"},
+		{"a browser sign-in with its own options", []string{"get-token", "-l", "interactive", "--server-id", aksServerID, "--redirect-url", "http://localhost:8400", "--login-hint=someone@example.com"},
+			"get-token --login azurecli --server-id " + aksServerID},
+		{"a cache folder", []string{"get-token", "--login", "azurecli", "--server-id", aksServerID, "--cache-dir", "/home/u/.kube/cache/kubelogin/"},
+			"get-token --login azurecli --server-id " + aksServerID},
+		{"a cache folder under its old name", []string{"get-token", "--token-cache-dir=/home/u/.kube/cache/kubelogin/", "--login", "azurecli", "--server-id", aksServerID},
+			"get-token --login azurecli --server-id " + aksServerID},
+		{"a subscription", []string{"get-token", "--login", "azurecli", "--server-id", aksServerID, "--subscription", "11111111-2222-3333-4444-555555555555", "-t", tenant},
+			"get-token --login azurecli --server-id " + aksServerID + " --tenant-id " + strings.ToLower(tenant)},
+		{"a subscription by its short name, and a dropped value that looks like an option", []string{"get-token", "-s", "--legacy", "--cache-dir", "--pop-enabled", "--login", "azurecli", "--server-id", aksServerID},
+			"get-token --login azurecli --server-id " + aksServerID},
 	}
 	for _, c := range ok {
 		for _, command := range []string{"kubelogin", "/usr/local/bin/kubelogin"} {
@@ -85,13 +99,17 @@ func TestKubeloginArgs(t *testing.T) {
 		{"a token for another service", "kubelogin", []string{"get-token", "--login", "azurecli", "--server-id", "https://management.azure.com"}, "--server-id"},
 		{"no server id", "kubelogin", []string{"get-token", "--login", "azurecli"}, "--server-id"},
 		{"a secret sign-in", "kubelogin", []string{"get-token", "--login", "spn", "--server-id", aksServerID}, "--login azurecli"},
-		{"a browser sign-in", "kubelogin", []string{"get-token", "-l", "interactive", "--server-id", aksServerID}, "--login azurecli"},
 		{"no sign-in method", "kubelogin", []string{"get-token", "--server-id", aksServerID}, "--login azurecli"},
 		{"a client secret", "kubelogin", with("--client-secret", "s3cret"), "option --client-secret is not supported"},
 		{"a token file", "kubelogin", with("--federated-token-file=/root/.azure/msal_token_cache.json"), "option --federated-token-file is not supported"},
 		{"another authority", "kubelogin", with("--authority-host", "https://login.example"), "option --authority-host is not supported"},
 		{"another az folder", "kubelogin", with("--azure-config-dir", "/tmp/x"), "option --azure-config-dir is not supported"},
-		{"a cache folder", "kubelogin", with("--token-cache-dir", "/tmp/x"), "option --token-cache-dir is not supported"},
+		{"a cache folder with no value", "kubelogin", with("--cache-dir"), "option --cache-dir has no value"},
+		{"a proof-of-possession token", "kubelogin", with("--pop-enabled", "--pop-claims", "u=/subscriptions/s3cret"), "proof-of-possession token (--pop-enabled), which the vault cannot get"},
+		{"proof-of-possession claims", "kubelogin", with("--pop-claims=u=/subscriptions/s3cret"), "proof-of-possession token (--pop-claims), which the vault cannot get"},
+		{"a legacy token", "kubelogin", with("--legacy"), "legacy token (--legacy), which the vault cannot get"},
+		{"a browser sign-in for a proof-of-possession token", "kubelogin", []string{"get-token", "-l", "interactive", "--server-id", aksServerID, "--pop-enabled"}, "proof-of-possession"},
+		{"a timeout", "kubelogin", with("--timeout", "5m"), "option --timeout is not supported"},
 		{"a stray word", "kubelogin", with("extra"), "arguments in this kubeconfig are not supported"},
 		{"an option twice", "kubelogin", with("--server-id", aksServerID), "given twice"},
 		{"an option with no value", "kubelogin", with("--tenant-id"), "has no value"},
@@ -147,21 +165,36 @@ func TestImportRefusesOtherExecCommands(t *testing.T) {
 	}
 }
 
-// A second context with a refused command refuses the first one too.
-func TestImportRefusedExecStoresNoContext(t *testing.T) {
-	d, _ := importDaemon(t, &recordRunner{})
+// A context with a refused command is left out and named with its reason.
+// The other context of the file is stored, with its own user, and the
+// refused command is never run.
+func TestImportLeavesOutAContextWithARefusedCommand(t *testing.T) {
+	run := &recordRunner{}
+	d, front := importDaemon(t, run)
 	kube := strings.Replace(execKubeconfig("https://b.example", "sh", "-c", "id"), "contexts:\n", `contexts:
 - name: fine
   context:
     cluster: c
     user: fine
 `, 1) + "- name: fine\n  user:\n    token: tok\n"
-	err := importFile(d, "", kube)
-	if err == nil || !strings.Contains(err.Error(), "context lab") {
-		t.Fatalf("err %v", err)
+	added, failed, err := importResult(d, "", kube)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := d.store.list(); len(got) != 0 {
+	if len(added) != 1 || added[0] != "fine" {
+		t.Fatalf("added %v", added)
+	}
+	if len(failed) != 1 || failed[0] != "lab: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used" {
+		t.Fatalf("failed %q", failed)
+	}
+	if got := d.store.list(); len(got) != 1 || got[0].Name != "fine" {
 		t.Fatalf("stored %+v", got)
+	}
+	if got := getStatus(t, front.URL+"/lab/api"); !strings.HasPrefix(got, "404") {
+		t.Fatalf("the refused context answers %s", got)
+	}
+	if len(run.ran()) != 0 {
+		t.Fatalf("ran %v", run.ran())
 	}
 }
 

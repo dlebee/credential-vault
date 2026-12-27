@@ -302,6 +302,7 @@ func TestProxyForwardsAnd401(t *testing.T) {
 		"name":          "aks-prod",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	client := unixHTTPClient(cfg.KubeSocket)
 	resp, err := client.Get("http://kubed/aks-prod/api/v1/namespaces")
@@ -334,6 +335,7 @@ func TestProxyForwardsAnd401(t *testing.T) {
 		"name":          "aks-prod",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 	resp, err = client.Get("http://kubed/aks-prod/api/v1/namespaces")
 	if err != nil {
 		t.Fatal(err)
@@ -381,6 +383,7 @@ func TestWatchClosedMidStream(t *testing.T) {
 		"name":          "aks-prod",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	client := unixHTTPClient(cfg.KubeSocket)
 	resp, err := client.Get("http://kubed/aks-prod/api/v1/pods?watch=true")
@@ -624,6 +627,28 @@ func dialUnix(t *testing.T, path string) net.Conn {
 	}
 	t.Fatalf("dial %s: %v", path, last)
 	return nil
+}
+
+// approveUnchecked does what the tab does once the person has approved
+// the addresses of new clusters in a prompt that said which of them have
+// the check of the server's certificate turned off.
+func approveUnchecked(t *testing.T, conn net.Conn) {
+	t.Helper()
+	var list struct {
+		Clusters []clusterMeta `json:"clusters"`
+	}
+	if err := json.Unmarshal(rpc(t, conn, 900, "listClusters", nil), &list); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range list.Clusters {
+		if c.CertUnconfirmed {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) > 0 {
+		rpc(t, conn, 901, "confirmClusters", map[string]any{"names": names})
+	}
 }
 
 func rpc(t *testing.T, conn net.Conn, id int, method string, params any) json.RawMessage {

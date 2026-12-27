@@ -92,7 +92,7 @@ func TestParseAzKubeconfig(t *testing.T) {
 	if c.Server == "" || string(c.CertData) != "cert" || string(c.KeyData) != "key" || c.Token != "abc123" {
 		t.Fatalf("cert user: %+v", c)
 	}
-	parts, err := parseKubeconfigContexts([]byte(azKubeconfig))
+	parts, _, err := parseKubeconfigContexts([]byte(azKubeconfig))
 	if err != nil || len(parts) != 1 || parts[0].Name != "aks-prod" {
 		t.Fatalf("contexts: %+v %v", parts, err)
 	}

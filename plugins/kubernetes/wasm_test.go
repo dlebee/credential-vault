@@ -425,10 +425,16 @@ type fakeHost struct {
 	// partialAdded, when set, makes a declined askHosts report these
 	// hosts as allowed by parts approved before the refusal.
 	partialAdded []string
-	jobStatus    map[string]any
-	dropped      []string
-	mac          string // the macHookup state: on or off
-	dropPrompts  int
+	// alreadyAllowed are addresses (host:port) the vault may reach
+	// already: asking for one shows nothing and adds nothing.
+	alreadyAllowed map[string]bool
+	// ownRules are those of alreadyAllowed that this plugin asked for
+	// itself: dropHosts takes only these away.
+	ownRules    map[string]bool
+	jobStatus   map[string]any
+	dropped     []string
+	mac         string // the macHookup state: on or off
+	dropPrompts int
 }
 
 func newFakeHost() *fakeHost {
@@ -523,6 +529,12 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			_ = json.Unmarshal(got.Params, &params)
 			h.mu.Lock()
 			h.dropped = append(h.dropped, params.Hosts...)
+			// Only a rule this plugin asked for goes.
+			for _, host := range params.Hosts {
+				if key := fakeAskKey(host); h.ownRules[key] {
+					delete(h.alreadyAllowed, key)
+				}
+			}
 			h.mu.Unlock()
 			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{"dropped":[]}`))
 			if err != nil {
@@ -536,6 +548,21 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			}
 			_ = json.Unmarshal(got.Params, &params)
 			h.mu.Lock()
+			pending := 0
+			for _, host := range params.Hosts {
+				if !h.alreadyAllowed[fakeAskKey(host)] {
+					pending++
+				}
+			}
+			if pending == 0 {
+				// Every address is allowed already: nobody is asked.
+				h.mu.Unlock()
+				resp, err := protocol.NewResult(got.ID, json.RawMessage(`{"added":[]}`))
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(resp)
+			}
 			h.prompts++
 			h.reasons = append(h.reasons, params.Reason)
 			decline := h.declineAsk
@@ -557,7 +584,15 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 				}
 				return json.Marshal(resp)
 			}
-			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{"added":[]}`))
+			// As the vault answers: the addresses it asked about and
+			// added. One it already allowed is not asked about.
+			added := []string{}
+			for _, host := range params.Hosts {
+				if key := fakeAskKey(host); !h.alreadyAllowed[key] {
+					added = append(added, key)
+				}
+			}
+			resp, err := protocol.NewResult(got.ID, map[string]any{"added": added})
 			if err != nil {
 				return nil, err
 			}
@@ -630,6 +665,12 @@ func (h *fakeHost) fakeKubed(method string, params json.RawMessage) (json.RawMes
 			unused = append(unused, name+".example.com:443")
 		}
 		return json.Marshal(map[string]any{"removed": req.Names, "unusedHosts": unused})
+	case "confirmClusters":
+		var req struct {
+			Names []string `json:"names"`
+		}
+		_ = json.Unmarshal(params, &req)
+		return json.Marshal(map[string]any{"confirmed": req.Names})
 	case "exportConfig":
 		return json.Marshal(map[string]any{
 			"name":       "kube/prod.config",
@@ -981,5 +1022,212 @@ func TestPluginWasmApprovalSaysWhenCertificateIsNotChecked(t *testing.T) {
 	view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
 	if strings.Count(view, "Imported · server certificate not checked") != 1 {
 		t.Fatalf("the table does not mark the one cluster: %s", view)
+	}
+}
+
+// fakeAskKey is an address as the vault names it: lower case, with a port.
+func fakeAskKey(host string) string {
+	host = strings.ToLower(host)
+	if !strings.Contains(host, ":") {
+		host += ":443"
+	}
+	return host
+}
+
+// importDoneWith opens a plugin, picks a kubeconfig to import and gives
+// the tab kubed's result for it. It returns the view that follows.
+func importDoneWith(t *testing.T, h *fakeHost, result string) string {
+	t.Helper()
+	p := loadPlugin(t, buildPluginWasm(t), h.handle)
+	startPlugin(t, p)
+	content := "YQ=="
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIFile, ID: "import-kubeconfig", Name: "config", ContentBase64: &content})
+	h.resetCalls()
+	view := uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "importDone", Params: json.RawMessage(`{"kind":"import","result":` + result + `}`)})
+	mustTree(t, view, "after import")
+	return string(view)
+}
+
+// An imported file whose contexts cannot all be used: the ones that pass
+// are asked for and kept, and the tab names each one left out with its
+// reason.
+func TestPluginWasmImportNamesTheContextsLeftOut(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	view := importDoneWith(t, h, `{"added":[{"name":"do","host":"do.example.com"}],"failed":[
+		"eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used",
+		"old: cluster \"gone\" is not in the file"]}`)
+	if got := h.askHosts(); len(got) != 1 || got[0] != "do.example.com" {
+		t.Fatalf("asked for %v", got)
+	}
+	if h.called("removeClusters") {
+		t.Fatalf("a cluster was taken out: %v", h.allParams("removeClusters"))
+	}
+	for _, want := range []string{
+		"Not imported: eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used; old: cluster",
+		`"tone":"error"`,
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the tab lacks %q:\n%s", want, view)
+		}
+	}
+}
+
+// A cluster whose kubeconfig turns the certificate check off is kept
+// only when the vault asked about its own address, in the approval that
+// carries the warning. kubed is then told it was approved.
+func TestPluginWasmUncheckedCertificateIsConfirmedAfterItsApproval(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	view := importDoneWith(t, h, `{"added":[
+		{"name":"prod","host":"prod.example.com"},
+		{"name":"lab","host":"Lab.example.com","certNotChecked":"true"}]}`)
+	if got := h.lastReason(); got != "Server certificate NOT checked for 1 of 2. Add 2 clusters. Not checked: lab" {
+		t.Fatalf("reason %q", got)
+	}
+	if got := h.allParams("confirmClusters"); len(got) != 1 || got[0] != `{"names":["lab"]}` {
+		t.Fatalf("confirmClusters %v", got)
+	}
+	if h.called("removeClusters") || strings.Contains(view, "Not imported") {
+		t.Fatalf("removed %v, view %s", h.allParams("removeClusters"), view)
+	}
+}
+
+// The vault does not ask about an address it already allows, so nothing
+// would say that the certificate of a new cluster there is not checked.
+// When another cluster uses that address, or a rule that is not this
+// plugin's allows it, the new cluster is taken out again and the tab says
+// why. kubed is not told it was approved, and the address keeps its rule.
+// The other clusters of the same import stay.
+func TestPluginWasmUncheckedCertificateWithoutApprovalIsTakenOut(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	h.alreadyAllowed = map[string]bool{"lab.example.com:443": true, "also.example.com:6443": true}
+	h.ownRules = map[string]bool{"lab.example.com:443": true}
+	h.clusters = []map[string]any{
+		{"name": "earlier", "where": "Imported", "version": "", "host": "lab.example.com"}, // uses lab's address
+		{"name": "prod", "where": "Imported", "version": "", "host": "prod.example.com"},
+		{"name": "lab", "where": "Imported", "version": "", "host": "lab.example.com", "insecure": true, "certUnconfirmed": true},
+		{"name": "fresh", "where": "Imported", "version": "", "host": "fresh.example.com", "insecure": true, "certUnconfirmed": true},
+		{"name": "also", "where": "Imported", "version": "", "host": "also.example.com:6443", "insecure": true, "certUnconfirmed": true},
+	}
+	view := importDoneWith(t, h, `{"added":[
+		{"name":"prod","host":"prod.example.com"},
+		{"name":"lab","host":"lab.example.com","certNotChecked":"true"},
+		{"name":"fresh","host":"fresh.example.com","certNotChecked":"true"},
+		{"name":"also","host":"also.example.com:6443","certNotChecked":"true"}],
+		"failed":["eks: not supported"]}`)
+	if got := h.allParams("removeClusters"); len(got) != 1 || got[0] != `{"names":["lab","also"]}` {
+		t.Fatalf("removeClusters %v", got)
+	}
+	if got := h.allParams("confirmClusters"); len(got) != 1 || got[0] != `{"names":["fresh"]}` {
+		t.Fatalf("confirmClusters %v", got)
+	}
+	// Only the address no other cluster uses was given back and asked
+	// again; a rule that is not the plugin's stays, so nothing was shown.
+	h.mu.Lock()
+	dropped, allowed := strings.Join(h.dropped, ","), h.alreadyAllowed["lab.example.com:443"] && h.alreadyAllowed["also.example.com:6443"]
+	h.mu.Unlock()
+	if dropped != "also.example.com:6443" || !allowed {
+		t.Fatalf("gave back %q, addresses still allowed: %t", dropped, allowed)
+	}
+	for _, want := range []string{
+		"Not imported: eks: not supported; lab: its server certificate is not checked, and its address is already allowed, so nothing asked you about that.",
+		"; also: its server certificate is not checked",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the tab lacks %q:\n%s", want, view)
+		}
+	}
+
+	// A cluster whose certificate is checked needs no approval of its own.
+	h = newFakeHost()
+	h.alreadyAllowed = map[string]bool{"prod.example.com:443": true}
+	view = importDoneWith(t, h, `{"added":[{"name":"prod-2","host":"prod.example.com"}]}`)
+	if h.called("confirmClusters") || h.called("removeClusters") || strings.Contains(view, "Not imported") {
+		t.Fatalf("checked cluster at an allowed address: %v %s", h.methods(), view)
+	}
+}
+
+// An address only a leftover rule of this plugin allows (the plugin was
+// removed and added again, say) and no other cluster uses: the rule is
+// given back and the address asked for again, so the approval with the
+// warning is shown after all. Refusing it leaves the cluster out.
+func TestPluginWasmUncheckedCertificateIsAskedAgainForALeftoverRule(t *testing.T) {
+	requireWasip1(t)
+	setup := func() *fakeHost {
+		h := newFakeHost()
+		h.alreadyAllowed = map[string]bool{"lab.example.com:443": true}
+		h.ownRules = map[string]bool{"lab.example.com:443": true}
+		h.clusters = []map[string]any{{"name": "lab", "where": "Imported", "version": "", "host": "lab.example.com", "insecure": true, "certUnconfirmed": true}}
+		return h
+	}
+	const added = `{"added":[{"name":"lab","host":"lab.example.com","certNotChecked":"true"}]}`
+	h := setup()
+	view := importDoneWith(t, h, added)
+	h.mu.Lock()
+	prompts, reasons := h.prompts, strings.Join(h.reasons, " | ")
+	h.mu.Unlock()
+	if prompts != 1 || reasons != "Server certificate NOT checked. Add cluster lab" {
+		t.Fatalf("asked %d times: %s", prompts, reasons)
+	}
+	if got := h.allParams("confirmClusters"); len(got) != 1 || got[0] != `{"names":["lab"]}` {
+		t.Fatalf("confirmClusters %v", got)
+	}
+	if h.called("removeClusters") || strings.Contains(view, "Not imported") {
+		t.Fatalf("removed %v, view %s", h.allParams("removeClusters"), view)
+	}
+
+	// Refused the second time.
+	h = setup()
+	h.declineHosts = map[string]bool{"lab.example.com": true}
+	view = importDoneWith(t, h, added)
+	h.mu.Lock()
+	prompts = h.prompts
+	h.mu.Unlock()
+	if prompts != 1 || h.called("confirmClusters") || !strings.Contains(h.lastParams("removeClusters"), `"lab"`) || !strings.Contains(view, "Not imported: lab: its server certificate is not checked, and that was not approved") {
+		t.Fatalf("asked %d times, confirm %v, remove %v, view %s", prompts, h.allParams("confirmClusters"), h.allParams("removeClusters"), view)
+	}
+}
+
+// Asked in parts: an unchecked cluster in a part that was approved is
+// confirmed, one in the refused part is taken out and never confirmed.
+func TestPluginWasmUncheckedCertificateAskedInParts(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	h.declineAsk = true
+	h.partialAdded = []string{"a.example.com:443"}
+	_ = importDoneWith(t, h, `{"added":[
+		{"name":"a","host":"a.example.com","certNotChecked":"true"},
+		{"name":"b","host":"b.example.com","certNotChecked":"true"}]}`)
+	if got := h.allParams("confirmClusters"); len(got) != 1 || got[0] != `{"names":["a"]}` {
+		t.Fatalf("confirmClusters %v", got)
+	}
+	if got := h.allParams("removeClusters"); len(got) != 1 || got[0] != `{"names":["b"]}` {
+		t.Fatalf("removeClusters %v", got)
+	}
+	// Refused whole: nothing is confirmed.
+	h = newFakeHost()
+	h.declineAsk = true
+	_ = importDoneWith(t, h, `{"added":[{"name":"a","host":"a.example.com","certNotChecked":"true"}]}`)
+	if h.called("confirmClusters") || !strings.Contains(h.lastParams("removeClusters"), `"a"`) {
+		t.Fatalf("confirm %v, remove %v", h.allParams("confirmClusters"), h.allParams("removeClusters"))
+	}
+}
+
+// A cluster left waiting for its approval (the app closed before it) is
+// marked in the table.
+func TestPluginWasmTableMarksAnUnapprovedUncheckedCertificate(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	h.clusters = []map[string]any{
+		{"name": "lab", "where": "Imported", "version": "", "insecure": true, "certUnconfirmed": true},
+		{"name": "ok", "where": "Imported", "version": "", "insecure": true},
+	}
+	p := loadPlugin(t, buildPluginWasm(t), h.handle)
+	startPlugin(t, p)
+	view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
+	if strings.Count(view, "Imported · server certificate not checked and not approved: remove it and add it again") != 1 || strings.Count(view, `"Imported · server certificate not checked"`) != 1 {
+		t.Fatalf("the table: %s", view)
 	}
 }

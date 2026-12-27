@@ -28,8 +28,13 @@ type clusterMeta struct {
 	// Insecure says the cluster's kubeconfig has insecure-skip-tls-verify:
 	// its server's certificate is not checked. It is read from the stored
 	// kubeconfig, never taken from the caller.
-	Insecure bool   `json:"insecure,omitempty"`
-	LastUsed string `json:"lastUsed,omitempty"`
+	Insecure bool `json:"insecure,omitempty"`
+	// CertUnconfirmed is set when such a cluster is stored and cleared
+	// once the person has approved its address in a prompt that said the
+	// certificate is not checked. Until then kubed sends it nothing. A
+	// cluster stored before this was recorded does not have it.
+	CertUnconfirmed bool   `json:"certUnconfirmed,omitempty"`
+	LastUsed        string `json:"lastUsed,omitempty"`
 }
 
 type store struct {
@@ -187,6 +192,7 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 		return err
 	}
 	meta.Insecure = parsed.Insecure
+	meta.CertUnconfirmed = parsed.Insecure
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.findLocked(meta.Name); exists {
@@ -201,6 +207,33 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 	}
 	s.meta = append(s.meta, meta)
 	return s.saveLocked()
+}
+
+// errCertUnconfirmed is what a cluster answers while its kubeconfig turns
+// the check of the server's certificate off and nobody has approved that.
+var errCertUnconfirmed = errors.New("this cluster's kubeconfig turns the check of its server's certificate off, and that was not approved: remove it and add it again")
+
+// confirm records that the person approved names in a prompt that said
+// their server's certificate is not checked. It returns the names it
+// changed.
+func (s *store) confirm(names []string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	changed := []string{}
+	for i, c := range s.meta {
+		if want[c.Name] && c.CertUnconfirmed {
+			s.meta[i].CertUnconfirmed = false
+			changed = append(changed, c.Name)
+		}
+	}
+	if len(changed) == 0 {
+		return changed, nil
+	}
+	return changed, s.saveLocked()
 }
 
 func (s *store) remove(names []string) error {

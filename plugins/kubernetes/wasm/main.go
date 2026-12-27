@@ -67,11 +67,22 @@ type clusterRow struct {
 	// Insecure: the cluster's kubeconfig turns the check of its server's
 	// certificate off.
 	Insecure bool `json:"insecure"`
+	// CertUnconfirmed: and nobody has approved that yet, so kubed does
+	// not use the cluster.
+	CertUnconfirmed bool `json:"certUnconfirmed"`
 }
 
 // certNotCheckedNote is shown beside a cluster whose kubeconfig has
 // insecure-skip-tls-verify.
 const certNotCheckedNote = "server certificate not checked"
+
+// certUnconfirmedNote is shown instead when that was never approved (the
+// app closed before the approval, say): kubed does not use the cluster.
+const certUnconfirmedNote = "server certificate not checked and not approved: remove it and add it again"
+
+// certNotShown is why a cluster with the certificate check off is taken
+// out again when the vault did not ask about its address.
+const certNotShown = "its server certificate is not checked, and its address is already allowed, so nothing asked you about that. Remove the cluster or the rule that allows this address first, or use a kubeconfig that checks the certificate"
 
 type discovered struct {
 	ID      string `json:"id"`
@@ -521,7 +532,7 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 	// cannot be shown, the vault asks in parts and a later part may be
 	// refused. A cluster whose address was not allowed is taken out again,
 	// so nothing is left half-added.
-	var dropped []string
+	var dropped, notAdded []string
 	var lastDecline error
 	if len(note.Result.Added) > 0 {
 		hosts := make([]string, 0, len(note.Result.Added))
@@ -540,12 +551,13 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 		}
 		reason := addReason(names, unchecked)
 		kept := names
-		if allowed, err := askHosts(hosts, reason, via); err != nil {
+		asked, err := askHosts(hosts, reason, via)
+		if err != nil {
 			// Some parts may have been approved before one was refused:
 			// keep only the clusters whose address the vault allowed.
 			kept = nil
 			for _, c := range note.Result.Added {
-				if allowed[askKey(c.Host)] {
+				if asked[askKey(c.Host)] {
 					kept = append(kept, c.Name)
 				} else {
 					dropped = append(dropped, c.Name)
@@ -554,12 +566,62 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 			_, _ = daemonCall("removeClusters", map[string]any{"names": dropped})
 			lastDecline = err
 		}
+		// A cluster with the certificate check off is used only when its
+		// own address was in an approval, which then carried the warning.
+		// The vault does not ask about an address it already allows, so
+		// for such a cluster nothing was shown: it is taken out again.
+		if len(unchecked) > 0 {
+			isKept := map[string]bool{}
+			for _, n := range kept {
+				isKept[n] = true
+			}
+			waiting := map[string]string{} // name -> address, nothing shown yet
+			for _, c := range note.Result.Added {
+				if isKept[c.Name] && c.CertNotChecked == "true" && !asked[askKey(c.Host)] {
+					waiting[c.Name] = c.Host
+				}
+			}
+			again, refused := askAgain(waiting, via)
+			var confirmed, unshown []string
+			kept = nil
+			for _, c := range note.Result.Added {
+				switch {
+				case !isKept[c.Name]:
+				case c.CertNotChecked != "true":
+					kept = append(kept, c.Name)
+				case asked[askKey(c.Host)] || again[askKey(c.Host)]:
+					kept = append(kept, c.Name)
+					confirmed = append(confirmed, c.Name)
+				default:
+					unshown = append(unshown, c.Name)
+					if refused[askKey(c.Host)] {
+						notAdded = append(notAdded, c.Name+": its server certificate is not checked, and that was not approved")
+					} else {
+						notAdded = append(notAdded, c.Name+": "+certNotShown)
+					}
+				}
+			}
+			if len(unshown) > 0 {
+				_, _ = daemonCall("removeClusters", map[string]any{"names": unshown})
+			}
+			if len(confirmed) > 0 {
+				if _, err := daemonCall("confirmClusters", map[string]any{"names": confirmed}); err != nil {
+					notAdded = append(notAdded, strings.Join(confirmed, ", ")+": "+err.Error())
+				}
+			}
+		}
 		for _, n := range kept {
 			_ = audit(auditPrefix+n, map[string]string{"cluster": n})
 		}
 	}
-	if len(note.Result.Failed) > 0 {
-		pdk.SetVar(varError, []byte("Not added: "+strings.Join(note.Result.Failed, "; ")))
+	// What was left out, each by name with its reason: clusters and
+	// contexts kubed could not use, and those taken out again above.
+	if notAdded = append(note.Result.Failed, notAdded...); len(notAdded) > 0 {
+		lead := "Not added: "
+		if strings.HasPrefix(auditPrefix, "imported") {
+			lead = "Not imported: "
+		}
+		pdk.SetVar(varError, []byte(lead+strings.Join(notAdded, "; ")))
 	}
 	pdk.SetVar(varScreen, []byte(screenHome))
 	if err := refresh(); err != nil {
@@ -572,6 +634,73 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 		return fmt.Errorf("%v: dropped %s", lastDecline, strings.Join(dropped, ", "))
 	}
 	return nil
+}
+
+// askAgain is for new clusters with the certificate check off whose
+// address the vault already allowed, so that no approval named them.
+// Where no other cluster of the vault uses the address, an earlier rule
+// of this plugin may be all that allows it (one kept after the plugin was
+// removed and added again, say): that rule is given back and the address
+// asked for again, now with the warning. An address another cluster uses
+// keeps its rule and is not asked again. It returns the addresses the
+// person approved this time and those the person refused, keyed as
+// askKey gives them.
+func askAgain(waiting map[string]string, via map[string]string) (approved, refused map[string]bool) {
+	if len(waiting) == 0 {
+		return nil, nil
+	}
+	list, err := daemonCall("listClusters", nil)
+	if err != nil {
+		return nil, nil
+	}
+	var doc struct {
+		Clusters []struct {
+			Name string `json:"name"`
+			Host string `json:"host"`
+		} `json:"clusters"`
+	}
+	if json.Unmarshal(list, &doc) != nil {
+		return nil, nil
+	}
+	inUse := map[string]bool{}
+	for _, c := range doc.Clusters {
+		if _, isNew := waiting[c.Name]; !isNew {
+			inUse[askKey(c.Host)] = true
+		}
+	}
+	var hosts, names []string
+	seen := map[string]bool{}
+	for _, c := range doc.Clusters {
+		host, isNew := waiting[c.Name]
+		if !isNew || inUse[askKey(host)] {
+			continue
+		}
+		names = append(names, c.Name)
+		if !seen[askKey(host)] {
+			seen[askKey(host)] = true
+			hosts = append(hosts, host)
+		}
+	}
+	if len(hosts) == 0 || dropHosts(hosts) != nil {
+		return nil, nil
+	}
+	from := map[string]string{}
+	for _, h := range hosts {
+		if v := via[h]; v != "" {
+			from[h] = v
+		}
+	}
+	// A refusal leaves the address without a rule and the clusters out.
+	approved, err = askHosts(hosts, addReason(names, names), from)
+	if err != nil {
+		refused = map[string]bool{}
+		for _, h := range hosts {
+			if !approved[askKey(h)] {
+				refused[askKey(h)] = true
+			}
+		}
+	}
+	return approved, refused
 }
 
 // addReason is the plugin's words in the approval for new clusters'
@@ -819,7 +948,9 @@ func homeView() map[string]any {
 			ver = "—"
 		}
 		where := r.Where
-		if r.Insecure {
+		if r.CertUnconfirmed {
+			where = strings.TrimPrefix(where+" · "+certUnconfirmedNote, " · ")
+		} else if r.Insecure {
 			where = strings.TrimPrefix(where+" · "+certNotCheckedNote, " · ")
 		}
 		tableRows = append(tableRows, map[string]any{
@@ -1408,9 +1539,11 @@ func dropHosts(hosts []string) error {
 }
 
 // askHosts asks the vault to allow hosts. via names, per host, the
-// plugin whose integration listed the cluster. On an error, allowed holds
-// the hosts that parts approved before a refusal added (only when the
-// vault asked in parts; keys as askKey gives them); they stay allowed.
+// plugin whose integration listed the cluster. allowed holds the hosts
+// the person was asked about and approved (keys as askKey gives them): a
+// host the vault already allowed is not asked about and is not in it. On
+// an error it holds the hosts that parts approved before a refusal (only
+// when the vault asked in parts); they stay allowed.
 func askHosts(hosts []string, reason string, via map[string]string) (allowed map[string]bool, err error) {
 	id := nextID.Add(1)
 	params := map[string]any{"hosts": hosts, "reason": reason}
@@ -1445,7 +1578,16 @@ func askHosts(hosts []string, reason string, via map[string]string) (allowed map
 		}
 		return allowed, fmt.Errorf("%s", resp.Error.Message)
 	}
-	return nil, nil
+	allowed = map[string]bool{}
+	var result struct {
+		Added []string `json:"added"`
+	}
+	if len(resp.Result) > 0 && json.Unmarshal(resp.Result, &result) == nil {
+		for _, h := range result.Added {
+			allowed[askKey(h)] = true
+		}
+	}
+	return allowed, nil
 }
 
 // askKey is the form the vault reports an asked host in: lower case,

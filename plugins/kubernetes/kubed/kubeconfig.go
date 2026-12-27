@@ -100,7 +100,7 @@ func (d kubeDoc) cluster(name string) (kubeFile, error) {
 	case found == 0:
 		return kubeFile{}, fmt.Errorf("cluster %q is not in the file", name)
 	case found > 1:
-		return kubeFile{}, fmt.Errorf("the file has %d clusters named %q", found, name)
+		return kubeFile{}, sameNameError(fmt.Sprintf("the file has %d clusters named %q", found, name))
 	}
 	return checkServer(out)
 }
@@ -140,7 +140,7 @@ func (d kubeDoc) addUser(k kubeFile, name string) (kubeFile, error) {
 	case found == 0:
 		return kubeFile{}, fmt.Errorf("user %q is not in the file", name)
 	case found > 1:
-		return kubeFile{}, fmt.Errorf("the file has %d users named %q", found, name)
+		return kubeFile{}, sameNameError(fmt.Sprintf("the file has %d users named %q", found, name))
 	}
 	return k, nil
 }
@@ -148,18 +148,24 @@ func (d kubeDoc) addUser(k kubeFile, name string) (kubeFile, error) {
 // context resolves one context to its own cluster and its own user, by
 // name. Nothing is taken from any other cluster or user in the file.
 func (d kubeDoc) context(i int) (kubeFile, error) {
+	k, err := d.resolve(i)
+	if err != nil {
+		return kubeFile{}, fmt.Errorf("context %s: %w", d.Contexts[i].Name, err)
+	}
+	return k, nil
+}
+
+// resolve is context, with an error that does not name the context.
+func (d kubeDoc) resolve(i int) (kubeFile, error) {
 	c := d.Contexts[i]
 	k, err := d.cluster(c.Context.Cluster)
 	if err != nil {
-		return kubeFile{}, fmt.Errorf("context %s: %w", c.Name, err)
+		return kubeFile{}, err
 	}
 	if c.Context.User == "" {
-		return kubeFile{}, fmt.Errorf("context %s: it names no user", c.Name)
+		return kubeFile{}, errors.New("it names no user")
 	}
-	if k, err = d.addUser(k, c.Context.User); err != nil {
-		return kubeFile{}, fmt.Errorf("context %s: %w", c.Name, err)
-	}
-	return k, nil
+	return d.addUser(k, c.Context.User)
 }
 
 // only is for a file with no contexts: its single cluster, with its single
@@ -246,43 +252,65 @@ type namedKube struct {
 	File kubeFile
 }
 
+// refusedContext is a context of an imported file that kubed cannot use,
+// with the reason.
+type refusedContext struct {
+	What string // "context", or "cluster" when its name is the trouble
+	Name string
+	Err  error
+}
+
+// sameNameError is a file with two clusters or two users of one name:
+// there is no telling which one a context means, so the file is refused
+// whole.
+type sameNameError string
+
+func (e sameNameError) Error() string { return string(e) }
+
 // parseKubeconfigContexts splits a kubeconfig into one entry per context,
-// each with its own cluster and user. A context whose cluster or user is
-// missing fails the whole file, and so does a sign-in command kubed does
-// not run.
-func parseKubeconfigContexts(raw []byte) ([]namedKube, error) {
+// each with its own cluster and user. A context kubed cannot use (its
+// cluster or user is missing, its sign-in command is one kubed does not
+// run, its certificate authority cannot be read) is returned in refused
+// with the reason, and the others are still returned. A file that is not
+// a kubeconfig, or that names two clusters or two users alike, is refused
+// whole.
+func parseKubeconfigContexts(raw []byte) (parts []namedKube, refused []refusedContext, err error) {
 	doc, err := readKubeDoc(raw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(doc.Contexts) == 0 {
 		one, err := doc.only()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := checkExec(one); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := checkCA(one); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return []namedKube{{Name: "imported", File: one}}, nil
+		return []namedKube{{Name: "imported", File: one}}, nil, nil
 	}
-	var out []namedKube
 	for i, c := range doc.Contexts {
-		k, err := doc.context(i)
+		k, err := doc.resolve(i)
+		var same sameNameError
+		if errors.As(err, &same) {
+			return nil, nil, fmt.Errorf("context %s: %w", c.Name, err)
+		}
+		if err == nil {
+			err = checkExec(k)
+		}
+		if err == nil {
+			err = checkCA(k)
+		}
 		if err != nil {
-			return nil, err
+			refused = append(refused, refusedContext{What: "context", Name: c.Name, Err: err})
+			continue
 		}
-		if err := checkExec(k); err != nil {
-			return nil, fmt.Errorf("context %s: %w", c.Name, err)
-		}
-		if err := checkCA(k); err != nil {
-			return nil, fmt.Errorf("context %s: %w", c.Name, err)
-		}
-		out = append(out, namedKube{Name: sanitizeClusterName(c.Name), File: k})
+		parts = append(parts, namedKube{Name: sanitizeClusterName(c.Name), File: k})
 	}
-	return out, nil
+	return parts, refused, nil
 }
 
 // renderKubeconfig writes k as a kubeconfig with one context called name.

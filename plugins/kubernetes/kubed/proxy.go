@@ -87,7 +87,8 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, rest := splitClusterPath(r.URL.Path)
-	if name == "" {
+	byPath := name != ""
+	if !byPath {
 		name = strings.TrimSpace(r.Header.Get("X-Cv-Cluster"))
 		rest = r.URL.Path
 	}
@@ -101,9 +102,15 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a cluster name cannot be only dots: remove this cluster and add it again under another name", http.StatusNotFound)
 		return
 	}
-	_, creds, err := p.store.get(name)
+	meta, creds, err := p.store.get(name)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	// A cluster whose certificate is not checked gets no credential, and
+	// no request at all, before the person has approved that.
+	if meta.CertUnconfirmed {
+		http.Error(w, errCertUnconfirmed.Error(), http.StatusBadGateway)
 		return
 	}
 	p.store.touch(name)
@@ -132,7 +139,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	ans := answerCheck{p: p, cluster: name, tokenKey: execKey(name, creds), target: target, token: auth}
+	ans := answerCheck{p: p, cluster: name, tokenKey: execKey(name, creds), target: target, token: auth, from: requestPath(r, name, byPath)}
 
 	if upgrade {
 		p.serveUpgrade(w, r, target, rest, creds, auth, tlsCfg, ans)
@@ -163,8 +170,9 @@ type answerCheck struct {
 	p        *proxy
 	cluster  string
 	tokenKey string
-	target   *url.URL // the cluster's stored address
-	token    string   // the bearer token kubed added, if any
+	target   *url.URL   // the cluster's stored address
+	from     callerPath // the caller's path inside the cluster
+	token    string     // the bearer token kubed added, if any
 }
 
 // maxCheckedBody is the largest answer body read whole to look for the
@@ -182,7 +190,7 @@ var (
 
 // check refuses an answer that would move the caller to another cluster's
 // credentials or hand back this cluster's token. A redirect inside the
-// cluster is rewritten to the cluster's own path on the channel.
+// cluster is rewritten so that the caller follows it inside the cluster.
 func (a answerCheck) check(resp *http.Response) error {
 	if resp == nil {
 		return nil
@@ -192,7 +200,7 @@ func (a answerCheck) check(resp *http.Response) error {
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		if _, has := resp.Header["Location"]; has {
-			loc, err := channelLocation(a.cluster, a.target, resp.Request.URL, resp.Header.Get("Location"))
+			loc, err := channelLocation(a.cluster, a.target, resp.Request.URL, a.from, resp.Header.Get("Location"))
 			if err != nil {
 				return err
 			}
@@ -242,8 +250,17 @@ func plainTextAnswer(resp *http.Response) bool {
 // adds a cluster's credentials to whatever arrives under its path, so the
 // only redirect passed back is one that stays in the same cluster: same
 // scheme, host and port as the cluster's stored address, under its base
-// path. It is returned as "/<cluster>/...". Anything else is refused.
-func channelLocation(cluster string, target, sent *url.URL, location string) (string, error) {
+// path. Anything else is refused.
+//
+// It is returned relative to the caller's own request ("proxy/?page=2",
+// "../login"), never as a host or a path from the root. A caller that
+// talks to the channel and one that goes through kubectl proxy, which
+// puts the cluster's path in front itself, both resolve it against the
+// address they asked and land in the same cluster. from is the caller's
+// request path inside the cluster, as it was written. kubed counts the
+// ".." steps itself and never writes more than from has folders, so the
+// result cannot lead above the cluster's path.
+func channelLocation(cluster string, target, sent *url.URL, from callerPath, location string) (string, error) {
 	ref, err := url.Parse(location)
 	if err != nil {
 		return "", errRedirectElsewhere
@@ -272,7 +289,17 @@ func channelLocation(cluster string, target, sent *url.URL, location string) (st
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	out := "/" + cluster + path
+	if !from.ok {
+		return "", errRedirectFrom
+	}
+	var out string
+	if from.path == "" {
+		// The request was the cluster's name alone ("/lab"), or "/" with
+		// the name in a header: the answer starts with the name.
+		out = cluster + path
+	} else {
+		out = relativePath(from.path, path)
+	}
 	if to.RawQuery != "" || to.ForceQuery {
 		out += "?" + to.RawQuery
 	}
@@ -280,6 +307,74 @@ func channelLocation(cluster string, target, sent *url.URL, location string) (st
 		out += "#" + to.EscapedFragment()
 	}
 	return out, nil
+}
+
+// errRedirectFrom refuses a redirect when the caller's own path has "."
+// or ".." steps: where a relative answer leads from there depends on how
+// the caller reads them.
+var errRedirectFrom = errors.New("the cluster's answer was refused: its redirect cannot be followed from a request path with . or .. in it")
+
+// callerPath is the path the caller asked inside a cluster, still
+// escaped as it was written: "/api/v1/pods", or "" when the request was
+// the cluster's name alone. ok is false when a relative address cannot be
+// safely resolved from it.
+type callerPath struct {
+	path string
+	ok   bool
+}
+
+// requestPath returns the caller's path inside cluster name. byPath says
+// the name was the first part of the path, not the X-Cv-Cluster header.
+func requestPath(r *http.Request, name string, byPath bool) callerPath {
+	p := r.URL.EscapedPath()
+	if byPath {
+		// The name must be written plainly, so that what follows it is
+		// what the caller resolves a relative address against.
+		var found bool
+		if p, found = strings.CutPrefix(p, "/"+name); !found || (p != "" && !strings.HasPrefix(p, "/")) {
+			return callerPath{}
+		}
+	} else {
+		// With the name in a header the path can only be "/": any first
+		// part of a path is read as a cluster's name. The answer then
+		// starts with the name, as for a request of the name alone.
+		if p != "/" {
+			return callerPath{}
+		}
+		p = ""
+	}
+	if strings.Contains(p, `\`) {
+		return callerPath{}
+	}
+	for _, seg := range strings.Split(p, "/") {
+		plain, err := url.PathUnescape(seg)
+		if err != nil || plain == "." || plain == ".." || strings.Contains(plain, `\`) {
+			return callerPath{}
+		}
+	}
+	return callerPath{path: p, ok: true}
+}
+
+// relativePath writes the path to as a reference relative to the path
+// from. Both start with "/" and have no "." or ".." parts. It goes up
+// only as far as the two differ, so never above from's first folder.
+func relativePath(from, to string) string {
+	dirs := strings.Split(from[1:], "/")
+	dirs = dirs[:len(dirs)-1]
+	parts := strings.Split(to[1:], "/")
+	same := 0
+	for same < len(dirs) && same < len(parts)-1 && dirs[same] == parts[same] {
+		same++
+	}
+	rel := strings.Repeat("../", len(dirs)-same) + strings.Join(parts[same:], "/")
+	first, _, _ := strings.Cut(rel, "/")
+	// "./" keeps the result a path: an empty first part would read as a
+	// host ("//name") or a path from the root, one with a colon as a
+	// scheme, and an empty result as the request itself.
+	if rel == "" || first == "" || strings.Contains(first, ":") {
+		rel = "./" + rel
+	}
+	return rel
 }
 
 // hostAndPort is u's host in lower case with its port, the scheme's own

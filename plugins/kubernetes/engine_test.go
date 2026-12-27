@@ -511,6 +511,62 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	}
 	waitUntil(t, func() bool { return !hasHost() })
 
+	// A kubeconfig that turns the check of the server's certificate off:
+	// the approval of its address says so, and only then is it used.
+	unchecked := strings.Replace(kubeconfig, "    certificate-authority-data: "+base64.StdEncoding.EncodeToString(inet.CACertPEM())+"\n", "    insecure-skip-tls-verify: true\n", 1)
+	unchecked = strings.ReplaceAll(unchecked, ": aks-prod\n", ": lab\n") // the names, not the address
+	if !strings.Contains(unchecked, "insecure-skip-tls-verify: true") || !strings.Contains(unchecked, "- name: lab\n") {
+		t.Fatalf("fixture:\n%s", unchecked)
+	}
+	uncheckedFile := base64.StdEncoding.EncodeToString([]byte(unchecked))
+	importUnchecked := func() {
+		t.Helper()
+		if _, err := eng.PluginEvent(context.Background(), "prod", "kubernetes", protocol.UIParams{
+			Kind: protocol.UIFile, ID: "import-kubeconfig", Name: "lab.kubeconfig", ContentBase64: &uncheckedFile,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			v, err := eng.PluginView(context.Background(), "prod", "kubernetes")
+			return err == nil && !strings.Contains(string(v), "Importing kubeconfig")
+		})
+	}
+	approve(1)
+	importUnchecked()
+	asked := bio.Requests()
+	if last := asked[len(asked)-1].Reason; !strings.Contains(last, "Server certificate NOT checked. Add cluster lab") {
+		t.Fatalf("the approval said %q", last)
+	}
+	resp, err = cli.Get(addr + "/lab/api/v1/namespaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the approved cluster answers %d %s", resp.StatusCode, body)
+	}
+	// The same file again: its address is allowed now, so the vault asks
+	// nothing and nothing would show the warning. The second cluster is
+	// taken out again and the tab says why.
+	prompts := len(bio.Requests())
+	importUnchecked()
+	view, err = eng.PluginView(context.Background(), "prod", "kubernetes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(view), "Not imported: lab-2: its server certificate is not checked, and its address is already allowed") || len(bio.Requests()) != prompts {
+		t.Fatalf("asked %d more times; view %s", len(bio.Requests())-prompts, view)
+	}
+	resp, err = cli.Get(addr + "/lab-2/api/v1/namespaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("the cluster that was taken out answers %d", resp.StatusCode)
+	}
+
 	if err := eng.Lock("prod"); err != nil {
 		t.Fatal(err)
 	}

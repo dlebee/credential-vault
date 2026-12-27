@@ -41,6 +41,7 @@ func TestKubeloginExecToken(t *testing.T) {
 		"name":          "aks-aad",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	client := unixHTTPClient(cfg.KubeSocket)
 	resp, err := client.Get("http://kubed/aks-aad/api/v1/namespaces")
@@ -85,6 +86,7 @@ func TestKubeloginMissing(t *testing.T) {
 		"name":          "aks-aad",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	st := rpc(t, conn, 2, "status", nil)
 	var status struct {
@@ -160,6 +162,10 @@ func TestExecTokenRefreshAnd401(t *testing.T) {
 	}
 	raw := []byte(sampleExecKubeconfig(aksAddress(t, upstream), ca))
 	if err := st.put(clusterMeta{Name: "aks-aad", AAD: true, Host: "127.0.0.1"}, raw); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture turns the certificate check off: approved, as in the tab.
+	if _, err := st.confirm([]string{"aks-aad"}); err != nil {
 		t.Fatal(err)
 	}
 	p := &proxy{store: st, run: run, now: clock}
