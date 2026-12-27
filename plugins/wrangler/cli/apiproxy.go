@@ -21,6 +21,8 @@ import (
 // wrangler sends every API call to the channel's address, with a placeholder
 // as its token. This proxy puts the vault's access token where the placeholder is,
 // renewed when needed, and sends the call to Cloudflare through the vault's egress.
+// The placeholder works only while wrangler in Terminal is switched on for this
+// vault (switch.go).
 //
 // Uploads of files carry a short-lived token that Cloudflare gave wrangler for
 // that upload. Any credential that is not the placeholder goes on as it is.
@@ -32,6 +34,8 @@ import (
 const (
 	apiPath    = "/client/v4/"
 	verifyPath = apiPath + "user/tokens/verify"
+	// placeholderMark is how every vault's placeholder begins.
+	placeholderMark = "cv-vault-"
 )
 
 // apiMethods are the methods wrangler uses on Cloudflare's API. Anything else
@@ -103,12 +107,17 @@ func (d *daemon) apiHandler() http.Handler {
 			apiError(w, http.StatusUnauthorized, "the request has no token")
 			return
 		}
+		ours := strings.HasPrefix(sent, placeholderMark)
+		if ours && !d.mac.isOn(r.Context()) {
+			apiError(w, http.StatusForbidden, "wrangler in Terminal is switched off for vault "+d.vault+". Open a new terminal, or switch it on in the vault's Wrangler tab")
+			return
+		}
 		hold, err := d.placeholder()
 		if err != nil {
 			apiError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if subtle.ConstantTimeCompare([]byte(sent), []byte(hold)) == 1 {
+		if ours && subtle.ConstantTimeCompare([]byte(sent), []byte(hold)) == 1 {
 			tok, err := d.accessToken(r.Context(), "")
 			switch {
 			case errors.Is(err, errUnreachable):
@@ -132,7 +141,7 @@ func (d *daemon) apiHandler() http.Handler {
 			added := newEchoTokens(tok)
 			r = r.WithContext(context.WithValue(r.Context(), addedToken{}, added))
 			w = echoWriter{w, added}
-		} else if strings.HasPrefix(sent, "cv-vault-") {
+		} else if ours {
 			apiError(w, http.StatusUnauthorized, "this terminal has an old address for the vault. Open a new one")
 			return
 		}

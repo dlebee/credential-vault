@@ -151,11 +151,15 @@ func TestEngineFlow(t *testing.T) {
 			t.Fatalf("wrangler deploy: %v\n%s", err, out)
 		}
 	}
-	if v := click("wrangler-sign-out"); !strings.Contains(v, "wrangler is not signed in") {
+	// Signing out ends the placeholder, so it switches wrangler off as well.
+	if v := click("wrangler-sign-out"); !strings.Contains(v, "wrangler is not signed in") || strings.Contains(v, `"level":"error"`) {
 		t.Fatalf("signed out: %s", v)
 	}
-	if got := call(); !strings.Contains(got, "not signed in to Cloudflare in vault prod") {
+	if got := call(); !strings.Contains(got, "wrangler in Terminal is switched off for vault prod") {
 		t.Fatalf("signed out, through the vault: %s", got)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".zshrc")); err == nil {
+		t.Fatal("signing out left the switch on")
 	}
 	if err := h.eng.Lock("prod"); err != nil {
 		t.Fatal(err)
@@ -168,6 +172,14 @@ func TestEngineFlow(t *testing.T) {
 		if out, err := wrangler("deploy"); err == nil || !strings.Contains(out, "vault prod is locked") {
 			t.Fatalf("wrangler, locked: %v\n%s", err, out)
 		}
+	}
+	h.approve(1)
+	if err := h.eng.Unlock(ctx, "prod", "unlock prod again", 0); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if v := toggle(true); strings.Contains(v, `"level":"error"`) {
+		t.Fatalf("switched on again: %s", v)
 	}
 
 	// Removing the plugin takes the switch with it.
@@ -227,6 +239,8 @@ type engineHarness struct {
 	inet   *inetfake.Internet
 	dist   string
 	daemon string
+	start  func() // the app starting: a new engine on the same folder
+	disks  string // each vault's disk outlives a lock
 }
 
 type bridge struct{ a biometric.Approver }
@@ -290,32 +304,36 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 
-	h := &engineHarness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, inet: inet, dist: dist, daemon: daemon}
+	h := &engineHarness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, inet: inet, dist: dist, daemon: daemon, disks: t.TempDir()}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
-	eng, err := engine.New(engine.Config{
-		Root:        root,
-		Approver:    bio,
-		Sealer:      enc,
-		Hypervisor:  hyper,
-		Prompt:      pr,
-		DialContext: h.dial,
-		Resolver:    pubDNS{},
-		Arch:        runtime.GOARCH,
-		Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
-		DaemonFile: func(plugin, daemonName, installed string) (string, error) {
-			if plugin == "wrangler" && daemonName == "cli" {
-				return daemon, nil
-			}
-			return installed, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+	h.start = func() {
+		t.Helper()
+		eng, err := engine.New(engine.Config{
+			Root:        root,
+			Approver:    bio,
+			Sealer:      enc,
+			Hypervisor:  hyper,
+			Prompt:      pr,
+			DialContext: h.dial,
+			Resolver:    pubDNS{},
+			Arch:        runtime.GOARCH,
+			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
+			DaemonFile: func(plugin, daemonName, installed string) (string, error) {
+				if plugin == "wrangler" && daemonName == "cli" {
+					return daemon, nil
+				}
+				return installed, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = eng.Close() })
+		h.eng = eng
 	}
-	t.Cleanup(func() { _ = eng.Close() })
-	h.eng = eng
+	h.start()
 	return h
 }
 
@@ -336,7 +354,7 @@ func (h *engineHarness) guest(g vmfake.GuestEnv) {
 	sup, err := supervisor.New(supervisor.Config{
 		Vault:      g.Vault(),
 		Dir:        filepath.Join(dir, "run"),
-		DataDir:    filepath.Join(dir, "data"),
+		DataDir:    filepath.Join(h.disks, g.Vault(), "data"),
 		KillWait:   200 * time.Millisecond,
 		ListenWait: 3 * time.Second,
 	})

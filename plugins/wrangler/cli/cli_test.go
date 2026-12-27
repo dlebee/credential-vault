@@ -141,6 +141,16 @@ func lab(t *testing.T) (*daemon, *cloudflare) {
 	return d, cf
 }
 
+// switchOn is the person switching wrangler in Terminal on: a new placeholder,
+// then the app's word.
+func switchOn(d *daemon) (string, error) {
+	hold, err := d.newPlaceholder()
+	if err != nil {
+		return "", err
+	}
+	return hold, d.mac.set(true)
+}
+
 // signedIn waits for the sign-in under way to end.
 func signedIn(t *testing.T, d *daemon) status {
 	t.Helper()
@@ -295,7 +305,7 @@ func TestProxy(t *testing.T) {
 	d, cf := lab(t)
 	srv := httptest.NewServer(d.apiHandler())
 	defer srv.Close()
-	hold, err := d.placeholder()
+	hold, err := switchOn(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,6 +357,15 @@ func TestProxy(t *testing.T) {
 	if code, body := call("/client/v4/echo", "Bearer upload-token", nil); code != 200 || !strings.Contains(body, "upload-token") || strings.Contains(body, "access-1") {
 		t.Fatalf("upload token: %d %s", code, body)
 	}
+	if err := d.mac.set(false); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := call("/client/v4/echo", "Bearer upload-token", nil); code != 200 || !strings.Contains(body, "upload-token") {
+		t.Fatalf("upload token, switched off: %d %s", code, body)
+	}
+	if err := d.mac.set(true); err != nil {
+		t.Fatal(err)
+	}
 	sent := len(cf.seen)
 	for name, c := range map[string]struct {
 		path, auth string
@@ -381,11 +400,109 @@ func proxyTo(t *testing.T, cloudflare http.HandlerFunc) (d *daemon, proxy, hold 
 	d.upstream = toServer{u}
 	srv := httptest.NewServer(d.apiHandler())
 	t.Cleanup(srv.Close)
-	hold, err := d.placeholder()
+	hold, err := switchOn(d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return d, srv.URL, hold
+}
+
+// The placeholder works only while the switch is on for this vault. A new
+// switch-on and a sign-out end the earlier one for good; a lock, which starts
+// a new daemon on the same disk, does not.
+func TestPlaceholderFollowsTheSwitch(t *testing.T) {
+	d, cf := lab(t)
+	signIn(t, d, cf)
+	ctx := context.Background()
+	control := func(d *daemon, method, params string) string {
+		t.Helper()
+		out := d.handle(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":`+params+`}`))
+		if out.Error != nil {
+			t.Fatalf("%s: %s", method, out.Error.Message)
+		}
+		if m, ok := out.Result.(map[string]string); ok {
+			return m["token"]
+		}
+		return ""
+	}
+	expect := func(when string, d *daemon, hold string, code int, says string) {
+		t.Helper()
+		srv := httptest.NewServer(d.apiHandler())
+		defer srv.Close()
+		cf.mu.Lock()
+		sent := len(cf.seen)
+		cf.mu.Unlock()
+		resp, body := send(t, "GET", srv.URL+"/client/v4/user", "Bearer "+hold)
+		if resp.StatusCode != code || !strings.Contains(body, says) {
+			t.Errorf("%s: %d %s", when, resp.StatusCode, body)
+		}
+		cf.mu.Lock()
+		defer cf.mu.Unlock()
+		if code != 200 && len(cf.seen) != sent {
+			t.Errorf("%s: the request reached Cloudflare", when)
+		}
+	}
+	const off, old = "switched off for vault prod", "this terminal has an old address"
+	unlocked := func() *daemon {
+		t.Helper()
+		control := filepath.Join(t.TempDir(), "c") // a new machine: nothing is remembered
+		next, err := newDaemon(func(k string) string {
+			return map[string]string{"CV_VAULT": d.vault, "CV_DATA_DIR": d.dataDir, "CV_CONTROL_SOCKET": control}[k]
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.upstream = d.upstream
+		next.mac.wait = 50 * time.Millisecond
+		return next
+	}
+
+	first := control(d, "macSetup", `{}`)
+	control(d, "macSwitch", `{"on":true}`)
+	expect("on", d, first, 200, "lab@example.com")
+
+	d = unlocked()
+	expect("after an unlock, before the app says anything", d, first, 403, off)
+	control(d, "macSwitch", `{"on":true}`)
+	expect("after an unlock with the switch on", d, first, 200, "lab@example.com")
+
+	control(d, "macSwitch", `{"on":false}`)
+	expect("off", d, first, 403, off)
+	d = unlocked()
+	control(d, "macSwitch", `{"on":false}`)
+	expect("off, after an unlock", d, first, 403, off)
+	second := control(d, "macSetup", `{}`)
+	control(d, "macSwitch", `{"on":true}`)
+	expect("the new one", d, second, 200, "lab@example.com")
+	expect("the first one, switched on again", d, first, 401, old)
+
+	control(d, "signOut", `{}`)
+	expect("signed out", d, second, 401, old)
+	cf.set(func() { cf.n = 0 })
+	signIn(t, d, cf)
+	control(d, "macSwitch", `{"on":true}`)
+	expect("a copy after a new sign-in", d, second, 401, old)
+	d = unlocked()
+	control(d, "macSwitch", `{"on":true}`)
+	expect("a copy after a new sign-in and an unlock", d, second, 401, old)
+}
+
+// A vault that had the switch on before the vault's daemon knew of it keeps
+// its placeholder.
+func TestPlaceholderFromBefore(t *testing.T) {
+	d, cf := lab(t)
+	signIn(t, d, cf)
+	hold := "cv-vault-" + strings.Repeat("ab", 32)
+	if err := os.WriteFile(filepath.Join(d.dataDir, "placeholder"), []byte(hold), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(d.apiHandler())
+	defer srv.Close()
+	// wrangler asks right after the unlock, a moment before the app does.
+	time.AfterFunc(200*time.Millisecond, func() { _ = d.mac.set(true) })
+	if resp, body := send(t, "GET", srv.URL+"/client/v4/user", "Bearer "+hold); resp.StatusCode != 200 {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
 }
 
 func send(t *testing.T, method, url, auth string) (*http.Response, string) {
@@ -411,7 +528,7 @@ func TestProxyMethods(t *testing.T) {
 	d, cf := lab(t)
 	srv := httptest.NewServer(d.apiHandler())
 	defer srv.Close()
-	hold, err := d.placeholder()
+	hold, err := switchOn(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +676,14 @@ func TestDaemon(t *testing.T) {
 	if got := ask("status"); !strings.Contains(got, `"signedIn":false`) {
 		t.Fatal(got)
 	}
-	if got := ask("macSetup"); !strings.Contains(got, `"token":"cv-vault-`) {
+	first := ask("macSetup")
+	if !strings.Contains(first, `"token":"cv-vault-`) {
+		t.Fatal(first)
+	}
+	if again := ask("macSetup"); !strings.Contains(again, `"token":"cv-vault-`) || again == first {
+		t.Fatalf("switched on twice with the same placeholder: %s", again)
+	}
+	if got := ask("macSwitch"); !strings.Contains(got, "on is required") {
 		t.Fatal(got)
 	}
 	cf.set(func() { cf.answer = "" })

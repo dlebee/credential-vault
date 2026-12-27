@@ -35,7 +35,11 @@ They reach every wrangler: `npx wrangler`, `npm run deploy`, a global one. An ad
 - macOS: a marked line in `~/.zshrc` reads `<root>/wrangler/env.sh` (0600). A terminal that already has a Cloudflare token or key of your own keeps it. If you set a token later in a terminal that has the vault's address (`export`, direnv, or in front of one command), wrangler sends it to that address too: unset `CLOUDFLARE_API_BASE_URL` there first.
 - Windows: the two are your own environment variables. If you already have a `CLOUDFLARE_API_TOKEN` there, the switch refuses.
 
-Off, removing the plugin or removing the vault takes them out again (`core/engine/wranglerhookup.go`).
+Off, signing out, removing the plugin or removing the vault takes them out again (`core/engine/wranglerhookup.go`).
+
+The placeholder works only while the switch is on for this vault. The plugin tells the daemon so (`macSwitch`) at each unlock, whenever the tab is read and at each change; until then the daemon takes no placeholder. A request waits up to 10 seconds for the word, which covers the moment after an unlock. The state is kept next to the control socket (`cli/switch.go`), in memory, so a daemon that is started again while the vault is open knows it, and a lock forgets it.
+
+Each time the switch goes on there is a new placeholder, and a sign-out ends the current one, so a copy of an earlier one never works again. While the switch stays on the placeholder stays the same, over locks and app restarts: open terminals go on working. After switching off and on, or signing out and in, open a new terminal. When the switch moves to another vault, the first vault stops taking its placeholder when its tab is next read, or at its next unlock.
 
 What the proxy (`cli/apiproxy.go`) does with a request:
 
@@ -45,6 +49,7 @@ What the proxy (`cli/apiproxy.go`) does with a request:
 | `/user/tokens/verify` with the placeholder | answered here: wrangler asks it about any token, and Cloudflare knows only API tokens there |
 | with another token | sent on unchanged: uploads of files use a short-lived token of their own |
 | with no token, an old placeholder, or outside `/client/v4/` | refused |
+| with a placeholder while the switch is off or on for another vault | 403 that says so, before the token is read |
 | with a method wrangler does not use (`TRACE`, `CONNECT`, `OPTIONS`, ...) | 405 before the token is read; `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` go on |
 | signed out, or the vault is locked | an error that names the vault, in the form wrangler shows |
 
@@ -71,7 +76,8 @@ Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
 | `signIn` | status with the code; a `signInDone` notification follows when it ends |
 | `cancel` | status |
 | `signOut` | status |
-| `macSetup` | `{token}`, the placeholder |
+| `macSetup` | `{token}`, a new placeholder; the earlier one ends |
+| `macSwitch` | params `{on}`: whether the switch is on for this vault |
 | `uninstall` | `{signedOut}` |
 
 ## Tests

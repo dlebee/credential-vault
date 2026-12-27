@@ -98,6 +98,8 @@ func ui() int32 {
 	case protocol.UIOpen:
 		if len(pdk.GetVar(varBusy)) == 0 {
 			keep(load())
+		} else {
+			_ = macHookup(map[string]string{"op": "get"})
 		}
 	case protocol.UIClick:
 		pdk.SetVar(varError, nil)
@@ -107,7 +109,7 @@ func ui() int32 {
 		case btnCancel:
 			keep(change("cancel"))
 		case btnRefresh:
-			_, err := daemonCall("refresh")
+			_, err := daemonCall("refresh", tree{})
 			if err == nil {
 				pdk.SetVar(varBusy, []byte("Checking with Cloudflare…"))
 			}
@@ -116,6 +118,11 @@ func ui() int32 {
 			err := change("signOut")
 			if err == nil {
 				audit("signed out")
+				// The placeholder ended with the sign-in, so terminals must
+				// not be sent here with it any longer.
+				if switchState() == "on" {
+					err = setWrangler(false)
+				}
 			}
 			keep(err)
 		}
@@ -144,7 +151,10 @@ func keep(err error) {
 
 func load() error {
 	pdk.SetVar(varError, nil)
-	raw, err := daemonCall("status")
+	// The switch first: wrangler in a terminal may be waiting for it, and the
+	// status may ask Cloudflare. The switch is hidden when this fails.
+	_ = macHookup(map[string]string{"op": "get"})
+	raw, err := daemonCall("status", tree{})
 	if err != nil {
 		return err
 	}
@@ -156,13 +166,12 @@ func load() error {
 	if st.Busy {
 		pdk.SetVar(varBusy, []byte("Checking with Cloudflare…"))
 	}
-	_ = macHookup(map[string]string{"op": "get"}) // the switch is hidden when this fails
 	return nil
 }
 
 // change calls a daemon method that answers with the new status.
 func change(method string) error {
-	raw, err := daemonCall(method)
+	raw, err := daemonCall(method, tree{})
 	if err == nil {
 		pdk.SetVar(varStatus, raw)
 	}
@@ -179,12 +188,16 @@ func saved() status {
 }
 
 // setWrangler has the app point wrangler at this vault, or stop doing so. The
-// app asks for approval and does the edit.
+// app asks for approval and does the edit. Each time it is switched on there is
+// a new placeholder; one that is on already keeps the one the terminals have.
 func setWrangler(on bool) error {
 	if !on {
 		return macHookup(map[string]string{"op": "off"})
 	}
-	raw, err := daemonCall("macSetup")
+	if err := macHookup(map[string]string{"op": "get"}); err != nil || switchState() == "on" {
+		return err
+	}
+	raw, err := daemonCall("macSetup", tree{})
 	if err != nil {
 		return err
 	}
@@ -197,13 +210,24 @@ func setWrangler(on bool) error {
 	return macHookup(map[string]string{"op": "on", "token": setup.Token})
 }
 
+// macHookup asks the app to read, turn on or turn off wrangler in Terminal,
+// and tells the daemon what the state is now: the daemon takes the
+// placeholder only while the switch is on for this vault.
 func macHookup(params map[string]string) error {
 	raw, err := hostRequest("macHookup", params)
 	if err != nil {
 		return fmt.Errorf("wrangler in Terminal: %w", err)
 	}
 	pdk.SetVar(varSwitch, raw)
-	return nil
+	_, err = daemonCall("macSwitch", tree{"on": switchState() == "on"})
+	return err
+}
+
+// switchState is on, off or other, as the app last said it.
+func switchState() string {
+	var h hookup
+	_ = json.Unmarshal(pdk.GetVar(varSwitch), &h)
+	return h.State
 }
 
 func view() tree {
@@ -264,7 +288,7 @@ func wranglerSection() []any {
 	hint := "Off: wrangler uses your own Cloudflare login. On adds two settings to " + h.File + ", for new Terminal windows. The sign-in stays in the vault."
 	switch h.State {
 	case "on":
-		hint = "New Terminal windows use " + vault + " for wrangler, npx wrangler and npm scripts. While " + vault + " is locked, wrangler says so. Switch off to use your own Cloudflare login."
+		hint = "New Terminal windows use " + vault + " for wrangler, npx wrangler and npm scripts. While " + vault + " is locked, wrangler says so. Switch off to use your own Cloudflare login; signing out here switches it off too."
 	case "other":
 		hint = "Vault " + h.Vault + " is used now. On moves it to " + vault + ", for new Terminal windows."
 	}
@@ -281,8 +305,8 @@ func wranglerSection() []any {
 
 func button(id, label string) tree { return tree{"button": tree{"id": id, "label": label}} }
 
-func daemonCall(method string) (json.RawMessage, error) {
-	call, err := protocol.NewRequest(protocol.NumberID(nextID.Add(1)), method, tree{})
+func daemonCall(method string, params tree) (json.RawMessage, error) {
+	call, err := protocol.NewRequest(protocol.NumberID(nextID.Add(1)), method, params)
 	if err != nil {
 		return nil, err
 	}
