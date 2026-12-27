@@ -47,6 +47,36 @@ func TestEngineTokenNotOnControl(t *testing.T) {
 	}
 	replaceWithTokenWasm(t, rootDir, dist)
 
+	eng, _, _ := signedInVault(t, rootDir, dist)
+
+	view, err := eng.PluginEvent(context.Background(), "prod", "github-cli", protocol.UIParams{Kind: protocol.UIClick, ID: "steal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(view), inetfake.DefaultGitHubToken) {
+		t.Fatal("token appeared in a view")
+	}
+	if !strings.Contains(string(view), "integration calls come only from plugins in this vault") {
+		t.Fatalf("token call was not refused: %s", view)
+	}
+	if strings.Contains(string(view), inetfake.DefaultGitHubToken) {
+		t.Fatal("token appeared in a view")
+	}
+	view, err = eng.PluginView(context.Background(), "prod", "github-cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(view), inetfake.DefaultGitHubToken) {
+		t.Fatal("token appeared in PluginView")
+	}
+}
+
+// signedInVault installs dist in vault prod of a new engine and signs in to
+// the fake GitHub. The vault's disk outlives a lock. approve scripts the
+// next approvals.
+func signedInVault(t *testing.T, rootDir, dist string) (eng *engine.Engine, root string, approve func(n int)) {
+	t.Helper()
+	disk := t.TempDir()
 	cliBin := filepath.Join(t.TempDir(), "cli")
 	build := exec.Command("go", "build", "-trimpath", "-o", cliBin, "./cli")
 	build.Dir = rootDir
@@ -79,7 +109,7 @@ func TestEngineTokenNotOnControl(t *testing.T) {
 	}
 	t.Cleanup(ghTools.Close)
 
-	root, err := os.MkdirTemp("/tmp", "cvght")
+	root, err = os.MkdirTemp("/tmp", "cvght")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +138,7 @@ func TestEngineTokenNotOnControl(t *testing.T) {
 		sup, err := supervisor.New(supervisor.Config{
 			Vault:      g.Vault(),
 			Dir:        filepath.Join(dir, "run"),
-			DataDir:    filepath.Join(dir, "data"),
+			DataDir:    filepath.Join(disk, "data"),
 			KillWait:   200 * time.Millisecond,
 			ListenWait: 3 * time.Second,
 		})
@@ -143,7 +173,7 @@ func TestEngineTokenNotOnControl(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eng, err := engine.New(engine.Config{
+	eng, err = engine.New(engine.Config{
 		Root:       root,
 		Approver:   bio,
 		Sealer:     enc,
@@ -174,7 +204,7 @@ func TestEngineTokenNotOnControl(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = eng.Close() })
 
-	approve := func(n int) {
+	approve = func(n int) {
 		t.Helper()
 		seq := make([]biometric.Result, n)
 		for i := range seq {
@@ -227,7 +257,7 @@ func TestEngineTokenNotOnControl(t *testing.T) {
 		if strings.Contains(string(view), inetfake.DefaultGitHubToken) {
 			t.Fatal("token leaked into a view during sign-in")
 		}
-		if viewStatusText(view) == "signed-in" {
+		if text := viewStatusText(view); text == "signed-in" || strings.HasPrefix(text, "Signed in to GitHub") {
 			signedIn = true
 			break
 		}
@@ -236,27 +266,7 @@ func TestEngineTokenNotOnControl(t *testing.T) {
 	if !signedIn {
 		t.Fatal("sign-in did not complete")
 	}
-
-	view, err := eng.PluginEvent(context.Background(), "prod", "github-cli", protocol.UIParams{Kind: protocol.UIClick, ID: "steal"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(view), inetfake.DefaultGitHubToken) {
-		t.Fatal("token appeared in a view")
-	}
-	if !strings.Contains(string(view), "integration calls come only from plugins in this vault") {
-		t.Fatalf("token call was not refused: %s", view)
-	}
-	if strings.Contains(string(view), inetfake.DefaultGitHubToken) {
-		t.Fatal("token appeared in a view")
-	}
-	view, err = eng.PluginView(context.Background(), "prod", "github-cli")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(view), inetfake.DefaultGitHubToken) {
-		t.Fatal("token appeared in PluginView")
-	}
+	return eng, root, approve
 }
 
 func viewStatusText(view []byte) string {

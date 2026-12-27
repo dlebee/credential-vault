@@ -60,6 +60,17 @@ func proxyFixture(t *testing.T, token string) (*http.Client, *seen) {
 // GitHub's answer given by the test.
 func proxyFixtureWith(t *testing.T, runner Runner, github http.HandlerFunc) (*http.Client, *seen) {
 	t.Helper()
+	on := newMacSwitch(filepath.Join(t.TempDir(), "c"))
+	if err := on.set(true); err != nil {
+		t.Fatal(err)
+	}
+	return proxyFixtureSwitch(t, runner, on, github)
+}
+
+// proxyFixtureSwitch is proxyFixtureWith with the "gh in Terminal" switch
+// given by the test.
+func proxyFixtureSwitch(t *testing.T, runner Runner, mac *macSwitch, github http.HandlerFunc) (*http.Client, *seen) {
+	t.Helper()
 	got := &seen{}
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.add(r)
@@ -72,7 +83,7 @@ func proxyFixtureWith(t *testing.T, runner Runner, github http.HandlerFunc) (*ht
 			return tls.Dial(network, addr, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test server
 		},
 	}
-	d := &daemon{cfg: config{Vault: "prod", Runner: runner, HTTP: &http.Client{Transport: tr}}}
+	d := &daemon{cfg: config{Vault: "prod", Runner: runner, HTTP: &http.Client{Transport: tr}}, mac: mac}
 	sock := filepath.Join(t.TempDir(), "api.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

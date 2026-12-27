@@ -17,7 +17,8 @@ import (
 // sends plain HTTP over the socket with the real host in Host and a
 // placeholder token from the exported hosts.yml. This proxy drops that
 // placeholder (and any cookie), adds the vault's token, and forwards the
-// request to GitHub over HTTPS through the vault's egress. The token never
+// request to GitHub over HTTPS through the vault's egress. While "gh in
+// Terminal" is off it refuses everything (switch.go). The token never
 // leaves the vault: a method GitHub's API does not use is refused before
 // the token is read, and an answer that holds the token is not passed on.
 
@@ -82,6 +83,10 @@ func (d *daemon) apiHandler() http.Handler {
 		transport = d.cfg.HTTP.Transport
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !d.mac.isOn(r.Context()) {
+			apiError(w, http.StatusForbidden, "credential-vault: gh in Terminal is switched off for vault "+d.cfg.Vault+". Switch it on in its GitHub CLI tab.")
+			return
+		}
 		host := strings.ToLower(r.Host)
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h

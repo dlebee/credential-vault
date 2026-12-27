@@ -43,7 +43,7 @@ Limits:
 
 - `gh repo clone`, `gh pr checkout` and pushes run git, and `gh auth git-credential` hands git the placeholder. They work when the same vault's Git plugin serves `github.com`, because its proxy replaces credentials too.
 - `gh auth login`, `logout` and `refresh` on the Mac only rewrite the exported files. Sign in from the tab.
-- Any program running as the user can use the socket while the vault is open. That is the same as the git and kubectl channels: the unlock window is the consent.
+- Any program running as the user can use the socket while the vault is open and the switch is on. That is the same as the git and kubectl channels: the unlock window is the consent.
 - `gh auth status` shows the placeholder's account. The scopes come from GitHub's `X-OAuth-Scopes`, through the proxy.
 
 `itest/vm` `TestHostGhThroughVault` proves it in a real vault with the Mac's own gh: signed out (the proxy's 401), a made-up token (GitHub's own "Bad credentials", so the call left the vault with the vault's token), locked (503 in under 100 ms), then unlocked again.
@@ -57,6 +57,7 @@ Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
 | `status` | none | `{signedIn, active, accounts:[{login, host, active, scopes}], login:{state, code?, url?, error?}}` |
 | `login` | none | `{login:{state, code, url}}` — starts the device flow if idle |
 | `loginCancel` | none | `{ok:true}` |
+| `macSwitch` | `{on}` | `{on}`: whether the `api` channel serves gh on the Mac |
 | `switch` | `{user, host?}` | status after `gh auth switch` |
 | `logout` | `{user?, host?}` | status after `gh auth logout` |
 | `cv/git/v1/git-hosts` | — | `{signedIn, account, hosts}` |
@@ -132,4 +133,6 @@ go test -race -count=1 -tags fakes ./...
 - gh 2.108 may ask about expiring tokens on a TTY. The daemon uses `--with-token` and `GH_PROMPT_DISABLED=1`.
 - The plugin asks for runtime `certs`. Check: `["gh","--version"]`. A headless arm64 vault printed `gh version 2.108.0`.
 
-**gh in Terminal switch.** The tab's `gh-on-mac` switch (on by default, kept per vault in the plugin store) decides whether gh on the Mac follows this vault. Off writes empty `gh/<vault>/config.yml` and `hosts.yml`; the app's gh link only follows a vault whose exported `config.yml` has content, so gh stays on the user's own login.
+**gh in Terminal switch.** The tab's `gh-on-mac` switch (on by default, kept per vault in the plugin store) decides whether gh on the Mac follows this vault. Off writes empty `gh/<vault>/config.yml` and `hosts.yml`; the app's gh link only follows a vault whose exported `config.yml` has content, so gh stays on the user's own login. Off also closes the `api` channel for every program: the plugin tells the daemon the state (`macSwitch`) at the start, whenever the tab is read and at each change, and the proxy answers 403 while it is off, before a token is read. Git keeps the sign-in, and so does the tab.
+
+A daemon that has not been told serves nothing. A request waits up to 10 seconds for the word, which covers the moment after an unlock. The state is kept next to the control socket (`cli/switch.go`), in memory, so a daemon that is started again while the vault is open knows it, and a lock forgets it. A setting that cannot be read counts as off.

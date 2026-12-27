@@ -57,12 +57,17 @@ func start() int32 {
 	if ch, ok := params.Channels["api"]; ok {
 		pdk.SetVar(varAPI, []byte(ch.Address))
 	}
-	if v, _ := storeGet(storeMacOff); v == "1" {
+	v, storeErr := storeGet(storeMacOff)
+	if v == "1" || storeErr != nil { // a setting that cannot be read is not taken as on
 		pdk.SetVar(varMacOff, []byte("1"))
 	} else {
 		pdk.SetVar(varMacOff, nil)
 	}
-	if err := refreshStatus(); err != nil {
+	err := refreshStatus()
+	if err == nil {
+		err = storeErr
+	}
+	if err != nil {
 		pdk.SetVar(varError, []byte(err.Error()))
 	}
 	if err := pdk.OutputJSON(map[string]any{}); err != nil {
@@ -218,12 +223,25 @@ type daemonLogin struct {
 }
 
 func refreshStatus() error {
+	// The switch first: gh in a terminal may be waiting for it, and the
+	// status takes gh a moment.
+	told := tellSwitch()
 	raw, err := daemonCall("status", nil)
 	if err != nil {
 		return err
 	}
 	pdk.SetVar(varStatus, raw)
-	return writeGHConfig()
+	if err := writeGHConfig(); err != nil {
+		return err
+	}
+	return told
+}
+
+// tellSwitch tells the daemon whether gh on the Mac may use this vault.
+// The daemon serves gh's socket only while it is told so.
+func tellSwitch() error {
+	_, err := daemonCall("macSwitch", map[string]bool{"on": string(pdk.GetVar(varMacOff)) != "1"})
+	return err
 }
 
 // ghLogin matches a GitHub login, so it is safe in YAML as is.
@@ -574,7 +592,11 @@ func setMacOn(on bool) error {
 		pdk.SetVar(varMacOff, []byte("1"))
 	}
 	pdk.SetVar(varWritten, nil) // write the files for the new state
-	return writeGHConfig()
+	told := tellSwitch()
+	if err := writeGHConfig(); err != nil {
+		return err
+	}
+	return told
 }
 
 func storeGet(key string) (string, error) {
@@ -596,7 +618,7 @@ func storeGet(key string) (string, error) {
 		return "", err
 	}
 	if resp.Error != nil {
-		return "", nil
+		return "", fmt.Errorf("store: %s", resp.Error.Message)
 	}
 	var result struct {
 		Value string `json:"value"`
