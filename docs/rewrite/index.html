@@ -320,7 +320,7 @@ $ cv plugin install github.com/acme/cv-hello      # real releases</pre></div>
 </ul>
 <div class="codebox"><div class="bar"><span>The bridge: the UI's only way to the engine</span></div>
 <pre>// ui → engine
-bridge.call("vault.unlock", { vault: "prod", reason: "kubectl" })
+bridge.call("vault.unlock", { vault: "prod" })
 bridge.call("plugin.ui", { vault: "prod", plugin: "kubernetes",
                            event: { kind: "click", id: "add" } })
 

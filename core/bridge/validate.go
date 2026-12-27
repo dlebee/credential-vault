@@ -8,8 +8,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/dlebee/credential-vault/core/ports/biometric"
 )
 
 var (
@@ -44,19 +42,6 @@ func checkMsgID(id string) error {
 func checkCmd(cmd string) error {
 	if cmd == "" || len(cmd) > MaxCmdBytes || !cmdRE.MatchString(cmd) {
 		return errf("unknown command")
-	}
-	return nil
-}
-
-func checkReason(reason string) error {
-	if reason == "" {
-		return nil
-	}
-	if len(reason) > MaxReasonBytes {
-		return errf("reason is too long")
-	}
-	if err := (biometric.Request{Reason: reason}).Validate(); err != nil {
-		return errf("invalid reason")
 	}
 	return nil
 }

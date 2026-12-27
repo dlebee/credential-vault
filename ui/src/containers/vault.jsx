@@ -328,7 +328,7 @@ export function VaultContainer({
     screen.run(
       "unlock",
       async () => {
-        const args = { vault: name, reason: "unlock " + name };
+        const args = { vault: name };
         if (typeof method === "string" && method) args.useMethod = method;
         await bridge.call("vault.unlock", args);
         await refreshVaults();
@@ -365,12 +365,14 @@ export function VaultContainer({
     }
   }
 
-  function runUpdate(plugin, then) {
+  // planId is set when the person has seen what the update adds and said
+  // yes: it names the release the bridge showed, and that one is applied.
+  function runUpdate(plugin, then, planId) {
     if (updatingRef.current) return Promise.resolve();
     markUpdating({ vault: name, plugin, progress: null });
     return screen
       .run("update", async () => {
-        await applyUpdate(plugin);
+        await applyUpdate(plugin, typeof planId === "string" ? planId : "");
         if (then) then();
       })
       .finally(() => {
@@ -379,17 +381,20 @@ export function VaultContainer({
       });
   }
 
-  async function applyUpdate(plugin) {
-    const res = await bridge.call("plugin.update", { vault: name, plugin });
+  // An update that adds hosts or tools takes two calls. The first changes
+  // nothing and answers with what is new and a planId; the page shows it,
+  // and the second call, with that planId, asks for approval and applies it.
+  async function applyUpdate(plugin, planId) {
+    const args = { vault: name, plugin };
+    if (planId) args.planId = planId;
+    const res = await bridge.call("plugin.update", args);
     const hosts = asArray(pick(res, "newHosts", "NewHosts"));
     const tools = asArray(pick(res, "newTools", "NewTools"));
     const updated = !!pick(res, "updated", "Updated");
-    if (!updated && (hosts.length || tools.length)) {
-      setUpdateAsk({ plugin, hosts, tools });
+    const shown = pick(res, "planId", "PlanID") || "";
+    if (!updated && shown && (hosts.length || tools.length)) {
+      setUpdateAsk({ plugin, hosts, tools, planId: shown });
       return;
-    }
-    if (hosts.length || tools.length) {
-      setUpdateAsk({ plugin, hosts, tools, done: true });
     }
     await refreshVaults();
     if (selectedPlugin) loadView(name, selectedPlugin);
@@ -636,7 +641,7 @@ export function VaultContainer({
           }
         />
       ) : null}
-      {updateAsk && !updateAsk.done ? (
+      {updateAsk ? (
         <ConfirmDialog
           title={"Update " + updateAsk.plugin + "?"}
           body={
@@ -650,21 +655,7 @@ export function VaultContainer({
           pending={screen.busy === "update"}
           touchId
           onClose={() => setUpdateAsk(null)}
-          onConfirm={() => runUpdate(updateAsk.plugin, () => setUpdateAsk(null))}
-        />
-      ) : null}
-      {updateAsk && updateAsk.done ? (
-        <ConfirmDialog
-          title={"Updated " + updateAsk.plugin}
-          body={
-            <>
-              {updateAsk.hosts.length ? <p>New hosts: {updateAsk.hosts.join(", ")}</p> : null}
-              {updateAsk.tools.length ? <p>New tools: {updateAsk.tools.join(", ")}</p> : null}
-            </>
-          }
-          confirmLabel="OK"
-          onClose={() => setUpdateAsk(null)}
-          onConfirm={() => setUpdateAsk(null)}
+          onConfirm={() => runUpdate(updateAsk.plugin, () => setUpdateAsk(null), updateAsk.planId)}
         />
       ) : null}
     </>

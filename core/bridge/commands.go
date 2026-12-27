@@ -8,8 +8,10 @@ import (
 	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/engine"
@@ -341,16 +343,14 @@ func (b *Bridge) vaultUnlock(ctx context.Context, args json.RawMessage) (any, er
 	if err := checkVault(a.Vault); err != nil {
 		return nil, err
 	}
-	if err := checkReason(a.Reason); err != nil {
-		return nil, err
-	}
 	d, err := parseDuration(a.Duration)
 	if err != nil {
 		return nil, err
 	}
-	reason := a.Reason
-	if reason == "" {
-		reason = "Unlock vault " + a.Vault
+	// A time the page chose is in the prompt, so the person sees it.
+	reason := "Unlock vault " + a.Vault
+	if d > 0 {
+		reason += " for " + humanFor(d)
 	}
 	if err := b.core.Unlock(ctx, a.Vault, reason, d); err != nil {
 		return nil, mapApprove(err)
@@ -399,35 +399,21 @@ func (b *Bridge) vaultDestroy(ctx context.Context, args json.RawMessage) (any, e
 	if err := checkVault(a.Vault); err != nil {
 		return nil, err
 	}
-	if err := checkReason(a.Reason); err != nil {
-		return nil, err
-	}
-	reason := a.Reason
-	if reason == "" {
-		reason = "Destroy vault " + a.Vault
-	}
-	if err := b.core.Destroy(ctx, a.Vault, reason); err != nil {
+	if err := b.core.Destroy(ctx, a.Vault, "Destroy vault "+a.Vault); err != nil {
 		return nil, mapApprove(err)
 	}
 	return map[string]any{"vault": a.Vault}, nil
 }
 
 func (b *Bridge) vaultDestroyAll(ctx context.Context, args json.RawMessage) (any, error) {
-	var a reasonArgs
+	var a noArgs
 	if err := decodeArgs(args, &a); err != nil {
-		return nil, err
-	}
-	if err := checkReason(a.Reason); err != nil {
 		return nil, err
 	}
 	if done, err := b.core.SetupDone(); err == nil && !done {
 		return nil, errors.New("There is nothing to destroy yet")
 	}
-	reason := a.Reason
-	if reason == "" {
-		reason = "Destroy all vaults"
-	}
-	if err := b.core.DestroyAll(ctx, reason); err != nil {
+	if err := b.core.DestroyAll(ctx, "Destroy all vaults"); err != nil {
 		return nil, mapApprove(err)
 	}
 	return map[string]any{}, nil
@@ -630,18 +616,11 @@ func mapMethodErr(err error) error {
 }
 
 func (b *Bridge) vaultNewCode(ctx context.Context, args json.RawMessage) (any, error) {
-	var a reasonArgs
+	var a noArgs
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	if err := checkReason(a.Reason); err != nil {
-		return nil, err
-	}
-	reason := a.Reason
-	if reason == "" {
-		reason = "Create a new recovery code"
-	}
-	if err := b.core.NewRecoveryCode(ctx, reason); err != nil {
+	if err := b.core.NewRecoveryCode(ctx, "Create a new recovery code"); err != nil {
 		return nil, mapUserErr(err)
 	}
 	return map[string]any{"shown": true}, nil
@@ -808,23 +787,11 @@ func (b *Bridge) pluginInstall(ctx context.Context, args json.RawMessage) (any, 
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
-	if err := checkReason(a.Reason); err != nil {
-		return nil, err
-	}
 	plan, err := b.takePlan(a.PlanID)
 	if err != nil {
 		return nil, err
 	}
-	reason := a.Reason
-	if reason == "" {
-		reason = "Add " + plan.Name + " to vault " + plan.Vault
-		// One approval covers the plugin and the optional tools chosen
-		// with it, so the prompt names them.
-		if chosen := chosenOptional(a.Optional); len(chosen) > 0 {
-			reason += " with " + strings.Join(chosen, " and ")
-		}
-	}
-	if err := b.core.Install(ctx, plan, installer.Choices{Optional: a.Optional, Variables: a.Variables}, reason); err != nil {
+	if err := b.core.Install(ctx, plan, installer.Choices{Optional: a.Optional, Variables: a.Variables}, installReason(plan, a.Optional)); err != nil {
 		return nil, mapApprove(err)
 	}
 	return map[string]any{"vault": plan.Vault, "plugin": plan.ID}, nil
@@ -841,21 +808,19 @@ func (b *Bridge) pluginRemove(ctx context.Context, args json.RawMessage) (any, e
 	if err := checkPlugin(a.Plugin); err != nil {
 		return nil, err
 	}
-	if err := checkReason(a.Reason); err != nil {
-		return nil, err
-	}
-	reason := a.Reason
-	if reason == "" {
-		reason = "Remove " + a.Plugin + " from vault " + a.Vault
-	}
-	if err := b.core.Remove(ctx, a.Vault, a.Plugin, reason); err != nil {
+	if err := b.core.Remove(ctx, a.Vault, a.Plugin, "Remove "+a.Plugin+" from vault "+a.Vault); err != nil {
 		return nil, mapApprove(err)
 	}
 	return map[string]any{"vault": a.Vault, "plugin": a.Plugin}, nil
 }
 
+// pluginUpdate updates an installed plugin to its newest release. An
+// update that adds network addresses or tools takes two calls: the first
+// reads the release and answers with what is new, changing nothing; the
+// second, with the planId of that answer, applies exactly the release that
+// was shown, after an approval that says how much is new.
 func (b *Bridge) pluginUpdate(ctx context.Context, args json.RawMessage) (any, error) {
-	var a removeArgs
+	var a updateArgs
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
 	}
@@ -869,6 +834,9 @@ func (b *Bridge) pluginUpdate(ctx context.Context, args json.RawMessage) (any, e
 		return nil, errf("this plugin is already being updated")
 	}
 	defer b.endUpdate(a.Vault, a.Plugin)
+	if a.PlanID != "" {
+		return b.applyShownUpdate(ctx, a)
+	}
 	up, err := b.core.Update(ctx, a.Vault, a.Plugin)
 	if err != nil {
 		if errors.Is(err, installer.ErrCurrent) {
@@ -876,22 +844,160 @@ func (b *Bridge) pluginUpdate(ctx context.Context, args json.RawMessage) (any, e
 		}
 		return nil, err
 	}
-	hosts := append([]string(nil), up.Diff.NewHosts...)
-	if hosts == nil {
-		hosts = []string{}
-	}
+	hosts := append([]string{}, up.Diff.NewHosts...)
 	tools := make([]string, 0, len(up.Diff.NewTools))
 	for _, t := range up.Diff.NewTools {
 		tools = append(tools, t.Name)
 	}
-	if up.NeedsApproval {
-		reason := "Update " + a.Plugin + " in vault " + a.Vault
-		if err := b.core.Install(ctx, up.Plan, installer.Choices{}, reason); err != nil {
+	res := updateResult{NewHosts: hosts, NewTools: tools, Version: up.Plan.Version}
+	switch {
+	case up.Applied:
+		res.Updated = true
+	case !up.NeedsApproval:
+	case len(hosts) > 0 || len(tools) > 0:
+		// Nothing is asked until the person has seen what is new.
+		id, err := b.storeUpdate(shownUpdate{plan: up.Plan, hosts: hosts, tools: tools})
+		if err != nil {
+			return nil, err
+		}
+		res.PlanID = id
+	default:
+		if err := b.core.Install(ctx, up.Plan, installer.Choices{}, updateReason(a.Plugin, a.Vault, 0, 0)); err != nil {
 			return nil, mapApprove(err)
 		}
+		res.Updated = true
 	}
-	updated := up.Applied || up.NeedsApproval
-	return updateResult{Updated: updated, NewHosts: hosts, NewTools: tools}, nil
+	return res, nil
+}
+
+// applyShownUpdate is the second call of an update that adds hosts or
+// tools. The plan is the one the first call read: a release published
+// since is not installed in its place.
+func (b *Bridge) applyShownUpdate(ctx context.Context, a updateArgs) (any, error) {
+	up, err := b.takeUpdate(a.PlanID)
+	if err != nil {
+		return nil, err
+	}
+	if up.plan.Vault != a.Vault || up.plan.ID != a.Plugin {
+		return nil, errf("unknown plan")
+	}
+	// What was shown is new only against the version it was compared with.
+	recs, err := b.core.Installed(a.Vault)
+	if err != nil {
+		return nil, err
+	}
+	current := ""
+	for _, r := range recs {
+		if r.ID == a.Plugin {
+			current = r.Version
+		}
+	}
+	if current == "" || current != up.plan.Replaces {
+		return nil, errf("This plugin changed since the update was shown. Check for the update again.")
+	}
+	reason := updateReason(a.Plugin, a.Vault, len(up.hosts), len(up.tools))
+	if err := b.core.Install(ctx, up.plan, installer.Choices{}, reason); err != nil {
+		return nil, mapApprove(err)
+	}
+	return updateResult{Updated: true, NewHosts: up.hosts, NewTools: up.tools, Version: up.plan.Version}, nil
+}
+
+// updateReason is the approval text of an update. It says how many
+// network addresses and tools the update adds.
+func updateReason(plugin, vault string, hosts, tools int) string {
+	reason := "Update " + plugin + " in vault " + vault
+	var adds []string
+	if hosts > 0 {
+		adds = append(adds, countOf(hosts, "new address", "new addresses"))
+	}
+	if tools > 0 {
+		adds = append(adds, countOf(tools, "new tool", "new tools"))
+	}
+	if len(adds) > 0 {
+		reason += ": " + strings.Join(adds, ", ")
+	}
+	return reason
+}
+
+func countOf(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
+
+// installReason is the approval text of an install. The display name is
+// the plugin's own words, so it is quoted and followed by the plugin id,
+// and by where the plugin comes from when that is not the official
+// repository. Optional tools are named only when the plan offers them.
+func installReason(plan installer.InstallPlan, optional map[string]bool) string {
+	name := quotable(plan.Name, 60)
+	if name == "" {
+		name = plan.ID
+	}
+	reason := "Add “" + name + "” (" + plan.ID + ") to vault " + plan.Vault
+	switch {
+	case plan.Developer:
+		reason += " from a folder on " + device.This
+	case plan.Repository != "" && plan.Repository != OfficialRepository:
+		reason += " from " + quotable(plan.Repository, 100)
+	}
+	offered := map[string]bool{}
+	for _, o := range plan.Optional {
+		offered[o.Name] = true
+	}
+	// One approval covers the plugin and the optional tools chosen
+	// with it, so the prompt names them.
+	var chosen []string
+	for _, name := range chosenOptional(optional) {
+		if offered[name] {
+			chosen = append(chosen, name)
+		}
+	}
+	if len(chosen) > 0 {
+		reason += " with " + strings.Join(chosen, " and ")
+	}
+	return reason
+}
+
+// quotable is s made safe to show inside quotes in an approval prompt:
+// one line, nothing invisible, no quotation mark that could close ours,
+// and at most max characters.
+func quotable(s string, max int) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case unicode.In(r, unicode.Pi, unicode.Pf) || r == '"' || r == '„' || r == '‚' || r == '＂':
+			b.WriteRune('\'')
+		case unicode.In(r, unicode.Cf, unicode.Mn, unicode.Me):
+		case unicode.IsSpace(r) || unicode.IsControl(r) || !unicode.IsPrint(r):
+			b.WriteRune(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	if rs := []rune(out); len(rs) > max {
+		out = strings.TrimSpace(string(rs[:max-1])) + "…"
+	}
+	return out
+}
+
+// humanFor is a duration as an approval prompt says it: "30 minutes",
+// "1 hour", "1 hour 30 minutes".
+func humanFor(d time.Duration) string {
+	d = d.Round(time.Second)
+	var parts []string
+	if h := int(d / time.Hour); h > 0 {
+		parts = append(parts, countOf(h, "hour", "hours"))
+	}
+	if m := int(d % time.Hour / time.Minute); m > 0 {
+		parts = append(parts, countOf(m, "minute", "minutes"))
+	}
+	if sec := int(d % time.Minute / time.Second); sec > 0 || len(parts) == 0 {
+		parts = append(parts, countOf(sec, "second", "seconds"))
+	}
+	return strings.Join(parts, " ")
 }
 
 func (b *Bridge) pluginView(ctx context.Context, args json.RawMessage) (any, error) {

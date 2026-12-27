@@ -1023,7 +1023,9 @@ describe("screens", () => {
     update.click();
     await waitFor(() => text(root).includes("new.example.com:443"));
     expect(text(root)).toContain("stern");
-    expect(text(root)).toContain("Updated kubernetes");
+    expect(text(root)).toContain("Update kubernetes?");
+    expect(text(root)).not.toContain("Updated kubernetes");
+    expect(bridge.state.updated || []).toHaveLength(0);
   });
 
   it("shows an app notice on a plugin that needs an update, with an Update button", async () => {

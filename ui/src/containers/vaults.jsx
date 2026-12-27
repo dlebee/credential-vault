@@ -35,7 +35,7 @@ export function VaultsContainer({ vaults, pluginsByVault, now, setupDone, onNew,
         "unlock",
         async () => {
           try {
-            await bridge.call("vault.unlock", { vault: name, reason: "unlock " + name });
+            await bridge.call("vault.unlock", { vault: name });
           } catch (err) {
             // Already on the vault page: this screen is gone, so hand the
             // error over instead of losing it.

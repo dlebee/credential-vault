@@ -45,6 +45,30 @@ type stubCore struct {
 	updateStarted chan struct{}
 	inUnlock      int
 	maxUnlock     int
+	// reasons are the approval texts the bridge passed, oldest first.
+	reasons []string
+	// update and updateErr are what Update answers; applied are the plans
+	// Install was given.
+	update    installer.Update
+	updateErr error
+	applied   []installer.InstallPlan
+	// plan, when its ID is set, is what Plan answers.
+	plan installer.InstallPlan
+}
+
+func (s *stubCore) said(reason string) {
+	s.mu.Lock()
+	s.reasons = append(s.reasons, reason)
+	s.mu.Unlock()
+}
+
+func (s *stubCore) lastReason() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.reasons) == 0 {
+		return ""
+	}
+	return s.reasons[len(s.reasons)-1]
 }
 
 func newStub() *stubCore {
@@ -78,7 +102,8 @@ func (s *stubCore) CreateVault(_ context.Context, name string, opt vaults.Option
 	return s.created, nil
 }
 
-func (s *stubCore) Unlock(context.Context, string, string, time.Duration) error {
+func (s *stubCore) Unlock(_ context.Context, _, reason string, _ time.Duration) error {
+	s.said(reason)
 	s.mu.Lock()
 	s.unlocks++
 	s.inUnlock++
@@ -98,8 +123,14 @@ func (s *stubCore) Unlock(context.Context, string, string, time.Duration) error 
 
 func (s *stubCore) KeepOpen(context.Context, string, time.Duration) error { return nil }
 func (s *stubCore) Lock(string) error                                     { return nil }
-func (s *stubCore) Destroy(context.Context, string, string) error         { return nil }
-func (s *stubCore) DestroyAll(context.Context, string) error              { return nil }
+func (s *stubCore) Destroy(_ context.Context, _, reason string) error {
+	s.said(reason)
+	return nil
+}
+func (s *stubCore) DestroyAll(_ context.Context, reason string) error {
+	s.said(reason)
+	return nil
+}
 func (s *stubCore) Recover(ctx context.Context, _ string) (int, error) {
 	s.mu.Lock()
 	hold := s.recoverHold
@@ -113,7 +144,10 @@ func (s *stubCore) Recover(ctx context.Context, _ string) (int, error) {
 	}
 	return 1, nil
 }
-func (s *stubCore) NewRecoveryCode(context.Context, string) error { return nil }
+func (s *stubCore) NewRecoveryCode(_ context.Context, reason string) error {
+	s.said(reason)
+	return nil
+}
 func (s *stubCore) UnlockSettings(context.Context) (engine.UnlockSettings, error) {
 	return engine.UnlockSettings{RuleFormat: true, K: 1, Slots: [][]string{{"touchid"}}}, nil
 }
@@ -142,7 +176,9 @@ func (s *stubCore) Update(context.Context, string, string) (installer.Update, er
 		s.updateStarted <- struct{}{}
 		<-s.updateHold
 	}
-	return installer.Update{}, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.update, s.updateErr
 }
 func (s *stubCore) Approve(context.Context, string, string) error {
 	return s.approveErr
@@ -170,15 +206,27 @@ func (s *stubCore) Plan(ctx context.Context, _ installer.Source, vault string, _
 		<-ctx.Done()
 		return installer.InstallPlan{}, ctx.Err()
 	}
-	return installer.InstallPlan{ID: "azure-cli", Name: "Azure CLI", Vault: vault}, nil
+	s.mu.Lock()
+	plan := s.plan
+	s.mu.Unlock()
+	if plan.ID != "" {
+		plan.Vault = vault
+		return plan, nil
+	}
+	return installer.InstallPlan{ID: "azure-cli", Name: "Azure CLI", Vault: vault, Repository: bridge.OfficialRepository,
+		Optional: []installer.OptionalTool{{Name: "kubelogin"}}}, nil
 }
-func (s *stubCore) Install(_ context.Context, _ installer.InstallPlan, c installer.Choices, reason string) error {
+func (s *stubCore) Install(_ context.Context, plan installer.InstallPlan, c installer.Choices, reason string) error {
 	s.mu.Lock()
 	s.installReason, s.installChoices = reason, c
+	s.applied = append(s.applied, plan)
 	s.mu.Unlock()
 	return nil
 }
-func (s *stubCore) Remove(context.Context, string, string, string) error { return nil }
+func (s *stubCore) Remove(_ context.Context, _, _, reason string) error {
+	s.said(reason)
+	return nil
+}
 func (s *stubCore) PluginView(context.Context, string, string) (json.RawMessage, error) {
 	return json.RawMessage(`{"status":{"level":"ready","text":"ok"}}`), nil
 }

@@ -230,12 +230,12 @@ func TestControlTouchID(t *testing.T) {
 		t.Fatalf("create %v", got)
 	}
 	postJSON(t, f.URL()+"/__test/touchid", map[string]any{"answer": "approve"})
-	if got := wsCall(t, f, "u", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`); got["ok"] != true {
+	if got := wsCall(t, f, "u", "vault.unlock", `{"vault":"prod"}`); got["ok"] != true {
 		t.Fatalf("unlock %v", got)
 	}
 	reasons := getJSON(t, f.URL()+"/__test/touchid")
 	blob, _ := json.Marshal(reasons)
-	if !strings.Contains(string(blob), "unlock prod") {
+	if !strings.Contains(string(blob), "Unlock vault prod") {
 		t.Fatalf("reasons %s", blob)
 	}
 
@@ -243,11 +243,11 @@ func TestControlTouchID(t *testing.T) {
 		t.Fatalf("lock %v", got)
 	}
 	postJSON(t, f.URL()+"/__test/touchid", map[string]any{"answer": "cancel"})
-	if got := wsCall(t, f, "u2", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`); got["ok"] == true {
+	if got := wsCall(t, f, "u2", "vault.unlock", `{"vault":"prod"}`); got["ok"] == true {
 		t.Fatalf("cancel should refuse unlock: %v", got)
 	}
 	postJSON(t, f.URL()+"/__test/touchid", map[string]any{"answer": "timeout"})
-	if got := wsCall(t, f, "u3", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`); got["ok"] == true {
+	if got := wsCall(t, f, "u3", "vault.unlock", `{"vault":"prod"}`); got["ok"] == true {
 		t.Fatalf("timeout should refuse unlock: %v", got)
 	}
 }

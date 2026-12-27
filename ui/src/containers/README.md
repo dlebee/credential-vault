@@ -35,8 +35,10 @@ Unit tests mount `App` with `test/fake-bridge.js`. They do not open a window.
 - The footer shows **Waiting for <method>…** (the method requests ask, from
   the core's unlock settings; "authentication" when several are needed) only while a prompting action is
   in flight or `approval.pending` is active. Saving General settings does not.
-- `plugin.update` is one call that applies the update and asks for approval
-  itself. When the answer lists new hosts or tools, the screen shows them.
+- `plugin.update` applies the update and asks for approval itself. When the
+  update adds hosts or tools, the first call changes nothing and answers with
+  them and a `planId`; the screen shows them, and Update sends that `planId`
+  back, which applies the release that was shown.
   While it runs, the plugin's box shows its progress, the Update buttons are
   off, and the footer waits only while the prompt is up. **Update** is there
   only when `plugin.checkUpdate` says a newer release is out. Until then

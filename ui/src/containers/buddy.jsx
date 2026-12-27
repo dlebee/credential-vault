@@ -163,7 +163,7 @@ export function BuddyContainer({ vaults, listed, now, settings, reminder, onDism
     once(name, () => screen.run(
       "unlock",
       async () => {
-        await bridge.call("vault.unlock", { vault: name, reason: "unlock " + name });
+        await bridge.call("vault.unlock", { vault: name });
         await refreshVaults();
       }
     ), "open", true)();
