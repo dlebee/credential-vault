@@ -191,6 +191,7 @@ func (ins *Installer) Update(ctx context.Context, vault, id string) (Update, err
 		return Update{}, fmt.Errorf("installer: %s %s: %w", vault, id, ErrConflict)
 	}
 
+	plan.NewHosts, plan.NewTools = len(diff.NewHosts), len(diff.NewTools)
 	up := Update{Plan: plan, Diff: diff}
 	if diff.Asks() || !ins.quiet {
 		up.NeedsApproval = true

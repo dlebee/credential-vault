@@ -844,7 +844,7 @@ func TestScenarioBridgeParity(t *testing.T) {
 		t.Fatalf("second call %v", got)
 	}
 	reqs := h.Bio.Requests()
-	if want := "Update hello in vault prod: 1 new address"; len(reqs) != asked+1 || reqs[len(reqs)-1].Reason != want {
+	if want := "Update Hello in vault prod from 0.1.0 to 0.1.1: 1 new address"; len(reqs) != asked+1 || reqs[len(reqs)-1].Reason != want {
 		t.Fatalf("approval text %q, want %q", reqs[len(reqs)-1].Reason, want)
 	}
 	if recs, err := h.Engine.Installed("prod"); err != nil || len(recs) != 1 || recs[0].Version != "0.1.1" {

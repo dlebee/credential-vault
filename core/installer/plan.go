@@ -87,6 +87,10 @@ type InstallPlan struct {
 	// Replaces is the installed version this plan updates. Empty for a
 	// new install.
 	Replaces string
+	// NewHosts and NewTools count the network addresses and tools an
+	// update adds to what is installed. Zero for a new install.
+	NewHosts int
+	NewTools int
 
 	body *planBody
 }

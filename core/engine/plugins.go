@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dlebee/credential-vault/core/device"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/exports"
@@ -184,13 +186,43 @@ func pluginLabel(name, id string) string {
 	return name + " (" + id + ")"
 }
 
-// installText is the approval sentence of an install or an update.
+// installText is the approval sentence of an install or an update. The
+// display name is the plugin's own words, so it is quoted and followed by
+// the plugin id; a plugin that is not from the official repository is said
+// to be from where it comes; an update says what it adds.
 func installText(plan installer.InstallPlan, choices installer.Choices) string {
-	label := pluginLabel(plan.Name, plan.ID)
-	if plan.Replaces != "" {
-		return fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
+	label := plan.ID
+	switch name := promptName(plan.Name); {
+	case name == "":
+	case strings.EqualFold(name, plan.ID):
+		// The id in the plugin's own capitals: nothing to set apart.
+		label = name
+	default:
+		label = "“" + name + "” (" + plan.ID + ")"
 	}
-	text := fmt.Sprintf("Add %s %s to vault %s", label, plan.Version, plan.Vault)
+	var from string
+	switch {
+	case plan.Developer:
+		from = " from a folder on " + device.This
+	case plan.Repository != "" && !strings.EqualFold(plan.Repository, manifest.OfficialRepository):
+		from = " from " + promptName(plan.Repository)
+	}
+	if plan.Replaces != "" {
+		// An update comes from where the plugin was installed from.
+		text := fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
+		var adds []string
+		if plan.NewHosts > 0 {
+			adds = append(adds, countOf(plan.NewHosts, "new address", "new addresses"))
+		}
+		if plan.NewTools > 0 {
+			adds = append(adds, countOf(plan.NewTools, "new tool", "new tools"))
+		}
+		if len(adds) > 0 {
+			text += ": " + strings.Join(adds, ", ")
+		}
+		return text
+	}
+	text := fmt.Sprintf("Add %s %s to vault %s%s", label, plan.Version, plan.Vault, from)
 	// One approval covers the plugin and the optional tools chosen with
 	// it, so the sentence names them.
 	var chosen []string
@@ -204,6 +236,36 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 		text += " with " + strings.Join(chosen, " and ")
 	}
 	return text
+}
+
+func countOf(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
+
+// promptName makes a plugin's own words safe inside a quoted part of an
+// approval sentence: quotation marks become an apostrophe, anything not
+// printable a space, and it is cut to 60 characters.
+func promptName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case unicode.In(r, unicode.Pi, unicode.Pf) || r == '"' || r == '„' || r == '‚' || r == '＂':
+			b.WriteRune('\'')
+		case unicode.In(r, unicode.Cf, unicode.Mn, unicode.Me):
+		case unicode.IsSpace(r) || !unicode.IsPrint(r):
+			b.WriteRune(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	if rs := []rune(out); len(rs) > 60 {
+		out = strings.TrimSpace(string(rs[:59])) + "…"
+	}
+	return out
 }
 
 // Installed lists plugins in a vault.

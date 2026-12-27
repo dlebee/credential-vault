@@ -4,6 +4,7 @@ package engine_test
 
 import (
 	"context"
+	"github.com/dlebee/credential-vault/core/device"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,7 @@ const stubbornSource = `//go:build wasip1
 package main
 
 import (
+	"github.com/dlebee/credential-vault/core/device"
 	"encoding/base64"
 	"encoding/json"
 
@@ -409,7 +411,7 @@ func TestInstallAndRemoveWordTheirOwnApproval(t *testing.T) {
 		reqs := h.bio.Requests()
 		return reqs[len(reqs)-1].Reason
 	}
-	if got, want := last(), "Add Hello "+plan.Version+" to vault prod"; got != want {
+	if got, want := last(), "Add Hello "+plan.Version+" to vault prod from a folder on "+device.This; got != want {
 		t.Fatalf("install approval says %q, want %q", got, want)
 	}
 	h.approve(1)
