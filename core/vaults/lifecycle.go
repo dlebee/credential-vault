@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/ports/sealer"
@@ -151,24 +152,49 @@ func (m *Manager) DestroyAfter(ctx context.Context, name, reason string, approve
 		m.noteApproval(name, name, "destroy", err)
 		return fmt.Errorf("vaults: destroy %s: %w", name, err)
 	}
+	// What can still say no is asked before the hook: once the hook ran,
+	// the vault's machine is stopped.
+	m.mu.Lock()
+	_, err := loadVault(m.root, name)
+	if err == nil {
+		_, err = m.logger(name)
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	}
 	if approved != nil {
 		approved()
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, err := loadVault(m.root, name); err != nil {
-		return fmt.Errorf("vaults: destroy %s: %w", name, err)
-	}
-	if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy"}); err != nil {
+	// A failure from here on leaves a vault that is not removed and whose
+	// machine is stopped: it is locked, and shown as locked.
+	fail := func(err error) error {
+		m.lockAfterStop(name)
 		return err
 	}
-	m.clearWindow(name)
-	if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
-		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	if _, err := loadVault(m.root, name); err != nil {
+		return fail(fmt.Errorf("vaults: destroy %s: %w", name, err))
 	}
+	if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy"}); err != nil {
+		return fail(err)
+	}
+	if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
+		return fail(fmt.Errorf("vaults: destroy %s: %w", name, err))
+	}
+	m.clearWindow(name)
 	m.emit(Event{Kind: EventDestroyed, Name: name})
 	return nil
+}
+
+// lockAfterStop closes name's window, if it has one, after a destroy that
+// stopped its machine and then failed. The caller holds m.mu.
+func (m *Manager) lockAfterStop(name string) {
+	if m.windows[name] != nil {
+		_ = m.finishLock(name, "destroy-failed")
+	}
 }
 
 // DestroyAll removes every vault, the master key, the recovery wrap, and
@@ -209,24 +235,51 @@ func (m *Manager) DestroyAllAfter(ctx context.Context, reason string, approved f
 		m.noteApproval(installLog, "", "destroy-all", err)
 		return fmt.Errorf("vaults: destroy all: %w", err)
 	}
+	// What can still say no is asked before the hook: once the hook ran,
+	// every machine is stopped.
+	m.mu.Lock()
+	_, err = loadIdentity(m.root)
+	if err == nil {
+		_, err = listNames(m.root)
+	}
+	if err == nil {
+		_, err = m.logger(installLog)
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("vaults: destroy all: %w", err)
+	}
 	if approved != nil {
 		approved()
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A failure from here on leaves vaults that are not removed and whose
+	// machines are stopped: they are locked, and shown as locked.
+	fail := func(err error) error {
+		open := make([]string, 0, len(m.windows))
+		for name := range m.windows {
+			open = append(open, name)
+		}
+		sort.Strings(open)
+		for _, name := range open {
+			m.lockAfterStop(name)
+		}
+		return err
+	}
 	id, err = loadIdentity(m.root)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	names, err = listNames(m.root)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if id != nil && id.Sealer.ID != "" {
 		ref := sealer.KeyRef{ID: id.Sealer.ID, Label: id.Sealer.Label}
 		if err := m.sealer.Delete(ctx, ref); err != nil && !errors.Is(err, sealer.ErrUnknownKey) {
-			return fmt.Errorf("vaults: destroy all: delete sign-in key: %w", err)
+			return fail(fmt.Errorf("vaults: destroy all: delete sign-in key: %w", err))
 		}
 	}
 	if id != nil {
@@ -234,7 +287,7 @@ func (m *Manager) DestroyAllAfter(ctx context.Context, reason string, approved f
 		for _, r := range id.Methods {
 			if meth, ok := impl[r.Kind]; ok {
 				if err := meth.Forget(ctx, r); err != nil {
-					return fmt.Errorf("vaults: destroy all: delete %s key: %w", r.ID, err)
+					return fail(fmt.Errorf("vaults: destroy all: delete %s key: %w", r.ID, err))
 				}
 			}
 		}
@@ -244,13 +297,15 @@ func (m *Manager) DestroyAllAfter(ctx context.Context, reason string, approved f
 	for _, name := range names {
 		if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy-all"}); err != nil {
 			joined = errors.Join(joined, err)
+			m.lockAfterStop(name)
+			continue
+		}
+		if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
+			joined = errors.Join(joined, fmt.Errorf("vaults: destroy %s: %w", name, err))
+			m.lockAfterStop(name)
 			continue
 		}
 		m.clearWindow(name)
-		if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
-			joined = errors.Join(joined, fmt.Errorf("vaults: destroy %s: %w", name, err))
-			continue
-		}
 		m.emit(Event{Kind: EventDestroyed, Name: name})
 	}
 	if err := os.Remove(identityPath(m.root)); err != nil && !errors.Is(err, os.ErrNotExist) {
