@@ -1101,7 +1101,7 @@ private final class HostReviewPanel: NSPanel, NSWindowDelegate {
         delegate = self
 
         let s = ThemeSheet(width: 560)
-        s.header("\(plugin) in \(vault) asks to reach \(hosts.count) addresses")
+        s.header("\(plugin) asks to let vault \(vault) reach \(hosts.count) addresses")
         s.text("List \(fingerprint). The approval prompt will name this list next.", font: Theme.sans(12.5, .medium), color: Theme.accent, after: 8)
         s.scrollingText(hosts.joined(separator: "\n"), mono: true, height: 200, after: 14)
         s.label("\(plugin)'s own words (not checked by Credential Vault):")

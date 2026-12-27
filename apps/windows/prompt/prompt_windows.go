@@ -192,7 +192,7 @@ func (w *Windows) ReviewHosts(ctx context.Context, r port.HostReview) error {
 	if len(r.Hosts) == 1 {
 		count = "1 address"
 	}
-	d := w.dialog(560, "Review addresses", fmt.Sprintf("%s in %s asks to reach %s", r.Plugin, r.Vault, count), "")
+	d := w.dialog(560, "Review addresses", fmt.Sprintf("%s asks to let vault %s reach %s", r.Plugin, r.Vault, count), "")
 	d.add(&control{kind: kAccent, text: "List " + r.Fingerprint + ". The approval that follows names this list."})
 	d.add(&control{kind: kList, text: strings.Join(r.Hosts, "\r\n"), lines: min(max(len(r.Hosts), 3), 12)})
 	if s := strings.TrimSpace(r.Reason); s != "" {
