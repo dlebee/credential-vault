@@ -1059,6 +1059,17 @@ describe("screens", () => {
     ["a daemon", { newDaemons: ["relay"] }, "New daemons, which run in the vault: relay"],
     ["a file", { newExports: ["prod/config"] }, "New files it makes on your Mac: ~/.cv/exports/kubernetes/prod/config"],
     ["a channel", { newChannels: ["kubed/raw"] }, "New local ports or sockets: kubed/raw"],
+    ["a channel of a new daemon", { newDaemons: ["relay"], newChannels: ["relay/api (TCP port without TLS)"] }, "New local ports or sockets: relay/api (TCP port without TLS)"],
+    ["a port that stops using TLS", { openedChannels: ["kubed/api (TCP port without TLS)"] }, "Local ports or sockets made easier to reach: kubed/api (TCP port without TLS)"],
+    ["a runtime", { newRuntimes: ["python", "shell"] }, "New runtimes, shared by the tools in the vault: python, shell"],
+    ["a call other plugins may answer", { newAccepts: ["cv/kubernetes/v1/clusters"] }, "New calls other plugins may answer for it: cv/kubernetes/v1/clusters"],
+    ["a call it answers for another plugin", { newProvides: ["git: cv/git/v1/git-hosts"] }, "New calls it answers for other plugins: git: cv/git/v1/git-hosts"],
+    [
+      "a tool, with where it comes from",
+      { newTools: ["stern", "jq"], newToolSources: [{ name: "stern", source: "pin", url: "https://files.example.com/stern" }, { name: "jq", source: "github:jqlang/jq" }] },
+      "New tools: stern from pin (https://files.example.com/stern), jq from github:jqlang/jq",
+    ],
+    ["a name with something written out", { newExports: ["config<U+202E>fnoc"] }, "New files it makes on your Mac: ~/.cv/exports/kubernetes/config<U+202E>fnoc"],
     ["asking for hosts later", { dynamic: true }, "May ask for your approval to reach more hosts later."],
     [
       "a tool from another source",

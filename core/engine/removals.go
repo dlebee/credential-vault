@@ -22,7 +22,11 @@ import (
 //
 // The vault may be locked then, or the agent may fail. So the removal is
 // first written down here, outside the vault, and crossed out once the
-// agent has done it. What is still written down is done at the next unlock,
+// agent has done it. It is written before the plugin leaves the installed
+// list, so a removal cut short between the two is never forgotten; when
+// the removal then returns an error and the plugin is still installed, it
+// is crossed out again, so only a plugin that really was removed loses its
+// sign-in at the next unlock. What is still written down is done at the next unlock,
 // before any plugin starts: a copy of the plugin added in the meantime has
 // not signed in yet, and its own sign-in is never touched.
 //
@@ -140,13 +144,18 @@ func (e *Engine) writeRemovals(vault string, rec removals) error {
 	return nil
 }
 
-// noteRemoval writes down that id leaves vault.
-func (e *Engine) noteRemoval(vault, id string) {
+// noteRemoval writes down that id leaves vault. It reports whether this
+// call wrote it: false means an earlier removal of id is still written
+// down, and that one stays whatever becomes of this removal.
+func (e *Engine) noteRemoval(vault, id string) bool {
+	added := false
 	e.changeRemovals(vault, func(r *removals) {
 		if !slices.Contains(r.Plugins, id) {
 			r.Plugins = append(r.Plugins, id)
+			added = true
 		}
 	})
+	return added
 }
 
 // crossOutRemoval takes id off the record.

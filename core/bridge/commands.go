@@ -903,24 +903,46 @@ func (b *Bridge) applyShownUpdate(ctx context.Context, a updateArgs) (any, error
 	return res, nil
 }
 
-// updateView is the answer for up, with everything it adds.
+// updateView is the answer for up, with everything it adds. The names are
+// the plugin's own words and the page shows them as a list: each is made
+// safe to show first.
 func updateView(up installer.Update) updateResult {
 	d := up.Diff
+	withKind := func(names []string) []string {
+		out := make([]string, 0, len(names))
+		for _, name := range names {
+			item := shownText(name)
+			if kind := d.ChannelKinds[name]; kind != "" {
+				item += " (" + kind + ")"
+			}
+			out = append(out, item)
+		}
+		return out
+	}
+	sources := func(list []installer.ToolSource) []updateSource {
+		out := make([]updateSource, 0, len(list))
+		for _, s := range list {
+			out = append(out, updateSource{Name: shownText(s.Name), Source: shownText(s.Source), URL: shownText(s.URL)})
+		}
+		return out
+	}
 	res := updateResult{
-		NewHosts:    append([]string{}, d.NewHosts...),
-		NewTools:    make([]string, 0, len(d.NewTools)),
-		NewDaemons:  append([]string{}, d.NewDaemons...),
-		NewExports:  append([]string{}, d.NewExports...),
-		NewChannels: append([]string{}, d.NewChannels...),
-		NewSources:  make([]updateSource, 0, len(d.NewSources)),
-		Dynamic:     d.DynamicOn,
-		Version:     up.Plan.Version,
+		NewHosts:       shownList(d.NewHosts),
+		NewTools:       make([]string, 0, len(d.NewTools)),
+		NewToolSources: sources(d.NewToolSources),
+		NewDaemons:     shownList(d.NewDaemons),
+		NewExports:     shownList(d.NewExports),
+		NewChannels:    withKind(d.NewChannels),
+		OpenedChannels: withKind(d.OpenedChannels),
+		NewRuntimes:    shownList(d.NewRuntimes),
+		NewAccepts:     shownList(d.NewAccepts),
+		NewProvides:    shownList(d.NewProvides),
+		NewSources:     sources(d.NewSources),
+		Dynamic:        d.DynamicOn,
+		Version:        up.Plan.Version,
 	}
 	for _, t := range d.NewTools {
-		res.NewTools = append(res.NewTools, t.Name)
-	}
-	for _, s := range d.NewSources {
-		res.NewSources = append(res.NewSources, updateSource{Name: s.Name, Source: s.Source, URL: s.URL})
+		res.NewTools = append(res.NewTools, shownText(t.Name))
 	}
 	return res
 }

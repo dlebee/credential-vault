@@ -188,10 +188,22 @@ type updateResult struct {
 	NewTools []string `json:"newTools"`
 	// NewDaemons are programs it adds in the vault, NewExports files it
 	// adds under this plugin's exports, NewChannels ("daemon/channel") the
-	// local ports and sockets it adds to a program that was there.
+	// local ports and sockets it adds, those of a new program included.
 	NewDaemons  []string `json:"newDaemons"`
 	NewExports  []string `json:"newExports"`
 	NewChannels []string `json:"newChannels"`
+	// NewToolSources says where each of NewTools comes from.
+	NewToolSources []updateSource `json:"newToolSources"`
+	// OpenedChannels are local ports and sockets that were there and get
+	// easier to reach: a socket that becomes a TCP port, or a TCP port
+	// that stops using TLS. Like NewChannels, each says what it now is.
+	OpenedChannels []string `json:"openedChannels"`
+	// NewRuntimes are shared runtimes it adds in the vault.
+	NewRuntimes []string `json:"newRuntimes"`
+	// NewAccepts are calls it lets other plugins answer for it, and
+	// NewProvides calls it answers for other plugins.
+	NewAccepts  []string `json:"newAccepts"`
+	NewProvides []string `json:"newProvides"`
 	// NewSources are installed tools it takes from another source.
 	NewSources []updateSource `json:"newSources"`
 	// Dynamic: it may now ask to reach more hosts later.

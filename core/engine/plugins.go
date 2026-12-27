@@ -145,12 +145,13 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 	reason = fmt.Sprintf("Remove %s from vault %s", pluginLabel(e.checkedName(vault, id), id), vault)
 	// Touch ID first. The plugin is stopped only once removal is approved.
 	defer e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "done"})
+	noted := false
 	stop := func() {
 		// Approved: the UI swaps "Waiting for Touch ID" for "Removing…".
 		e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "removing"})
 		// Written down first: a removal that is cut short here is finished
 		// at the next unlock.
-		e.noteRemoval(vault, id)
+		noted = e.noteRemoval(vault, id)
 		e.uninstallHook(ctx, vault, id, m)
 		var machine vm.Machine
 		if sess := e.session(vault); sess != nil {
@@ -164,6 +165,13 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 		e.setPortWarnings(vault, id, nil)
 	}
 	if err := e.installer.RemoveAfter(ctx, vault, id, reason, stop); err != nil {
+		// The plugin was not removed: what this call wrote down is crossed
+		// out, or the next unlock would delete the sign-in and data of a
+		// plugin that is still installed.
+		if noted && e.stillInstalled(vault, id) {
+			e.crossOutRemoval(vault, id)
+			e.setRemovalWarning(vault, id, "")
+		}
 		return err
 	}
 	if m != nil {
@@ -185,6 +193,17 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)
 	return nil
+}
+
+// stillInstalled reports whether a removal that returned an error left id
+// installed in vault. Only a list that can be read and does not name the
+// plugin says it is gone.
+func (e *Engine) stillInstalled(vault, id string) bool {
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(recs, func(r installer.Record) bool { return r.ID == id })
 }
 
 // pluginLabel is how an approval or a prompt names a plugin: its display
@@ -273,11 +292,12 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 // updateText is the approval sentence of an update: what it adds, with up
 // to namedAddresses addresses by name, then in counts whatever else is
 // new. When all of it is longer than an approval may be, fewer addresses
-// are named, so the counts are never what is left out. An update comes
-// from where the plugin was installed from, so that is not said again.
+// are named, and then the counts are said in fewer words, so the counts
+// are never what is left out. An update comes from where the plugin was
+// installed from, so that is not said again.
 func updateText(plan installer.InstallPlan, label string) string {
 	var text string
-	for named := namedAddresses; named >= 0; named-- {
+	for named := namedAddresses; named >= -1; named-- {
 		text = fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
 		var adds []string
 		if plan.InstalledChanged {
@@ -286,7 +306,7 @@ func updateText(plan installer.InstallPlan, label string) string {
 			adds = append(adds, "the installed copy was changed on "+device.This)
 		}
 		if plan.NewHosts > 0 {
-			adds = append(adds, newAddresses(plan.NewHosts, plan.NewHostNames, named))
+			adds = append(adds, newAddresses(plan.NewHosts, plan.NewHostNames, max(named, 0)))
 		}
 		if plan.NewTools > 0 {
 			adds = append(adds, countOf(plan.NewTools, "new tool", "new tools"))
@@ -294,7 +314,11 @@ func updateText(plan installer.InstallPlan, label string) string {
 		if len(adds) > 0 {
 			text += ": " + strings.Join(adds, ", ")
 		}
-		if also := plan.Diff.Also(); also != "" {
+		also := plan.Diff.Also()
+		if named < 0 {
+			also = plan.Diff.AlsoShort()
+		}
+		if also != "" {
 			text += ". " + also
 		}
 		if utf8.RuneCountInString(text) <= biometric.MaxReasonLen {

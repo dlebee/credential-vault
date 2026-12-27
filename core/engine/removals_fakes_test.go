@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/dlebee/credential-vault/core/fakes/testhome"
 	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
 	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/guest/agent"
 	"github.com/dlebee/credential-vault/guest/supervisor"
@@ -316,6 +318,131 @@ func TestAddedAgainAfterARemovalThatCouldNotFinish(t *testing.T) {
 	h.unlock()
 	if !h.has(azTokens) {
 		t.Fatal("the new sign-in was deleted")
+	}
+}
+
+// failRemoval makes the next approved removal return an error once the
+// person has approved it: spoil runs while the prompt is up.
+func (h *removalHarness) failRemoval(spoil func()) error {
+	h.t.Helper()
+	if err := h.bio.SetOnPrompt(func(req biometric.Request) {
+		if strings.HasPrefix(req.Reason, "Remove ") {
+			spoil()
+		}
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	h.approve(1)
+	err := h.eng.Remove(context.Background(), "prod", "azure-cli", "")
+	if serr := h.bio.SetOnPrompt(nil); serr != nil {
+		h.t.Fatal(serr)
+	}
+	if err == nil {
+		h.t.Fatal("the removal did not fail")
+	}
+	return err
+}
+
+// unreadableList puts a folder where the vault's installed list is, and
+// returns what puts the list back.
+func (h *removalHarness) unreadableList() (spoil, restore func()) {
+	idx := filepath.Join(h.root, "plugins", "prod", "installed.json")
+	spoil = func() {
+		_ = os.Rename(idx, idx+".aside")
+		_ = os.Mkdir(idx, 0o700)
+	}
+	restore = func() {
+		h.t.Helper()
+		_ = os.Remove(idx)
+		if err := os.Rename(idx+".aside", idx); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return spoil, restore
+}
+
+func (h *removalHarness) installedIDs() []string {
+	h.t.Helper()
+	recs, err := h.eng.Installed("prod")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	ids := []string{}
+	for _, r := range recs {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
+// A removal from a locked vault that is approved and then fails leaves the
+// plugin installed with its sign-in and data: the next unlock deletes
+// nothing of it, and the header does not say it was removed.
+func TestFailedRemoveFromALockedVaultKeepsTheSignIn(t *testing.T) {
+	h := newRemovalHarness(t)
+	h.write(azTokens, "x")
+	h.write(azData, "x")
+	h.lock()
+	spoil, restore := h.unreadableList()
+	h.failRemoval(spoil)
+	restore()
+	if got := h.installedIDs(); !slices.Equal(got, []string{"azure-cli"}) {
+		t.Fatalf("installed after the failed removal: %v", got)
+	}
+	if w := h.warnings(); w != "" {
+		t.Fatalf("warning after a removal that failed: %q", w)
+	}
+	h.unlock()
+	if !h.has(azTokens) || !h.has(azData) {
+		t.Fatal("the next unlock deleted the sign-in or data of a plugin that is still installed")
+	}
+	if got := h.causes(engine.KindDataDeleted); got != "" {
+		t.Fatalf("activity log: %q", got)
+	}
+}
+
+// A failed removal does not cross out an earlier one: the copy removed
+// before still loses its sign-in at the next unlock.
+func TestFailedRemoveKeepsAnEarlierRemoval(t *testing.T) {
+	h := newRemovalHarness(t)
+	h.write(azTokens, "old")
+	h.lock()
+	h.remove()
+	h.add()
+	spoil, restore := h.unreadableList()
+	h.failRemoval(spoil)
+	restore()
+	h.unlock()
+	if h.has(azTokens) {
+		t.Fatal("the copy added again started with the removed one's sign-in")
+	}
+	if got := h.causes(engine.KindDataDeleted); got != "azure-cli added again" {
+		t.Fatalf("activity log: %q", got)
+	}
+}
+
+// A removal that returns an error after the plugin left the installed list
+// is still a removal: its sign-in is deleted at the next unlock.
+func TestRemoveThatFailsAfterThePluginIsGoneIsNotForgotten(t *testing.T) {
+	h := newRemovalHarness(t)
+	h.write(azTokens, "x")
+	h.lock()
+	held := filepath.Join(h.root, "plugins", "prod", "azure-cli", "held")
+	t.Cleanup(func() { _ = os.Chmod(held, 0o700) })
+	h.failRemoval(func() {
+		// The plugin's folder on this computer cannot be deleted.
+		_ = os.Mkdir(held, 0o700)
+		_ = os.WriteFile(filepath.Join(held, "file"), []byte("x"), 0o600)
+		_ = os.Chmod(held, 0o500)
+	})
+	if got := h.installedIDs(); len(got) != 0 {
+		t.Skipf("the removal failed before the plugin left the list: %v", got)
+	}
+	h.unlock()
+	if h.has(azTokens) {
+		t.Fatal("a removed plugin's sign-in is still there after the next unlock")
+	}
+	if got := h.causes(engine.KindDataDeleted); got != "azure-cli unlock" {
+		t.Fatalf("activity log: %q", got)
 	}
 }
 

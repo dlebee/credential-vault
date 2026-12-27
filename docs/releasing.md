@@ -1,21 +1,35 @@
 # Releasing
 
-A release is the official plugins first, then the app. A release build of the app bundles no plugins: it installs each official plugin from that plugin's own GitHub release in this repository and checks it against `SHA256SUMS` and the digests pinned in its `cvplugin.yaml`.
+A release goes in this order:
 
-## 1. The plugins
+1. the throwaway browser's image, only when its `VERSION` changed;
+2. the apps, for macOS and for Windows;
+3. the official plugins whose code changed.
 
-For each official plugin whose code changed, set `version:` in `plugins/<id>/cvplugin.yaml`, merge, then push a tag `plugins/<id>/v<version>`:
+The apps come before the plugins. A release build of the app bundles no plugins: it installs each official plugin from that plugin's own GitHub release in this repository and checks it against `SHA256SUMS` and the digests pinned in its `cvplugin.yaml`. So a published plugin reaches every installed app at once, old ones included, and the app is the part that must already be right when it does.
+
+For this release that matters. Until now, updating a plugin in an open vault deleted what that plugin had stored there (stored tokens and SSH keys, clusters, a tool's login). The fix is in the vault's agent, which is part of the app's image, not in a plugin. A plugin update published first would delete that data for everyone who clicks Update before they update the app. Publish the apps, give people the update, then publish the plugins.
+
+The first builds of a new app install the plugin versions published before it, so a new app must work with the plugins that are already out. When a plugin release needs something only a newer app has, set `minApp` in its manifest (see below).
+
+## 1. The throwaway browser's image
+
+Only when `apps/macos/images/loginbox/VERSION` changed. `core/boximage.Version` must say the same version (a test checks it): it is the image the app asks for. Push a tag named `loginbox/v<version>`:
 
 ```sh
-git tag plugins/git/v0.1.0
-git push origin plugins/git/v0.1.0
+git tag loginbox/v0.1.1
+git push origin loginbox/v0.1.1
 ```
 
-The `release-plugin` workflow checks that the tag's version matches the manifest, runs `make -C plugins/<id> dist` twice and fails unless both builds are byte-identical, checks `SHA256SUMS` (every file listed, nothing extra, no placeholder digest left), and publishes the files as the release's assets. Plugin releases are never marked Latest, so the repository's Latest release stays the app.
+The `release-loginbox` workflow checks that the tag, `VERSION` and `core/boximage.Version` agree, keeps a copy of the locked Alpine packages in a release of their own (`loginbox-deps-<hash>`), then builds the image for both processors side by side. Each one is built twice and fails unless both builds are byte for byte the same, is packaged once, and the package is checked with the app's own fetcher. When both pass it publishes two releases: `loginbox/v<version>` (Apple silicon) and `loginbox-amd64/v<version>` (Intel Macs and Windows). Neither is marked Latest.
 
-The official plugins are kubernetes, azure-cli, github-cli, git, digitalocean, linode and wrangler.
+This comes before the apps because an app only uses the image of its own version: an installed image of another version counts as not installed, and until the new one is published the "Open in a throwaway browser" button answers "This version of the throwaway browser is not published yet."
 
-## 2. The app
+To try the workflow, push a tag like `loginbox/v0.1.1-rc.1`. It publishes prereleases that no app asks for. See `apps/macos/images/loginbox/README.md` for the image itself.
+
+## 2. The apps
+
+### macOS
 
 Push a tag named `macos/v<version>`:
 
@@ -35,7 +49,9 @@ When both pass, it publishes one GitHub Release with a `.dmg` and a `.zip` for e
 
 To try a release first, push a tag like `macos/v0.11.0-rc.1`. It can point at a pull request's branch. It publishes the same files as a prerelease, which is never marked Latest.
 
-## 3. The Windows app
+The build installs no plugin and reads no plugin release, so it does not need the new plugin versions to exist.
+
+### Windows
 
 Push a tag named `windows/v<version>`; `windows/v0.1.0-rc.1`, also on a pull request's branch, publishes a prerelease:
 
@@ -46,9 +62,28 @@ git push origin windows/v0.1.0
 
 The `release-windows` workflow tests and builds the app, checks that no plugins and no test hooks are in it, signs its three programs with Azure Trusted Signing, packs them in an `.msi` and signs that too, and publishes it with a `.zip` and `SHA256SUMS`. An MSI knows only numbers: `0.2.0-rc.1` installs as 0.2.0, and the real 0.2.0 replaces it. It is never marked Latest: that stays the Mac app's release. The runners cannot start VMs, so first run the `vmtest` tests on a PC (`apps/windows/README.md`).
 
+## 3. The plugins
+
+For each official plugin whose code changed, set `version:` in `plugins/<id>/cvplugin.yaml`, merge, then push a tag `plugins/<id>/v<version>`:
+
+```sh
+git tag plugins/git/v0.1.0
+git push origin plugins/git/v0.1.0
+```
+
+The `release-plugin` workflow checks that the tag's version matches the manifest, runs `make -C plugins/<id> dist` twice and fails unless both builds are byte-identical, checks `SHA256SUMS` (every file listed, nothing extra, no placeholder digest left), and publishes the files as the release's assets. Plugin releases are never marked Latest, so the repository's Latest release stays the app.
+
+The official plugins are kubernetes, azure-cli, github-cli, git, digitalocean, linode and wrangler.
+
+### `minApp`
+
+`minApp` in a manifest is one version number. The installer compares it with the version of the app that is running, whichever app that is, and an older app refuses the install or the update and says to update Credential Vault first. A development build skips the check.
+
+The Mac app and the Windows app count their versions separately (the Mac app is at 0.16, the Windows app at 0.3), and both pass their own number to the same check. So one `minApp` cannot ask for a Mac version and a Windows version at once: `minApp: "0.9.0"` means Mac app 0.9.0 or newer, and it also means that no Windows app before a Windows 0.9.0 installs that release. Git and Kubernetes carry `minApp: "0.9.0"` today. Check both apps' numbers before setting or raising it.
+
 ## Checking the published plugins
 
-The manual `test-release-install` workflow (Actions → Run workflow) installs every official plugin from its GitHub release download, the way the app does, with emulated Touch ID. Run it after publishing plugins and before tagging the app.
+The manual `test-release-install` workflow (Actions → Run workflow) installs every official plugin from its GitHub release download, the way the app does, with emulated Touch ID. Nothing under test is built there: it reads what is published. Run it after step 3, from the branch the apps were tagged from: it then shows that the released apps' engine installs the plugin versions that were just published. It no longer comes before the app's tag, so it cannot hold an app release back; what it can catch is a plugin release to fix with a new plugin version.
 
 ## One-time setup (owner only)
 

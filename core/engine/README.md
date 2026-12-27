@@ -95,8 +95,13 @@ e.ApprovalDone("prod")
   its tool's sign-in, after the plugin's own `uninstall`. From a locked vault,
   or when that fails, it stays written down in `vaults/<vault>/removals.json`
   (with a MAC) and is done at the next unlock before any plugin starts; the
-  vault's header says so until then. Without a record that can be believed,
-  that unlock clears what every plugin that is not installed left.
+  vault's header says so until then. The removal is written down before the
+  plugin leaves the installed list and crossed out again when the removal
+  returns an error and the plugin is still installed, so only a plugin that
+  really was removed loses its sign-in at the next unlock. Without a record
+  that can be believed, that unlock clears what every plugin that is not
+  installed left. The first unlock after the app update that brought this
+  record does the same once, for vaults made before it.
 - Removing a plugin, or destroying a vault, removes that vault's exported
   files. When other vaults still have the plugin, shared files are rebuilt
   with the merge of one that is open; when none is open, shared files are

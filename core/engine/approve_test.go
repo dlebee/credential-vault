@@ -117,6 +117,33 @@ func TestUpdateApprovalFits(t *testing.T) {
 	}
 }
 
+// An update that adds one of every kind says each in its approval. When
+// the sentence would be longer than an approval may be, the address is
+// counted, not named, and the counts are said in fewer words: none is
+// left out.
+func TestUpdateApprovalCountsEveryKind(t *testing.T) {
+	plan := installer.InstallPlan{ID: "kubernetes", Name: "Kubernetes", Vault: "prod", Version: "0.4.0", Replaces: "0.3.1",
+		NewHosts: 1, NewHostNames: []string{"a.example:443"}, NewTools: 1}
+	plan.Diff = installer.UpdateDiff{NewDaemons: []string{"a"}, NewExports: []string{"b"}, NewChannels: []string{"a/c"},
+		OpenedChannels: []string{"d/e"}, NewRuntimes: []string{"shell"}, NewAccepts: []string{"f"}, NewProvides: []string{"g"}}
+	got := installText(plan, installer.Choices{})
+	want := "Update Kubernetes in vault prod from 0.3.1 to 0.4.0: new address a.example:443, 1 new tool. It also adds 1 program in the vault, 1 file on " + device.This +
+		", 1 local port or socket, 1 runtime and 2 calls between plugins and makes 1 local port or socket easier to reach"
+	if got != want {
+		t.Fatalf("approval says %q, want %q", got, want)
+	}
+	plan.Diff.NewSources, plan.Diff.DynamicOn = []installer.ToolSource{{Name: "h"}}, true
+	got = installText(plan, installer.Choices{})
+	want = "Update Kubernetes in vault prod from 0.3.1 to 0.4.0: 1 new address, 1 new tool. Also new: 1 program, 1 file, 1 port or socket, 1 runtime, " +
+		"2 calls between plugins, 1 port or socket easier to reach, 1 tool from another source, more addresses later"
+	if got != want {
+		t.Fatalf("approval says %q, want %q", got, want)
+	}
+	if n := utf8.RuneCountInString(got); n > biometric.MaxReasonLen {
+		t.Fatalf("%d characters", n)
+	}
+}
+
 // Whatever a plugin is called, the box takes its title and label, and both
 // keep the id.
 func TestLoginBoxTitleAndLabelKeepTheID(t *testing.T) {

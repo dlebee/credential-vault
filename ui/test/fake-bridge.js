@@ -432,7 +432,21 @@ export function createFakeBridge(overrides = {}) {
         // As the bridge: an update that asks for anything new changes nothing
         // on the first call and answers with a planId; the second call,
         // with that planId, applies it.
-        const asks = { newHosts: [], newTools: [], newDaemons: [], newExports: [], newChannels: [], newSources: [], dynamic: false, ...state.updateAsks };
+        const asks = {
+          newHosts: [],
+          newTools: [],
+          newToolSources: [],
+          newDaemons: [],
+          newExports: [],
+          newChannels: [],
+          openedChannels: [],
+          newRuntimes: [],
+          newAccepts: [],
+          newProvides: [],
+          newSources: [],
+          dynamic: false,
+          ...state.updateAsks,
+        };
         const adds = asks.dynamic || Object.values(asks).some((v) => Array.isArray(v) && v.length > 0);
         if (args.planId) {
           if (args.planId !== state.updatePlan) throw new Error("unknown plan");
