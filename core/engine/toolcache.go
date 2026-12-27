@@ -41,6 +41,7 @@ func (e *Engine) cached(sum string) []byte {
 	if dir == "" || !validSum(sum) {
 		return nil
 	}
+	e.dropURLNotes()
 	body, err := os.ReadFile(filepath.Join(dir, sum))
 	if err != nil {
 		return nil
@@ -63,6 +64,7 @@ func (e *Engine) keep(body []byte) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
+	e.dropURLNotes()
 	sum := sha256.Sum256(body)
 	name := hex.EncodeToString(sum[:])
 	dst := filepath.Join(dir, name)

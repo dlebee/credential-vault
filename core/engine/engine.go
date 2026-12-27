@@ -197,6 +197,9 @@ type Engine struct {
 	// refresh lists vaults whose rules are refreshed from their checked
 	// manifests at the next unlock (dev builds, see RefreshRules).
 	refresh map[string]bool
+	// urls remembers which body each downloaded URL gave during this run.
+	urls         urlMemo
+	urlNotesOnce sync.Once
 }
 
 type session struct {
