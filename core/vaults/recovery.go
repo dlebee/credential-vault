@@ -293,6 +293,11 @@ func (m *Manager) Recover(ctx context.Context, code, method string) error {
 		rollback()
 		return fmt.Errorf("vaults: recover: %w", err)
 	}
+	// The new method's record was made here, a moment ago.
+	if err := m.vouch(&next.Methods[0]); err != nil {
+		rollback()
+		return fmt.Errorf("vaults: recover: %w", err)
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

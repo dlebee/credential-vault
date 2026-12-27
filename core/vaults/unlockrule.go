@@ -23,7 +23,7 @@ func (m *Manager) unwrapMaster(ctx context.Context, id *identityDisk, reason str
 		}
 		return master, nil
 	}
-	plain, err := m.sealer.Unwrap(ctx, id.Sealer.ref(), id.Master, reason)
+	plain, err := sealerUnwrap(ctx, m.sealer, MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: id.Sealer}, id.Master, reason, m.noteProved)
 	if err != nil {
 		return nil, err
 	}

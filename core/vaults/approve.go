@@ -53,10 +53,14 @@ type ApprovalConfirm func(ctx context.Context, vault, reason, method string) err
 //     old rule.
 //   - Each approval is audited with its target vault and the methods that
 //     answered; an approval that cannot be audited is refused.
-//   - Before the move to the rule format, Touch ID approves, as before.
-//     Once this Manager has seen the rule format it never falls back: an
-//     identity.json that is gone or back in the earlier format (other than
-//     by DestroyAll or the restore of the kept copy) refuses approvals.
+//   - Before the move to the rule format, Touch ID approves, as before,
+//     until the first approval that opens the master key. From then on a
+//     file in that format is checked like any other (same key, the rule
+//     the app holds it to). Once this Manager has seen the rule format it
+//     never falls back: an identity.json that is gone or back in the
+//     earlier format (other than by DestroyAll) refuses approvals.
+//   - An installation whose settings have not been confirmed yet (see
+//     ErrNeedsTrust) approves nothing but that confirmation.
 //
 // Results: Approved when the rule is met; Cancelled when it is not and a
 // method was declined; Unavailable when it is not and no method could be
@@ -88,12 +92,29 @@ func (a ruleApprover) Approve(ctx context.Context, req biometric.Request) (biome
 		if m.ruledSeen.Load() {
 			return biometric.Unavailable, nil
 		}
-		if m.touchApprover == nil {
+		m.mu.Lock()
+		held := m.rulePin != nil
+		m.mu.Unlock()
+		// Touch ID alone answers only for an installation in the format
+		// before rules that this app has opened no key for yet. Once a
+		// state key is in memory or a rule is held to, a file in that
+		// format goes through the same checks as any other: the key it
+		// opens must be the one in use and it must be what the app holds
+		// identity.json to. Otherwise putting such a file in place would
+		// turn every approval into one Touch ID touch.
+		if !held && !m.keys.HasKey() {
+			if m.touchApprover == nil {
+				return biometric.Unavailable, nil
+			}
+			return m.touchApprover.Approve(ctx, req)
+		}
+		if id == nil {
+			// The installation this app opened a key for is gone.
 			return biometric.Unavailable, nil
 		}
-		return m.touchApprover.Approve(ctx, req)
+	} else {
+		m.ruledSeen.Store(true)
 	}
-	m.ruledSeen.Store(true)
 	master, used, err := m.approveMaster(ctx, id, req.Vault, req.Reason)
 	if err == nil {
 		same, known := m.keys.Matches(master)
@@ -135,6 +156,10 @@ func (a ruleApprover) Approve(ctx context.Context, req biometric.Request) (biome
 	case errors.Is(err, ErrRuleNotMet) && errors.Is(err, sealer.ErrNotApproved):
 		return biometric.Cancelled, nil
 	case errors.Is(err, ErrRuleNotMet):
+		return biometric.Unavailable, nil
+	case !id.ruled() && errors.Is(err, sealer.ErrNotApproved):
+		return biometric.Cancelled, nil
+	case !id.ruled() && (unavailable(err) || errors.Is(err, sealer.ErrKeyInvalidated)):
 		return biometric.Unavailable, nil
 	}
 	return "", err

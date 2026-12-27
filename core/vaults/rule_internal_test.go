@@ -74,7 +74,7 @@ func newRuleEnv(t *testing.T, ids ...string) *ruleEnv {
 			t.Fatal(err)
 		}
 		env.appr[id], env.encl[id] = a, e
-		env.recs = append(env.recs, MethodRecord{ID: id, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}})
+		env.recs = append(env.recs, MethodRecord{ID: id, Kind: MethodTouchID, Key: refDisk(ref)})
 	}
 	env.impl = map[string]Method{MethodTouchID: mu}
 	return env

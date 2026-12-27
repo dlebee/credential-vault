@@ -34,7 +34,7 @@ func (r *rig) forgeIdentity() []byte {
 	}
 	base := identityDisk{Created: r.m.now(), Recovery: rec, StateMark: r.identity().StateMark}
 	id, err := r.m.ruleIdentity(ctxb, base,
-		[]MethodRecord{{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}},
+		[]MethodRecord{{ID: MethodTouchID, Kind: MethodTouchID, Key: refDisk(ref)}},
 		master, 1, touchIDOnly())
 	if err != nil {
 		r.t.Fatal(err)
@@ -111,8 +111,10 @@ func TestApproveRefusesAnIdentityThatOpensAnotherKey(t *testing.T) {
 	if err := r.m.approve(ctxb, "dev", "Keep dev open"); !errors.Is(err, ErrNotApproved) {
 		t.Fatalf("manager approval with a swapped identity.json: %v", err)
 	}
-	// The approval that trusts files as they are is held to the same key.
-	if err := r.m.ApproveWithMaster(ctxb, "Trust the files"); !errors.Is(err, statemac.ErrOtherKey) {
+	// The approval that trusts files as they are does not take it either:
+	// its rule is not the one this app holds identity.json to.
+	p := r.touch.count()
+	if err := r.m.ApproveWithMaster(ctxb, "Trust the files"); !errors.Is(err, errRuleNotHeld) || r.touch.count() != p {
 		t.Fatalf("trusting with a swapped identity.json: %v", err)
 	}
 	if err := r.m.VerifyVault("dev"); err != nil {
@@ -438,15 +440,32 @@ func TestAnEarlierRuleIsRefused(t *testing.T) {
 		t.Fatalf("still refused: %v", got)
 	}
 
-	// Or the person trusts the files as they are (Trust changed files).
+	// Trusting the files as they are (Trust changed files) does not make
+	// the earlier rule count either while the app runs: the approval would
+	// be given under the very rule in question. Nobody is asked.
 	r.write("identity.json", earlier)
-	if err := r.m.ApproveWithMaster(ctxb, "Trust the files"); err != nil {
-		t.Fatal(err)
+	touches := r.touch.count()
+	if err := r.m.ApproveWithMaster(ctxb, "Trust the files"); !errors.Is(err, errRuleNotHeld) {
+		t.Fatalf("trusting the earlier rule: %v", err)
 	}
-	if _, err := r.m.AdoptVaults(); err != nil {
-		t.Fatal(err)
+	info, err := r.m.TrustInfo()
+	if err != nil || !info.Held || info.Rule != "Touch ID only" {
+		t.Fatalf("trust info: %+v %v", info, err)
 	}
-	r.mustUnlock("dev")
+	if err := r.m.ApproveTrust(ctxb, "", "Trust the files. Unlock rule: "+info.Rule, info); !errors.Is(err, errRuleNotHeld) {
+		t.Fatalf("trusting the earlier rule: %v", err)
+	}
+	if r.touch.count() != touches {
+		t.Fatal("a prompt was shown for a rule that cannot be trusted here")
+	}
+	if _, err := r.unlock("dev"); !statemac.IsRefused(err) {
+		t.Fatalf("unlock under the earlier rule, after trusting was refused: %v", err)
+	}
+	// The stricter rule can be trusted: it is the one in use.
+	r.write("identity.json", stricter)
+	if info, err = r.m.TrustInfo(); err != nil || info.Rule != "Touch ID and testkey" {
+		t.Fatalf("trust info: %+v %v", info, err)
+	}
 }
 
 // The record covers what opens the master key and nothing else: a new
@@ -471,9 +490,10 @@ func TestTheRuleRecordLeavesNamesAndPreferencesFree(t *testing.T) {
 	}
 }
 
-// An installation that MACs its files but has no rule record yet (made
-// before records existed) gets one at its first approval, once. An
-// identity.json without one is refused after that.
+// An installation with no vault yet and no rule record (made before
+// records existed) gets one at its first approval. Once it has vaults, an
+// identity.json without a record never gets one without the person being
+// asked: the rule is not accepted, and no record is written.
 func TestTheFirstRuleRecordIsMadeOnce(t *testing.T) {
 	r := newRig(t)
 	r.setupV1()
@@ -498,11 +518,14 @@ func TestTheFirstRuleRecordIsMadeOnce(t *testing.T) {
 	}
 	// The rule is the one this app accepted: it still opens.
 	r.mustUnlock("dev")
-	// A newly started app goes by the file, and the install log remembers
-	// there was a record.
+	// A newly started app goes by the file: there are vaults now, so the
+	// unlock leaves the installation waiting for the person's answer.
 	r.m = r.open()
-	if _, err := r.unlock("dev"); !statemac.IsRefused(err) || !errors.Is(err, statemac.ErrMissing) {
+	if _, err := r.unlock("dev"); err != nil {
 		t.Fatalf("unlock with the record removed: %v", err)
+	}
+	if r.m.keys.Adopted() {
+		t.Fatal("an installation without a rule record counts as adopted")
 	}
 	if r.identity().RuleMAC != "" {
 		t.Fatal("a second first record was made")

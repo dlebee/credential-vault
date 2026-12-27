@@ -224,7 +224,7 @@ func (m *Manager) enrolAlone(ctx context.Context, base identityDisk, kind string
 		if err != nil {
 			return nil, nil, fmt.Errorf("create sign-in key: %w", err)
 		}
-		rec = MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}
+		rec = MethodRecord{ID: MethodTouchID, Kind: MethodTouchID, Key: refDisk(ref)}
 	} else {
 		e, ok := m.methods()[kind].(Enroller)
 		if !ok {
@@ -284,10 +284,24 @@ func (m *Manager) enrolAlone(ctx context.Context, base identityDisk, kind string
 // finishWrite is the end of setup: the state key, identity.json, the audit
 // entry. It is the same whether setup ends at once or when the wizard does.
 func (m *Manager) finishWrite(stored *identityDisk, master []byte, p *pendingSetup, rollback func()) error {
+	// An installation that appeared while the wizard was open is left
+	// alone, and so is the keyring: nothing of this setup is kept.
+	m.mu.Lock()
+	cur, err := loadIdentity(m.root)
+	m.mu.Unlock()
+	if err != nil {
+		rollback()
+		return err
+	}
+	if cur != nil {
+		rollback()
+		return fmt.Errorf("vaults: setup: %w", ErrExists)
+	}
 	// A new installation MACs its state files from the start. A state key
 	// already in memory belongs to an installation whose identity.json is
 	// gone without DestroyAll: it is not replaced.
 	hadKey := m.keys.HasKey()
+	wasAdopted := m.keys.Adopted()
 	if err := m.keys.SetMaster(master); err != nil {
 		rollback()
 		if errors.Is(err, statemac.ErrOtherKey) {
@@ -296,11 +310,14 @@ func (m *Manager) finishWrite(stored *identityDisk, master []byte, p *pendingSet
 		return fmt.Errorf("vaults: setup: %w", err)
 	}
 	// A setup that fails from here on leaves no key behind, so the next
-	// try is not held to this one's.
+	// try is not held to this one's. Whether the installation counted as
+	// adopted is not this setup's to change: forgetting the key must not
+	// make files without a MAC acceptable.
 	rollbackKeys := rollback
 	rollback = func() {
 		if !hadKey {
 			m.keys.Clear()
+			m.keys.SetAdopted(wasAdopted)
 		}
 		rollbackKeys()
 	}
@@ -310,9 +327,14 @@ func (m *Manager) finishWrite(stored *identityDisk, master []byte, p *pendingSet
 		return fmt.Errorf("vaults: setup: %w", err)
 	}
 	stored.StateMark = mark
+	// Every method record was made by this setup.
+	if err := m.vouchAll(stored); err != nil {
+		rollback()
+		return fmt.Errorf("vaults: setup: %w", err)
+	}
 
 	m.mu.Lock()
-	cur, err := loadIdentity(m.root)
+	cur, err = loadIdentity(m.root)
 	if err != nil {
 		m.mu.Unlock()
 		rollback()
@@ -335,12 +357,20 @@ func (m *Manager) finishWrite(stored *identityDisk, master []byte, p *pendingSet
 	}
 	m.pinRule(stored)
 	m.noteRuled(stored)
-	if err := m.audit(installLog, "", AuditRecoveryCreated, nil); err != nil {
+	undo := func(err error) error {
 		m.rulePin = nil
 		_ = os.Remove(identityPath(m.root))
 		m.mu.Unlock()
 		rollback()
 		return err
+	}
+	if err := m.audit(installLog, "", AuditRecoveryCreated, nil); err != nil {
+		return undo(err)
+	}
+	// The installation MACs its files from its first day: say so in the
+	// log, as an installation that adopted MACs later does.
+	if err := m.audit(installLog, "", statemac.KindAdopted, map[string]string{"files": "new installation"}); err != nil {
+		return undo(err)
 	}
 	m.pending = nil
 	m.mu.Unlock()

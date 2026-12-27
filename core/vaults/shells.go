@@ -75,7 +75,7 @@ func (m *Manager) ShellsAllowed(name string) (bool, error) {
 		return false, nil
 	}
 	// Shells being on decides access: it counts only with a valid MAC.
-	if err := m.keys.Verify(v.Name, vaultFile(v.Name)+" (shells)", shellsLabel(v.Name), shellsData(v), v.ShellsMAC); err != nil {
+	if err := m.verifyShells(v); err != nil {
 		return false, err
 	}
 	return true, nil

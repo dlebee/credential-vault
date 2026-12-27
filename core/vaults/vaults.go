@@ -119,8 +119,6 @@ const (
 	AuditShells = "vault.shells"
 	// AuditUnlockRuleAdopted records the move to the unlock rule format.
 	AuditUnlockRuleAdopted = "unlock.rule-adopted"
-	// AuditUnlockRuleRestored records the return to the Touch ID format.
-	AuditUnlockRuleRestored = "unlock.rule-restored"
 	// AuditUnlockRuleSet records a new unlock rule: fields from, to.
 	AuditUnlockRuleSet = "unlock.rule-set"
 )
@@ -408,6 +406,11 @@ type Manager struct {
 	// memory (rulerecord.go). Nil until then.
 	rulePin []byte
 
+	// proved holds, by sealer key id, the public key an approved unwrap
+	// used since the app started (methodrecord.go).
+	provedMu sync.Mutex
+	proved   map[string]string
+
 	// testMethods adds method kinds in this package's tests only.
 	testMethods map[string]Method
 	// testWriteIdentity, when set (tests only), runs instead of each write
@@ -587,6 +590,12 @@ func vaultInfo(v storedVault) Vault {
 // The caller owns the returned slice and should wipe it. The manager does
 // not keep a copy. reason is the Touch ID sentence, passed unchanged to
 // the sealer.
+//
+// On an installation whose unlock settings carry no record this app can
+// check (see [ErrNeedsTrust]) the key is still returned, and
+// Keys().Adopted() is false after the call: the caller must not use the
+// key before [Manager.ApproveTrust] succeeded, and gives up the unlock
+// (AbortUnlock, or Lock) when it does not.
 func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Duration) ([]byte, error) {
 	return m.unlock(ctx, name, reason, d, AuditUnlocked)
 }
@@ -710,10 +719,13 @@ func (m *Manager) unlock(ctx context.Context, name, reason string, d time.Durati
 	if len(disk) != keyLen {
 		return nil, fmt.Errorf("vaults: unlock %s: disk key is %d bytes", name, len(disk))
 	}
-	if err := m.keepMaster(master, &saved); err != nil {
+	if err := m.keepMaster(master, &saved); err != nil && !errors.Is(err, ErrNeedsTrust) {
 		m.noteApproval(name, name, "unlock", err)
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
+	// With ErrNeedsTrust the installation now counts as not adopted, and
+	// the caller asks the person to trust its settings before the key is
+	// used (see Unlock).
 
 	// The window and the shells switch decide access: check them now that
 	// the state key is in memory, and take the window from the checked file.

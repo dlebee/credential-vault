@@ -189,6 +189,11 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 		return err
 	}
 	rollback := func() { _ = m.methods()[kind].Forget(context.Background(), rec) }
+	// The record was made here, from what the method just returned.
+	if err := m.vouch(&rec); err != nil {
+		rollback()
+		return err
+	}
 	var sealed []byte
 	if err := stepped(ctx, StepSeal, func() error {
 		var err error
@@ -261,9 +266,20 @@ func (m *Manager) EnrollMethod(ctx context.Context, kind, id, label string) erro
 	if err := m.checkLimit(kind); err != nil {
 		return err
 	}
+	// The record is MACed with the state key, so that it cannot be changed
+	// unnoticed between now and the day it is put in the rule. When the
+	// key is not in memory, the unlock rule is asked for it first; no
+	// record is written without one.
+	if err := m.keys.Ensure(ctx, "Add "+kindName(m.methods(), kind)+" as an unlock method"); err != nil {
+		return fmt.Errorf("vaults: unlock method: %w", err)
+	}
 	rec, err := e.Enroll(ctx, id, label)
 	if err != nil {
 		return err
+	}
+	if err := m.vouch(&rec); err != nil {
+		_ = e.Forget(context.Background(), rec)
+		return fmt.Errorf("vaults: unlock method: %w", err)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -441,6 +457,12 @@ func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add boo
 	next := cloneRule(saved.Rule)
 	opts := next.Slots[0].Options
 	if add {
+		// The rule record says nothing about a method that is not in the
+		// rule yet. Its own record must be the one this app wrote before
+		// the master key is sealed for it.
+		if err := m.checkRecord(rec); err != nil {
+			return err
+		}
 		sealed, err := impl.Wrap(ctx, rec, master)
 		if err != nil {
 			return fmt.Errorf("vaults: unlock rule: seal for %s: %w", id, err)

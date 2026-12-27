@@ -94,6 +94,9 @@ func (m *Manager) AddSecurityKey(ctx context.Context, label string) error {
 	}); err != nil {
 		return err
 	}
+	if err := m.vouch(&rec); err != nil {
+		return err
+	}
 	var sealed []byte
 	if err := stepped(ctx, KeyStepSeal, func() error {
 		var err error
