@@ -46,6 +46,7 @@ The tools table shows `az` as installed and `kubelogin` as optional. **Add** cal
 What runs where:
 
 - The app puts `<root>/bin/az`, a link to its helper `cv`, first on PATH with a marked block in `~/.zshrc` (`core/engine/azhookup.go`). Switching on asks for approval; switching off puts the file back as it was. It covers new Terminal windows and programs that read `~/.zshrc`, such as Claude Code.
+- That the switch is on is a record of the app's own, `<root>/az-terminal.json`, written after the approval and checked with the state key (`core/engine/azrecord.go`). The block in `~/.zshrc` alone switches nothing on: a block without the record is taken out, and the switch reads as off until you switch it on. With the record, a block or link that went missing is put back.
 - `cv`, started as `az`, picks the vault and then runs the Mac's own `az` (`cmd/cv/az.go`). No open vault with Azure CLI: your own az login. Two open: it names them, choose with `CV_VAULT=<name> az …`. An `AZURE_CONFIG_DIR` you set yourself wins, unless `CV_VAULT` is set too.
 - The `az` channel is az's HTTPS proxy (`cli/macproxy.go`). It ends TLS inside the vault with a certificate authority made and kept there; only that az process trusts it.
 
@@ -59,6 +60,21 @@ Exports, per vault under `az/<vault>/`, empty while the switch is off:
 | `proxy` | the channel's address |
 
 az writes in its folder, so the wrapper keeps a copy per vault in `<root>/az-mac/<vault>`, with your own `~/.azure/config` (defaults, output format) copied in. `~/.azure` is only read; extensions are shared through `AZURE_EXTENSION_DIR`.
+
+The wrapper checks these files before az sees them (`cmd/cv/az.go`), and refuses with a sentence naming the file otherwise:
+
+- `proxy` must be `http://127.0.0.1:<port>` alone, and the port must be the one the app opened for the `az` channel (the app's own `<root>/channels/<vault>/azure-cli/az/port`). az is never sent to another host or port.
+- `azureProfile.json` must have the form above: an installation id and subscriptions of a user in `AzureCloud`, with the fields `cli/macfiles.go` writes and no others, at most 4 MB.
+- `msal_token_cache.json` must hold only `Account`, `RefreshToken` and `AppMetadata` entries of short text values (256 bytes), where every `secret` is a `cv-placeholder-…` value. An access token, an id token or anything token-sized is refused.
+- az gets both JSON files written again from what was read, not the plugin's bytes.
+
+Behind the vault every download of az comes through the vault's proxy under the vault's certificate, so the wrapper keeps az from installing programs unasked:
+
+- `AZURE_BICEP_USE_BINARY_FROM_PATH=true` while the vault's az folder has no Bicep: az uses the `bicep` on your PATH instead of downloading one at the first `.bicep` file, or says how to install it. `az bicep install` and `az bicep upgrade` run as you typed them and install into `<root>/az-mac/<vault>/bin`; after that the variable is no longer set and az uses that copy.
+- `AZURE_EXTENSION_USE_DYNAMIC_INSTALL=yes_prompt`: a command of an extension you do not have asks before installing it, and without a terminal fails instead of installing. Your own `no` (environment or `[extension]` in your config) is kept; `yes_without_prompt` is not.
+- Self-upgrade and telemetry are off in the folder's config, as before.
+
+What you ask for by name (`az bicep install`, `az extension add`, `az aks install-cli`, `az upgrade`) is not stopped, and while the vault is open it is fetched through the vault. So is a Bicep version pinned in a project's `bicepconfig.json`, which newer az downloads by itself. Lock the vault first to fetch these outside it.
 
 What the proxy does with a request:
 

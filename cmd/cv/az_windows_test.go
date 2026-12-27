@@ -65,13 +65,7 @@ func (m *azPC) copyShow(t *testing.T, to string) {
 
 func (m *azPC) export(t *testing.T, vault string, files map[string]string) {
 	t.Helper()
-	all := map[string]string{"proxy": "http://127.0.0.1:41020\n", "ca.pem": "ca", "azureProfile.json": "profile of " + vault, "msal_token_cache.json": "cache"}
-	for k, v := range files {
-		all[k] = v
-	}
-	for k, v := range all {
-		put(t, filepath.Join(azExports(m.root, vault), k), v)
-	}
+	azTestExport(t, m.root, vault, files)
 }
 
 func (m *azPC) az(t *testing.T, extra []string, args ...string) (string, int) {
@@ -150,7 +144,7 @@ func TestAZOnWindows(t *testing.T) {
 		t.Errorf("named: %d\n%s", code, out)
 	}
 	// Several at once all find a whole folder.
-	m.export(t, "prod", map[string]string{"azureProfile.json": "newer"})
+	m.export(t, "prod", map[string]string{"azureProfile.json": azTestProfile("newer")})
 	fails := make(chan string, 8)
 	for range cap(fails) {
 		go func() {
