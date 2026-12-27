@@ -1,6 +1,7 @@
 package vz
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"sync"
@@ -23,7 +24,7 @@ func openBoundLog(path string, max int64) (*boundLog, error) {
 	if err := os.MkdirAll(dirOf(path), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := openPlainFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -40,6 +41,27 @@ func openBoundLog(path string, max int64) (*boundLog, error) {
 		}
 	}
 	return b, nil
+}
+
+// openPlainFile opens a file that other programs of this user could have
+// replaced. It returns at once whatever is at path (a pipe there would
+// otherwise wait for its other end), follows no link, and takes nothing
+// but a regular file.
+func openPlainFile(path string, flag int, perm os.FileMode) (*os.File, error) {
+	f, err := os.OpenFile(path, flag|openGuard, perm)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return f, nil
 }
 
 func (b *boundLog) Write(p []byte) (int, error) {
@@ -69,11 +91,11 @@ func (b *boundLog) Close() error {
 	return err
 }
 
+// trimLocked keeps the newest half. It works through the open file: the
+// path is not opened again, so nothing put there later is read or
+// written.
 func (b *boundLog) trimLocked() error {
-	if err := b.f.Close(); err != nil {
-		return err
-	}
-	raw, err := os.ReadFile(b.path)
+	st, err := b.f.Stat()
 	if err != nil {
 		return err
 	}
@@ -81,19 +103,21 @@ func (b *boundLog) trimLocked() error {
 	if keep < 1 {
 		keep = b.max
 	}
-	if int64(len(raw)) > keep {
-		raw = raw[int64(len(raw))-keep:]
+	size := st.Size()
+	if size < keep {
+		keep = size
 	}
-	if err := os.WriteFile(b.path, raw, 0o600); err != nil {
+	tail := make([]byte, keep)
+	if _, err := io.ReadFull(io.NewSectionReader(b.f, size-keep, keep), tail); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(b.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
+	if err := b.f.Truncate(0); err != nil {
 		return err
 	}
-	b.f = f
-	b.n = int64(len(raw))
-	return nil
+	// The file is open for appending: this lands at its new end.
+	n, err := b.f.Write(tail)
+	b.n = int64(n)
+	return err
 }
 
 func dirOf(path string) string {

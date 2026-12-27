@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dlebee/credential-vault/guest/agent"
 )
@@ -58,9 +59,12 @@ func TestDeliverDiskKeyWipesTheKey(t *testing.T) {
 			secret := []byte("0123456789abcdef0123456789abcdef")
 			key := bytes.Clone(secret)
 			g := &fakeGuest{sendErr: tc.sendErr}
-			err := deliverDiskKey(t.Context(), g, key, false, nil)
+			opened, err := deliverDiskKey(t.Context(), g, key, false, nil)
 			if (err != nil) != (tc.sendErr != nil) {
 				t.Fatalf("err %v", err)
+			}
+			if opened != (tc.sendErr == nil) {
+				t.Fatalf("opened %v after err %v", opened, err)
 			}
 			if !allZero(key) {
 				t.Fatal("the machine's disk key was not wiped after delivery")
@@ -87,8 +91,14 @@ func TestDeliverDiskKeyWipesWhenNothingIsSent(t *testing.T) {
 	// Already unlocked: no key is sent, and none is kept.
 	key := []byte("0123456789abcdef0123456789abcdef")
 	g := &fakeGuest{unlocked: true}
-	if err := deliverDiskKey(t.Context(), g, key, false, nil); err != nil {
+	opened, err := deliverDiskKey(t.Context(), g, key, false, nil)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// The guest only said so: this start did not open the disk, and must
+	// not take a new disk's mark away on its word.
+	if opened {
+		t.Fatal("a guest that was sent no key counts as opened by this start")
 	}
 	if g.seen != nil || !allZero(key) {
 		t.Fatalf("sent %q, key wiped %v", g.seen, allZero(key))
@@ -98,7 +108,7 @@ func TestDeliverDiskKeyWipesWhenNothingIsSent(t *testing.T) {
 	key = []byte("0123456789abcdef0123456789abcdef")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := deliverDiskKey(ctx, &fakeGuest{}, key, false, nil); err == nil {
+	if _, err := deliverDiskKey(ctx, &fakeGuest{}, key, false, nil); err == nil {
 		t.Fatal("cancelled delivery succeeded")
 	}
 	if !allZero(key) {
@@ -111,7 +121,7 @@ func TestDeliverDiskKeyWipesWhenNothingIsSent(t *testing.T) {
 func TestDeliverDiskKeyStopsWhenImagesChanged(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	g := &fakeGuest{}
-	err := deliverDiskKey(t.Context(), g, key, false, func() error { return errors.New("Image changed") })
+	_, err := deliverDiskKey(t.Context(), g, key, false, func() error { return errors.New("Image changed") })
 	if err == nil || !strings.Contains(err.Error(), "Image changed") {
 		t.Fatalf("err %v", err)
 	}
@@ -130,5 +140,45 @@ func TestUnlockLineNew(t *testing.T) {
 	}
 	if string(unlockLine([]byte{1, 2, 3}, false)) != `{"op":"unlock","key":"AQID"}`+"\n" {
 		t.Fatal("line without new")
+	}
+}
+
+// endless is a reply that never ends: one JSON string without a close.
+type endless struct{ n int }
+
+func (e *endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'a'
+	}
+	if e.n == 0 && len(p) > 0 {
+		copy(p, `{"x":"`)
+	}
+	e.n += len(p)
+	return len(p), nil
+}
+
+// A guest that answers status with a reply that never ends is cut off.
+func TestStatusReplyIsCapped(t *testing.T) {
+	src := &endless{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := readStatus(src)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("an endless reply was taken as a status")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still reading an endless reply")
+	}
+	if src.n > statusMax+64<<10 {
+		t.Fatalf("read %d bytes of a reply capped at %d", src.n, statusMax)
+	}
+
+	st, err := readStatus(strings.NewReader(`{"unlocked":true}` + "\n"))
+	if err != nil || !st.Unlocked {
+		t.Fatalf("status %+v, %v", st, err)
 	}
 }

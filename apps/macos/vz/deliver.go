@@ -3,8 +3,10 @@ package vz
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/dlebee/credential-vault/guest/agent"
@@ -30,8 +32,10 @@ type guestLink interface {
 // confirm, when set, runs once the agent has answered and before the key
 // leaves: an error there stops the delivery. key is wiped before
 // deliverDiskKey returns, whatever happens: the host keeps no copy of it
-// past this call.
-func deliverDiskKey(ctx context.Context, g guestLink, key []byte, isNew bool, confirm func() error) error {
+// past this call. opened is true only when this call sent the key and the
+// guest then reported its disk open; a guest that says its disk is open
+// already was sent nothing and has shown nothing.
+func deliverDiskKey(ctx context.Context, g guestLink, key []byte, isNew bool, confirm func() error) (opened bool, err error) {
 	defer wipe(key)
 	deadline := time.Now().Add(bootTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
@@ -40,10 +44,10 @@ func deliverDiskKey(ctx context.Context, g guestLink, key []byte, isNew bool, co
 	var last error
 	for time.Now().Before(deadline) {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("vz: start: %w", err)
+			return false, fmt.Errorf("vz: start: %w", err)
 		}
 		if g.guestStopped() {
-			return errors.New("vz: guest stopped during boot")
+			return false, errors.New("vz: guest stopped during boot")
 		}
 		st, err := g.agentStatus(ctx)
 		if err != nil {
@@ -52,11 +56,11 @@ func deliverDiskKey(ctx context.Context, g guestLink, key []byte, isNew bool, co
 			continue
 		}
 		if st.Unlocked {
-			return nil
+			return false, nil
 		}
 		if confirm != nil {
 			if err := confirm(); err != nil {
-				return fmt.Errorf("vz: images: %w", err)
+				return false, fmt.Errorf("vz: images: %w", err)
 			}
 		}
 		line := unlockLine(key, isNew)
@@ -64,21 +68,34 @@ func deliverDiskKey(ctx context.Context, g guestLink, key []byte, isNew bool, co
 		err = g.agentSend(ctx, line)
 		wipe(line)
 		if err != nil {
-			return fmt.Errorf("vz: unlock: %w", err)
+			return false, fmt.Errorf("vz: unlock: %w", err)
 		}
 		st, err = g.agentStatus(ctx)
 		if err != nil {
-			return fmt.Errorf("vz: status after unlock: %w", err)
+			return false, fmt.Errorf("vz: status after unlock: %w", err)
 		}
 		if !st.Unlocked {
-			return errors.New("vz: guest did not unlock its disk")
+			return false, errors.New("vz: guest did not unlock its disk")
 		}
-		return nil
+		return true, nil
 	}
 	if last == nil {
 		last = errors.New("guest agent did not answer")
 	}
-	return fmt.Errorf("vz: boot: %w", last)
+	return false, fmt.Errorf("vz: boot: %w", last)
+}
+
+// statusMax is the most bytes read of the guest agent's status reply. The
+// guest is not trusted before its boot files are confirmed, nor after.
+const statusMax = 1 << 20
+
+// readStatus reads one status reply, and no more than statusMax of it.
+func readStatus(r io.Reader) (agent.Status, error) {
+	var st agent.Status
+	if err := json.NewDecoder(io.LimitReader(r, statusMax)).Decode(&st); err != nil {
+		return agent.Status{}, err
+	}
+	return st, nil
 }
 
 // unlockLine is the agent's unlock request, built in one buffer the caller

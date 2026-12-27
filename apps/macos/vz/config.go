@@ -132,15 +132,22 @@ func ensureDisk(path string, size int64) (made bool, err error) {
 		if st.IsDir() {
 			return false, fmt.Errorf("vz: disk path is a directory")
 		}
+		if !st.Mode().IsRegular() {
+			return false, fmt.Errorf("vz: disk path is not a regular file")
+		}
 		if st.Size() >= size {
 			return false, nil
 		}
 		// The engine creates an empty placeholder when the vault is made.
 		// Grow it (sparse: no real space is used until written). A disk
 		// is never shrunk.
-		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		f, err := openPlainFile(path, os.O_WRONLY, 0)
 		if err != nil {
 			return false, err
+		}
+		if now, serr := f.Stat(); serr != nil || now.Size() != st.Size() {
+			_ = f.Close()
+			return false, fmt.Errorf("vz: disk changed while it was being opened")
 		}
 		err = f.Truncate(size)
 		if cerr := f.Close(); err == nil {
@@ -179,7 +186,7 @@ func newMarkPath(disk string) string { return disk + ".new" }
 func noteNewDisk(disk string, made bool) (bool, error) {
 	mark := newMarkPath(disk)
 	if made {
-		f, err := os.OpenFile(mark, os.O_CREATE|os.O_WRONLY, 0o600)
+		f, err := openPlainFile(mark, os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
 			return false, err
 		}

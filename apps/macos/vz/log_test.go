@@ -35,3 +35,25 @@ func TestBoundLogCapsFile(t *testing.T) {
 		t.Fatal("log empty")
 	}
 }
+
+// The newest bytes are the ones kept.
+func TestBoundLogKeepsTheTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.console.log")
+	lg, err := openBoundLog(path, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lg.Write([]byte("0123456789abcdefXYZ")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lg.Write([]byte("!")); err != nil {
+		t.Fatal(err)
+	}
+	if err := lg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "bcdefXYZ!" {
+		t.Fatalf("kept %q, %v", got, err)
+	}
+}
