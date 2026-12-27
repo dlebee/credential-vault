@@ -18,13 +18,21 @@ import (
 // placeholder token from the exported hosts.yml. This proxy drops that
 // placeholder (and any cookie), adds the vault's token, and forwards the
 // request to GitHub over HTTPS through the vault's egress. The token never
-// leaves the vault.
+// leaves the vault: a method GitHub's API does not use is refused before
+// the token is read, and an answer that holds the token is not passed on.
 
 // apiHosts are the hosts gh talks to. Anything else is refused.
 var apiHosts = map[string]bool{
 	"api.github.com":     true,
 	"github.com":         true,
 	"uploads.github.com": true,
+}
+
+// apiMethods are the methods GitHub's API and uploads use. Anything else
+// (TRACE, CONNECT, a made-up one) is refused before the token is read.
+var apiMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true,
+	http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true,
 }
 
 // apiTokenTTL is how long the token read from gh is reused; sign-in,
@@ -82,11 +90,16 @@ func (d *daemon) apiHandler() http.Handler {
 			apiError(w, http.StatusForbidden, "credential-vault: "+host+" is not a GitHub host this vault serves")
 			return
 		}
+		if !apiMethods[r.Method] {
+			apiError(w, http.StatusMethodNotAllowed, "credential-vault: method not allowed")
+			return
+		}
 		tok, err := d.apiTokenFor(r.Context())
 		if err != nil || tok == "" {
 			apiError(w, http.StatusUnauthorized, "credential-vault: not signed in to GitHub in vault "+d.cfg.Vault+". Sign in from its GitHub CLI tab.")
 			return
 		}
+		added := newEchoTokens(tok)
 		rp := &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.Out.URL.Scheme = "https"
@@ -96,18 +109,26 @@ func (d *daemon) apiHandler() http.Handler {
 					pr.Out.Header.Del(h)
 				}
 				pr.Out.Header.Set("Authorization", "token "+tok)
+				// The vault's transport asks for gzip and undoes it, so the
+				// answer can be read here.
+				pr.Out.Header.Del("Accept-Encoding")
 			},
 			Transport:     transport,
 			FlushInterval: -1,
 			ModifyResponse: func(resp *http.Response) error {
 				resp.Header.Del("Set-Cookie")
-				return nil
+				return checkEcho(resp, added)
 			},
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				var refusal echoError
+				if errors.As(err, &refusal) {
+					apiError(w, http.StatusBadGateway, "credential-vault: the answer from "+host+" "+string(refusal)+", so it was not passed on")
+					return
+				}
 				apiError(w, http.StatusBadGateway, "credential-vault: GitHub could not be reached from vault "+d.cfg.Vault+": "+redact(err.Error()))
 			},
 		}
-		rp.ServeHTTP(w, r)
+		rp.ServeHTTP(echoWriter{w, added}, r)
 	})
 }
 

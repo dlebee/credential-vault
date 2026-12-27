@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -8,10 +11,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"time"
 )
 
 // tokenRunner answers `gh auth token` with a fixed token, or fails.
@@ -40,12 +49,21 @@ func (s *seen) add(r *http.Request) {
 // to the socket the way gh's http_unix_socket does.
 func proxyFixture(t *testing.T, token string) (*http.Client, *seen) {
 	t.Helper()
-	got := &seen{}
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got.add(r)
+	return proxyFixtureWith(t, tokenRunner{token: token}, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Set-Cookie", "session=x")
 		w.Header().Set("X-OAuth-Scopes", "repo")
 		_ = json.NewEncoder(w).Encode(map[string]string{"login": "octo-example", "path": r.URL.Path})
+	})
+}
+
+// proxyFixtureWith is proxyFixture with the vault's gh and the fake
+// GitHub's answer given by the test.
+func proxyFixtureWith(t *testing.T, runner Runner, github http.HandlerFunc) (*http.Client, *seen) {
+	t.Helper()
+	got := &seen{}
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.add(r)
+		github(w, r)
 	}))
 	t.Cleanup(upstream.Close)
 	addr := upstream.Listener.Addr().String()
@@ -54,7 +72,7 @@ func proxyFixture(t *testing.T, token string) (*http.Client, *seen) {
 			return tls.Dial(network, addr, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test server
 		},
 	}
-	d := &daemon{cfg: config{Vault: "prod", Runner: tokenRunner{token: token}, HTTP: &http.Client{Transport: tr}}}
+	d := &daemon{cfg: config{Vault: "prod", Runner: runner, HTTP: &http.Client{Transport: tr}}}
 	sock := filepath.Join(t.TempDir(), "api.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -139,5 +157,322 @@ func TestAPIProxySignedOut(t *testing.T) {
 	resp, body := get(t, c, "http://api.github.com/user", "")
 	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(body, "not signed in to GitHub in vault prod") {
 		t.Fatalf("status %d body %s", resp.StatusCode, body)
+	}
+}
+
+// countingRunner is the vault's gh, counting how often it is asked.
+type countingRunner struct {
+	tokenRunner
+	asked *atomic.Int32
+}
+
+func (r countingRunner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
+	r.asked.Add(1)
+	return r.tokenRunner.Run(ctx, req)
+}
+
+func send(t *testing.T, c *http.Client, method, url string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp, string(body)
+}
+
+// A method GitHub's API does not use is refused before the vault's gh is
+// asked for the token, and nothing is sent to GitHub.
+func TestAPIProxyMethods(t *testing.T) {
+	asked := &atomic.Int32{}
+	c, got := proxyFixtureWith(t, countingRunner{tokenRunner{token: "gho_vaultTokenForTestsOnly000000000"}, asked}, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "{}")
+	})
+	for _, method := range []string{"TRACE", "CONNECT", "OPTIONS", "PROPFIND", "get"} {
+		resp, body := send(t, c, method, "http://api.github.com/user")
+		if resp.StatusCode != http.StatusMethodNotAllowed || !strings.Contains(body, "vault: method not allowed") {
+			t.Errorf("%s: status %d body %s", method, resp.StatusCode, body)
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("the token was read %d times for refused methods", n)
+	}
+	if len(got.reqs) != 0 {
+		t.Error("a refused method was forwarded")
+	}
+	for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
+		if resp, _ := send(t, c, method, "http://api.github.com/user"); resp.StatusCode != 200 {
+			t.Errorf("%s: status %d", method, resp.StatusCode)
+		}
+	}
+}
+
+// An answer that holds the token the proxy added does not reach the Mac,
+// in a header or in a small body of text.
+func TestAPIProxyTokenInAnswer(t *testing.T) {
+	const vaultToken = "gho_vaultTokenForTestsOnly000000000"
+	c, _ := proxyFixtureWith(t, tokenRunner{token: vaultToken}, func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/header":
+			w.Header().Set("X-Echo", auth)
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		case "/json":
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(map[string]string{"sent": strings.TrimPrefix(auth, "token ")})
+		case "/text":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "you sent "+auth)
+		case "/trailer":
+			w.Header().Set("Trailer", "X-Echo, X-Fine")
+			_, _ = io.WriteString(w, "body")
+			w.Header().Set("X-Echo", auth)
+			w.Header().Set("X-Fine", "kept")
+		case "/other":
+			// Another token than the one the proxy added is GitHub's answer to give.
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"token":"ghs_madeForTheCaller"}`)
+		}
+	})
+	for _, path := range []string{"/header", "/json", "/text"} {
+		resp, body := send(t, c, "GET", "http://api.github.com"+path)
+		if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "the answer from api.github.com contains the vault's token") {
+			t.Errorf("%s: status %d body %s", path, resp.StatusCode, body)
+		}
+		if strings.Contains(body, vaultToken) || strings.Contains(resp.Header.Get("X-Echo"), vaultToken) {
+			t.Errorf("%s: the token reached the Mac", path)
+		}
+	}
+	resp, body := send(t, c, "GET", "http://api.github.com/trailer")
+	if resp.StatusCode != 200 || body != "body" || resp.Trailer.Get("X-Echo") != "" || resp.Trailer.Get("X-Fine") != "kept" {
+		t.Errorf("trailer: status %d body %q trailers %v", resp.StatusCode, body, resp.Trailer)
+	}
+	if resp, body := send(t, c, "POST", "http://api.github.com/other"); resp.StatusCode != 200 || !strings.Contains(body, "ghs_madeForTheCaller") {
+		t.Errorf("another token: status %d body %s", resp.StatusCode, body)
+	}
+}
+
+// Large answers and answers of unknown length are not held back: the
+// first bytes reach the Mac while GitHub is still sending.
+func TestAPIProxyStreams(t *testing.T) {
+	const size = 1 << 20
+	next := make(chan struct{})
+	c, _ := proxyFixtureWith(t, tokenRunner{token: "gho_vaultTokenForTestsOnly000000000"}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/large" {
+			w.Header().Set("Content-Length", strconv.Itoa(size))
+		}
+		_, _ = io.WriteString(w, "first\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-next:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(bytes.Repeat([]byte("x"), size-len("first\n")))
+	})
+	for _, path := range []string{"/large", "/stream"} {
+		resp, err := c.Get("http://api.github.com" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		br := bufio.NewReader(resp.Body)
+		if line, err := br.ReadString('\n'); err != nil || line != "first\n" {
+			t.Fatalf("%s: first line %q %v", path, line, err)
+		}
+		select {
+		case next <- struct{}{}: // GitHub was still waiting: the line came before the rest
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the answer was held back", path)
+		}
+		n, _ := io.Copy(io.Discard, br)
+		resp.Body.Close()
+		if n != size-int64(len("first\n")) {
+			t.Errorf("%s: %d bytes after the first line", path, n)
+		}
+	}
+}
+
+// A token in an answer's body, however it comes, does not reach the Mac.
+func TestAPIProxyTokenInBody(t *testing.T) {
+	const vaultToken = "gho_vaultTokenForTestsOnly000000000"
+	c, _ := proxyFixtureWith(t, tokenRunner{token: vaultToken}, echoUpstream("", func(r *http.Request) string {
+		return strings.TrimPrefix(r.Header.Get("Authorization"), "token ")
+	}))
+	echoCases(t, vaultToken, func(path string, change func(*http.Request)) (*http.Response, error) {
+		req, _ := http.NewRequest("GET", "http://api.github.com"+path, nil)
+		if change != nil {
+			change(req)
+		}
+		return c.Do(req)
+	})
+}
+
+// echoUpstream is a service that gives back the token it was sent, in
+// the ways a body or an early answer can carry it. token reads it from
+// the request.
+func echoUpstream(prefix string, token func(*http.Request) string) http.HandlerFunc {
+	zip := func(s string) []byte {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		_, _ = io.WriteString(zw, s)
+		_ = zw.Close()
+		return b.Bytes()
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := token(r)
+		switch strings.TrimPrefix(r.URL.Path, prefix) {
+		case "/split": // the token comes in two pieces
+			_, _ = io.WriteString(w, "before "+tok[:len(tok)/2])
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+			_, _ = io.WriteString(w, tok[len(tok)/2:]+" after")
+		case "/last": // the token is the very end of a long answer
+			_, _ = w.Write(bytes.Repeat([]byte("x"), 200<<10))
+			_, _ = io.WriteString(w, tok)
+		case "/big": // no token, but many beginnings of one
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(echoBig(tok))
+		case "/gzip", "/gzip-ok":
+			if got := r.Header.Get("Accept-Encoding"); got != "gzip" {
+				http.Error(w, "Accept-Encoding was "+got, http.StatusBadRequest)
+				return
+			}
+			body := `{"ok":true}`
+			if strings.HasSuffix(r.URL.Path, "/gzip") {
+				body = `{"sent":"` + tok + `"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(zip(body))
+		case "/stored", "/stored-ok": // a file kept compressed, whatever was asked for
+			body := `{"ok":true}`
+			if strings.HasSuffix(r.URL.Path, "/stored") {
+				body = `{"sent":"` + tok + `"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(zip(body))
+		case "/br":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "br")
+			_, _ = io.WriteString(w, "not readable here")
+		case "/early":
+			w.Header().Set("X-Echo", tok)
+			w.WriteHeader(http.StatusEarlyHints)
+			w.Header().Del("X-Echo")
+			w.Header().Set("Link", "</style.css>; rel=preload")
+			w.WriteHeader(http.StatusEarlyHints)
+			w.Header().Del("Link")
+			_, _ = io.WriteString(w, "done")
+		default:
+			http.NotFound(w, r)
+		}
+	}
+}
+
+// echoBig is a few megabytes without tok that hold its beginning many times.
+func echoBig(tok string) []byte {
+	return bytes.Repeat([]byte(tok[:len(tok)-1]+"\n"+tok[:1]), (5<<20)/(len(tok)+1))
+}
+
+// echoCases sends the requests echoUpstream answers through the proxy.
+// get sends one with the vault's placeholder; tok is the vault's token.
+func echoCases(t *testing.T, tok string, get func(path string, change func(*http.Request)) (*http.Response, error)) {
+	t.Helper()
+	read := func(path string, change func(*http.Request)) (*http.Response, string, error) {
+		t.Helper()
+		resp, err := get(path, change)
+		if err != nil {
+			return &http.Response{Header: http.Header{}}, "", err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if strings.Contains(string(b), tok) {
+			t.Errorf("%s: the token reached the caller", path)
+		}
+		return resp, string(b), err
+	}
+	// A token in a body of unknown length: the answer breaks off before it.
+	for _, path := range []string{"/split", "/last"} {
+		if _, body, err := read(path, nil); err == nil {
+			t.Errorf("%s: the answer ended as if it were whole (%d bytes)", path, len(body))
+		}
+	}
+	// A long answer without the token arrives as it was sent.
+	if _, body, err := read("/big", nil); err != nil || body != string(echoBig(tok)) {
+		t.Errorf("/big: %d bytes, %v", len(body), err)
+	}
+	// Compression is undone in the vault, whatever the caller asked for,
+	// so a compressed answer is read like any other.
+	asks := func(r *http.Request) { r.Header.Set("Accept-Encoding", "gzip, br") }
+	if _, body, err := read("/gzip", asks); err == nil {
+		t.Errorf("/gzip: the answer ended as if it were whole: %q", body)
+	}
+	if resp, body, err := read("/gzip-ok", asks); err != nil || body != `{"ok":true}` || resp.Header.Get("Content-Encoding") != "" {
+		t.Errorf("/gzip-ok: %q %v, Content-Encoding %q", body, err, resp.Header.Get("Content-Encoding"))
+	}
+	// A part of a file is not asked for compressed. If it comes
+	// compressed all the same, it is read when small, and passed on as it is.
+	part := func(r *http.Request) { r.Header.Set("Range", "bytes=0-") }
+	if resp, body, _ := read("/stored", part); resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "contains the vault's token") {
+		t.Errorf("/stored: %d %q", resp.StatusCode, body)
+	}
+	if resp, body, err := read("/stored-ok", part); err != nil || resp.Header.Get("Content-Encoding") != "gzip" || !strings.HasPrefix(body, "\x1f\x8b") {
+		t.Errorf("/stored-ok: %q %v, Content-Encoding %q", body, err, resp.Header.Get("Content-Encoding"))
+	}
+	if resp, body, _ := read("/br", part); resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "is compressed in a way the vault cannot read") {
+		t.Errorf("/br: %d %q", resp.StatusCode, body)
+	}
+	// An early answer with the token is left out; one without it goes on.
+	var early []string
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(_ int, h textproto.MIMEHeader) error {
+		early = append(early, h.Get("X-Echo")+"|"+h.Get("Link"))
+		return nil
+	}}
+	_, body, err := read("/early", func(r *http.Request) {
+		*r = *r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
+	})
+	if err != nil || body != "done" || len(early) != 1 || early[0] != "|</style.css>; rel=preload" {
+		t.Errorf("/early: %q %v, early answers %q", body, err, early)
+	}
+}
+
+// The scanner passes everything on at once except bytes that could begin
+// a token, and never the token, however the bytes are cut.
+func TestEchoScan(t *testing.T) {
+	const tok = "tok-0123456789"
+	scan := func(src io.Reader) (string, error) {
+		b, err := io.ReadAll(&echoScan{src: io.NopCloser(src), tokens: newEchoTokens(tok, "other-token"), atEnd: func() {}})
+		return string(b), err
+	}
+	for _, text := range []string{"", "x", "plain text\n", "ends like a tok-0123", strings.Repeat("tok-012345678", 100), "tok-012345678tok-01234567", "other-toke"} {
+		for name, src := range map[string]io.Reader{"whole": strings.NewReader(text), "byte by byte": iotest.OneByteReader(strings.NewReader(text)), "with the end": iotest.DataErrReader(strings.NewReader(text))} {
+			if got, err := scan(src); err != nil || got != text {
+				t.Errorf("%q %s: %q %v", text, name, got, err)
+			}
+		}
+	}
+	for _, text := range []string{tok, "a" + tok, tok + "b", strings.Repeat("y", 100<<10) + tok, "tok-tok-0123456789", "x other-token"} {
+		for name, src := range map[string]io.Reader{"whole": strings.NewReader(text), "byte by byte": iotest.OneByteReader(strings.NewReader(text)), "in halves": iotest.HalfReader(strings.NewReader(text))} {
+			got, err := scan(src)
+			if err != errEcho || strings.Contains(got, tok) || strings.Contains(got, "other-token") {
+				t.Errorf("%q %s: %d bytes passed, %v", text[max(0, len(text)-30):], name, len(got), err)
+			}
+		}
+	}
+	// A line is not kept waiting for the next one.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	go func() { _, _ = io.WriteString(pw, "a line\n") }()
+	s := &echoScan{src: pr, tokens: newEchoTokens(tok), atEnd: func() {}}
+	p := make([]byte, 64)
+	if n, err := s.Read(p); err != nil || string(p[:n]) != "a line\n" {
+		t.Errorf("first read %q %v", p[:n], err)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -18,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,7 +40,9 @@ import (
 //
 // Requests leave through the vault's egress, so its network rules decide
 // which hosts can be reached. No reply, error or log holds a real token
-// the proxy added.
+// the proxy added: a method Azure's services do not use is refused before
+// a token is read, and an answer that holds a token the proxy added to its
+// request is not passed on.
 
 // loginHosts are Microsoft's sign-in hosts az may ask.
 var loginHosts = map[string]bool{
@@ -45,6 +50,15 @@ var loginHosts = map[string]bool{
 	"login.microsoft.com":       true,
 	"login.windows.net":         true,
 	"sts.windows.net":           true,
+}
+
+// macMethods are the methods az sends inside a tunnel (az rest can send
+// OPTIONS). Anything else (TRACE, CONNECT, a made-up one) is refused
+// before a token is read.
+var macMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true,
+	http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true,
+	http.MethodOptions: true,
 }
 
 const (
@@ -320,7 +334,6 @@ func (d *daemon) macTransport() (*http.Transport, error) {
 		DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout: 30 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
-		DisableCompression:  true,
 		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{},
 		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, req *http.Request, resp *http.Response) error {
 			if resp.StatusCode == http.StatusForbidden {
@@ -371,6 +384,10 @@ func (p *macProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		macError(w, http.StatusForbidden, "az in Terminal is switched off for vault "+p.d.cfg.Vault+". Switch it on in its Azure CLI tab.")
 		return
 	}
+	if !macMethods[r.Method] {
+		macError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	if loginHosts[to.host] {
 		p.login(w, r, to.host)
 		return
@@ -388,6 +405,7 @@ func (p *macProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		macError(w, http.StatusBadRequest, "the request could not be read")
 		return
 	}
+	added := newEchoTokens(sw.tokens...)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// The tunnel's host decides, never the Host header.
@@ -402,6 +420,11 @@ func (p *macProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for name, v := range sw.headers {
 				pr.Out.Header[name] = v
 			}
+			if len(added) > 0 {
+				// The transport asks for gzip and undoes it, so the answer
+				// to a request with a token of the vault's can be read here.
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 		},
 		Transport:     p.transport,
 		FlushInterval: -1,
@@ -411,11 +434,14 @@ func (p *macProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if resp.StatusCode == http.StatusUnauthorized && sw.used {
 				p.d.forgetMacTokens() // the next request asks az for a new one
 			}
-			return nil
+			return checkEcho(resp, added)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			var refused *refusedError
+			var echo echoError
 			switch {
+			case errors.As(err, &echo):
+				macError(w, http.StatusBadGateway, "the answer from "+to.host+" "+string(echo)+", so it was not passed on")
 			case errors.As(err, &refused):
 				macError(w, http.StatusForbidden, "vault "+p.d.cfg.Vault+" has no network rule for "+to.address()+". Add one in the vault's Rules tab, then run the command again.")
 			case r.Context().Err() != nil:
@@ -426,7 +452,197 @@ func (p *macProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		},
 	}
-	rp.ServeHTTP(w, r)
+	rp.ServeHTTP(echoWriter{w, added}, r)
+}
+
+// maxEchoBody is the largest answer that is read whole before any of it
+// is passed on, so that a refusal can be a plain answer.
+const maxEchoBody = 64 << 10
+
+// echoError is why an answer was not passed on.
+type echoError string
+
+func (e echoError) Error() string { return string(e) }
+
+const (
+	errEcho       echoError = "contains the vault's token"
+	errEchoUnread echoError = "is compressed in a way the vault cannot read"
+)
+
+// echoTokens are the tokens the proxy added to one request.
+type echoTokens [][]byte
+
+func newEchoTokens(tokens ...string) echoTokens {
+	var out echoTokens
+	for _, t := range tokens {
+		if t != "" {
+			out = append(out, []byte(t))
+		}
+	}
+	return out
+}
+
+func (t echoTokens) in(b []byte) bool {
+	return slices.ContainsFunc(t, func(tok []byte) bool { return bytes.Contains(b, tok) })
+}
+
+func (t echoTokens) inHeader(h http.Header) bool {
+	for _, values := range h {
+		for _, v := range values {
+			if t.in([]byte(v)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// begun is how many bytes at the end of b could be the start of a token
+// that the next bytes complete.
+func (t echoTokens) begun(b []byte) int {
+	most := 0
+	for _, tok := range t {
+		for n := min(len(tok)-1, len(b)); n > most; n-- {
+			if bytes.HasSuffix(b, tok[:n]) {
+				most = n
+				break
+			}
+		}
+	}
+	return most
+}
+
+// checkEcho keeps an answer that holds a token the proxy added to its
+// request from being passed on. Every header is read. A small answer of
+// text is read whole first, so the refusal is a plain answer. Any other
+// body is searched as it passes (echoScan), and a trailer that holds a
+// token is dropped. An upgraded connection is not read.
+func checkEcho(resp *http.Response, tokens echoTokens) error {
+	if len(tokens) == 0 {
+		return nil
+	}
+	if tokens.inHeader(resp.Header) {
+		return errEcho
+	}
+	if resp.StatusCode == http.StatusSwitchingProtocols || (resp.Request != nil && resp.Request.Method == http.MethodHead) {
+		return nil
+	}
+	trailers := func() {
+		for name, values := range resp.Trailer {
+			if tokens.inHeader(http.Header{name: values}) {
+				delete(resp.Trailer, name)
+			}
+		}
+	}
+	if resp.ContentLength <= 0 || resp.ContentLength > maxEchoBody || !echoText(resp.Header) {
+		resp.Body = &echoScan{src: resp.Body, tokens: tokens, atEnd: trailers}
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxEchoBody+1))
+	if err != nil {
+		return err
+	}
+	text := b
+	if enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))); enc != "" && enc != "identity" && len(b) > 0 {
+		// The proxy asks for no encoding it cannot undo, so this is rare:
+		// a file that is stored compressed.
+		if text, err = gunzipSmall(enc, b); err != nil {
+			return errEchoUnread
+		}
+	}
+	if tokens.in(text) {
+		return errEcho
+	}
+	_ = resp.Body.Close()
+	trailers()
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	return nil
+}
+
+// echoText reports whether an answer's body is text: JSON, XML, text, or
+// of no stated type.
+func echoText(h http.Header) bool {
+	kind, _, _ := mime.ParseMediaType(h.Get("Content-Type"))
+	return kind == "" || strings.HasPrefix(kind, "text/") || strings.HasSuffix(kind, "json") || strings.HasSuffix(kind, "xml") || kind == "message/http"
+}
+
+// gunzipSmall undoes gzip on a small body, up to a bound.
+func gunzipSmall(enc string, b []byte) ([]byte, error) {
+	const most = 4 << 20
+	if enc != "gzip" && enc != "x-gzip" {
+		return nil, errEchoUnread
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	out, err := io.ReadAll(io.LimitReader(zr, most+1))
+	if err == nil && len(out) > most {
+		err = errEchoUnread
+	}
+	return out, err
+}
+
+// echoScan passes a body on as it arrives and searches it for the tokens.
+// Bytes at the end that could be the start of a token wait for the next
+// ones, so no token passes even when it comes in pieces; everything else
+// goes on at once. On a match it stops and fails, which ends the answer
+// broken, not complete.
+type echoScan struct {
+	src    io.ReadCloser
+	tokens echoTokens
+	atEnd  func()
+	in     []byte // one read from src
+	buf    []byte // searched and not yet passed on
+	held   int    // bytes at the end of buf that wait
+	err    error
+}
+
+func (s *echoScan) Read(p []byte) (int, error) {
+	for {
+		if n := copy(p, s.buf[:len(s.buf)-s.held]); n > 0 {
+			s.buf = s.buf[n:]
+			return n, nil
+		}
+		if s.err != nil || len(p) == 0 {
+			return 0, s.err
+		}
+		if s.in == nil {
+			s.in = make([]byte, 32<<10)
+		}
+		n, err := s.src.Read(s.in)
+		s.buf = append(s.buf, s.in[:n]...)
+		if s.tokens.in(s.buf) {
+			s.buf, s.held, s.err = nil, 0, errEcho
+			_ = s.src.Close()
+			return 0, errEcho
+		}
+		s.held = s.tokens.begun(s.buf)
+		if err != nil {
+			s.held, s.err = 0, err
+			if err == io.EOF {
+				s.atEnd()
+			}
+		}
+	}
+}
+
+func (s *echoScan) Close() error { return s.src.Close() }
+
+// echoWriter keeps an early answer (a 1xx before the real one) whose
+// headers hold a token from being passed on.
+type echoWriter struct {
+	http.ResponseWriter
+	tokens echoTokens
+}
+
+func (w echoWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w echoWriter) WriteHeader(code int) {
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols && w.tokens.inHeader(w.Header()) {
+		return
+	}
+	w.ResponseWriter.WriteHeader(code)
 }
 
 // swapError is a refusal az shows to the person.
@@ -441,6 +657,8 @@ func (e *swapError) Error() string { return e.message }
 type swapped struct {
 	headers map[string][]string
 	used    bool // a token of the vault's is in the request
+	// tokens are the vault's tokens that were put in the request.
+	tokens []string
 }
 
 const auxHeader = "X-Ms-Authorization-Auxiliary"
@@ -464,6 +682,7 @@ func (p *macProxy) swapHeaders(to target, h http.Header) (*swapped, error) {
 			return nil, &swapError{http.StatusBadRequest, "the request carries more than one sign-in"}
 		}
 		out.headers["Authorization"], out.used = []string{"Bearer " + tok}, true
+		out.tokens = append(out.tokens, tok)
 	}
 	// Work across tenants sends further tokens, comma separated.
 	if aux := h.Values(auxHeader); strings.Contains(strings.Join(aux, ","), placeholderMark) {
@@ -476,6 +695,7 @@ func (p *macProxy) swapHeaders(to target, h http.Header) (*swapped, error) {
 			}
 			if found {
 				one, out.used = "Bearer "+tok, true
+				out.tokens = append(out.tokens, tok)
 			}
 			list = append(list, one)
 		}
@@ -550,6 +770,7 @@ func (p *macProxy) swapExchange(r *http.Request, to target, sw *swapped) error {
 	if found {
 		form.Set("access_token", tok)
 		body, sw.used = form.Encode(), true
+		sw.tokens = append(sw.tokens, tok)
 	}
 	r.Body = io.NopCloser(strings.NewReader(body))
 	r.ContentLength = int64(len(body))

@@ -45,9 +45,12 @@ What the proxy (`cli/apiproxy.go`) does with a request:
 | `/user/tokens/verify` with the placeholder | answered here: wrangler asks it about any token, and Cloudflare knows only API tokens there |
 | with another token | sent on unchanged: uploads of files use a short-lived token of their own |
 | with no token, an old placeholder, or outside `/client/v4/` | refused |
+| with a method wrangler does not use (`TRACE`, `CONNECT`, `OPTIONS`, ...) | 405 before the token is read; `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` go on |
 | signed out, or the vault is locked | an error that names the vault, in the form wrangler shows |
 
 Cookies and `X-Auth-*` headers are dropped.
+
+An answer that holds the vault's token does not reach the computer: in any header, including an early (1xx) answer's, which is left out. Bodies are read too: the proxy drops the caller's `Accept-Encoding`, the vault's transport asks for gzip and undoes it, and every body that is not an upgraded connection is searched as it passes. Nothing is held back except bytes that could be the start of the token, so logs and downloads stream as before. A small text or JSON answer (at most 64 KiB, of a known length) that holds the token is refused whole with 502; in any other body the answer breaks off before the token (the connection is cut, so the client sees a failed transfer). A trailer that holds it is dropped. A small text answer in a compression other than gzip is refused with 502, since it cannot be read. Answers that were gzip upstream arrive plain, without `Content-Length`. Requests that carried another token keep their own `Accept-Encoding`, and their answers are not read.
 
 Limits:
 
