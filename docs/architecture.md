@@ -59,7 +59,7 @@ The client's name in every prompt and audit entry comes from its pairing, never 
 
 ## gh in Terminal
 
-gh on the Mac uses the sign-in of the one open vault that has the GitHub CLI, unless the switch in that vault's GitHub CLI tab is off. The app points `~/.config/gh` at a folder of its own that holds your gh settings, the path of the vault's socket and a placeholder token. gh sends its API calls to that socket; the vault drops the placeholder and adds the real token, only for GitHub's own hosts. The sign-in is changed from the tab, not from the Mac's gh. The [plugin's README](../plugins/github-cli/README.md) has the details, [known-risks R10](known-risks.md) what this leaves open.
+gh on the Mac uses the sign-in of the one open vault that has the GitHub CLI, unless the switch in that vault's GitHub CLI tab is off. The app points `~/.config/gh` at a folder of its own that holds your gh settings, the path of the vault's socket and a placeholder token. gh sends its API calls to that socket; the vault drops the placeholder and adds the real token, only for GitHub's own hosts. While the switch is off, or before the app has said it is on, the socket answers 403 without reading the token. The sign-in is changed from the tab, not from the Mac's gh. The [plugin's README](../plugins/github-cli/README.md) has the details, [known-risks R10](known-risks.md) what this leaves open.
 
 ## Audit log
 
