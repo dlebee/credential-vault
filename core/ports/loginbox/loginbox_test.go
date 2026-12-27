@@ -24,6 +24,8 @@ func TestValidate(t *testing.T) {
 		{URL: `https://example.com/"$(reboot)"`},
 		{URL: "https://user:pass@example.com/"},
 		{URL: "https:///nohost"},
+		{URL: "https://github.com%E2%80%8B.example/"},
+		{URL: "https://github.com=x.example/"},
 		{URL: "https://example.com/" + strings.Repeat("a", MaxURLLen)},
 		{URL: "https://example.com/", Code: "AB CD"},
 		{URL: "https://example.com/", Code: `AB"CD`},
@@ -34,6 +36,25 @@ func TestValidate(t *testing.T) {
 	for _, r := range bad {
 		if err := r.Validate(); err == nil {
 			t.Errorf("%+v was accepted", r)
+		}
+	}
+}
+
+// The window says which host the box was opened at. A long host keeps its
+// end, which says whose it is.
+func TestWindowTitle(t *testing.T) {
+	long := "github.com." + strings.Repeat("a", 60) + ".evil.example"
+	for _, c := range []struct{ url, title, want string }{
+		{"https://cloud.linode.com/profile/tokens", "Linode token", "Opened at cloud.linode.com: Linode token (throwaway browser)"},
+		{"https://EVIL.example:8443/github.com?u=github.com#github.com", "“GitHub CLI” (evil) token", "Opened at evil.example: “GitHub CLI” (evil) token (throwaway browser)"},
+		{"https://example.com/", "", "Opened at example.com: Sign in (throwaway browser)"},
+		{"https://" + long + "/", "x", "Opened at …" + long[len(long)-60:] + ": x (throwaway browser)"},
+	} {
+		if err := (Request{URL: c.url, Title: c.title}).Validate(); err != nil {
+			t.Errorf("%s: %v", c.url, err)
+		}
+		if got := WindowTitle(c.url, c.title); got != c.want {
+			t.Errorf("WindowTitle(%q, %q) = %q, want %q", c.url, c.title, got, c.want)
 		}
 	}
 }

@@ -21,6 +21,9 @@ survives it.
   extension (`guest/cvbanner`), the display at the Mac's scale, Chromium.
   The URL and the code arrive on the kernel command line and are filtered
   to plain URL characters and letters, digits and dashes.
+  The bar also shows the host of the page it is on, since the browser shows
+  no address. A page can cover the bar; the window's title, which the app
+  writes, says which host the box was opened at.
 - `guest/loginbox` (Go, repo root) is cvsend: the bar's Cancel reaches
   the Mac on vsock 7001 through it. In token mode (`cvmode=token`) the bar
   shows a token field; cvsend seals the token to the vault agent's

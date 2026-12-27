@@ -97,7 +97,7 @@ var ErrUnavailable = errors.New("the throwaway browser is not installed")
 const (
 	MaxURLLen   = 512
 	MaxCodeLen  = 32
-	MaxTitleLen = 80
+	MaxTitleLen = 160
 )
 
 // Request is what the box opens.
@@ -125,6 +125,9 @@ func (r Request) Validate() error {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return fmt.Errorf("loginbox: the URL must be an https address")
 	}
+	if !plainHost(u.Hostname()) {
+		return fmt.Errorf("loginbox: the URL's host has a character the box does not take")
+	}
 	if len(r.Code) > MaxCodeLen {
 		return fmt.Errorf("loginbox: the code is longer than %d characters", MaxCodeLen)
 	}
@@ -142,6 +145,41 @@ func (r Request) Validate() error {
 		}
 	}
 	return nil
+}
+
+// maxShownHost is the longest host a window's title shows whole.
+const maxShownHost = 60
+
+// WindowTitle is the title of a box's window. The page fills the box, so
+// the title says which host the box was opened at, before the words of
+// title: a long title is cut at its end. The host comes from rawURL, which
+// the app checked, not from the page. It is where the box started, not
+// where the person went from there.
+func WindowTitle(rawURL, title string) string {
+	if title == "" {
+		title = "Sign in"
+	}
+	title += " (throwaway browser)"
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" || !plainHost(u.Hostname()) {
+		return title
+	}
+	host := strings.ToLower(u.Hostname())
+	if len(host) > maxShownHost {
+		// The end of a host says whose it is.
+		host = "…" + host[len(host)-maxShownHost:]
+	}
+	return "Opened at " + host + ": " + title
+}
+
+// plainHost reports whether host has only the characters of a host name.
+func plainHost(host string) bool {
+	for _, c := range host {
+		if !codeChar(c) && c != '.' && c != '_' {
+			return false
+		}
+	}
+	return host != ""
 }
 
 func urlChar(c rune) bool {

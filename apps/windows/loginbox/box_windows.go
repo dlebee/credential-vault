@@ -78,7 +78,7 @@ func (b *Box) Open(req port.Request, closed func()) error {
 	if err := req.Validate(); err != nil {
 		return err
 	}
-	return b.start(cmdline(req), req.Title, nil, closed)
+	return b.start(cmdline(req), port.WindowTitle(req.URL, req.Title), nil, closed)
 }
 
 // OpenToken shows req.URL with a field for the token made there.
@@ -89,7 +89,7 @@ func (b *Box) OpenToken(req port.TokenRequest, sealed func([]byte) error, closed
 	if sealed == nil {
 		return errors.New("loginbox: nowhere to send the token")
 	}
-	return b.start(tokenCmdline(req), req.Title, sealed, closed)
+	return b.start(tokenCmdline(req), port.WindowTitle(req.URL, req.Title), sealed, closed)
 }
 
 // Close closes the open browser, if any.
@@ -135,12 +135,9 @@ func (b *Box) start(line, title string, sealed func([]byte) error, closed func()
 	if dir == "" {
 		return port.ErrUnavailable
 	}
-	if title == "" {
-		title = "Sign in"
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	win, err := b.cfg.Window(ctx, title+" (throwaway browser)")
+	win, err := b.cfg.Window(ctx, title)
 	if err != nil {
 		return err
 	}

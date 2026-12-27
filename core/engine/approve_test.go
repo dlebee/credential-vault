@@ -8,6 +8,7 @@ import (
 	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/loginbox"
 )
 
 // A sentence names a vault only with exactly its name: "vault prod2", or
@@ -113,5 +114,26 @@ func TestUpdateApprovalFits(t *testing.T) {
 	}
 	if !strings.Contains(got, "4 new addresses") && !strings.Contains(got, "more") || !strings.HasSuffix(got, ". It also adds 1 program in the vault") {
 		t.Fatalf("approval says %q", got)
+	}
+}
+
+// Whatever a plugin is called, the box takes its title and label, and both
+// keep the id.
+func TestLoginBoxTitleAndLabelKeepTheID(t *testing.T) {
+	long := strings.Repeat("long name ", 9)
+	for _, c := range []struct{ name, id, title, label string }{
+		{"DigitalOcean", "digitalocean", "DigitalOcean", "DigitalOcean"},
+		{"GitHub CLI", "evil", "“GitHub CLI” (evil)", "GitHub CLI - evil"},
+		{long, "evil", pluginLabel(long, "evil"), "long name long name long name lon - evil"},
+		{"GitHub CLI", strings.Repeat("x", 200), strings.Repeat("x", 59) + "…", strings.Repeat("x", loginbox.MaxLabelLen)},
+	} {
+		title, label := boxTitle(c.name, c.id), boxTokenLabel(c.name, c.id)
+		if title != c.title || label != c.label {
+			t.Errorf("%q (%s): title %q, label %q", c.name, c.id, title, label)
+		}
+		req := loginbox.TokenRequest{URL: "https://example.com/", Title: title, Label: label, Key: strings.Repeat("A", 43) + "="}
+		if err := req.Validate(); err != nil {
+			t.Errorf("%q (%s): %v", c.name, c.id, err)
+		}
 	}
 }
