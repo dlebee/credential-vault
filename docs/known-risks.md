@@ -214,3 +214,8 @@ What's left:
   - Cloudflare: registry passwords for container images, and other keys wrangler can create.
 - **Why it is not refused:** this is what the sign-in is for. Refusing or confirming such requests would break everyday work, and the same thing can usually be asked for in more than one way.
 - **Narrowed by:** short windows; signing in to a vault with an account that can do only what that vault is for; the service's own audit log, which names what was created.
+
+## R22: A plugin can open the throwaway browser on any page
+
+- **What:** while its vault is open, a plugin can open the throwaway browser on any https page, without a click of yours. The page can look like a provider's sign-in page. The box has its own network, not the vault's rules.
+- **Narrowed by:** the window's title is the app's: it names the plugin with its id and the host the box was opened at. The bar inside also shows the host of the current page, but a page can cover the bar. Check the host before you type a password.
