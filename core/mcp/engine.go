@@ -27,6 +27,9 @@ var (
 	ErrRuleBlocked = errors.New("mcp: host is blocked")
 	// ErrNoRule means the app asked for no rule for the host that still exists.
 	ErrNoRule = errors.New("mcp: no such rule")
+	// ErrBusy means another unlock of the vault is under way, or the
+	// person took the unlock over; the app may ask again later.
+	ErrBusy = errors.New("mcp: another unlock is under way")
 )
 
 // Engine is what the MCP tools need from the vault engine.

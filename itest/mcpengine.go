@@ -90,6 +90,8 @@ func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, windo
 	if err != nil {
 		msg := err.Error()
 		switch {
+		case errors.Is(err, engine.ErrUnlockInProgress) || errors.Is(err, engine.ErrSuperseded):
+			return mcp.UnlockResult{}, mcp.ErrBusy
 		case strings.Contains(msg, "already open"):
 			return mcp.UnlockResult{Result: "already-open"}, mcp.ErrAlreadyOpen
 		case strings.Contains(msg, "no such vault") || strings.Contains(msg, "not found"):

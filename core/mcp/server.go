@@ -659,6 +659,8 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 			result = "cancelled"
 		case errors.Is(err, ErrAlreadyOpen):
 			result = "already-open"
+		case errors.Is(err, ErrBusy):
+			return unlockJSON{Vault: name, Result: "busy", Message: "this vault is already being unlocked by the user or another app; nothing was asked. Call list_vaults in a moment to see whether it is open"}, nil
 		case errors.Is(err, ErrLocked):
 			return unlockJSON{Vault: name, Result: "locked", Message: "the vault locked before the user approved; call unlock_vault again to unlock it"}, nil
 		case errors.Is(err, ErrNoVault):

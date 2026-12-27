@@ -185,7 +185,7 @@ type Engine struct {
 	open map[string]*session
 	// starting holds vaults whose unlock is under way (Touch ID or VM
 	// boot). A second unlock of the same vault returns at once.
-	starting map[string]bool
+	starting map[string]*unlockRun
 	// shells holds each vault's open shells by id.
 	shells   map[string]map[string]*Shell
 	shellSeq int
@@ -327,7 +327,7 @@ func New(cfg Config) (*Engine, error) {
 		sources:      cfg.Sources,
 		open:         map[string]*session{},
 		closing:      map[string]chan struct{}{},
-		starting:     map[string]bool{},
+		starting:     map[string]*unlockRun{},
 		events:       make(chan Event, eventBuffer),
 		gen:          map[string]uint64{},
 		ruleTimers:   map[string]vaults.Timer{},

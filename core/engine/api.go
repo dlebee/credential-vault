@@ -125,7 +125,7 @@ func (e *Engine) pluginStarting(vault, plugin string) bool {
 func (e *Engine) isStarting(vault string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.starting[vault]
+	return e.starting[vault] != nil
 }
 
 func (e *Engine) isInstalled(vault, plugin string) bool {

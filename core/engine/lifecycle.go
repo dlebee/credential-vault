@@ -237,18 +237,39 @@ func (e *Engine) CreateVault(ctx context.Context, name string, opt vaults.Option
 
 // Unlock opens the vault window, boots the VM, starts plugins, and serves egress.
 func (e *Engine) Unlock(ctx context.Context, vault, reason string, d time.Duration) error {
-	return e.unlock(ctx, vault, reason, d, nil)
+	return e.unlock(ctx, vault, reason, d, nil, false)
 }
 
-// UnlockAfterApproval is Unlock. afterApproval runs when Touch ID returns
-// (approved, refused, or cancelled), before the VM starts. It also runs
-// if Unlock fails before Touch ID, so a caller that already showed a
-// pending banner can clear it. A nil afterApproval is Unlock.
+// ErrUnlockInProgress answers a paired app that asks to unlock a vault
+// whose unlock is already under way: it must not take that for its own.
+var ErrUnlockInProgress = errors.New("engine: an unlock of this vault is already under way")
+
+// ErrSuperseded answers a paired app whose unlock prompt was withdrawn
+// because the person pressed Unlock themself.
+var ErrSuperseded = errors.New("engine: the person is unlocking this vault themself")
+
+// unlockRun is one unlock under way. byApp says a paired app asked for it;
+// until approved, the person's own Unlock press withdraws it and takes
+// its place.
+type unlockRun struct {
+	byApp      bool
+	approved   bool
+	superseded bool
+	cancel     context.CancelFunc
+	done       chan struct{}
+}
+
+// UnlockAfterApproval is the unlock a paired app asks for. afterApproval
+// runs when Touch ID returns (approved, refused, or cancelled), before the
+// VM starts. It also runs if the unlock fails before Touch ID, so a caller
+// that already showed a pending banner can clear it. While another unlock
+// of the vault is under way it returns ErrUnlockInProgress; if the person
+// presses Unlock before approving it, it returns ErrSuperseded.
 func (e *Engine) UnlockAfterApproval(ctx context.Context, vault, reason string, d time.Duration, afterApproval func()) error {
-	return e.unlock(ctx, vault, reason, d, afterApproval)
+	return e.unlock(ctx, vault, reason, d, afterApproval, true)
 }
 
-func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Duration, afterApproval func()) error {
+func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Duration, afterApproval func(), byApp bool) (err error) {
 	notify := func() {
 		if afterApproval != nil {
 			afterApproval()
@@ -262,26 +283,62 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	e.mu.Lock()
-	if e.closed {
+	var run *unlockRun
+	running := false
+	for run == nil {
+		e.mu.Lock()
+		if e.closed {
+			e.mu.Unlock()
+			notify()
+			return errors.New("engine: closed")
+		}
+		cur := e.starting[vault]
+		if cur == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			run = &unlockRun{byApp: byApp, cancel: cancel, done: make(chan struct{})}
+			e.starting[vault] = run
+			_, running = e.open[vault]
+			e.mu.Unlock()
+			break
+		}
+		if byApp {
+			// An app never takes another unlock for its own.
+			e.mu.Unlock()
+			notify()
+			return ErrUnlockInProgress
+		}
+		if !cur.byApp || cur.approved {
+			// A second press while the person's own unlock is still asking
+			// or an approved one is booting: the first one finishes the job.
+			e.mu.Unlock()
+			notify()
+			return nil
+		}
+		// An app's prompt is up and the person pressed Unlock: withdraw
+		// the app's prompt and ask in the person's own name.
+		cur.superseded = true
+		cur.cancel()
 		e.mu.Unlock()
-		notify()
-		return errors.New("engine: closed")
+		select {
+		case <-cur.done:
+		case <-ctx.Done():
+			notify()
+			return ctx.Err()
+		}
 	}
-	if e.starting[vault] {
-		// A second press while the first unlock is still asking Touch ID
-		// or booting: the first one finishes the job.
-		e.mu.Unlock()
-		notify()
-		return nil
-	}
-	_, running := e.open[vault]
-	e.starting[vault] = true
-	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
-		delete(e.starting, vault)
+		if e.starting[vault] == run {
+			delete(e.starting, vault)
+		}
+		superseded := run.superseded
 		e.mu.Unlock()
+		run.cancel()
+		close(run.done)
+		if err != nil && superseded {
+			err = ErrSuperseded
+		}
 	}()
 	if running {
 		// Unlocking an open vault is not an error: there is nothing to do.
@@ -299,6 +356,9 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	if err != nil {
 		return err
 	}
+	e.mu.Lock()
+	run.approved = true
+	e.mu.Unlock()
 	defer wipe(key)
 	// The state key is in memory now: check the files that decide what
 	// this vault may do before anything starts.

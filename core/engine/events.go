@@ -155,7 +155,7 @@ func (e *Engine) reconcile() {
 	e.mu.Lock()
 	var running []string
 	for name := range e.open {
-		if !e.starting[name] {
+		if e.starting[name] == nil {
 			running = append(running, name)
 		}
 	}
