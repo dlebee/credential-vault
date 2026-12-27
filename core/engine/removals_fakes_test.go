@@ -427,12 +427,9 @@ func TestRemoveThatFailsAfterThePluginIsGoneIsNotForgotten(t *testing.T) {
 	h.write(azTokens, "x")
 	h.lock()
 	held := filepath.Join(h.root, "plugins", "prod", "azure-cli", "held")
-	t.Cleanup(func() { _ = os.Chmod(held, 0o700) })
 	h.failRemoval(func() {
 		// The plugin's folder on this computer cannot be deleted.
-		_ = os.Mkdir(held, 0o700)
-		_ = os.WriteFile(filepath.Join(held, "file"), []byte("x"), 0o600)
-		_ = os.Chmod(held, 0o500)
+		keepFolder(t, held)
 	})
 	if got := h.installedIDs(); len(got) != 0 {
 		t.Skipf("the removal failed before the plugin left the list: %v", got)
