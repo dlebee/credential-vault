@@ -19,6 +19,13 @@ import (
 // each shell opened this way asks for an approval first. The vault must be
 // open and allow shells.
 func openShell(ctx context.Context, eng *engine.Engine, vault string, cols, rows int) (func(io.ReadWriter) error, error) {
+	list, err := eng.ListVaults()
+	if err != nil {
+		return nil, err
+	}
+	if err := shellRefusal(list, vault); err != nil {
+		return nil, err
+	}
 	if err := eng.Approve(ctx, vault, "Open a shell in vault "+vault+" from a terminal"); err != nil {
 		return nil, errors.New("the shell was not approved")
 	}
@@ -83,4 +90,23 @@ func openShell(ctx context.Context, eng *engine.Engine, vault string, cols, rows
 		defer mu.Unlock()
 		return wire.WriteShellFrame(stream, wire.ShellExit, b[:])
 	}, nil
+}
+
+// shellRefusal says why no shell can open in vault, or nil when one can.
+// It is checked before anything is asked, so a prompt only ever names a
+// vault a shell can open in.
+func shellRefusal(list []engine.Vault, vault string) error {
+	for _, v := range list {
+		if v.Name != vault {
+			continue
+		}
+		if v.State != "open" {
+			return errors.New("vault " + vault + " is locked")
+		}
+		if !v.Shells {
+			return errors.New("shells are turned off for vault " + vault + " (turn them on in its Settings tab)")
+		}
+		return nil
+	}
+	return errors.New("no vault named " + vault)
 }

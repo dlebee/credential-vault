@@ -34,3 +34,18 @@ func peerUID(c *net.UnixConn) (uint32, error) {
 	}
 	return uid, nil
 }
+
+// peerPID returns the process on the other end of c, or 0.
+func peerPID(c *net.UnixConn) int {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	pid := 0
+	_ = raw.Control(func(fd uintptr) {
+		if v, err := unix.GetsockoptInt(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERPID); err == nil {
+			pid = v
+		}
+	})
+	return pid
+}

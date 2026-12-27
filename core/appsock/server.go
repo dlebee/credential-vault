@@ -19,6 +19,17 @@ const (
 	staleDialWait = 200 * time.Millisecond
 	dirMode       = 0o700
 	sockMode      = 0o600
+	// writeWait is how long one write to a peer may take.
+	writeWait = 30 * time.Second
+)
+
+var (
+	// maxConns is how many connections are served at once. One more is
+	// closed as soon as it is accepted.
+	maxConns = 128
+	// mcpIdleWait is how long an mcp connection may send nothing before
+	// it is closed. The launcher connects again on its next request.
+	mcpIdleWait = 15 * time.Minute
 )
 
 // Server is a listening app socket.
@@ -139,6 +150,11 @@ func (s *Server) acceptLoop() {
 			c.Close()
 			return
 		}
+		if len(s.conns) >= maxConns {
+			s.mu.Unlock()
+			c.Close()
+			continue
+		}
 		s.conns[c] = struct{}{}
 		s.wg.Add(1)
 		s.mu.Unlock()
@@ -171,46 +187,86 @@ func (s *Server) serveConn(c net.Conn) {
 	if err != nil {
 		return
 	}
+	// A peer that stops reading does not hold an answer forever.
+	answer := func(v any, max int) error {
+		_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
+		defer conn.SetWriteDeadline(time.Time{})
+		return writeJSONLineMax(conn, v, max)
+	}
 	open, err := parseOpen(line)
 	if err != nil {
-		_ = writeJSONLine(conn, sshAgentReply{Error: oneLine(err.Error())})
+		_ = answer(sshAgentReply{Error: oneLine(err.Error())}, MaxOpenLine)
 		return
 	}
 
 	switch open.Op {
 	case opMCP:
-		_ = s.handler.MCP(s.ctx, open.Token, conn)
+		_ = s.handler.MCP(s.ctx, open.Token, &mcpStream{c: conn, idle: mcpIdleWait, pid: peerPID(uc)})
 	case opSSHAgentFor:
 		sock, err := s.handler.SSHAgentFor(s.ctx, open.PublicKey)
 		if err != nil {
-			_ = writeJSONLine(conn, sshAgentReply{Error: oneLine(err.Error())})
+			_ = answer(sshAgentReply{Error: oneLine(err.Error())}, MaxOpenLine)
 			return
 		}
 		if !filepath.IsAbs(sock) {
-			_ = writeJSONLine(conn, sshAgentReply{Error: "socket is not an absolute path"})
+			_ = answer(sshAgentReply{Error: "socket is not an absolute path"}, MaxOpenLine)
 			return
 		}
-		_ = writeJSONLine(conn, sshAgentReply{Socket: sock})
+		_ = answer(sshAgentReply{Socket: sock}, MaxOpenLine)
 	case opShell:
 		run, err := s.handler.Shell(s.ctx, open.Vault, open.Cols, open.Rows)
 		if err != nil {
-			_ = writeJSONLine(conn, sshAgentReply{Error: oneLine(err.Error())})
+			_ = answer(sshAgentReply{Error: oneLine(err.Error())}, MaxOpenLine)
 			return
 		}
-		if err := writeJSONLine(conn, sshAgentReply{}); err != nil {
+		if err := answer(sshAgentReply{}, MaxOpenLine); err != nil {
 			return
 		}
+		// A terminal may sit idle for as long as the person likes.
 		_ = run(conn)
 	case opStatus:
 		st, err := s.handler.Status(s.ctx)
 		if err != nil {
-			_ = writeJSONLine(conn, sshAgentReply{Error: oneLine(err.Error())})
+			_ = answer(sshAgentReply{Error: oneLine(err.Error())}, MaxOpenLine)
 			return
 		}
-		_ = writeJSONLineMax(conn, st.normalized(), MaxStatusLine)
+		_ = answer(st.normalized(), MaxStatusLine)
 	default:
-		_ = writeJSONLine(conn, sshAgentReply{Error: "unknown op"})
+		_ = answer(sshAgentReply{Error: "unknown op"}, MaxOpenLine)
 	}
+}
+
+// mcpStream is an mcp connection as the handler gets it. A read waits
+// at most idle for the peer to send something, and a write at most
+// writeWait for the peer to take it.
+type mcpStream struct {
+	c    net.Conn
+	idle time.Duration
+	pid  int
+}
+
+func (m *mcpStream) Read(p []byte) (int, error) {
+	_ = m.c.SetReadDeadline(time.Now().Add(m.idle))
+	return m.c.Read(p)
+}
+
+func (m *mcpStream) Write(p []byte) (int, error) {
+	_ = m.c.SetWriteDeadline(time.Now().Add(writeWait))
+	return m.c.Write(p)
+}
+
+func (m *mcpStream) Close() error { return m.c.Close() }
+
+// PeerPID is the process on the other end, or 0 when the OS does not say.
+func (m *mcpStream) PeerPID() int { return m.pid }
+
+// PeerPID returns the process on the other end of a stream a Handler was
+// given, or 0 when it is not known.
+func PeerPID(stream any) int {
+	if p, ok := stream.(interface{ PeerPID() int }); ok {
+		return p.PeerPID()
+	}
+	return 0
 }
 
 func ensureDir(dir string) error {

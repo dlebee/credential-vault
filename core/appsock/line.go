@@ -139,8 +139,8 @@ func parseOpen(line []byte) (openLine, error) {
 			return openLine{}, fmt.Errorf("%w: missing vault", errMalformed)
 		}
 		v, err := decodeString(raw)
-		if err != nil || v == "" || len(v) > 64 {
-			return openLine{}, fmt.Errorf("%w: vault", errMalformed)
+		if err != nil || !validVaultName(v) {
+			return openLine{}, errors.New("that is not a vault name")
 		}
 		out.Vault = v
 		out.Cols, out.Rows = 80, 24
@@ -200,6 +200,21 @@ func parseOpen(line []byte) (openLine, error) {
 		// rejected by parseFields.
 	}
 	return out, nil
+}
+
+// validVaultName is the vault name rule of core/vaults: 1 to 32 of a-z,
+// 0-9 and '-'.
+func validVaultName(name string) bool {
+	if len(name) < 1 || len(name) > 32 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func parseFields(line []byte, allow []string) (map[string]json.RawMessage, error) {
