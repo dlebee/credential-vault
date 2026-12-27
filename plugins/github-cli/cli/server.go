@@ -387,6 +387,7 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 		return map[string]any{"ok": true}, nil
 	case "switch":
 		d.apiTok.forget()
+		defer d.apiTok.forget() // a request may have read the old one while gh ran
 		var p struct {
 			User string `json:"user"`
 			Host string `json:"host"`
@@ -405,6 +406,7 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 	case "uninstall":
 		// The plugin is being removed from the vault: sign out of GitHub.
 		cancelLogin(&d.login)
+		defer d.apiTok.forget()
 		st, err := d.status(ctx)
 		if err != nil {
 			return nil, &rpcError{Code: codeInternal, Message: redact(err.Error())}
@@ -419,6 +421,7 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 		return map[string]any{"signedOut": true}, nil
 	case "logout":
 		d.apiTok.forget()
+		defer d.apiTok.forget() // as for switch
 		var p struct {
 			User string `json:"user"`
 			Host string `json:"host"`

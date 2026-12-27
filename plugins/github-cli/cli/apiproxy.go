@@ -44,30 +44,55 @@ type apiToken struct {
 	mu   sync.Mutex
 	tok  string
 	when time.Time
+	// gen counts the forgets. A token whose reading began before one may be
+	// the previous sign-in's.
+	gen int
 }
 
 func (t *apiToken) forget() {
 	t.mu.Lock()
 	t.tok = ""
+	t.gen++
 	t.mu.Unlock()
 }
 
+// kept returns the token to reuse, or "", and the generation to give to keep.
+func (t *apiToken) kept() (tok string, gen int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.tok != "" && time.Since(t.when) < apiTokenTTL {
+		return t.tok, t.gen
+	}
+	return "", t.gen
+}
+
+// keep stores a token that was read since gen. It reports false, and stores
+// nothing, when the sign-in changed meanwhile.
+func (t *apiToken) keep(tok string, gen int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if gen != t.gen {
+		return false
+	}
+	t.tok, t.when = tok, time.Now()
+	return true
+}
+
 func (d *daemon) apiTokenFor(ctx context.Context) (string, error) {
-	d.apiTok.mu.Lock()
-	if d.apiTok.tok != "" && time.Since(d.apiTok.when) < apiTokenTTL {
-		tok := d.apiTok.tok
-		d.apiTok.mu.Unlock()
-		return tok, nil
+	for {
+		tok, gen := d.apiTok.kept()
+		if tok != "" {
+			return tok, nil
+		}
+		tok, err := readToken(ctx, d.cfg, "github.com")
+		if err != nil {
+			return "", err
+		}
+		if d.apiTok.keep(tok, gen) {
+			return tok, nil
+		}
+		// The sign-in changed while gh answered: ask it again.
 	}
-	d.apiTok.mu.Unlock()
-	tok, err := readToken(ctx, d.cfg, "github.com")
-	if err != nil {
-		return "", err
-	}
-	d.apiTok.mu.Lock()
-	d.apiTok.tok, d.apiTok.when = tok, time.Now()
-	d.apiTok.mu.Unlock()
-	return tok, nil
 }
 
 func apiError(w http.ResponseWriter, code int, msg string) {
