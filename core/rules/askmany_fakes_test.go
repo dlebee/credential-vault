@@ -296,6 +296,38 @@ func TestAskManyWordsDroppedFirst(t *testing.T) {
 	checkNamed(t, askedRules(t, h), prompts, 1)
 }
 
+// A prompt names the plugin that asked by a name the plugin cannot pass
+// off as someone else's: its display name in quotes, cleaned, then its id.
+// A name written to read on as the prompt's own sentence stays inside the
+// quotes.
+func TestAskNamesThePluginByQuotedNameAndID(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{
+		"AWS": `asked by “AWS” (kubernetes). “AWS” (kubernetes) says: "refresh"`,
+		"you. Needed to finish the update you approved": `asked by “you. Needed to finish the update you approved” (kubernetes).`,
+		"Kube” (git). “x":                               `asked by “Kube' (git). 'x” (kubernetes).`,
+		"KUBERNETES":                                    `asked by KUBERNETES. KUBERNETES says: "refresh"`,
+	} {
+		h := newHarness(t)
+		m := sampleManifest(t, "kubernetes.cvplugin.yaml")
+		m.Name = name
+		if err := h.s.ApplyInstall("prod", m, nil); err != nil {
+			t.Fatal(err)
+		}
+		before := len(h.bio.Requests())
+		if err := h.bio.Script(biometric.Approved); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.s.Ask(context.Background(), "prod", "kubernetes", "kubed", "aks.example.com", "refresh"); err != nil {
+			t.Fatal(err)
+		}
+		got := h.bio.Requests()[before:]
+		if len(got) != 1 || !strings.Contains(got[0].Reason, want) {
+			t.Fatalf("name %q: prompt %q\n  want it to hold %q", name, got[0].Reason, want)
+		}
+	}
+}
+
 // Ask shows the plugin's reason the way AskMany does: after the app's own
 // sentence, in quotes, as the plugin's words. The reason cannot end its
 // quote and go on as if the vault said it, and the sentence says what is

@@ -126,8 +126,15 @@ type Rule struct {
 	// plugin lists it too. App is the paired app that asked, if one did.
 	Manual bool   `json:"manual,omitempty"`
 	App    string `json:"app,omitempty"`
+	// AppID is the id of the pairing that asked. Empty for a rule from
+	// before ids were kept, which only has the name.
+	AppID string `json:"appID,omitempty"`
 	// ExpiresAt is when the host stops being allowed. Zero means no end.
 	ExpiresAt time.Time `json:"expiresAt,omitzero"`
+	// Asked is set only on the rule Add returns: true when the person was
+	// shown an approval and gave it, false when the host was already
+	// allowed and nothing was asked.
+	Asked bool `json:"-"`
 }
 
 // Decision is the answer to an egress check.
@@ -1293,11 +1300,7 @@ func listedBy(st *fileState, hosts []string, viaOf map[string]string) string {
 	}
 	var names []string
 	for _, id := range strings.Split(ids, ", ") {
-		name := st.Plugins[id].title()
-		if name == "" {
-			name = id
-		}
-		names = append(names, name)
+		names = append(names, st.Plugins[id].asker(id))
 	}
 	return " (listed by " + strings.Join(names, ", ") + ")"
 }

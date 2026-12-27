@@ -5,11 +5,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
+	"github.com/dlebee/credential-vault/core/promptwords"
 )
 
 // askWordsKeep is how many characters of the plugin's own words a prompt
@@ -134,24 +134,28 @@ func wordsFrame(title string) string {
 	return fmt.Sprintf(wordsFormat, title, "")
 }
 
-// askWords makes the plugin's reason safe to quote: one line, no
-// characters the dialog refuses, and no double quotes that could close
-// the quote early and make the plugin's text look like the vault's.
+// askWords makes the plugin's reason safe to quote. A plugin writes its
+// reason itself, so it gets the same cleaning as a paired app's words:
+// one line, nothing invisible, every mark that reads as a quotation mark
+// made a plain apostrophe, plain letters only. Words that cannot be shown
+// that way, or that read like the prompt's own text, are left out: the
+// prompt then names the addresses and who asked, and nothing else.
 func askWords(reason string) string {
-	var b strings.Builder
-	for _, r := range reason {
-		switch {
-		case r == '"' || r == '“' || r == '”':
-			b.WriteRune('\'')
-		case unicode.IsSpace(r):
-			b.WriteRune(' ')
-		case (biometric.Request{Reason: string(r)}).Validate() != nil:
-			b.WriteRune(' ')
-		default:
-			b.WriteRune(r)
-		}
+	words := quotedWords(reason)
+	if promptwords.PromptPhrase(words) != "" {
+		return ""
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	return words
+}
+
+// quotedWords is reason cleaned for showing inside quotes, or "" when it
+// has letters a prompt cannot show plainly.
+func quotedWords(reason string) string {
+	words, err := promptwords.Clean(reason, 0)
+	if err != nil {
+		return ""
+	}
+	return words
 }
 
 // clipWords cuts s to at most n characters, marking a cut with "…".

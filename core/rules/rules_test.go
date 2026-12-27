@@ -1269,7 +1269,7 @@ func TestAskManyVia(t *testing.T) {
 		t.Fatalf("ask = %v %v", added, err)
 	}
 	reqs := h.bio.Requests()
-	if got := reqs[len(reqs)-1].Reason; !strings.Contains(got, "(listed by Azure CLI)") {
+	if got := reqs[len(reqs)-1].Reason; !strings.Contains(got, "(listed by “Azure CLI” (azure-cli))") {
 		t.Fatalf("prompt %q does not name the listing plugin", got)
 	}
 	list := h.list(t, "prod")

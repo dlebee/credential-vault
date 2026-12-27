@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/promptwords"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -62,9 +63,13 @@ type source struct {
 	Reason   string `json:"reason,omitempty"`
 	// Via is the plugin whose integration listed the host (asked only).
 	Via string `json:"via,omitempty"`
-	// App is the paired app that asked for a manual rule. ExpiresAt is
-	// when a manual rule ends; zero means when it is removed.
+	// App is the paired app that asked for a manual rule, by the name it
+	// had then, and AppID is its pairing's id. The id says whose rule it
+	// is: a later pairing with the same name is another app. A record
+	// from before the id was kept has only the name. ExpiresAt is when a
+	// manual rule ends; zero means when it is removed.
 	App       string    `json:"app,omitempty"`
+	AppID     string    `json:"appID,omitempty"`
 	ExpiresAt time.Time `json:"expiresAt,omitzero"`
 }
 
@@ -100,13 +105,15 @@ func (p *pluginState) title() string {
 	return p.Manifest.Name
 }
 
-// asker is how a prompt names the plugin that asked: its display name, or
-// its id when it has none.
+// maxAskerName is how much of a plugin's display name a prompt shows.
+const maxAskerName = 60
+
+// asker is how a prompt names the plugin that asked. The display name is
+// the plugin's own words and can change in an update, so it is cleaned,
+// quoted and followed by the plugin id: “Azure CLI” (azure-cli). A plugin
+// without a name, or whose name is its id, is named by the id alone.
 func (p *pluginState) asker(id string) string {
-	if t := p.title(); t != "" {
-		return t
-	}
-	return id
+	return promptwords.Label(p.title(), id, maxAskerName)
 }
 
 func (st *fileState) list() []Rule {
@@ -149,7 +156,7 @@ func (st *fileState) view(r storedRule) Rule {
 	}
 	for _, src := range r.Sources {
 		if src.Kind == Manual {
-			out.Manual, out.App, out.ExpiresAt = true, src.App, src.ExpiresAt
+			out.Manual, out.App, out.AppID, out.ExpiresAt = true, src.App, src.AppID, src.ExpiresAt
 		}
 	}
 	for _, src := range r.Sources {
@@ -561,7 +568,7 @@ func (st *fileState) validate() error {
 				}
 			} else if err := checkID(src.Plugin); err != nil {
 				return fmt.Errorf("rule %s: %w", r.Host, err)
-			} else if src.App != "" || !src.ExpiresAt.IsZero() {
+			} else if src.App != "" || src.AppID != "" || !src.ExpiresAt.IsZero() {
 				return fmt.Errorf("rule %s: only a manual rule has an app or an end", r.Host)
 			}
 			if !src.Kind.Valid() {
