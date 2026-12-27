@@ -51,7 +51,10 @@ func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created
 		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, name, "create", err)
+		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
+	}
 
 	sealed, err := newSealedDisk(master, name)
 	if err != nil {
@@ -235,6 +238,7 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 		joined = errors.Join(joined, fmt.Errorf("vaults: destroy all: identity: %w", err))
 	}
 	m.keys.Clear()
+	m.rulePin = nil
 	m.ruledSeen.Store(false) // a new setup may follow
 	if err := m.audit(installLog, "", AuditDestroyedAll, map[string]string{
 		"vaults": fmt.Sprintf("%d", len(names)),
@@ -282,6 +286,9 @@ func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts)
 	}
 	max := m.max
 	m.mu.Unlock()
+	if m.testConfigureRead != nil {
+		m.testConfigureRead()
+	}
 
 	if next.MemoryMB < MinMemoryMB || next.MemoryMB > MaxMemoryMB {
 		return fmt.Errorf("vaults: configure %s: memory %d MB is outside %d-%d: %w", name, next.MemoryMB, MinMemoryMB, MaxMemoryMB, ErrOptions)
@@ -307,16 +314,29 @@ func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts)
 	if err != nil {
 		return fmt.Errorf("vaults: configure %s: %w", name, err)
 	}
-	cur.MemoryMB = next.MemoryMB
-	cur.CPUs = next.CPUs
-	if cur.UnlockFor != next.UnlockFor {
+	if opt.MemoryMB != nil {
+		cur.MemoryMB = next.MemoryMB
+	}
+	if opt.CPUs != nil {
+		cur.CPUs = next.CPUs
+	}
+	// Only an approved window change touches a protected setting. Without
+	// one the window and both MACs stay as they are in the file, whatever
+	// it held when it was first read.
+	if windowChanged {
+		// The approval named the window only. The file is checked as it
+		// is now, so shells found switched on without their MAC are not
+		// carried along, and only the window is sealed. The approval put
+		// the state key in memory.
+		if err := m.verifyBeforeChange(cur); err != nil {
+			return fmt.Errorf("vaults: configure %s: %w", name, err)
+		}
 		cur.UnlockFor = next.UnlockFor
-		// The approval above put the state key in memory.
-		if err := m.sealVault(ctx, &cur, configureWindowReason(name, next.UnlockFor)); err != nil {
+		if err := m.sealWindow(ctx, &cur, configureWindowReason(name, next.UnlockFor)); err != nil {
 			return fmt.Errorf("vaults: configure %s: %w", name, err)
 		}
 	}
-	fields := vaultFields(next)
+	fields := vaultFields(Options{MemoryMB: cur.MemoryMB, CPUs: cur.CPUs, UnlockFor: cur.UnlockFor})
 	if opt.Label != nil && *opt.Label != cur.Label {
 		cur.Label = *opt.Label
 		fields["label"] = cur.Label

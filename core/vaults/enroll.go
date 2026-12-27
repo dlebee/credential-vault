@@ -168,7 +168,10 @@ func (m *Manager) AddMethod(ctx context.Context, reason, kind, id, label string)
 		return err
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, "", "unlock-rule", err)
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
 
 	// A security key: the current method approved; now wait for the person to
 	// plug in the new key (a screen only).
@@ -274,7 +277,7 @@ func (m *Manager) EnrollMethod(ctx context.Context, kind, id, label string) erro
 	}
 	next := *cur
 	next.Methods = append(append([]MethodRecord(nil), cur.Methods...), rec)
-	if err := m.writeIdentity(&next); err != nil {
+	if err := m.writeDetails(&next); err != nil {
 		return err
 	}
 	return m.audit(installLog, "", AuditMethodAdded, map[string]string{"id": id, "kind": kind})
@@ -430,7 +433,10 @@ func (m *Manager) editSimpleRule(ctx context.Context, reason, id string, add boo
 		return fmt.Errorf("vaults: unlock rule: %w", err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, "", "unlock-rule", err)
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
 
 	next := cloneRule(saved.Rule)
 	opts := next.Slots[0].Options
@@ -504,7 +510,7 @@ func (m *Manager) RenameMethod(ctx context.Context, id, name string) error {
 	next := *cur
 	next.Methods = slices.Clone(cur.Methods)
 	next.Methods[i].Key.Label = name
-	return m.writeIdentity(&next)
+	return m.writeDetails(&next)
 }
 
 // RemoveMethod unregisters a method and takes it out of the simple rule in
@@ -555,7 +561,10 @@ func (m *Manager) RemoveMethod(ctx context.Context, reason, id string) error {
 		return fmt.Errorf("vaults: unlock rule: %w", err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, "", "unlock-rule", err)
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
 
 	next := cloneRule(saved.Rule)
 	if at >= 0 {

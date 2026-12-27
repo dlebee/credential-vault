@@ -9,6 +9,7 @@ import (
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 // ApprovalConfirm shows what an approval is for (vault may be empty, reason
@@ -24,10 +25,19 @@ type ApprovalConfirm func(ctx context.Context, vault, reason, method string) err
 //     rule now, with the action's reason in front of them. Approving is
 //     never weaker than unlocking, so a second factor the person chose
 //     also guards rules, installs, host access and pairing.
+//   - The rule is only as good as the file that states it. identity.json
+//     and the key files are plain files of the user, so once the state key
+//     is in memory the rebuilt key must give that same state key, and the
+//     rule must match the record made with it (rulerecord.go). A file that
+//     opens another key, or states a rule the app did not record, approves
+//     nothing: the result is Unavailable and the refusal is audited. While
+//     no state key is in memory, the approval that follows is what loads
+//     it (see core/statemac).
 //   - The proof is cryptographic: each method unwraps its share and the
 //     rebuilt key must match the installation's check. A method that only
 //     answers "yes" cannot approve. The rebuilt master key is wiped at
-//     once; approving does not unlock vaults or change any file.
+//     once; approving does not unlock vaults or change any file (but for
+//     the first rule record of an installation that had none).
 //   - A method whose own prompt cannot show the reason (a security key, a
 //     passkey) is preceded by a native confirmation that shows it. Without
 //     a confirmation window such a method does not take part in approvals
@@ -86,7 +96,24 @@ func (a ruleApprover) Approve(ctx context.Context, req biometric.Request) (biome
 	m.ruledSeen.Store(true)
 	master, used, err := m.approveMaster(ctx, id, req.Vault, req.Reason)
 	if err == nil {
+		same, known := m.keys.Matches(master)
 		wipe(master)
+		if known {
+			// identity.json and its key files carry nothing that vouches
+			// for them, so meeting the rule they describe proves nothing
+			// by itself. The key they open must be the one already in
+			// use, and the rule must be the one the app recorded.
+			if !same {
+				m.noteApproval(installLog, req.Vault, "approve", errOtherKey)
+				return biometric.Unavailable, nil
+			}
+			if err := m.checkRule(id); err != nil {
+				if statemac.IsRefused(err) {
+					return biometric.Unavailable, nil
+				}
+				return "", err
+			}
+		}
 		m.mu.Lock()
 		now, lerr := loadIdentity(m.root)
 		m.mu.Unlock()

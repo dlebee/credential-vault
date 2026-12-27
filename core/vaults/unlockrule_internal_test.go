@@ -67,13 +67,20 @@ type flakySealer struct {
 	// unwrapErr, when set, is what every Unwrap returns: sealer.ErrNoBiometry
 	// is a Mac without (usable) Touch ID, sealer.ErrEnclave an enclave fault.
 	unwrapErr error
+	// onUnwrap, when set, runs after each approved Unwrap: what happens
+	// while a prompt is up.
+	onUnwrap func()
 }
 
 func (f *flakySealer) Unwrap(ctx context.Context, key sealer.KeyRef, wrapped []byte, reason string) ([]byte, error) {
 	if f.unwrapErr != nil {
 		return nil, f.unwrapErr
 	}
-	return f.Enclave.Unwrap(ctx, key, wrapped, reason)
+	out, err := f.Enclave.Unwrap(ctx, key, wrapped, reason)
+	if err == nil && f.onUnwrap != nil {
+		f.onUnwrap()
+	}
+	return out, err
 }
 
 func (f *flakySealer) CreateKey(ctx context.Context, label string) (sealer.KeyRef, error) {

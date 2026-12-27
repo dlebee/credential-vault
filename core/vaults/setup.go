@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 // ErrNoPendingSetup means FinishSetup found no recovery code waiting: setup
@@ -282,10 +284,25 @@ func (m *Manager) enrolAlone(ctx context.Context, base identityDisk, kind string
 // finishWrite is the end of setup: the state key, identity.json, the audit
 // entry. It is the same whether setup ends at once or when the wizard does.
 func (m *Manager) finishWrite(stored *identityDisk, master []byte, p *pendingSetup, rollback func()) error {
-	// A new installation MACs its state files from the start.
+	// A new installation MACs its state files from the start. A state key
+	// already in memory belongs to an installation whose identity.json is
+	// gone without DestroyAll: it is not replaced.
+	hadKey := m.keys.HasKey()
 	if err := m.keys.SetMaster(master); err != nil {
 		rollback()
+		if errors.Is(err, statemac.ErrOtherKey) {
+			return errors.New("vaults: setup: the earlier installation's files were removed outside Credential Vault. Quit and reopen Credential Vault, then set it up again")
+		}
 		return fmt.Errorf("vaults: setup: %w", err)
+	}
+	// A setup that fails from here on leaves no key behind, so the next
+	// try is not held to this one's.
+	rollbackKeys := rollback
+	rollback = func() {
+		if !hadKey {
+			m.keys.Clear()
+		}
+		rollbackKeys()
 	}
 	mark, err := m.keys.AdoptedMark()
 	if err != nil {
@@ -306,13 +323,20 @@ func (m *Manager) finishWrite(stored *identityDisk, master []byte, p *pendingSet
 		rollback()
 		return fmt.Errorf("vaults: setup: %w", ErrExists)
 	}
+	if err := m.sealRule(stored); err != nil {
+		m.mu.Unlock()
+		rollback()
+		return err
+	}
 	if err := storeIdentity(m.root, stored); err != nil {
 		m.mu.Unlock()
 		rollback()
 		return err
 	}
+	m.pinRule(stored)
 	m.noteRuled(stored)
 	if err := m.audit(installLog, "", AuditRecoveryCreated, nil); err != nil {
+		m.rulePin = nil
 		_ = os.Remove(identityPath(m.root))
 		m.mu.Unlock()
 		rollback()

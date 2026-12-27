@@ -143,7 +143,10 @@ func (m *Manager) AdoptUnlockRule(ctx context.Context) error {
 		return fmt.Errorf("vaults: adopt unlock rule: %w", err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, "", "adopt-unlock-rule", err)
+		return fmt.Errorf("vaults: adopt unlock rule: %w", err)
+	}
 	next, err := m.ruleIdentity(ctx, saved,
 		[]MethodRecord{{ID: MethodTouchID, Kind: MethodTouchID, Key: saved.Sealer}},
 		master, 1, touchIDOnly())
@@ -217,6 +220,11 @@ func (m *Manager) RestoreTouchIDOnly() error {
 	if !ok || key.Key != old.Sealer || string(old.Recovery.Blob) != string(cur.Recovery.Blob) {
 		return fmt.Errorf("vaults: the kept copy is for another Touch ID key or recovery code: %w", ErrNoBackup)
 	}
+	// No one is asked here, so the rule on disk must be the one this app
+	// holds identity.json to.
+	if err := m.heldRule(cur); err != nil {
+		return err
+	}
 	old.StateMark = cur.StateMark
 	if err := m.writeIdentity(old); err != nil {
 		return err
@@ -271,7 +279,10 @@ func (m *Manager) SetUnlockRule(ctx context.Context, reason string, k int, slots
 		return fmt.Errorf("vaults: unlock rule: %w", err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, "", "unlock-rule", err)
+		return fmt.Errorf("vaults: unlock rule: %w", err)
+	}
 	next, err := m.ruleIdentity(ctx, saved, saved.Methods, master, k, slots)
 	if err != nil {
 		return fmt.Errorf("vaults: unlock rule: %w", err)
@@ -342,8 +353,13 @@ func (m *Manager) ResetUnlockRule(ctx context.Context, code string, k int, slots
 	if err != nil {
 		return fmt.Errorf("vaults: reset unlock rule: %w", err)
 	}
-	// Before taking m.mu: keepMaster reads identity.json under it.
-	m.keepMaster(master)
+	// Before taking m.mu: keepMaster reads identity.json under it. The
+	// code is the proof and the rule is replaced, so its record is not
+	// checked; the key must still be the one in use.
+	if err := m.keepMaster(master, nil); err != nil {
+		m.noteApproval(installLog, "", "reset-rule", err)
+		return fmt.Errorf("vaults: reset unlock rule: %w", err)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur, err := loadIdentity(m.root)
@@ -368,8 +384,35 @@ func (m *Manager) ResetUnlockRule(ctx context.Context, code string, k int, slots
 }
 
 // writeIdentity writes identity.json in one atomic step for the moves that
-// change how the master key is opened. m.mu is held.
+// change how the master key is opened, with its rule record when the state
+// key is in memory. The caller built id from an identity that passed
+// keepMaster (or from the recovery code's master key), and holds m.mu.
 func (m *Manager) writeIdentity(id *identityDisk) error {
+	if err := m.sealRule(id); err != nil {
+		return err
+	}
+	if m.testWriteIdentity != nil {
+		if err := m.testWriteIdentity(id); err != nil {
+			return err
+		}
+	}
+	if err := storeIdentity(m.root, id); err != nil {
+		return err
+	}
+	m.pinRule(id)
+	m.noteRuled(id)
+	return nil
+}
+
+// writeDetails writes identity.json for a change that leaves the rule as
+// it is: a name, a method registered but not in the rule, which method is
+// asked first. Nobody proved the rule for it, so the rule record is not
+// made again, and a file whose rule is not the one this app holds it to
+// is not written back. m.mu is held.
+func (m *Manager) writeDetails(id *identityDisk) error {
+	if err := m.heldRule(id); err != nil {
+		return err
+	}
 	if m.testWriteIdentity != nil {
 		if err := m.testWriteIdentity(id); err != nil {
 			return err

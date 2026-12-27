@@ -50,6 +50,9 @@ type identityDisk struct {
 	// StateMark is set once the installation MACs its state files (see
 	// core/statemac). Absent on an installation made before that.
 	StateMark string `json:"stateMark,omitempty"`
+	// RuleMAC is the rule record: a MAC, made with the state key, of what
+	// decides which methods open the master key (see rulerecord.go).
+	RuleMAC string `json:"ruleMac,omitempty"`
 
 	Methods []MethodRecord `json:"methods,omitempty"`
 	Rule    *ruleDisk      `json:"rule,omitempty"`
