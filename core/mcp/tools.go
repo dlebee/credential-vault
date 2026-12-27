@@ -53,7 +53,7 @@ var Tools = []Tool{
 		Desc:   "One vault's settings: window, memory, CPUs, plugins, network rules (host and why), git setup, contexts and accounts with when each was last seen.",
 		Schema: obj(map[string]any{"vault": pVault}, "vault")},
 	{Name: "get_vault_activity", ReadOnly: true,
-		Desc: "Recent activity for a vault, newest first: unlocks and locks (who asked and why), plugin and settings changes, refused network connections. " +
+		Desc: "Recent activity for a vault, newest first: unlocks and locks (which paired app asked, and the reason for your own requests only), plugin and settings changes, refused network connections. " +
 			"Commands, output and errors are never included.",
 		Schema: obj(map[string]any{"vault": pVault,
 			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Most entries (default 20)."}}, "vault")},
@@ -62,8 +62,8 @@ var Tools = []Tool{
 		Schema: obj(map[string]any{})},
 	{Name: "unlock_vault",
 		Desc: "Ask the user to unlock a vault. The approval prompt shows: credential-vault is trying to unlock vault “<vault>” for <N> minutes because <your paired name> asked: “<reason>”. " +
-			"Waits up to 60 seconds for the approval. Returns result unlocked (with until), extended, already-open, denied, timeout, cancelled, busy or paused. " +
-			"The reason takes plain Latin letters, digits and punctuation only. busy means another approval you asked for is still waiting; paused means your last three requests were not approved, and nothing is asked for 10 minutes. " +
+			"Waits up to 60 seconds for the user's answer; the vault starting after an approval is not cut short. Returns result unlocked (with until), extended, already-open, denied, timeout, cancelled, failed, busy or paused. " +
+			"The reason is required and takes plain Latin letters, digits and punctuation only. busy means another approval you asked for is still waiting; paused means your last three requests were not approved, and nothing is asked for 10 minutes. " +
 			"A vault that is already open answers already-open without a prompt: timeLeft, and with minutes, coversRequest says whether that is enough. Its time is never extended unless you call again with extend true, which asks the user. " +
 			"The vault opens for the user's tools on " + device.This + " (kubectl, git) until its window ends. Never returns credentials.",
 		Schema: obj(map[string]any{"vault": pVault,
@@ -73,12 +73,13 @@ var Tools = []Tool{
 			"method":  map[string]any{"type": "string", "maxLength": 64, "description": "An unlock method id from whoami's unlockMethods to ask instead of the user's primary one (optional), e.g. when the user says to use another of their methods. It never lowers what the user's unlock rule requires."}},
 			"vault", "reason")},
 	{Name: "lock_vault",
-		Desc:   "Lock a vault now and power it off. No approval needed.",
+		Desc: "Lock a vault now and power it off. No approval needed. Returns result locked, already-locked or paused. " +
+			"A vault you got the approval to open is always yours to lock; of the others you may lock a few in ten minutes, then the answer is paused with until.",
 		Schema: obj(map[string]any{"vault": pVault}, "vault")},
 	{Name: "add_temporary_rule",
 		Desc: "Ask the user to let an open vault reach one more internet host for a limited time, for example when a command failed because the vault has no network rule for it. " +
 			"The approval prompt names the vault, the host, the time and your reason. Every plugin in the vault can reach the host until the rule ends, then its connections are closed. TLS hosts only, no IP addresses or wildcards. " +
-			"Waits up to 60 seconds for the approval. Returns result allowed (with until), already-allowed, locked, blocked, denied, timeout, cancelled, busy or paused. Ask for the shortest time that does the job, and call remove_temporary_rule when you are done.",
+			"Waits up to 60 seconds for the approval. Returns result allowed (with until), already-allowed (nothing was asked; with until when the rule that allows it ends), locked, blocked, denied, timeout, cancelled, busy or paused. Ask for the shortest time that does the job, and call remove_temporary_rule when you are done.",
 		Schema: obj(map[string]any{"vault": pVault,
 			"host":    map[string]any{"type": "string", "maxLength": 260, "description": "The exact host name, e.g. \"myvault.vault.azure.net\". Add \":port\" for a port other than 443."},
 			"minutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "How long the rule lasts, counted from the approval."},
