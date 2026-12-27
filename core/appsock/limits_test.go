@@ -134,7 +134,7 @@ func waitCounts(t *testing.T, s *Server, pending, served int) {
 // number of places. A program that opens many and says nothing takes none
 // from a paired session, and does not keep new connections out either:
 // the one that has waited longest makes room.
-func TestSilentConnectionsTakeNoPlaceFromPairedOnes(t *testing.T) {
+func TestSilentConnectionsLeaveRoom(t *testing.T) {
 	oldP, oldC := maxPending, maxConns
 	maxPending, maxConns = 3, 2
 	t.Cleanup(func() { maxPending, maxConns = oldP, oldC })
