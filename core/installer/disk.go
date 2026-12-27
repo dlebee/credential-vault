@@ -489,6 +489,69 @@ func (ins *Installer) loadInstalled(vault, id string) (*manifest.Manifest, resol
 	return m, lock, rec, nil
 }
 
+// installedCopy says how the installed cvplugin.yaml and tool lock of a
+// plugin compare with the digests in its installed record.
+type installedCopy int
+
+const (
+	// copyUnchecked: nothing can be said yet. The installed list was read
+	// before the state key was in memory, or the record was made before
+	// digests were kept.
+	copyUnchecked installedCopy = iota
+	// copyChecked: both files are the ones in the checked record.
+	copyChecked
+	// copyChanged: a file is missing or is not the one in the record.
+	copyChanged
+)
+
+// checkInstalledCopy compares the installed cvplugin.yaml and tool lock of
+// rec with the record's digests. checked says the record itself was
+// checked with the state key: without that a match proves nothing, and
+// only a difference is reported.
+func (ins *Installer) checkInstalledCopy(vault string, rec storedPlugin, checked bool) installedCopy {
+	if rec.Files == nil {
+		return copyUnchecked
+	}
+	dir, err := ins.versionDir(vault, rec.ID, rec.Version)
+	if err != nil {
+		return copyChanged
+	}
+	for _, name := range []string{"cvplugin.yaml", LockName} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || rec.Files[name] != Digest(raw) {
+			return copyChanged
+		}
+	}
+	if !checked {
+		return copyUnchecked
+	}
+	return copyChecked
+}
+
+// loadInstalledForUpdate is loadInstalled for an update's "what is new"
+// comparison. The installed manifest and lock are compared with the
+// record first. When they were changed on this computer they are not
+// used: a nil manifest and an empty lock are returned, so everything the
+// new release asks for counts as new.
+func (ins *Installer) loadInstalledForUpdate(vault, id string) (*manifest.Manifest, resolver.Lock, storedPlugin, installedCopy, error) {
+	ins.mu.Lock()
+	idx, err := ins.loadIndex(vault)
+	ins.mu.Unlock()
+	if err != nil {
+		return nil, resolver.Lock{}, storedPlugin{}, copyUnchecked, err
+	}
+	rec, found := idx.Plugins[id]
+	if !found {
+		return nil, resolver.Lock{}, storedPlugin{}, copyUnchecked, fmt.Errorf("installer: %s %s: %w", vault, id, ErrNotInstalled)
+	}
+	state := ins.checkInstalledCopy(vault, rec, !idx.unverified)
+	if state == copyChanged {
+		return nil, resolver.Lock{}, rec, state, nil
+	}
+	m, lock, rec, err := ins.loadInstalled(vault, id)
+	return m, lock, rec, state, err
+}
+
 func writeFile(path string, body []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {

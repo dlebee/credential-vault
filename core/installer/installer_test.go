@@ -1347,3 +1347,97 @@ func TestOfficial(t *testing.T) {
 		}
 	}
 }
+
+// An update is compared with the installed copy only when that copy is the
+// one that was installed. A cvplugin.yaml edited on disk to already list
+// the new release's addresses does not make them "not new": everything
+// counts as new, the plan says the copy was changed, and the update is
+// never applied without an approval.
+func TestUpdateDoesNotBelieveAChangedInstalledCopy(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, true)
+	const one = "networkRules:\n  static:\n    - github.com:443\n"
+	const two = "networkRules:\n  static:\n    - github.com:443\n    - api.github.com:443\n"
+	h.publishVersions(t, map[string]map[string][]byte{"v0.1.0": helloFiles(t, "0.1.0", one), "v0.2.0": helloFiles(t, "0.2.0", two)})
+	src := installer.Source{Repo: portreleases.Repo{Owner: "acme", Name: "cv-hello"}, Client: h.rel, Tag: "v0.1.0"}
+	plan, err := h.ins.Plan(context.Background(), src, "prod", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bio.Script(biometric.Approved, biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ins.Apply(context.Background(), plan, installer.Choices{}, "Add Hello 0.1.0 to vault prod."); err != nil {
+		t.Fatal(err)
+	}
+	// Another program gives the installed manifest the new release's
+	// addresses, so that the update would seem to add nothing.
+	installed := filepath.Join(h.root, "plugins", "prod", "hello", "0.1.0", "cvplugin.yaml")
+	if err := os.WriteFile(installed, helloFiles(t, "0.1.0", two)["cvplugin.yaml"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	up, err := h.ins.Update(context.Background(), "prod", "hello")
+	if err != nil {
+		t.Fatalf("a changed installed copy failed the update: %v", err)
+	}
+	if up.Applied || !up.NeedsApproval {
+		t.Fatalf("applied %v, needs approval %v: want an approval", up.Applied, up.NeedsApproval)
+	}
+	if !up.Plan.InstalledChanged {
+		t.Fatal("the plan does not say the installed copy was changed")
+	}
+	if up.Plan.NewHosts != 2 || len(up.Diff.NewHosts) != 2 {
+		t.Fatalf("new hosts = %d %v, want both of the release's", up.Plan.NewHosts, up.Diff.NewHosts)
+	}
+	if err := h.ins.Apply(context.Background(), up.Plan, installer.Choices{}, "Update Hello"); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := h.ins.Installed("prod")
+	if err != nil || len(recs) != 1 || recs[0].Version != "0.2.0" {
+		t.Fatalf("installed = %+v, %v", recs, err)
+	}
+}
+
+// An installed copy that is changed after the update was planned, and
+// before it is applied, stops the update: what the approval said it adds
+// was worked out from another file.
+func TestUpdateStopsWhenInstalledCopyChangesAfterPlan(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	const one = "networkRules:\n  static:\n    - github.com:443\n"
+	h.publishVersions(t, map[string]map[string][]byte{"v0.1.0": helloFiles(t, "0.1.0", one), "v0.2.0": helloFiles(t, "0.2.0", one)})
+	src := installer.Source{Repo: portreleases.Repo{Owner: "acme", Name: "cv-hello"}, Client: h.rel, Tag: "v0.1.0"}
+	plan, err := h.ins.Plan(context.Background(), src, "prod", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bio.Script(biometric.Approved, biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ins.Apply(context.Background(), plan, installer.Choices{}, "Add Hello 0.1.0 to vault prod."); err != nil {
+		t.Fatal(err)
+	}
+	up, err := h.ins.Update(context.Background(), "prod", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up.Plan.InstalledChanged {
+		t.Fatal("an untouched installed copy was reported as changed")
+	}
+	installed := filepath.Join(h.root, "plugins", "prod", "hello", "0.1.0", "cvplugin.yaml")
+	raw, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installed, append(raw, []byte("\n# edited\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = h.ins.Apply(context.Background(), up.Plan, installer.Choices{}, "Update Hello")
+	if !errors.Is(err, installer.ErrConflict) {
+		t.Fatalf("apply after the installed copy changed: %v, want ErrConflict", err)
+	}
+	recs, err := h.ins.Installed("prod")
+	if err != nil || len(recs) != 1 || recs[0].Version != "0.1.0" {
+		t.Fatalf("installed = %+v, %v", recs, err)
+	}
+}

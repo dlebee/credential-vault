@@ -241,6 +241,11 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 		// An update comes from where the plugin was installed from.
 		text := fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
 		var adds []string
+		if plan.InstalledChanged {
+			// What is installed could not be compared with: everything
+			// the new version asks for is counted.
+			adds = append(adds, "the installed copy was changed on "+device.This)
+		}
 		if plan.NewHosts > 0 {
 			adds = append(adds, countOf(plan.NewHosts, "new address", "new addresses"))
 		}

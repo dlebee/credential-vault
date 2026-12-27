@@ -91,6 +91,12 @@ type InstallPlan struct {
 	// update adds to what is installed. Zero for a new install.
 	NewHosts int
 	NewTools int
+	// InstalledChanged is true for an update when the installed
+	// cvplugin.yaml or tool lock is not the one that was installed (it was
+	// changed on this computer). Nothing in it is believed: NewHosts and
+	// NewTools then count everything the release asks for, and the
+	// approval says so.
+	InstalledChanged bool
 
 	body *planBody
 }
@@ -188,6 +194,9 @@ type planBody struct {
 	repoID    int64
 	tag       string
 	replaces  string
+	// installed is what an update's plan found when it compared the
+	// installed copy with its record.
+	installed installedCopy
 	applied   bool
 }
 
