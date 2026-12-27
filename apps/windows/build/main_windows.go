@@ -125,9 +125,10 @@ func build(version, out string, test bool) error {
 					err = dress(exe, "ui/src/assets/app-icon.png", p.name, version)
 				}
 				// What was built is looked at, as the macOS release check
-				// does: a program without the digests boots nothing, one
-				// with others does not boot these images.
-				if err == nil {
+				// does: a service without the digests boots nothing, one
+				// with others does not boot these images. Only the service
+				// starts a vault, so only it carries them.
+				if err == nil && p.exe == install.ServiceExe {
 					err = bootsum.InBinary(exe, pins)
 				}
 				errs = append(errs, err)
