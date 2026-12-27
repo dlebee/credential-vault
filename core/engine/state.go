@@ -11,18 +11,23 @@ import (
 
 	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/installer"
-	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/statemac"
+	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
-// Reasons shown by Touch ID when files on disk are trusted as they are.
-var (
-	adoptReason      = "Trust the plugins, network rules and settings already on " + device.This + ". This is asked once, after an update"
-	adoptAgainReason = "Trust the plugins, network rules and settings on " + device.This + " again. They were trusted before: if you did not reset Credential Vault, cancel"
-	trustReason      = "Trust the changed plugin, network rule and settings files on " + device.This + " as they are now"
-)
+// Reasons shown when files on disk are trusted as they are. Both name the
+// unlock rule being trusted: a weaker rule put back by another program is
+// then in front of the person. Neither depends on a file that program
+// could remove.
+func adoptReason(info vaults.TrustInfo) string {
+	return "Trust the vault settings, plugins and network rules on " + device.This + " as they are now? Unlock rule: " + info.Rule + ". If you did not just update Credential Vault, cancel"
+}
+
+func trustReason(info vaults.TrustInfo) string {
+	return "Trust the changed plugin, network rule and settings files on " + device.This + " as they are now? Unlock rule: " + info.Rule
+}
 
 // StateKeys returns the keyring that authenticates the data files. The
 // app opens its MCP pairings and settings with it.
@@ -67,16 +72,12 @@ func (e *Engine) checkUnlockState(ctx context.Context, vault string) error {
 // adoptState trusts the files already on disk, once, after a Touch ID
 // approval that says so, and marks the installation adopted.
 func (e *Engine) adoptState(ctx context.Context, vault string) error {
-	reason := adoptReason
-	if again, err := e.vaults.AdoptedBefore(); err == nil && again {
-		reason = adoptAgainReason
-	}
-	res, err := e.baseApprover.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
+	info, err := e.vaults.TrustInfo()
 	if err != nil {
 		return fmt.Errorf("engine: trust files: %w", err)
 	}
-	if res != biometric.Approved {
-		return fmt.Errorf("engine: the files on "+device.This+" were not trusted (approval %s), so the vault stays locked", res)
+	if err := e.vaults.ApproveTrust(ctx, vault, adoptReason(info), info); err != nil {
+		return fmt.Errorf("engine: the files on "+device.This+" were not trusted, so the vault stays locked: %w", err)
 	}
 	files, err := e.sealAll()
 	if err != nil {
@@ -106,7 +107,11 @@ func (e *Engine) TrustState(ctx context.Context) ([]string, error) {
 		return nil, errors.New("engine: set up Credential Vault first")
 	}
 	// One prompt: the unwrap is the approval, and it puts the key in memory.
-	if err := e.vaults.ApproveWithMaster(ctx, trustReason); err != nil {
+	info, err := e.vaults.TrustInfo()
+	if err != nil {
+		return nil, err
+	}
+	if err := e.vaults.ApproveTrust(ctx, "", trustReason(info), info); err != nil {
 		return nil, err
 	}
 	files, err := e.sealAll()

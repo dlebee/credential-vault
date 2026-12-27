@@ -352,7 +352,7 @@ func TestStateMigrationAdoptsOnceWithApproval(t *testing.T) {
 		t.Fatalf("unlock with adoption: %v", err)
 	}
 	reqs := h.bio.Requests()[before:]
-	if len(reqs) != 2 || !strings.Contains(reqs[1].Reason, "Trust the plugins") {
+	if len(reqs) != 2 || !strings.Contains(reqs[1].Reason, "as they are now? Unlock rule: Touch ID only") {
 		t.Fatalf("approvals: %+v", reqs)
 	}
 	waitUntil(t, func() bool { return pluginRunning(t, h.eng) })
@@ -410,7 +410,7 @@ func TestStateReadoptionSaysSo(t *testing.T) {
 		t.Fatal(err)
 	}
 	reqs := h.bio.Requests()[before:]
-	if len(reqs) != 2 || !strings.Contains(reqs[1].Reason, "trusted before") {
+	if len(reqs) != 2 || !strings.Contains(reqs[1].Reason, "Unlock rule: Touch ID only") || strings.Contains(reqs[1].Reason, "asked once") {
 		t.Fatalf("second adoption prompt: %+v", reqs)
 	}
 }
