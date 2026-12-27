@@ -99,7 +99,7 @@ Programs need shared files (glibc, Python, bash, CA roots). These come as **runt
 | `git` | libc, shell | git with libcurl (no perl, no python, no curl CLI) | 17 MB |
 | `tzdata` | | zoneinfo; no plugin needs it today | 0.4 MB |
 
-**Users never pick runtimes.** Each plugin declares what its tools need (`runtimes` in `manifest/plugins.json`): Azure CLI and Linode need libc, python and certs; Kubernetes, GitHub CLI and DigitalOcean (static Go tools) need certs; Shell needs libc and shell; Shell's git extra needs git. Adding a plugin installs its missing runtimes first, in dependency order, under the same single Touch ID, whose prompt lists them. Removing a plugin removes every runtime no remaining plugin needs (dependents first); the agent refuses to remove a runtime a plugin or another runtime still declares.
+**Users never pick runtimes.** Each plugin declares what its tools need (`runtimes` in `manifest/plugins.json`): Azure CLI needs libc, shell, python and certs (shell for kubelogin, which starts az through `/bin/sh`); Linode needs libc, python and certs; Kubernetes, GitHub CLI and DigitalOcean (static Go tools) need certs; Shell needs libc and shell; Shell's git extra needs git. Adding a plugin installs its missing runtimes first, in dependency order, under the same single Touch ID, whose prompt lists them. Removing a plugin removes every runtime no remaining plugin needs (dependents first); the agent refuses to remove a runtime a plugin or another runtime still declares.
 
 In the vault (`src/guest/agent/runtimes.go`, `src/guest/rpmx`):
 
