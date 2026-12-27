@@ -123,7 +123,7 @@ func (l *Log) markRepair(prior, tip commit, adopted int, dropped int64) error {
 	}
 	next := commit{Seq: rec.Seq, Hash: rec.Hash, File: tip.File, Size: tip.Size + int64(len(line)), Sealed: prior.Sealed}
 	if prior.MAC != "" {
-		next.Sealed = &sealed{Seq: prior.Seq, Hash: prior.Hash, MAC: prior.MAC}
+		next.Sealed = &sealed{Seq: prior.Seq, Hash: prior.Hash, MAC: prior.MAC, Prev: prior.Prev}
 	}
 	return writeCommit(l.dir, next)
 }

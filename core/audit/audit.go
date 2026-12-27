@@ -9,17 +9,44 @@
 // The chain alone is not a secret: a process that can write the directory
 // can rewrite records and recompute every hash. A log opened with
 // [WithKeys] also stores, in head.json, a MAC of its name, the head's
-// sequence number and the head's hash, made with the state key. The key
-// is in memory only after an approval, so a head written before that has
-// no MAC of its own and carries the last head that had one. The first
-// append made with the key then writes a [KindUnsealed] entry naming the
-// records written without it, and MACs the head again. [Log.Inspect]
-// reports the last record a valid MAC covers and fails when a stored MAC
-// does not match.
+// sequence number, the head's hash and the sequence number of the head
+// that was MACed before it, made with the state key. The key is in memory
+// only after an approval, so a head written before that has no MAC of its
+// own and carries the last head that had one. The first append made with
+// the key then writes a [KindUnsealed] entry naming the records written
+// without it, and MACs the head again. [Log.Inspect] reports the last
+// record a valid MAC covers and fails when a stored MAC does not match.
 //
-// A MAC proves the app wrote a head, not that it is the latest one: a
-// process that kept an earlier copy of the log with its head can put it
-// back, and nothing here can tell.
+// Each time a head is MACed, its sequence number and hash are also
+// written, under a MAC of their own, to a small file beside the log's
+// directory: the anchor. It says that this log has been sealed, and up to
+// where. With a valid anchor, a log that is empty or gone, a head with no
+// MAC, a MAC that does not match, a sealed head older than the anchor, or
+// a record at the anchor's place that is not the one that was sealed are
+// not noted and sealed over: Inspect and Verify fail, and the first
+// append made with the key refuses, as every append after it does. A log
+// in that state takes entries again only through [Log.StartOver], which
+// sets its files aside and starts a new log that says so.
+//
+// What this does not do. All of it is in files that any process of the
+// same user can write, and the only thing such a process lacks is the
+// key:
+//
+//   - A process that kept an earlier copy of the whole set (the log, its
+//     head and its anchor, as they were together at some moment) can put
+//     that set back. Every MAC in it is a real one. Nothing here can tell;
+//     what was recorded after that moment is gone without a trace.
+//   - A process can delete the anchor. The log then behaves as one that
+//     never had an anchor: what would have been refused is noted in a
+//     [KindUnsealed] entry instead, with the field "anchor" set to
+//     "missing" (or "mismatch" for an anchor that is there and does not
+//     check out), and sealed over. A reader of the log sees that entry;
+//     nothing stops on it.
+//   - A log deleted together with its anchor starts again at 1 like a new
+//     vault's log.
+//   - Records written before the key is in memory are not covered by any
+//     MAC until the next approval. In that window a process can replace
+//     them; the entry that names the window cannot say whether it did.
 package audit
 
 import (
@@ -68,9 +95,29 @@ const (
 	// again after records were written without the state key. Fields
 	// "from" and "to" are the first and last such sequence numbers.
 	// "head" is "mismatch" when the stored MAC did not match, so nothing
-	// before this entry is covered by a MAC.
+	// before this entry is covered by a MAC. "anchor" is "missing" or
+	// "mismatch" when the log's anchor was not there, or did not check
+	// out, to say how far the log had been sealed: with a good anchor the
+	// same findings can be a refusal (see the package documentation). An
+	// entry with "anchor" and no "from" names no records: the head was
+	// sealed and only the anchor was gone.
 	KindUnsealed = "log.unsealed"
+
+	// KindStartedOver is the first entry of a log made by
+	// [Log.StartOver]. Its fields say what was set aside: "archive" is
+	// the folder (inside the log's directory) the old files are in;
+	// "old_seq" and "old_hash" are the old head, or "old_head" is
+	// "missing" or "unreadable"; "sealed_seq" and "sealed_hash" are the
+	// old log's anchor when it checked out, else "anchor" is "missing",
+	// "mismatch" or "unchecked"; "why" is what was wrong.
+	KindStartedOver = "log.started-over"
 )
+
+// ErrDamaged is wrapped by every error of a log that takes no entries:
+// by [Log.Healthy], and by [Log.Append] when it refuses. Quitting and
+// reopening does not help when the files themselves are wrong; the way
+// out is [Log.StartOver], which the caller offers to the person.
+var ErrDamaged = errors.New("this activity log is damaged and takes no entries; it can be set aside and a new one started")
 
 // BreakReason classifies the first chain failure reported by [Log.Verify].
 type BreakReason string
@@ -246,12 +293,21 @@ type Log struct {
 	failed error
 
 	keys *statemac.Keyring
-	// mac is the MAC stored with the current head, or "". anchor is the
-	// last head that had one, kept while mac is "". checked is true when
-	// this process made or checked whichever of the two is set.
-	mac     string
-	anchor  *sealed
-	checked bool
+	// mac is the MAC stored with the current head, or "", and macPrev
+	// what it was bound to (nil for a head MACed before that existed).
+	// lastSeal is the last head that had a MAC, kept while mac is "".
+	// checked is true when this process made or checked whichever of the
+	// two is set. prevSeal is the sequence number of the last MACed head
+	// this process made or checked, 0 when there is none: the next MAC
+	// is bound to it.
+	mac      string
+	macPrev  *uint64
+	lastSeal *sealed
+	checked  bool
+	prevSeal uint64
+	// anchorOK is true once this process has checked the log against its
+	// anchor, or written the anchor.
+	anchorOK bool
 
 	seq  uint64
 	hash string
@@ -329,7 +385,8 @@ func (l *Log) load() error {
 	l.file = c.File
 	l.size = c.Size
 	l.mac = c.MAC
-	l.anchor = c.Sealed
+	l.macPrev = c.Prev
+	l.lastSeal = c.Sealed
 	return nil
 }
 
@@ -345,9 +402,20 @@ func (l *Log) Healthy() error {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	if l.broken != nil {
-		return l.broken
+		return damaged(l.broken)
 	}
-	return l.failed
+	if l.failed != nil {
+		return damaged(l.failed)
+	}
+	return nil
+}
+
+// damaged marks err as one of a log that needs [Log.StartOver].
+func damaged(err error) error {
+	if err == nil || errors.Is(err, ErrDamaged) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", err, ErrDamaged)
 }
 
 // Append writes e to the log and returns the stamped entry.
@@ -414,6 +482,11 @@ type appendReq struct {
 func (l *Log) commit(batch []*appendReq) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.commitLocked(batch)
+}
+
+// commitLocked is commit for a caller that holds l.mu.
+func (l *Log) commitLocked(batch []*appendReq) {
 	finish := func(err error) {
 		for _, r := range batch {
 			if err != nil && r.err == nil {
@@ -423,29 +496,35 @@ func (l *Log) commit(batch []*appendReq) {
 		}
 	}
 	if l.broken != nil {
-		finish(fmt.Errorf("audit: append: %w", l.broken))
+		finish(damaged(fmt.Errorf("audit: append: %w", l.broken)))
 		return
 	}
 	if l.failed != nil {
-		finish(l.failed)
+		finish(damaged(l.failed))
 		return
 	}
 	if err := l.confirmTip(); err != nil {
 		var grown *grownError
 		if !errors.As(err, &grown) {
 			l.failed = err
-			finish(err)
+			finish(damaged(err))
 			return
 		}
 		dropped, rerr := l.dropStray(grown.size)
 		if rerr != nil {
 			l.failed = fmt.Errorf("%w: %w", err, rerr)
-			finish(l.failed)
+			finish(damaged(l.failed))
 			return
 		}
 		batch = append([]*appendReq{l.own(KindRepaired, map[string]string{"dropped_bytes": strconv.FormatInt(dropped, 10)})}, batch...)
 	}
-	if note := l.unsealedNote(); note != nil {
+	note, err := l.sealCheck()
+	if err != nil {
+		l.failed = fmt.Errorf("audit: append: %w", err)
+		finish(damaged(l.failed))
+		return
+	}
+	if note != nil {
 		batch = append([]*appendReq{note}, batch...)
 	}
 	// pending is the run of lines for one segment not yet written. It is
@@ -472,17 +551,28 @@ func (l *Log) commit(batch []*appendReq) {
 			}
 		}
 		tip := commit{Seq: seq, Hash: hash, File: file, Size: size}
-		tip.MAC = l.sum(seq, hash)
+		prev := l.prevSeal
+		tip.MAC = l.sum(seq, hash, prev)
 		if tip.MAC == "" {
 			tip.Sealed = l.carried()
+		} else {
+			tip.Prev = &prev
 		}
 		if err := writeCommit(l.dir, tip); err != nil {
 			return err
 		}
 		l.seq, l.hash, l.file, l.size = tip.Seq, tip.Hash, tip.File, tip.Size
-		l.mac, l.anchor = tip.MAC, tip.Sealed
+		l.mac, l.macPrev, l.lastSeal = tip.MAC, tip.Prev, tip.Sealed
 		if tip.MAC != "" {
 			l.checked = true
+			l.prevSeal = tip.Seq
+			// After the head, never before: an anchor behind its head
+			// is what a crash here leaves, and is accepted; one ahead
+			// of it would be a refusal. A write that fails leaves the
+			// older anchor, which is still true.
+			if l.writeAnchor(tip.Seq, tip.Hash) == nil {
+				l.anchorOK = true
+			}
 		}
 		for _, r := range pendReqs {
 			close(r.done)
@@ -731,18 +821,25 @@ type commit struct {
 	Hash string `json:"hash"`
 	File string `json:"file"`
 	Size int64  `json:"size"`
-	// MAC covers the log's name, Seq and Hash. It is empty when the head
-	// was written without the state key.
+	// MAC covers the log's name, Seq, Hash and Prev. It is empty when
+	// the head was written without the state key.
 	MAC string `json:"mac,omitempty"`
+	// Prev is the sequence number of the head that was MACed before this
+	// one, 0 when there was none this log could vouch for. It is set
+	// with MAC. A head MACed before Prev existed has none, and its MAC
+	// covers the name, Seq and Hash only.
+	Prev *uint64 `json:"prev,omitempty"`
 	// Sealed is the last head that had a MAC, kept while MAC is empty.
 	Sealed *sealed `json:"sealed,omitempty"`
 }
 
-// sealed is a head that was MACed: its sequence, hash and MAC.
+// sealed is a head that was MACed: its sequence, hash and MAC, and what
+// the MAC was bound to (see commit.Prev).
 type sealed struct {
-	Seq  uint64 `json:"seq"`
-	Hash string `json:"hash"`
-	MAC  string `json:"mac"`
+	Seq  uint64  `json:"seq"`
+	Hash string  `json:"hash"`
+	MAC  string  `json:"mac"`
+	Prev *uint64 `json:"prev,omitempty"`
 }
 
 func (c commit) problem() string {
@@ -758,8 +855,14 @@ func (c commit) problem() string {
 	if c.Size <= 0 {
 		return "head size is invalid"
 	}
+	if c.Prev != nil && (c.MAC == "" || *c.Prev >= c.Seq) {
+		return "head's earlier seal is invalid"
+	}
 	if s := c.Sealed; s != nil {
 		if c.MAC != "" || s.MAC == "" || s.Seq == 0 || s.Seq >= c.Seq || !isHexHash(s.Hash) {
+			return "head's sealed record is invalid"
+		}
+		if s.Prev != nil && *s.Prev >= s.Seq {
 			return "head's sealed record is invalid"
 		}
 	}

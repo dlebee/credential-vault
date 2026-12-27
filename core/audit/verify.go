@@ -23,12 +23,27 @@ func (l *Log) Verify() error {
 // verify checks the chain and the shape of the head. It does not check
 // MACs. It returns the committed head, zero for an empty log.
 func (l *Log) verify() (commit, error) {
-	none := commit{}
+	c, _, err := l.verifyRefs()
+	return c, err
+}
+
+// verifyRefs is verify that also returns the records it walked, in
+// order: after a nil error, record n is refs[n-1].
+func (l *Log) verifyRefs() (commit, []ref, error) {
 	segs, err := loadSegments(l.dir)
 	if err != nil {
-		return none, fmt.Errorf("audit: verify: %w", err)
+		return commit{}, nil, fmt.Errorf("audit: verify: %w", err)
 	}
 	refs := collectRefs(segs)
+	c, err := l.verifyWith(refs)
+	if err != nil {
+		return commit{}, nil, err
+	}
+	return c, refs, nil
+}
+
+func (l *Log) verifyWith(refs []ref) (commit, error) {
+	none := commit{}
 
 	prev := genesis
 	var expect uint64 = 1

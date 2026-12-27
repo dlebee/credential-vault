@@ -78,6 +78,7 @@ chain.
   000001.jsonl
   000002.jsonl
   head.json
+<dir>.anchor.json
 ```
 
 One record per line, no pretty-printing:
@@ -99,6 +100,47 @@ fsyncing it, and renaming it over `head.json`.
 
 Files are mode `0600`. Names that are not `NNNNNN.jsonl` are ignored, so a
 leftover `head.json.tmp` is not part of the chain.
+
+## Seals, the anchor and starting over
+
+A log opened with `WithKeys` also keeps a MAC with its head, made with the
+state key, which is in memory only after an approval:
+
+```
+head.json          {"seq":7,...,"mac":"<hex>","prev":5}
+                   {"seq":9,...,"sealed":{"seq":7,"hash":"...","mac":"<hex>","prev":5}}
+<dir>.anchor.json  {"seq":7,"hash":"...","mac":"<hex>"}
+```
+
+- `mac` covers the log's name, `seq`, `hash` and `prev`, the sequence
+  number of the head that was MACed before this one. A head written
+  without the key has no `mac` and carries the last one that had
+  (`sealed`). Heads MACed before `prev` existed have none and still
+  check.
+- The anchor is a file beside the log's directory (not in it) with the
+  last MACed head's `seq` and `hash` under a MAC of its own. It is
+  written after each MACed head.
+- The first append made with the key checks all of it. Records written
+  without the key are named in a `log.unsealed` entry (`from`, `to`).
+  With a valid anchor, an empty or missing log, a head with no MAC, a MAC
+  that does not match, a head sealed before the anchor, or another record
+  at the anchor's place is refused: that append and every later one
+  return an error that wraps `ErrDamaged`, and `Inspect`/`Verify` return a
+  `*BrokenLink` whose `File` is the anchor's name. Without an anchor the
+  same findings are only noted, and the note has `anchor: missing` (or
+  `mismatch`).
+- `StartOver` is the way out of a log that takes no entries. It moves the
+  segments, the head and the anchor into `<dir>/set-aside-<UTC time>/` and
+  starts a new log whose first entry, `log.started-over`, records the old
+  head (`old_seq`, `old_hash`), the old anchor (`sealed_seq`,
+  `sealed_hash`), the folder (`archive`) and the reason (`why`). It needs
+  the state key in memory and refuses a log with nothing wrong
+  (`ErrNotDamaged`). The caller asks the person first.
+
+What this does not show: a process of the same user that kept an earlier
+copy of the log, its head and its anchor together can put all three back,
+and that is a log the app really wrote. A process can also delete the
+anchor; the next seal then says `anchor: missing` in the log and goes on.
 
 ## Decisions
 

@@ -27,6 +27,24 @@ const (
 	HeadMACUnchecked HeadMAC = "unchecked"
 )
 
+// AnchorState is what [Log.Inspect] found about the log's anchor: the
+// record, kept beside the log's directory, of how far it has been sealed.
+type AnchorState string
+
+const (
+	// AnchorValid means the anchor checks out and the log agrees with it.
+	AnchorValid AnchorState = "valid"
+	// AnchorMissing means there is no anchor: the log was never sealed
+	// by a build that writes one, or the file was deleted.
+	AnchorMissing AnchorState = "missing"
+	// AnchorMismatch means an anchor is there and is not one this
+	// installation's key made. It is treated as no anchor.
+	AnchorMismatch AnchorState = "mismatch"
+	// AnchorUnchecked means an anchor is there and the state key is not
+	// in memory (or the log was opened without [WithKeys]).
+	AnchorUnchecked AnchorState = "unchecked"
+)
+
 // Report is the result of [Log.Inspect].
 type Report struct {
 	// Records is the sequence number of the committed head.
@@ -38,49 +56,67 @@ type Report struct {
 	Authenticated uint64
 	// HeadMAC is the state of the MAC stored with the head.
 	HeadMAC HeadMAC
+	// Anchor is the state of the log's anchor, and Sealed the sequence
+	// number it names when it is valid.
+	Anchor AnchorState
+	Sealed uint64
 }
 
 // Inspect is Verify with detail: it walks every segment, checks the chain
-// against the committed head, and checks the head's MAC when the state
-// key is in memory. A broken chain and a MAC that does not match are both
-// returned as a [*BrokenLink]; the report is still filled in for a MAC
-// mismatch. A head with no MAC is not an error: read HeadMAC and
-// Authenticated.
+// against the committed head, and, when the state key is in memory,
+// checks the head's MAC and holds the log against its anchor. A broken
+// chain, a MAC that does not match and a log that falls short of a valid
+// anchor are all returned as a [*BrokenLink]; the report is still filled
+// in for the last two. A head with no MAC on a log that has no valid
+// anchor is not an error: read HeadMAC and Authenticated.
 func (l *Log) Inspect() (Report, error) {
 	if l == nil {
 		return Report{}, errors.New("audit: verify: nil log")
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	c, err := l.verify()
+	c, refs, err := l.verifyRefs()
 	if err != nil {
 		return Report{}, err
 	}
 	rep := Report{Records: c.Seq, HeadMAC: HeadMACMissing}
-	stored := sealed{Seq: c.Seq, Hash: c.Hash, MAC: c.MAC}
-	if c.Sealed != nil {
-		stored = *c.Sealed
+	a, state := l.readAnchor()
+	rep.Anchor = state
+	if state == AnchorValid {
+		rep.Sealed = a.Seq
 	}
-	if stored.MAC == "" {
-		return rep, nil
-	}
-	err = statemac.ErrNoKey
-	if l.keys != nil {
-		err = l.check(stored)
-	}
+	var stored *sealed
 	switch {
-	case errors.Is(err, statemac.ErrNoKey):
-		rep.HeadMAC = HeadMACUnchecked
-	case err != nil:
-		rep.HeadMAC = HeadMACMismatch
-		return rep, &BrokenLink{
-			File: headFile, Line: 1, Seq: stored.Seq,
-			Reason: BreakEdited, Detail: "head integrity check does not match",
+	case c.Sealed != nil:
+		stored = c.Sealed
+	case c.MAC != "":
+		stored = &sealed{Seq: c.Seq, Hash: c.Hash, MAC: c.MAC, Prev: c.Prev}
+	}
+	var headErr error
+	if stored != nil {
+		headErr = statemac.ErrNoKey
+		if l.keys != nil {
+			headErr = l.check(*stored)
 		}
-	default:
-		rep.Authenticated = stored.Seq
-		if c.Sealed == nil {
-			rep.HeadMAC = HeadMACValid
+		switch {
+		case errors.Is(headErr, statemac.ErrNoKey):
+			rep.HeadMAC = HeadMACUnchecked
+		case headErr != nil:
+			rep.HeadMAC = HeadMACMismatch
+			return rep, &BrokenLink{
+				File: headFile, Line: 1, Seq: stored.Seq,
+				Reason: BreakEdited, Detail: "head integrity check does not match",
+			}
+		default:
+			rep.Authenticated = stored.Seq
+			if c.Sealed == nil {
+				rep.HeadMAC = HeadMACValid
+			}
+		}
+	}
+	if state == AnchorValid {
+		if br := l.shortOfAnchor(a, c.Seq, stored, headErr, refs); br != nil {
+			return rep, br
 		}
 	}
 	return rep, nil
@@ -88,17 +124,22 @@ func (l *Log) Inspect() (Report, error) {
 
 func (l *Log) headLabel() string { return "audit/" + l.name() + "/head" }
 
-func headData(seq uint64, hash string) []byte {
-	return statemac.Fields(strconv.FormatUint(seq, 10), hash)
+// headData is what a head's MAC covers. prev is nil for a head MACed
+// before MACs were bound to the head sealed before them.
+func headData(seq uint64, hash string, prev *uint64) []byte {
+	if prev == nil {
+		return statemac.Fields(strconv.FormatUint(seq, 10), hash)
+	}
+	return statemac.Fields("2", strconv.FormatUint(seq, 10), hash, strconv.FormatUint(*prev, 10))
 }
 
-// sum returns the MAC for a head, or "" when the state key is not in
-// memory.
-func (l *Log) sum(seq uint64, hash string) string {
+// sum returns the MAC for a head sealed after the head with sequence
+// number prev, or "" when the state key is not in memory.
+func (l *Log) sum(seq uint64, hash string, prev uint64) string {
 	if l.keys == nil {
 		return ""
 	}
-	mac, err := l.keys.Sum(l.headLabel(), headData(seq, hash))
+	mac, err := l.keys.Sum(l.headLabel(), headData(seq, hash, &prev))
 	if err != nil {
 		return ""
 	}
@@ -106,51 +147,100 @@ func (l *Log) sum(seq uint64, hash string) string {
 }
 
 func (l *Log) check(s sealed) error {
-	return l.keys.Check(l.headLabel(), headData(s.Seq, s.Hash), s.MAC)
+	if s.MAC == "" {
+		return statemac.ErrMismatch
+	}
+	return l.keys.Check(l.headLabel(), headData(s.Seq, s.Hash, s.Prev), s.MAC)
 }
 
 // carried returns what a head written without a MAC keeps: the current
 // head when it has a MAC, else what the current head carries.
 func (l *Log) carried() *sealed {
 	if l.mac != "" {
-		return &sealed{Seq: l.seq, Hash: l.hash, MAC: l.mac}
+		return &sealed{Seq: l.seq, Hash: l.hash, MAC: l.mac, Prev: l.macPrev}
 	}
-	return l.anchor
+	return l.lastSeal
 }
 
-// unsealedNote returns the entry to write first when the state key is in
-// memory and the current head is not covered by a MAC this process made
-// or checked. It returns nil when there is nothing to say.
-func (l *Log) unsealedNote() *appendReq {
-	if l.keys == nil || !l.keys.HasKey() || l.seq == 0 {
-		return nil
+// sealCheck runs before an append made with the state key in memory when
+// the current head is not covered by a MAC this process made or checked.
+// It holds the log against its anchor, and returns the [KindUnsealed]
+// entry to write first, nil when there is nothing to say. An error means
+// the log falls short of a valid anchor: nothing is written, now or
+// later.
+func (l *Log) sealCheck() (*appendReq, error) {
+	if l.keys == nil || !l.keys.HasKey() {
+		return nil, nil
 	}
 	if l.mac != "" && l.checked {
-		return nil
+		return nil, nil
+	}
+	s := l.carried()
+	var headErr error
+	if s != nil && !l.checked {
+		headErr = l.check(*s)
+		if errors.Is(headErr, statemac.ErrNoKey) {
+			return nil, nil
+		}
+	}
+	state := AnchorValid
+	if !l.anchorOK {
+		var a anchor
+		a, state = l.readAnchor()
+		switch state {
+		case AnchorUnchecked:
+			return nil, nil // the key went away between two lines
+		case AnchorValid:
+			var refs []ref
+			if l.seq > 0 {
+				segs, err := loadSegments(l.dir)
+				if err != nil {
+					return nil, err
+				}
+				refs = collectRefs(segs)
+			}
+			if br := l.shortOfAnchor(a, l.seq, s, headErr, refs); br != nil {
+				return nil, br
+			}
+			l.anchorOK = true
+		}
+	}
+	fields := map[string]string{}
+	if state != AnchorValid {
+		fields["anchor"] = string(state)
+	}
+	if l.seq == 0 {
+		// A new log. An anchor that does not check out beside it is
+		// worth a line; no anchor at all is how every log starts.
+		if state == AnchorMismatch {
+			return l.own(KindUnsealed, fields), nil
+		}
+		return nil, nil
 	}
 	var from uint64
-	fields := map[string]string{}
-	if s := l.carried(); s != nil {
-		var err error
-		if !l.checked {
-			err = l.check(*s)
-		}
-		switch {
-		case errors.Is(err, statemac.ErrNoKey):
-			return nil
-		case err != nil:
-			fields["head"] = "mismatch"
-		default:
-			l.checked = true
-			if l.mac != "" {
-				return nil
+	switch {
+	case s == nil:
+		l.prevSeal = 0
+	case headErr != nil:
+		l.prevSeal = 0
+		fields["head"] = "mismatch"
+	default:
+		l.checked = true
+		l.prevSeal = s.Seq
+		if l.mac != "" {
+			// The head is sealed and nothing was written since. A
+			// head from a build that writes anchors, with its anchor
+			// gone, is said; the anchor is written again either way.
+			if state != AnchorValid && l.macPrev != nil {
+				return l.own(KindUnsealed, fields), nil
 			}
-			from = s.Seq
+			return nil, nil
 		}
+		from = s.Seq
 	}
 	fields["from"] = strconv.FormatUint(from+1, 10)
 	fields["to"] = strconv.FormatUint(l.seq, 10)
-	return l.own(KindUnsealed, fields)
+	return l.own(KindUnsealed, fields), nil
 }
 
 // dropStray removes the bytes past the committed head of the current

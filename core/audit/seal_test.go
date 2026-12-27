@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -78,17 +79,17 @@ func TestHeadMACCoversEveryKeyedAppend(t *testing.T) {
 	for range 3 {
 		appendKind(t, l, "unlock")
 	}
-	if rep := inspect(t, l); rep != (Report{Records: 3, Authenticated: 3, HeadMAC: HeadMACValid}) {
+	if rep := inspect(t, l); rep != (Report{Records: 3, Authenticated: 3, HeadMAC: HeadMACValid, Anchor: AnchorValid, Sealed: 3}) {
 		t.Fatalf("report %+v", rep)
 	}
 	// A later start checks the same head and adds nothing of its own.
 	l = openIn(t, dir, keys)
 	appendKind(t, l, "lock")
-	if rep := inspect(t, l); rep != (Report{Records: 4, Authenticated: 4, HeadMAC: HeadMACValid}) {
+	if rep := inspect(t, l); rep != (Report{Records: 4, Authenticated: 4, HeadMAC: HeadMACValid, Anchor: AnchorValid, Sealed: 4}) {
 		t.Fatalf("report after reopen %+v", rep)
 	}
 	// Without the key the MAC cannot be checked, and that is not an error.
-	if rep := inspect(t, openIn(t, dir, statemac.New())); rep != (Report{Records: 4, HeadMAC: HeadMACUnchecked}) {
+	if rep := inspect(t, openIn(t, dir, statemac.New())); rep != (Report{Records: 4, HeadMAC: HeadMACUnchecked, Anchor: AnchorUnchecked}) {
 		t.Fatalf("report without the key %+v", rep)
 	}
 }
@@ -118,24 +119,58 @@ func TestRewrittenLogIsDetectedWithKey(t *testing.T) {
 		return dir, head
 	}
 
+	// The log was sealed, and then replaced by one with no MAC at all.
+	// The anchor says it was sealed: this is refused, not noted.
 	t.Run("head MAC removed", func(t *testing.T) {
 		t.Parallel()
 		dir, _ := seedKeyed(t)
 		copyLog(t, forge(t), dir)
 		l := openIn(t, dir, keys)
-		if rep := inspect(t, l); rep != (Report{Records: 3, HeadMAC: HeadMACMissing}) {
+		rep, err := l.Inspect()
+		requireBreak(t, err, BreakEdited, "prod.anchor.json", 1, 3)
+		if rep != (Report{Records: 3, HeadMAC: HeadMACMissing, Anchor: AnchorValid, Sealed: 3}) {
+			t.Fatalf("report %+v", rep)
+		}
+		requireBreak(t, l.Verify(), BreakEdited, "prod.anchor.json", 1, 3)
+		if _, err := l.Append(Entry{Kind: "after"}); !errors.Is(err, ErrDamaged) {
+			t.Fatalf("append sealed over a rewritten log: %v", err)
+		}
+		if err := l.Healthy(); !errors.Is(err, ErrDamaged) {
+			t.Fatalf("healthy: %v", err)
+		}
+		if got := newest(t, l, 1); got[0].Kind != "forged" {
+			t.Fatalf("something was written: %v", kindsOf(got))
+		}
+		// It stays refused after a restart.
+		l = openIn(t, dir, keys)
+		if _, err := l.Append(Entry{Kind: "after"}); !errors.Is(err, ErrDamaged) {
+			t.Fatalf("append after a restart: %v", err)
+		}
+	})
+
+	// The same with the anchor deleted too: nothing says the log was
+	// ever sealed. It is taken as a log from before MACs, and the note
+	// says that no anchor was there.
+	t.Run("head MAC and anchor removed", func(t *testing.T) {
+		t.Parallel()
+		dir, _ := seedKeyed(t)
+		copyLog(t, forge(t), dir)
+		if err := os.Remove(dir + ".anchor.json"); err != nil {
+			t.Fatal(err)
+		}
+		l := openIn(t, dir, keys)
+		if rep := inspect(t, l); rep != (Report{Records: 3, HeadMAC: HeadMACMissing, Anchor: AnchorMissing}) {
 			t.Fatalf("report %+v", rep)
 		}
 		appendKind(t, l, "after")
 		got := newest(t, l, 2)
-		want := map[string]string{"from": "1", "to": "3"}
+		want := map[string]string{"from": "1", "to": "3", "anchor": "missing"}
 		if got[1].Kind != KindUnsealed || !maps.Equal(got[1].Fields, want) {
 			t.Fatalf("entry before the append is %s %v, want %s %v", got[1].Kind, got[1].Fields, KindUnsealed, want)
 		}
 	})
 
-	t.Run("head MAC kept", func(t *testing.T) {
-		t.Parallel()
+	forgeUnderOldMAC := func(t *testing.T) string {
 		dir, head := seedKeyed(t)
 		var old commit
 		mustDecode(t, head, &old)
@@ -146,13 +181,18 @@ func TestRewrittenLogIsDetectedWithKey(t *testing.T) {
 		}
 		var c commit
 		mustDecode(t, raw, &c)
-		c.MAC = old.MAC
+		c.MAC, c.Prev = old.MAC, old.Prev
 		enc, err := marshalJSON(c)
 		if err != nil {
 			t.Fatal(err)
 		}
 		writeRaw(t, dir, headFile, append(enc, '\n'))
+		return dir
+	}
 
+	t.Run("head MAC kept", func(t *testing.T) {
+		t.Parallel()
+		dir := forgeUnderOldMAC(t)
 		l := openIn(t, dir, keys)
 		rep, err := l.Inspect()
 		requireBreak(t, err, BreakEdited, headFile, 1, 3)
@@ -160,10 +200,28 @@ func TestRewrittenLogIsDetectedWithKey(t *testing.T) {
 			t.Fatalf("report %+v", rep)
 		}
 		requireBreak(t, l.Verify(), BreakEdited, headFile, 1, 3)
-		// The log keeps recording, and says that nothing before is covered.
+		// The anchor shows the key is the right one and the log was
+		// sealed: a MAC that does not match is not sealed over.
+		if _, err := l.Append(Entry{Kind: "after"}); !errors.Is(err, ErrDamaged) {
+			t.Fatalf("append sealed over a head whose MAC does not match: %v", err)
+		}
+		requireBreak(t, openIn(t, dir, keys).Verify(), BreakEdited, headFile, 1, 3)
+	})
+
+	t.Run("head MAC kept, anchor removed", func(t *testing.T) {
+		t.Parallel()
+		dir := forgeUnderOldMAC(t)
+		if err := os.Remove(dir + ".anchor.json"); err != nil {
+			t.Fatal(err)
+		}
+		l := openIn(t, dir, keys)
+		requireBreak(t, l.Verify(), BreakEdited, headFile, 1, 3)
+		// Without an anchor this is all that can be said (the key may
+		// have changed): the log keeps recording, and says that nothing
+		// before is covered.
 		appendKind(t, l, "after")
 		got := newest(t, l, 2)
-		want := map[string]string{"from": "1", "to": "3", "head": "mismatch"}
+		want := map[string]string{"from": "1", "to": "3", "head": "mismatch", "anchor": "missing"}
 		if got[1].Kind != KindUnsealed || !maps.Equal(got[1].Fields, want) {
 			t.Fatalf("entry before the append is %s %v, want %s %v", got[1].Kind, got[1].Fields, KindUnsealed, want)
 		}
@@ -242,7 +300,7 @@ func TestRecordsAddedPastSealedHeadAreFlagged(t *testing.T) {
 	if got[0].Kind != KindRepaired || got[0].Fields["adopted"] != "1" || got[1].Kind != "forged" {
 		t.Fatalf("after open: %v", kindsOf(got))
 	}
-	if rep := inspect(t, l); rep != (Report{Records: 4, Authenticated: 2, HeadMAC: HeadMACMissing}) {
+	if rep := inspect(t, l); rep != (Report{Records: 4, Authenticated: 2, HeadMAC: HeadMACMissing, Anchor: AnchorValid, Sealed: 2}) {
 		t.Fatalf("report %+v", rep)
 	}
 	appendKind(t, l, "after")
@@ -251,7 +309,7 @@ func TestRecordsAddedPastSealedHeadAreFlagged(t *testing.T) {
 	if got[1].Kind != KindUnsealed || !maps.Equal(got[1].Fields, want) {
 		t.Fatalf("entry before the append is %s %v, want %s %v", got[1].Kind, got[1].Fields, KindUnsealed, want)
 	}
-	if rep := inspect(t, l); rep != (Report{Records: 6, Authenticated: 6, HeadMAC: HeadMACValid}) {
+	if rep := inspect(t, l); rep != (Report{Records: 6, Authenticated: 6, HeadMAC: HeadMACValid, Anchor: AnchorValid, Sealed: 6}) {
 		t.Fatalf("report after the keyed append %+v", rep)
 	}
 }
@@ -270,7 +328,7 @@ func TestAppendsWithoutKeyAreNamedOnceTheKeyArrives(t *testing.T) {
 	if strings.Contains(string(raw), "mac") {
 		t.Fatalf("head written without the key has a MAC: %s", raw)
 	}
-	if rep := inspect(t, l); rep != (Report{Records: 2, HeadMAC: HeadMACMissing}) {
+	if rep := inspect(t, l); rep != (Report{Records: 2, HeadMAC: HeadMACMissing, Anchor: AnchorMissing}) {
 		t.Fatalf("report %+v", rep)
 	}
 	if err := keys.SetMaster(bytes.Repeat([]byte{7}, 32)); err != nil {
@@ -278,11 +336,12 @@ func TestAppendsWithoutKeyAreNamedOnceTheKeyArrives(t *testing.T) {
 	}
 	appendKind(t, l, "unlock")
 	got := newest(t, l, 2)
-	want := map[string]string{"from": "1", "to": "2"}
+	// The log was never sealed before: no anchor yet, and the note says so.
+	want := map[string]string{"from": "1", "to": "2", "anchor": "missing"}
 	if got[1].Kind != KindUnsealed || !maps.Equal(got[1].Fields, want) {
 		t.Fatalf("entry before the append is %s %v, want %s %v", got[1].Kind, got[1].Fields, KindUnsealed, want)
 	}
-	if rep := inspect(t, l); rep != (Report{Records: 4, Authenticated: 4, HeadMAC: HeadMACValid}) {
+	if rep := inspect(t, l); rep != (Report{Records: 4, Authenticated: 4, HeadMAC: HeadMACValid, Anchor: AnchorValid, Sealed: 4}) {
 		t.Fatalf("report %+v", rep)
 	}
 
@@ -290,7 +349,7 @@ func TestAppendsWithoutKeyAreNamedOnceTheKeyArrives(t *testing.T) {
 	// MACed one, and the next keyed append names only what came after it.
 	locked := openIn(t, dir, statemac.New())
 	appendKind(t, locked, "denied")
-	if rep := inspect(t, openIn(t, dir, keys)); rep != (Report{Records: 5, Authenticated: 4, HeadMAC: HeadMACMissing}) {
+	if rep := inspect(t, openIn(t, dir, keys)); rep != (Report{Records: 5, Authenticated: 4, HeadMAC: HeadMACMissing, Anchor: AnchorValid, Sealed: 4}) {
 		t.Fatalf("report after a locked append %+v", rep)
 	}
 	l = openIn(t, dir, keys)
@@ -326,16 +385,16 @@ func TestHeadWithoutMACFromOlderBuild(t *testing.T) {
 	if err := l.Verify(); err != nil {
 		t.Fatalf("a head without a MAC fails verification: %v", err)
 	}
-	if rep := inspect(t, l); rep != (Report{Records: 2, HeadMAC: HeadMACMissing}) {
+	if rep := inspect(t, l); rep != (Report{Records: 2, HeadMAC: HeadMACMissing, Anchor: AnchorMissing}) {
 		t.Fatalf("report %+v", rep)
 	}
 	appendKind(t, l, "lock")
 	got := newest(t, l, 2)
-	want := map[string]string{"from": "1", "to": "2"}
+	want := map[string]string{"from": "1", "to": "2", "anchor": "missing"}
 	if got[1].Kind != KindUnsealed || got[1].Vault != "prod" || !maps.Equal(got[1].Fields, want) {
 		t.Fatalf("entry before the append is %s %v, want %s %v", got[1].Kind, got[1].Fields, KindUnsealed, want)
 	}
-	if rep := inspect(t, openIn(t, dir, keys)); rep != (Report{Records: 4, Authenticated: 4, HeadMAC: HeadMACValid}) {
+	if rep := inspect(t, openIn(t, dir, keys)); rep != (Report{Records: 4, Authenticated: 4, HeadMAC: HeadMACValid, Anchor: AnchorValid, Sealed: 4}) {
 		t.Fatalf("report after migration %+v", rep)
 	}
 	assertChain(t, dir)
