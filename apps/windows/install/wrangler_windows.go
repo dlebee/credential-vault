@@ -10,16 +10,6 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// The Wrangler tab's "Use this sign-in for wrangler" sets two environment
-// variables of the person's own. The token is a placeholder.
-
-const (
-	wranglerBase  = "CLOUDFLARE_API_BASE_URL"
-	wranglerToken = "CLOUDFLARE_API_TOKEN"
-	// wranglerOurs is how every placeholder starts.
-	wranglerOurs = "cv-vault-"
-)
-
 var personEnv = envKey{registry.CURRENT_USER, `Environment`}
 
 // SetWrangler sets the variables for the person who runs this, or takes the
@@ -36,12 +26,16 @@ func setWrangler(env envKey, base, token string) error {
 	if err != nil && !errors.Is(err, registry.ErrNotExist) {
 		return fmt.Errorf("your environment variables: %w", err)
 	}
-	ours := strings.HasPrefix(now, wranglerOurs)
 	if token == "" {
-		if !ours {
+		at, _, err := k.GetStringValue(wranglerBase)
+		if err != nil && !errors.Is(err, registry.ErrNotExist) && !errors.Is(err, registry.ErrUnexpectedType) {
+			return fmt.Errorf("your environment variables: %w", err)
+		}
+		drop := wranglerDrop(at, now)
+		if len(drop) == 0 {
 			return nil // nothing of ours is there
 		}
-		for _, name := range []string{wranglerToken, wranglerBase} {
+		for _, name := range drop {
 			if err := k.DeleteValue(name); err != nil && !errors.Is(err, registry.ErrNotExist) {
 				return fmt.Errorf("your environment variables: %w", err)
 			}
@@ -49,7 +43,7 @@ func setWrangler(env envKey, base, token string) error {
 		announce()
 		return nil
 	}
-	if now != "" && !ours {
+	if now != "" && !strings.HasPrefix(now, wranglerOurs) {
 		return errors.New("you have a " + wranglerToken + " environment variable of your own. Remove it first")
 	}
 	if err := errors.Join(k.SetStringValue(wranglerBase, base), k.SetStringValue(wranglerToken, token)); err != nil {
