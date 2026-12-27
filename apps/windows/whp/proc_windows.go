@@ -426,7 +426,7 @@ func NewApart(cfg Config, command ...string) (*Apart, error) {
 
 // Create implements vm.Hypervisor. No process is started before Start.
 func (a *Apart) Create(ctx context.Context, spec vm.Spec) (vm.Machine, error) {
-	if _, err := New(a.cfg).Create(ctx, spec); err != nil { // the same checks
+	if err := checkSpec(ctx, spec); err != nil { // before the key is copied
 		return nil, err
 	}
 	spec.DiskKey = bytes.Clone(spec.DiskKey)

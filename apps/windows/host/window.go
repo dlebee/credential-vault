@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 
 	"github.com/dlebee/credential-vault/apps/windows/keys"
 	"github.com/dlebee/credential-vault/apps/windows/link"
@@ -105,8 +106,24 @@ func in[T any](raw json.RawMessage) (v T, err error) {
 	return v, err
 }
 
+// ruleLead comes before the unlock rule in the engine's trust questions.
+const ruleLead = "Unlock rule: "
+
+// pcReason is reason with the unlock rule it names in Windows' words. The
+// engine calls the computer's own method Touch ID everywhere. Nothing before
+// the rule is changed: names other people chose can be there.
+func pcReason(reason string) string {
+	i := strings.LastIndex(reason, ruleLead)
+	if i < 0 {
+		return reason
+	}
+	i += len(ruleLead)
+	return reason[:i] + strings.ReplaceAll(reason[i:], "Touch ID", "Windows Hello")
+}
+
 // get asks a key, with the reason beside Windows' prompt.
 func (d Desktop) get(ctx context.Context, r keys.GetRequest) (keys.GetResult, error) {
+	r.Reason = pcReason(r.Reason)
 	if r.Reason == "" {
 		return d.Keys.Get(ctx, r)
 	}
@@ -173,6 +190,7 @@ func (d Desktop) handle(ctx context.Context, op string, raw json.RawMessage) (an
 		if err != nil {
 			return nil, err
 		}
+		r.Reason = pcReason(r.Reason)
 		return toPromptAnswer(nil, d.Prompts.ConfirmApproval(ctx, r)), nil
 	case opHosts:
 		r, err := in[prompt.HostReview](raw)

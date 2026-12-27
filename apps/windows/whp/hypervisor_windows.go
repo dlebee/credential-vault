@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -74,23 +75,31 @@ func New(cfg Config) *Hypervisor { return &Hypervisor{cfg: cfg} }
 
 // Create implements vm.Hypervisor.
 func (h *Hypervisor) Create(ctx context.Context, spec vm.Spec) (vm.Machine, error) {
-	if ctx == nil {
-		return nil, errors.New("whp: create: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("whp: create: %w", err)
-	}
-	if err := spec.Validate(); err != nil {
-		return nil, fmt.Errorf("whp: create: %w", err)
-	}
-	if spec.MemoryMB > maxMemoryMB || spec.CPUs > maxCPUs {
-		return nil, fmt.Errorf("whp: create: at most %d MiB and %d cpus: %w", maxMemoryMB, maxCPUs, vm.ErrResources)
-	}
-	if !vaultToken(spec.Vault) {
-		return nil, errors.New("whp: create: vault name is not a command-line token")
+	if err := checkSpec(ctx, spec); err != nil {
+		return nil, err
 	}
 	spec.DiskKey = bytes.Clone(spec.DiskKey)
 	return &Machine{cfg: h.cfg, spec: spec, life: newLife(), listeners: map[uint32]*listener{}, done: make(chan struct{})}, nil
+}
+
+// checkSpec is what Create refuses. It keeps nothing of spec.
+func checkSpec(ctx context.Context, spec vm.Spec) error {
+	if ctx == nil {
+		return errors.New("whp: create: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("whp: create: %w", err)
+	}
+	if err := spec.Validate(); err != nil {
+		return fmt.Errorf("whp: create: %w", err)
+	}
+	if spec.MemoryMB > maxMemoryMB || spec.CPUs > maxCPUs {
+		return fmt.Errorf("whp: create: at most %d MiB and %d cpus: %w", maxMemoryMB, maxCPUs, vm.ErrResources)
+	}
+	if !vaultToken(spec.Vault) {
+		return errors.New("whp: create: vault name is not a command-line token")
+	}
+	return nil
 }
 
 func vaultToken(s string) bool {
@@ -185,13 +194,8 @@ func (m *Machine) boot(ctx context.Context) error {
 		}
 		*to = b
 	}
-	disk, made, err := openDisk(m.spec.DiskPath, or(m.cfg.DiskBytes, defaultDiskBytes))
+	disk, isNew, err := openDisk(m.spec.DiskPath, or(m.cfg.DiskBytes, defaultDiskBytes))
 	if err != nil {
-		return fmt.Errorf("whp: disk: %w", err)
-	}
-	isNew, err := noteNewDisk(m.spec.DiskPath, made)
-	if err != nil {
-		_ = disk.Close()
 		return fmt.Errorf("whp: disk: %w", err)
 	}
 	dir := m.cfg.LogDir
@@ -226,42 +230,56 @@ func (m *Machine) boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The mark goes only when this start saw the disk open with the key
+	// The marks change only when this start saw the disk open with the key
 	// it sent, not on the word of a guest that was sent none.
 	if opened {
-		clearNewDisk(m.spec.DiskPath)
+		if err := noteUsedDisk(m.spec.DiskPath); err != nil {
+			log.Printf("whp: disk: %v", err) // the vault is open; the next start tries again
+		}
 	}
 	return nil
 }
 
-// newMarkPath is a file kept beside a disk from the start that made it
+// newMarkPath is a file kept beside a disk from the start that makes it
 // until its first unlock has finished. While it is there the guest is told
 // the vault is new, and only then does the guest format a disk.
 func newMarkPath(disk string) string { return disk + ".new" }
 
-// noteNewDisk leaves the mark for a disk this start made, and reports
-// whether the disk is still new.
-func noteNewDisk(disk string, made bool) (bool, error) {
-	mark := newMarkPath(disk)
-	if made {
-		f, err := os.OpenFile(mark, os.O_CREATE|os.O_WRONLY, 0o600)
-		if err != nil {
-			return false, err
-		}
-		return true, f.Close()
+// usedMarkPath is a file kept beside a disk from its first unlock on. A
+// disk that has it is never new again: without the mark, a deleted disk
+// would be made again, empty, and nobody told.
+func usedMarkPath(disk string) string { return disk + ".used" }
+
+// errDiskGone is a used vault's disk that is missing or empty.
+var errDiskGone = errors.New("this vault's disk file is missing or empty, so the vault stays locked instead of starting over with an empty disk; put the file back, or destroy the vault and create it again")
+
+func writeMark(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
 	}
-	_, err := os.Lstat(mark)
-	if err == nil {
-		return true, nil
-	}
+	return f.Close()
+}
+
+func marked(path string) (bool, error) {
+	_, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
-	return false, err
+	return err == nil, err
 }
 
-// clearNewDisk removes the mark once the guest has unlocked the disk.
-func clearNewDisk(disk string) { _ = os.Remove(newMarkPath(disk)) }
+// noteUsedDisk marks a disk the guest has unlocked as used. The used mark
+// comes first: a stop between the two leaves both, and used wins.
+func noteUsedDisk(disk string) error {
+	if err := writeMark(usedMarkPath(disk)); err != nil {
+		return err
+	}
+	if err := os.Remove(newMarkPath(disk)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
 
 func or(v, def int64) int64 {
 	if v > 0 {
@@ -272,14 +290,22 @@ func or(v, def int64) int64 {
 
 // openDisk opens the disk, making it (sparse) or growing the empty file the
 // engine makes. It never shrinks one. No other program can write to it while
-// it is open. made is true when the disk did not exist or was empty: it has
-// never held data.
-func openDisk(path string, size int64) (disk *os.File, made bool, err error) {
+// it is open. isNew is true until the guest has unlocked the disk once (see
+// newMarkPath). A used disk that is gone or empty is errDiskGone, and no file
+// is made in its place.
+func openDisk(path string, size int64) (disk *os.File, isNew bool, err error) {
 	if size < 1<<20 {
 		return nil, false, fmt.Errorf("size %d is too small", size)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, false, err
+	}
+	used, err := marked(usedMarkPath(path))
+	if err != nil {
+		return nil, false, err
+	}
+	if st, err := os.Lstat(path); used && (os.IsNotExist(err) || err == nil && st.Mode().IsRegular() && st.Size() == 0) {
+		return nil, false, errDiskGone
 	}
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -295,8 +321,19 @@ func openDisk(path string, size int64) (disk *os.File, made bool, err error) {
 	if err == nil && !st.Mode().IsRegular() {
 		err = errors.New("not a plain file")
 	}
+	if err == nil && st.Size() == 0 {
+		// Before the disk grows: a start that stops in between must find
+		// a disk that is still new, not one that can never be opened.
+		if used {
+			err = errDiskGone
+		} else {
+			err = writeMark(newMarkPath(path))
+		}
+	}
+	if err == nil && !used {
+		isNew, err = marked(newMarkPath(path))
+	}
 	if err == nil && st.Size() < size {
-		made = st.Size() == 0
 		var n uint32
 		if err = windows.DeviceIoControl(h, windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &n, nil); err == nil {
 			err = f.Truncate(size)
@@ -306,7 +343,7 @@ func openDisk(path string, size int64) (disk *os.File, made bool, err error) {
 		_ = f.Close()
 		return nil, false, err
 	}
-	return f, made, nil
+	return f, isNew, nil
 }
 
 // deliverKey sends the disk key once the agent answers. opened is true
