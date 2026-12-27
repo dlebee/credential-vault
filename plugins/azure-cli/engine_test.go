@@ -99,7 +99,7 @@ func newAZLab(t *testing.T) azLab {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 
-	disk := t.TempDir() // outlives a lock
+	disk := t.TempDir() // one folder for each vault; outlives a lock
 	guest := func(g vmfake.GuestEnv) {
 		dir, err := os.MkdirTemp("", "cvg")
 		if err != nil {
@@ -109,7 +109,7 @@ func newAZLab(t *testing.T) azLab {
 		sup, err := supervisor.New(supervisor.Config{
 			Vault:      g.Vault(),
 			Dir:        filepath.Join(dir, "run"),
-			DataDir:    filepath.Join(disk, "data"),
+			DataDir:    filepath.Join(disk, g.Vault(), "data"),
 			KillWait:   200 * time.Millisecond,
 			ListenWait: 3 * time.Second,
 		})
