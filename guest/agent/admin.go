@@ -89,6 +89,8 @@ type adminRequest struct {
 	Deps     []string
 	Post     []string
 	Launcher *toolLauncher
+	// Manifest is the digest the host kept from the install (have).
+	Manifest string
 	// Env is the tool's manifest env, set each time the tool runs.
 	Env     []string
 	Daemons []startDaemon
@@ -125,15 +127,18 @@ func (a *Agent) serveAdmin(ctx context.Context, conn net.Conn, body *bufio.Reade
 		err = a.unlock(ctx, key, req.New)
 		_ = writeResult(conn, err)
 	case "tool":
-		_ = writeResult(conn, a.installTool(body, req))
+		reply, err := a.installTool(body, req)
+		writeHave(conn, reply, err)
 	case "wheel":
 		_ = writeResult(conn, a.installWheelFile(body, req))
 	case "runtime":
 		_ = writeResult(conn, a.installRuntime(body, req))
 	case "runtime-ready":
-		_ = writeResult(conn, a.finishRuntime(req))
+		reply, err := a.finishRuntime(req)
+		writeHave(conn, reply, err)
 	case "have":
-		_ = writeResult(conn, a.have(req))
+		reply, err := a.have(req)
+		writeHave(conn, reply, err)
 	case "drop-tool":
 		_ = writeResult(conn, a.dropTool(req.Name))
 	case "exec":
@@ -332,7 +337,7 @@ func parseAdmin(fields map[string]json.RawMessage) (adminRequest, error) {
 		}
 		return adminRequest{Op: op, Name: name}, nil
 	case "have":
-		if err := onlyFields(fields, "op", "kind", "name", "version", "sha256", "env"); err != nil {
+		if err := onlyFields(fields, "op", "kind", "name", "version", "sha256", "env", "manifest"); err != nil {
 			return adminRequest{}, err
 		}
 		kind, err := jsonString(fields["kind"])
@@ -352,6 +357,13 @@ func parseAdmin(fields map[string]json.RawMessage) (adminRequest, error) {
 		}
 		if raw, ok := fields["env"]; ok {
 			_ = json.Unmarshal(raw, &req.Env)
+		}
+		if raw, ok := fields["manifest"]; ok {
+			sum, err := jsonString(raw)
+			if raw, herr := hex.DecodeString(sum); err != nil || herr != nil || len(raw) != sha256.Size || sum != strings.ToLower(sum) {
+				return adminRequest{}, &wire.ReplyError{Reason: "invalid manifest digest"}
+			}
+			req.Manifest = sum
 		}
 		return req, nil
 	case "runtime-ready":
@@ -538,35 +550,38 @@ func drainBody(r io.Reader, size int64) {
 	_, _ = io.CopyN(io.Discard, r, size)
 }
 
-func (a *Agent) installTool(r io.Reader, req adminRequest) error {
+// installTool takes a pushed tool, unpacks it, and records what it
+// unpacked. Whatever was installed under that name before is removed
+// first, so the record lists the pushed files and nothing else.
+func (a *Agent) installTool(r io.Reader, req adminRequest) (haveReply, error) {
 	if a.tools == "" {
 		drainBody(r, req.Size)
-		return &wire.ReplyError{Reason: "tools directory is not configured"}
+		return haveReply{}, &wire.ReplyError{Reason: "tools directory is not configured"}
 	}
 	if !validToolName(req.Name) {
 		drainBody(r, req.Size)
-		return &wire.ReplyError{Reason: "invalid tool name"}
+		return haveReply{}, &wire.ReplyError{Reason: "invalid tool name"}
 	}
 	sum, err := hex.DecodeString(req.SHA)
 	if err != nil || len(sum) != sha256.Size {
 		drainBody(r, req.Size)
-		return &wire.ReplyError{Reason: "invalid checksum"}
+		return haveReply{}, &wire.ReplyError{Reason: "invalid checksum"}
 	}
 	if req.Size > a.maxTool {
 		drainBody(r, req.Size)
-		return &wire.ReplyError{Reason: "tool too large"}
+		return haveReply{}, &wire.ReplyError{Reason: "tool too large"}
 	}
 	a.toolMu.Lock()
 	defer a.toolMu.Unlock()
 	if err := os.MkdirAll(a.tools, 0o700); err != nil {
 		drainBody(r, req.Size)
-		return fmt.Errorf("tools: %w", err)
+		return haveReply{}, fmt.Errorf("tools: %w", err)
 	}
 	part := filepath.Join(a.tools, req.Name+".part")
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		drainBody(r, req.Size)
-		return fmt.Errorf("tools: %w", err)
+		return haveReply{}, fmt.Errorf("tools: %w", err)
 	}
 	h := sha256.New()
 	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(r, req.Size))
@@ -574,49 +589,55 @@ func (a *Agent) installTool(r io.Reader, req adminRequest) error {
 		f.Close()
 		os.Remove(part)
 		if copyErr == nil {
-			return &wire.ReplyError{Reason: "short tool body"}
+			return haveReply{}, &wire.ReplyError{Reason: "short tool body"}
 		}
-		return fmt.Errorf("tools: %w", copyErr)
+		return haveReply{}, fmt.Errorf("tools: %w", copyErr)
 	}
 	got := h.Sum(nil)
 	if subtle.ConstantTimeCompare(got, sum) != 1 {
 		f.Close()
 		os.Remove(part)
-		return &wire.ReplyError{Reason: "checksum mismatch"}
+		return haveReply{}, &wire.ReplyError{Reason: "checksum mismatch"}
 	}
 	if err := f.Chmod(0o755); err != nil {
 		f.Close()
 		os.Remove(part)
-		return fmt.Errorf("tools: %w", err)
+		return haveReply{}, fmt.Errorf("tools: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
 		os.Remove(part)
-		return fmt.Errorf("tools: %w", err)
+		return haveReply{}, fmt.Errorf("tools: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(part)
-		return fmt.Errorf("tools: %w", err)
+		return haveReply{}, fmt.Errorf("tools: %w", err)
 	}
 	final := filepath.Join(a.tools, req.Name)
+	rec := a.toolRecord(req.Name)
+	a.forget(rec)
+	if err := a.clearTool(req); err != nil {
+		os.Remove(part)
+		return haveReply{}, fmt.Errorf("tools: %w", err)
+	}
 	if req.Kind == "" || req.Kind == "binary" {
 		if err := os.Rename(part, final); err != nil {
 			os.Remove(part)
-			return fmt.Errorf("tools: %w", err)
+			return haveReply{}, fmt.Errorf("tools: %w", err)
 		}
 	} else {
 		root := final + ".root"
 		if req.Kind == "wheel" {
 			if err := stageWheel(part, final, req.File); err != nil {
 				os.Remove(part)
-				return fmt.Errorf("tools: %w", err)
+				return haveReply{}, fmt.Errorf("tools: %w", err)
 			}
 			if err := finishWheel(final, final+".wheels", req.Entry, req.Launcher); err != nil {
-				return fmt.Errorf("tools: %w", err)
+				return haveReply{}, fmt.Errorf("tools: %w", err)
 			}
 		} else if err := unpackTool(req.Kind, req.Member, part, final, root, req.Launcher); err != nil {
 			os.Remove(part)
-			return fmt.Errorf("tools: %w", err)
+			return haveReply{}, fmt.Errorf("tools: %w", err)
 		}
 		_ = os.Remove(part)
 	}
@@ -626,11 +647,61 @@ func (a *Agent) installTool(r io.Reader, req adminRequest) error {
 	}
 	if len(req.Env) > 0 {
 		if err := a.wrapEnv(final, req); err != nil {
-			return fmt.Errorf("tools: %w", err)
+			return haveReply{}, fmt.Errorf("tools: %w", err)
 		}
 	}
+	reply, err := a.record(rec)
+	if err != nil {
+		return haveReply{}, fmt.Errorf("tools: %w", err)
+	}
 	a.markTool(req.Name, toolStamp(req))
+	return reply, nil
+}
+
+// clearTool removes what an earlier install of the tool left, before the
+// new one is unpacked. The wheels pushed for this install are kept; any
+// other file in the wheels folder is not.
+func (a *Agent) clearTool(req adminRequest) error {
+	for _, p := range []string{
+		filepath.Join(a.tools, req.Name),
+		filepath.Join(a.tools, "."+req.Name+".bin"),
+		filepath.Join(a.tools, req.Name+".root"),
+		filepath.Join(a.tools, req.Name+".site"),
+	} {
+		if err := os.RemoveAll(p); err != nil {
+			return err
+		}
+	}
+	pushed := a.wheels[req.Name]
+	delete(a.wheels, req.Name)
+	wheels := filepath.Join(a.tools, req.Name+".wheels")
+	if req.Kind != "wheel" {
+		return os.RemoveAll(wheels)
+	}
+	ents, err := os.ReadDir(wheels)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, e := range ents {
+		if !pushed[e.Name()] {
+			if err := os.RemoveAll(filepath.Join(wheels, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+// writeHave answers an install or a "have": the result line, then on
+// success one JSON line with the manifest digest.
+func writeHave(w io.Writer, reply haveReply, err error) {
+	if err != nil {
+		_ = writeResult(w, err)
+		return
+	}
+	if writeResult(w, nil) == nil {
+		_ = json.NewEncoder(w).Encode(reply)
+	}
 }
 
 // toolStamp is what "have" compares: the pushed digest, plus the env, so
@@ -699,11 +770,13 @@ func (a *Agent) dropTool(name string) error {
 			return fmt.Errorf("drop %s: %w", name, err)
 		}
 	}
-	for _, p := range []string{filepath.Join(a.tools, name+".root"), filepath.Join(a.tools, name+".wheels")} {
+	for _, p := range []string{filepath.Join(a.tools, name+".root"), filepath.Join(a.tools, name+".wheels"), filepath.Join(a.tools, name+".site")} {
 		if err := os.RemoveAll(p); err != nil {
 			return fmt.Errorf("drop %s: %w", name, err)
 		}
 	}
+	a.forget(a.toolRecord(name))
+	delete(a.wheels, name)
 	return nil
 }
 
@@ -720,33 +793,53 @@ func (a *Agent) markTool(name, sum string) {
 
 // have answers whether a tool (by name and digest) or a runtime layer (by
 // name and version) is already installed. A missing one is an error reply.
-func (a *Agent) have(req adminRequest) error {
+//
+// "Present" means more than a marker: the files are read and compared
+// with the manifest written when they were unpacked, and with the manifest
+// digest the host sends when it has one. Changed, missing or damaged
+// files make the tool or layer missing, so the host installs it again.
+func (a *Agent) have(req adminRequest) (haveReply, error) {
 	missing := &wire.ReplyError{Reason: "missing"}
 	switch req.Kind {
 	case "tool":
 		if a.tools == "" || req.SHA == "" {
-			return missing
+			return haveReply{}, missing
 		}
 		a.toolMu.Lock()
 		defer a.toolMu.Unlock()
 		got, err := os.ReadFile(filepath.Join(a.haveDir(), req.Name))
 		if err != nil || strings.TrimSpace(string(got)) != toolStamp(req) {
-			return missing
+			return haveReply{}, missing
 		}
-		if _, err := os.Stat(filepath.Join(a.tools, req.Name)); err != nil {
-			return missing
+		if _, err := os.Lstat(filepath.Join(a.tools, req.Name)); err != nil {
+			return haveReply{}, missing
 		}
-		return nil
+		reply, err := a.check(a.toolRecord(req.Name), req.Manifest)
+		if err != nil {
+			return haveReply{}, missing
+		}
+		return reply, nil
 	case "runtime":
 		if a.runtimes == "" || req.Version == "" || strings.Contains(req.Version, "/") || strings.Contains(req.Version, "..") {
-			return missing
+			return haveReply{}, missing
 		}
-		if _, err := os.Stat(filepath.Join(a.runtimes, req.Name, req.Version, "runtime.json")); err != nil {
-			return missing
+		a.toolMu.Lock()
+		defer a.toolMu.Unlock()
+		dir := filepath.Join(a.runtimes, req.Name)
+		if info, err := os.Lstat(filepath.Join(dir, req.Version, "runtime.json")); err != nil || !info.Mode().IsRegular() {
+			return haveReply{}, missing
 		}
-		return nil
+		// The layer in use is the one "current" names.
+		if cur, err := os.Readlink(filepath.Join(dir, "current")); err != nil || cur != req.Version {
+			return haveReply{}, missing
+		}
+		reply, err := a.check(a.runtimeRecord(req.Name, req.Version), req.Manifest)
+		if err != nil {
+			return haveReply{}, missing
+		}
+		return reply, nil
 	}
-	return missing
+	return haveReply{}, missing
 }
 
 func stageWheel(part, dst, file string) error {
@@ -807,7 +900,14 @@ func (a *Agent) installWheelFile(r io.Reader, req adminRequest) error {
 		os.Remove(part)
 		return err
 	}
-	return os.Rename(part, filepath.Join(dir, req.File))
+	if err := os.Rename(part, filepath.Join(dir, req.File)); err != nil {
+		return err
+	}
+	if a.wheels[req.Name] == nil {
+		a.wheels[req.Name] = map[string]bool{}
+	}
+	a.wheels[req.Name][req.File] = true
+	return nil
 }
 
 func (a *Agent) installRuntime(r io.Reader, req adminRequest) error {
@@ -824,9 +924,24 @@ func (a *Agent) installRuntime(r io.Reader, req adminRequest) error {
 		drainBody(r, req.Size)
 		return &wire.ReplyError{Reason: "tool too large"}
 	}
+	if strings.Contains(req.Version, "/") || strings.Contains(req.Version, "..") {
+		drainBody(r, req.Size)
+		return &wire.ReplyError{Reason: "invalid runtime"}
+	}
 	a.toolMu.Lock()
 	defer a.toolMu.Unlock()
 	dir := filepath.Join(a.runtimes, req.Name, req.Version)
+	// The first package of a layer starts it from nothing: what an earlier
+	// install left there is not part of this one.
+	rec := a.runtimeRecord(req.Name, req.Version)
+	if !a.layers[rec.key] {
+		a.forget(rec)
+		if err := os.RemoveAll(dir); err != nil {
+			drainBody(r, req.Size)
+			return err
+		}
+		a.layers[rec.key] = true
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		drainBody(r, req.Size)
 		return err
