@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -223,10 +222,15 @@ func (m *Machine) boot(ctx context.Context) error {
 		g.vsock.listen(port, ln)
 	}
 	m.mu.Unlock()
-	if err := m.deliverKey(ctx, g, isNew); err != nil {
+	opened, err := m.deliverKey(ctx, g, isNew)
+	if err != nil {
 		return err
 	}
-	clearNewDisk(m.spec.DiskPath)
+	// The mark goes only when this start saw the disk open with the key
+	// it sent, not on the word of a guest that was sent none.
+	if opened {
+		clearNewDisk(m.spec.DiskPath)
+	}
 	return nil
 }
 
@@ -305,43 +309,46 @@ func openDisk(path string, size int64) (disk *os.File, made bool, err error) {
 	return f, made, nil
 }
 
-func (m *Machine) deliverKey(ctx context.Context, g *machine, isNew bool) error {
+// deliverKey sends the disk key once the agent answers. opened is true
+// only when this call sent the key and the guest then reported its disk
+// open.
+func (m *Machine) deliverKey(ctx context.Context, g *machine, isNew bool) (opened bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
 	defer cancel()
 	select {
 	case <-g.vsock.ready:
 	case <-g.done:
-		return fmt.Errorf("whp: boot: %w (%v)", errNoGuest, g.reason.Load())
+		return false, fmt.Errorf("whp: boot: %w (%v)", errNoGuest, g.reason.Load())
 	case <-ctx.Done():
-		return fmt.Errorf("whp: boot: the guest did not start: %w", ctx.Err())
+		return false, fmt.Errorf("whp: boot: the guest did not start: %w", ctx.Err())
 	}
 	for {
 		st, err := m.agentStatus(ctx, g)
 		if err == nil && st.Unlocked {
-			return nil
+			return false, nil
 		}
 		if err == nil {
 			break
 		}
 		select {
 		case <-g.done:
-			return fmt.Errorf("whp: boot: %w (%v)", errNoGuest, g.reason.Load())
+			return false, fmt.Errorf("whp: boot: %w (%v)", errNoGuest, g.reason.Load())
 		case <-ctx.Done():
-			return fmt.Errorf("whp: boot: the guest agent did not answer: %w", err)
+			return false, fmt.Errorf("whp: boot: the guest agent did not answer: %w", err)
 		case <-time.After(connectRetry):
 		}
 	}
 	if err := m.agentUnlock(ctx, g, isNew); err != nil {
-		return fmt.Errorf("whp: unlock: %w", err)
+		return false, fmt.Errorf("whp: unlock: %w", err)
 	}
 	st, err := m.agentStatus(ctx, g)
 	if err != nil {
-		return fmt.Errorf("whp: status after unlock: %w", err)
+		return false, fmt.Errorf("whp: status after unlock: %w", err)
 	}
 	if !st.Unlocked {
-		return errors.New("whp: guest did not unlock its disk")
+		return false, errors.New("whp: guest did not unlock its disk")
 	}
-	return nil
+	return true, nil
 }
 
 func (m *Machine) agentStatus(ctx context.Context, g *machine) (agent.Status, error) {
@@ -355,8 +362,7 @@ func (m *Machine) agentStatus(ctx context.Context, g *machine) (agent.Status, er
 	if _, err := io.WriteString(c, "{\"op\":\"status\"}\n"); err != nil {
 		return st, err
 	}
-	err = json.NewDecoder(c).Decode(&st)
-	return st, err
+	return readStatus(c)
 }
 
 func (m *Machine) agentUnlock(ctx context.Context, g *machine, isNew bool) error {

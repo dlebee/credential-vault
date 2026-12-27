@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dlebee/credential-vault/apps/bootsum"
 	"github.com/dlebee/credential-vault/apps/windows/install"
 )
 
@@ -122,6 +123,12 @@ func build(version, out string, test bool) error {
 				err := run(".", "go", "build", "-trimpath", "-tags", tags, "-ldflags", strings.TrimSpace("-s -w -X github.com/dlebee/credential-vault/apps/bootsum.pinned="+pins+" "+p.flags), "-o", exe, p.pkg)
 				if err == nil {
 					err = dress(exe, "ui/src/assets/app-icon.png", p.name, version)
+				}
+				// What was built is looked at, as the macOS release check
+				// does: a program without the digests boots nothing, one
+				// with others does not boot these images.
+				if err == nil {
+					err = bootsum.InBinary(exe, pins)
 				}
 				errs = append(errs, err)
 			}
