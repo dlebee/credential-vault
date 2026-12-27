@@ -81,6 +81,10 @@ var (
 	// being read or while Touch ID was up. Nothing from that call was
 	// written.
 	ErrConflict = errors.New("vault changed while preparing the install")
+	// ErrFolderOff means a plugin was to be read from a development
+	// folder and installing from a folder is off, or could not be
+	// checked.
+	ErrFolderOff = errors.New("installing from a folder is off")
 	// ErrUsed means Apply was called on a plan that was already applied.
 	ErrUsed = errors.New("plan already applied")
 )
@@ -131,7 +135,17 @@ type Config struct {
 	// AppVersion is the running Credential Vault release, such as 0.9.0.
 	// A release whose manifest sets a newer minApp is refused by Plan and
 	// Update. Empty or "dev" (a development build) skips that check.
+	//
+	// Any other value is a release build. A release build refuses a
+	// development folder whose manifest uses a catalog plugin id, and
+	// refuses to update from a folder when FolderAllowed is nil.
 	AppVersion string
+	// FolderAllowed returns nil when installing from a development folder
+	// is on: the app's switch, checked with the state key. Plan and
+	// Update call it before they read a folder, so a plugin installed
+	// from a folder is not read from it again after the switch is turned
+	// off. It may ask for an approval to get the state key.
+	FolderAllowed func(ctx context.Context) error
 }
 
 // Installer installs, updates, and removes plugins under one root.
@@ -152,6 +166,7 @@ type Installer struct {
 	clock    func() time.Time
 	keys     *statemac.Keyring
 	app      string
+	folderOK func(ctx context.Context) error
 }
 
 // Open prepares an installer. Root is created at mode 0700.
@@ -192,6 +207,7 @@ func Open(cfg Config) (*Installer, error) {
 		clock:    cfg.Clock,
 		keys:     cfg.Keys,
 		app:      strings.TrimSpace(cfg.AppVersion),
+		folderOK: cfg.FolderAllowed,
 	}
 	if ins.clock == nil {
 		ins.clock = time.Now
@@ -201,6 +217,40 @@ func Open(cfg Config) (*Installer, error) {
 		ins.sources = &cp
 	}
 	return ins, nil
+}
+
+// releaseBuild reports whether the app is a released version, not a
+// development build.
+func (ins *Installer) releaseBuild() bool {
+	return ins.app != "" && ins.app != "dev"
+}
+
+// checkFolder makes sure a development folder may be read. update is true
+// when the folder is the one recorded for an installed plugin.
+func (ins *Installer) checkFolder(ctx context.Context, update bool) error {
+	if ins.folderOK == nil {
+		if update && ins.releaseBuild() {
+			return fmt.Errorf("installer: %w", ErrFolderOff)
+		}
+		return nil
+	}
+	if err := ins.folderOK(ctx); err != nil {
+		return fmt.Errorf("installer: %w: %w", ErrFolderOff, err)
+	}
+	return nil
+}
+
+// Official reports whether rec is a catalog plugin from the official
+// repository. A plugin installed from a development folder is official
+// only in a development build: its manifest can name any id and any
+// repository, so in a release build the id and repository alone prove
+// nothing.
+func (ins *Installer) Official(rec Record) bool {
+	want, ok := reservedRepo(rec.ID)
+	if !ok || !strings.EqualFold(rec.Repository, want) {
+		return false
+	}
+	return !rec.Developer || ins == nil || !ins.releaseBuild()
 }
 
 func (ins *Installer) ready() error {

@@ -42,6 +42,9 @@ type Record struct {
 	// Tag is the release tag that was installed.
 	Tag string
 	// Developer is true when the plugin was installed from a local folder.
+	// Its id and repository are then only what the folder's manifest
+	// says; use [Installer.Official] to ask whether a record is a catalog
+	// plugin.
 	Developer bool
 	// Folder is the absolute development directory. Empty for a repository install.
 	Folder string

@@ -224,6 +224,9 @@ func (ins *Installer) plan(ctx context.Context, src Source, vault string, vars m
 	client := src.Client
 	folder := ""
 	if developer {
+		if err := ins.checkFolder(ctx, allowInstalled); err != nil {
+			return InstallPlan{}, err
+		}
 		client = src.Folder
 		abs, err := filepath.Abs(src.Folder.Dir)
 		if err != nil {
@@ -276,6 +279,9 @@ func (ins *Installer) plan(ctx context.Context, src Source, vault string, vars m
 	}
 	if err := ins.checkPublisher(m.ID, m.Repository); err != nil {
 		return InstallPlan{}, err
+	}
+	if want, ok := reservedRepo(m.ID); ok && developer && ins.releaseBuild() {
+		return InstallPlan{}, fmt.Errorf("installer: plugin id %s is reserved for releases of %s and cannot be installed from a folder: %w", m.ID, want, ErrPublisher)
 	}
 	if err := matchAssets(m, files); err != nil {
 		return InstallPlan{}, err
