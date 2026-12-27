@@ -16,7 +16,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -383,28 +382,33 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 	}
 }
 
-// runExec runs the cluster's exec credential command and caches the token.
+// runExec gets the cluster's token from kubelogin and caches it. The
+// arguments are kubed's own, built from the checked values of the stored
+// exec entry; an entry kubed does not accept is not run.
 func (p *proxy) runExec(ctx context.Context, cluster string, creds kubeFile) (token string, err error) {
-	cmd := creds.Exec.Command
-	if cmd == "" {
-		return "", fmt.Errorf("exec credential has no command")
+	args, err := kubeloginArgs(creds.Exec)
+	if err != nil {
+		log.Printf("token for %s: sign-in command refused: %v", cluster, err)
+		return "", errExecAtUse
+	}
+	if !isAKSServer(creds.Server) {
+		log.Printf("token for %s: sign-in refused: the address is not an AKS address", cluster)
+		return "", errNotAKSAtUse
 	}
 	start := time.Now()
 	defer func() {
 		// Never the token: the cluster, the tool, how long, and the error.
 		if err != nil {
-			log.Printf("token for %s: %s failed after %s: %v", cluster, path.Base(cmd), time.Since(start).Round(time.Millisecond), err)
+			log.Printf("token for %s: %s failed after %s: %v", cluster, kubeloginCommand, time.Since(start).Round(time.Millisecond), err)
 		} else {
-			log.Printf("token for %s: %s took %s", cluster, path.Base(cmd), time.Since(start).Round(time.Millisecond))
+			log.Printf("token for %s: %s took %s", cluster, kubeloginCommand, time.Since(start).Round(time.Millisecond))
 		}
 	}()
-	if i := strings.LastIndex(cmd, "/"); i >= 0 {
-		cmd = cmd[i+1:]
-	}
-	if kubeconfigNeedsKubelogin(creds) && !kubeloginPresent(p.run) {
+	if !kubeloginPresent(p.run) {
 		return "", fmt.Errorf("kubelogin is missing: add it from the Azure CLI tab")
 	}
-	stdout, _, err := p.run.Run(ctx, cmd, creds.Exec.Args, execEnv(creds.Exec), nil)
+	// A nil env keeps kubed's own: nothing from the kubeconfig is added.
+	stdout, _, err := p.run.Run(ctx, kubeloginCommand, args, nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("exec credential: %w", err)
 	}
@@ -437,14 +441,6 @@ func (p *proxy) tokenFresh(cached cachedExec) bool {
 		return true
 	}
 	return p.clock().Before(cached.exp.Add(-execRefreshSkew))
-}
-
-func execEnv(ex *execCred) []string {
-	env := os.Environ()
-	for _, kv := range ex.Env {
-		env = append(env, kv[0]+"="+kv[1])
-	}
-	return env
 }
 
 func stripClientCreds(h http.Header) {

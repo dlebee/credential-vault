@@ -32,7 +32,18 @@ Two clusters that share a name (for example `aks-prod` in two Azure subscription
 
 **k9s** is an optional tool (`github:derailed/k9s`, checked against the release's `checksums.sha256`). The Use tab shows **Add k9s** until it is installed; the click asks Touch ID through `addTool`, and then the tab says to run `k9s` in the vault shell and offers **Remove k9s**, which takes it out of the vault through `removeTool` (Touch ID); kubectl and clusters stay. k9s reads the merged `~/.kube/config` kubed writes in the vault, so it sees the same clusters as kubectl. `status` reports `k9s: true` once it is on the path.
 
-AKS clusters whose kubeconfig uses `kubelogin` run that binary as an exec credential when it is installed (optional Azure CLI tool). The status line says when it is missing. Exec tokens are cached until `status.expirationTimestamp` is close, and a cached token is dropped when the cluster answers 401.
+The only exec credential `kubed` runs is `kubelogin get-token` for AKS, when kubelogin is installed (optional Azure CLI tool). A kubeconfig can come from someone else, so its `exec` entry is never run as written:
+
+- the command's name must be `kubelogin` and its first argument `get-token`; any other command (a shell, `az`, another cloud's helper) is refused;
+- `kubed` reads only `--login`, `--server-id`, `--client-id`, `--tenant-id` and `--environment` (and `-l`, `-t`, `-e`). Any other option refuses the file, and the message names the option;
+- `--server-id` must be the AKS server application `6dae42f8-4368-4678-94ff-3960e28e3630` (the same in every Azure cloud), tenant and client must be GUIDs, and the environment one of the cloud names kubelogin knows;
+- `--login` must be `azurecli` or `devicecode` (what `az aks get-credentials` writes). Both run as `azurecli`: the vault has az's sign-in and nobody can answer a device code from inside it;
+- the cluster's `server` must be an AKS API server address: `https`, port 443 or none, and a host name under `.azmk8s.io` (Azure public, private clusters included), `.cx.aks.containerservice.azure.us` (Azure US Government) or `.cx.prod.service.azk8s.cn` (Azure China), matched on a whole label. The Azure sign-in is a token any AKS cluster of that person would take, so it is never sent to another address. A file that asks for it with another address is refused: `this kubeconfig asks for an Azure sign-in, but its address is not an AKS address`;
+- `kubed` builds the arguments itself from those checked values and runs `kubelogin` by name with its own environment. The file's argument list, command path and `env` are not used.
+
+The check runs when a cluster is added or a kubeconfig imported (a refused file stores nothing) and again before every run. A cluster stored by 0.14.0 with another command answers `this cluster's sign-in command is not supported: remove it and add it again` and runs nothing. One stored with a kubelogin sign-in and an address that is not AKS answers `this cluster asks for an Azure sign-in, but its address is not an AKS address: remove it`, and runs nothing either. The status line says when kubelogin is missing. Exec tokens are cached until `status.expirationTimestamp` is close, and a cached token is dropped when the cluster answers 401.
+
+**Import kubeconfig** reads the file as YAML and stores one cluster per context, each with the cluster and the user that context names and nothing from the others. A context whose cluster or user is not in the file refuses the whole file and the message names the context. A file with no contexts is taken only when it has one cluster and at most one user. What is stored for a cluster, and what goes into the vault's own `~/.kube/config`, is written from the fields `kubed` read (server, CA, skip-verify, token, client certificate and key, the kubelogin entry above), not copied from the file: `auth-provider`, `tokenFile`, `proxy-url`, certificate paths and a raw `exec` do not reach kubectl in the vault's shell.
 
 Exports:
 
@@ -87,8 +98,8 @@ go test -race -count=1 ./...
 go test -race -count=1 -tags fakes ./...
 ```
 
-- Daemon tests use unix sockets in `t.TempDir()`, a fake `Runner`, and `httptest` TLS upstreams (forward, strip forged headers, watch, mid-stream close, 401, kubelogin exec tokens, token refresh, name collisions, LastUsed debounce).
-- A fakes-tagged daemon test proxies to `core/fakes/internet` AKS through a local CONNECT proxy. kubelogin and token-refresh tests keep `httptest` because they need to count exec runs and inject `expirationTimestamp`.
+- Daemon tests use unix sockets in `t.TempDir()`, a fake `Runner`, and `httptest` TLS upstreams (forward, strip forged headers, watch, mid-stream close, 401, kubelogin exec tokens, token refresh, name collisions, LastUsed debounce, files with several contexts, refused exec commands).
+- The daemon tests share one local CONNECT proxy (`upstream_test.go`, set as `HTTPS_PROXY` for the package): a test routes a name to a listener, so kubelogin tests reach their `httptest` upstream under an AKS address. A fakes-tagged daemon test routes the `core/fakes/internet` AKS host the same way. kubelogin and token-refresh tests keep `httptest` because they need to count exec runs and inject `expirationTimestamp`.
 - `plugin.wasm` is built in the test and run through `core/wasmhost` with a fake host. Every view, including busy, validates with `spec/components`. Slow actions return the busy tree; notify completes them. A finished job applied by `ui open` is not applied again by the later notify, and a stray `addDone` on the home screen makes no `askHost` call. Declining Touch ID for the first of two added clusters removes only that cluster and names it in the error.
 - Dist checks SHA256SUMS, manifest digests, and that no file contains `/Users/` or the home directory.
 - The normal `kubed` build is checked for test-only variable names.
@@ -110,7 +121,8 @@ go test -race -count=1 -tags fakes ./...
 
 - Fake internet hosts only the AKS API. DOKS and LKE kubeconfigs can be stored, but a request to those hosts is refused by the fake dialer.
 - kubelogin is an optional tool of the Azure CLI plugin. This tab reports when it is missing; installing it is the Azure tab's `addTool` action.
-- Multi-context import currently keeps the first cluster and user of a combined file when the document is large; cloud CLIs emit one context per file.
+- A cluster that 0.14.0 imported from a file with several contexts holds the whole file. It keeps working only when a context with its name has the address recorded for it; otherwise it answers that it must be removed and the file imported again.
+- The kubelogin sign-in is accepted only for the three AKS address suffixes Microsoft documents. Microsoft documents no private-cluster zone name for Azure China; a cluster whose address is under another name is refused.
 
 ## Tools
 

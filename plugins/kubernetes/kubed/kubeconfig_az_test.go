@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // azKubeconfig is laid out the way az aks get-credentials writes it: list
 // entries start with "- cluster:", "- context:" and "- name:".
@@ -67,6 +70,10 @@ func TestParseAzKubeconfig(t *testing.T) {
 	}
 	if k.Exec == nil || k.Exec.Command != "kubelogin" || len(k.Exec.Args) != 5 || !kubeconfigNeedsKubelogin(k) {
 		t.Fatalf("exec: %+v", k.Exec)
+	}
+	// az writes devicecode; in the vault the sign-in is az's own.
+	if args, err := kubeloginArgs(k.Exec); err != nil || strings.Join(args, " ") != "get-token --login azurecli --server-id "+aksServerID {
+		t.Fatalf("kubelogin arguments: %q %v", args, err)
 	}
 	host, err := askHostFromServer(k.Server)
 	if err != nil || host != "aks-prod-dns-1a2b3c.hcp.eastus.azmk8s.io" {

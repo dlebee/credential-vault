@@ -143,9 +143,13 @@ func (s *store) get(name string) (clusterMeta, kubeFile, error) {
 	if err != nil {
 		return clusterMeta{}, kubeFile{}, fmt.Errorf("cluster %s credentials: %w", name, err)
 	}
-	parsed, err := parseKubeconfig(raw)
+	parsed, err := parseStoredKubeconfig(raw, name)
 	if err != nil {
 		return clusterMeta{}, kubeFile{}, fmt.Errorf("cluster %s kubeconfig: %w", name, err)
+	}
+	// Requests go only to the address the cluster was added with.
+	if meta.Server != "" && parsed.Server != meta.Server {
+		return clusterMeta{}, kubeFile{}, fmt.Errorf("cluster %s kubeconfig: %w", name, errImportAgain)
 	}
 	return meta, parsed, nil
 }
@@ -156,7 +160,16 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 		return err
 	}
 	meta.Name = name
-	if _, err := parseKubeconfig(raw); err != nil {
+	// What is stored is one context written from the fields kubed read
+	// and checked, not the file as it came.
+	parsed, err := parseKubeconfig(raw)
+	if err != nil {
+		return err
+	}
+	if err := checkExec(parsed); err != nil {
+		return fmt.Errorf("cluster %s: %w", meta.Name, err)
+	}
+	if raw, err = renderKubeconfig(meta.Name, parsed); err != nil {
 		return err
 	}
 	s.mu.Lock()

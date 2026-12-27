@@ -2,12 +2,16 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
-// kubeFile is the subset of a kubeconfig kubed needs.
+// kubeFile is the subset of a kubeconfig kubed needs: one cluster and the
+// one user that goes with it.
 type kubeFile struct {
 	Server   string
 	CAData   []byte
@@ -18,233 +22,305 @@ type kubeFile struct {
 	Insecure bool
 }
 
+// execCred is a user's exec entry as the file wrote it. kubed never runs
+// it as written: see kubeloginArgs. The file's env is not read at all.
 type execCred struct {
 	APIVersion string
 	Command    string
 	Args       []string
-	Env        [][2]string
 }
 
-func parseKubeconfig(raw []byte) (kubeFile, error) {
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	if strings.TrimSpace(text) == "" {
-		return kubeFile{}, fmt.Errorf("kubeconfig is empty")
-	}
-	var out kubeFile
-	section := ""
-	inCluster := false
-	inUser := false
-	inExec := false
-	inArgs := false
-	inEnv := false
-	var envName string
+// kubeDoc is the part of a kubeconfig file kubed reads. Scalars are read
+// as text, so a quoted "true" or a token made of digits is taken as is.
+type kubeDoc struct {
+	CurrentContext string `yaml:"current-context"`
+	Clusters       []struct {
+		Name    string `yaml:"name"`
+		Cluster struct {
+			Server   string `yaml:"server"`
+			CAData   string `yaml:"certificate-authority-data"`
+			Insecure string `yaml:"insecure-skip-tls-verify"`
+		} `yaml:"cluster"`
+	} `yaml:"clusters"`
+	Users []struct {
+		Name string `yaml:"name"`
+		User struct {
+			Token    string `yaml:"token"`
+			CertData string `yaml:"client-certificate-data"`
+			KeyData  string `yaml:"client-key-data"`
+			Exec     *struct {
+				APIVersion string   `yaml:"apiVersion"`
+				Command    string   `yaml:"command"`
+				Args       []string `yaml:"args"`
+			} `yaml:"exec"`
+		} `yaml:"user"`
+	} `yaml:"users"`
+	Contexts []struct {
+		Name    string `yaml:"name"`
+		Context struct {
+			Cluster string `yaml:"cluster"`
+			User    string `yaml:"user"`
+		} `yaml:"context"`
+	} `yaml:"contexts"`
+}
 
-	for _, line := range strings.Split(text, "\n") {
-		trim := strings.TrimSpace(line)
-		if trim == "" || strings.HasPrefix(trim, "#") {
-			continue
-		}
-		indent := leadingSpaces(line)
-		if indent == 0 && strings.HasSuffix(trim, ":") && !strings.HasPrefix(trim, "-") {
-			section = strings.TrimSuffix(trim, ":")
-			inCluster, inUser, inExec, inArgs, inEnv = false, false, false, false, false
-			continue
-		}
-		// A new list entry at the top level ("- cluster:", "- name: x",
-		// "- user:" as az writes them) starts a new item; read the rest of
-		// the line as the item's first key.
-		if indent == 0 && strings.HasPrefix(trim, "- ") && (section == "clusters" || section == "users") {
-			inCluster, inUser, inExec, inArgs, inEnv = false, false, false, false, false
-			trim = strings.TrimSpace(strings.TrimPrefix(trim, "- "))
-		}
-		switch section {
-		case "clusters":
-			if strings.HasPrefix(trim, "- ") {
-				inCluster = false
-			}
-			if trim == "cluster:" {
-				inCluster = true
-				continue
-			}
-			if !inCluster {
-				continue
-			}
-			key, val, ok := splitKV(trim)
-			if !ok {
-				continue
-			}
-			switch key {
-			case "server":
-				out.Server = val
-			case "certificate-authority-data":
-				b, err := decodeB64(val)
-				if err != nil {
-					return kubeFile{}, fmt.Errorf("certificate-authority-data: %w", err)
-				}
-				out.CAData = b
-			case "insecure-skip-tls-verify":
-				out.Insecure = val == "true"
-			}
-		case "users":
-			// A list item starts a new user, unless it is an exec arg or
-			// env entry ("- get-token", "- name: X").
-			if strings.HasPrefix(trim, "- ") && !inArgs && !inEnv {
-				inUser = false
-				inExec = false
-				inArgs = false
-				inEnv = false
-			}
-			if trim == "user:" {
-				inUser = true
-				continue
-			}
-			if !inUser {
-				continue
-			}
-			if trim == "exec:" {
-				inExec = true
-				out.Exec = &execCred{}
-				continue
-			}
-			if inExec && out.Exec != nil {
-				if trim == "args:" {
-					inArgs = true
-					inEnv = false
-					continue
-				}
-				if trim == "env:" {
-					inEnv = true
-					inArgs = false
-					continue
-				}
-				if inArgs && strings.HasPrefix(trim, "- ") {
-					out.Exec.Args = append(out.Exec.Args, unquote(strings.TrimSpace(strings.TrimPrefix(trim, "-"))))
-					continue
-				}
-				if inEnv {
-					if strings.HasPrefix(trim, "- ") {
-						rest := strings.TrimSpace(strings.TrimPrefix(trim, "-"))
-						if k, v, ok := splitKV(rest); ok && k == "name" {
-							envName = v
-						}
-						continue
-					}
-					if k, v, ok := splitKV(trim); ok && k == "value" && envName != "" {
-						out.Exec.Env = append(out.Exec.Env, [2]string{envName, v})
-						envName = ""
-						continue
-					}
-				}
-				if k, v, ok := splitKV(trim); ok {
-					inArgs, inEnv = false, false
-					switch k {
-					case "apiVersion":
-						out.Exec.APIVersion = v
-					case "command":
-						out.Exec.Command = v
-					}
-				}
-				continue
-			}
-			key, val, ok := splitKV(trim)
-			if !ok {
-				continue
-			}
-			switch key {
-			case "token":
-				out.Token = val
-			case "client-certificate-data":
-				b, err := decodeB64(val)
-				if err != nil {
-					return kubeFile{}, fmt.Errorf("client-certificate-data: %w", err)
-				}
-				out.CertData = b
-			case "client-key-data":
-				b, err := decodeB64(val)
-				if err != nil {
-					return kubeFile{}, fmt.Errorf("client-key-data: %w", err)
-				}
-				out.KeyData = b
-			}
-		}
+func readKubeDoc(raw []byte) (kubeDoc, error) {
+	if strings.TrimSpace(string(raw)) == "" {
+		return kubeDoc{}, fmt.Errorf("kubeconfig is empty")
 	}
-	if out.Server == "" {
+	var doc kubeDoc
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		// A type error quotes the value it could not read, which may be
+		// part of a credential: say only that the file is not a kubeconfig.
+		var te *yaml.TypeError
+		if errors.As(err, &te) {
+			return kubeDoc{}, fmt.Errorf("the file is not a kubeconfig")
+		}
+		return kubeDoc{}, fmt.Errorf("kubeconfig: %w", err)
+	}
+	return doc, nil
+}
+
+// cluster returns the one cluster with this name.
+func (d kubeDoc) cluster(name string) (kubeFile, error) {
+	var out kubeFile
+	found := 0
+	for _, c := range d.Clusters {
+		if c.Name != name {
+			continue
+		}
+		found++
+		ca, err := decodeB64(c.Cluster.CAData)
+		if err != nil {
+			return kubeFile{}, fmt.Errorf("certificate-authority-data: %w", err)
+		}
+		out = kubeFile{Server: strings.TrimSpace(c.Cluster.Server), CAData: ca, Insecure: c.Cluster.Insecure == "true"}
+	}
+	switch {
+	case found == 0:
+		return kubeFile{}, fmt.Errorf("cluster %q is not in the file", name)
+	case found > 1:
+		return kubeFile{}, fmt.Errorf("the file has %d clusters named %q", found, name)
+	}
+	return checkServer(out)
+}
+
+func checkServer(k kubeFile) (kubeFile, error) {
+	if k.Server == "" {
 		return kubeFile{}, fmt.Errorf("kubeconfig has no cluster server")
 	}
-	if _, err := url.Parse(out.Server); err != nil {
+	if _, err := url.Parse(k.Server); err != nil {
 		return kubeFile{}, fmt.Errorf("cluster server: %w", err)
 	}
-	return out, nil
+	return k, nil
 }
 
-func parseKubeconfigContexts(raw []byte) ([]namedKube, error) {
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	var names []string
-	section := ""
-	for _, line := range strings.Split(text, "\n") {
-		trim := strings.TrimSpace(line)
-		indent := leadingSpaces(line)
-		if indent == 0 && strings.HasSuffix(trim, ":") && !strings.HasPrefix(trim, "-") {
-			section = strings.TrimSuffix(trim, ":")
+// addUser puts the credentials of the one user with this name into k.
+func (d kubeDoc) addUser(k kubeFile, name string) (kubeFile, error) {
+	found := 0
+	for _, u := range d.Users {
+		if u.Name != name {
 			continue
 		}
-		if section != "contexts" {
+		found++
+		cert, err := decodeB64(u.User.CertData)
+		if err != nil {
+			return kubeFile{}, fmt.Errorf("client-certificate-data: %w", err)
+		}
+		key, err := decodeB64(u.User.KeyData)
+		if err != nil {
+			return kubeFile{}, fmt.Errorf("client-key-data: %w", err)
+		}
+		k.Token, k.CertData, k.KeyData, k.Exec = u.User.Token, cert, key, nil
+		if e := u.User.Exec; e != nil {
+			k.Exec = &execCred{APIVersion: e.APIVersion, Command: e.Command, Args: e.Args}
+		}
+	}
+	switch {
+	case found == 0:
+		return kubeFile{}, fmt.Errorf("user %q is not in the file", name)
+	case found > 1:
+		return kubeFile{}, fmt.Errorf("the file has %d users named %q", found, name)
+	}
+	return k, nil
+}
+
+// context resolves one context to its own cluster and its own user, by
+// name. Nothing is taken from any other cluster or user in the file.
+func (d kubeDoc) context(i int) (kubeFile, error) {
+	c := d.Contexts[i]
+	k, err := d.cluster(c.Context.Cluster)
+	if err != nil {
+		return kubeFile{}, fmt.Errorf("context %s: %w", c.Name, err)
+	}
+	if c.Context.User == "" {
+		return kubeFile{}, fmt.Errorf("context %s: it names no user", c.Name)
+	}
+	if k, err = d.addUser(k, c.Context.User); err != nil {
+		return kubeFile{}, fmt.Errorf("context %s: %w", c.Name, err)
+	}
+	return k, nil
+}
+
+// only is for a file with no contexts: its single cluster, with its single
+// user if it has one. With more than one of either there is no telling
+// which user goes with which cluster, so the file is refused.
+func (d kubeDoc) only() (kubeFile, error) {
+	if len(d.Clusters) == 0 {
+		return kubeFile{}, fmt.Errorf("kubeconfig has no cluster server")
+	}
+	if len(d.Clusters) > 1 || len(d.Users) > 1 {
+		return kubeFile{}, fmt.Errorf("kubeconfig has several clusters or users and no contexts: add a context for each cluster")
+	}
+	k, err := d.cluster(d.Clusters[0].Name)
+	if err != nil || len(d.Users) == 0 {
+		return k, err
+	}
+	return d.addUser(k, d.Users[0].Name)
+}
+
+// parseKubeconfig reads a kubeconfig that stands for one cluster: its
+// current context, else its first.
+func parseKubeconfig(raw []byte) (kubeFile, error) {
+	doc, err := readKubeDoc(raw)
+	if err != nil {
+		return kubeFile{}, err
+	}
+	if len(doc.Contexts) == 0 {
+		return doc.only()
+	}
+	pick := 0
+	for i, c := range doc.Contexts {
+		if c.Name == doc.CurrentContext {
+			pick = i
+			break
+		}
+	}
+	return doc.context(pick)
+}
+
+// errImportAgain is what a cluster stored from a file with several
+// contexts answers when it cannot be told which context it was.
+var errImportAgain = errors.New("this cluster came from a file with several contexts and cannot be trusted to be the right one: remove it and import the file again")
+
+// parseStoredKubeconfig reads the kubeconfig stored for cluster name.
+// kubed stores one context per cluster. A file kept whole by an earlier
+// version may hold several: then only the context that has the cluster's
+// name is used, never another one's server or credentials.
+func parseStoredKubeconfig(raw []byte, name string) (kubeFile, error) {
+	doc, err := readKubeDoc(raw)
+	if err != nil {
+		return kubeFile{}, err
+	}
+	if len(doc.Contexts) <= 1 {
+		return parseKubeconfig(raw)
+	}
+	pick := -1
+	for i, c := range doc.Contexts {
+		if sanitizeClusterName(c.Name) != name {
 			continue
 		}
-		if strings.HasPrefix(trim, "- name:") {
-			names = append(names, unquote(strings.TrimSpace(strings.TrimPrefix(trim, "- name:"))))
-			continue
+		if pick >= 0 {
+			return kubeFile{}, errImportAgain
 		}
-		if strings.HasPrefix(trim, "name:") && indent <= 2 {
-			names = append(names, unquote(strings.TrimSpace(strings.TrimPrefix(trim, "name:"))))
-		}
+		pick = i
 	}
-	if len(names) == 0 {
-		one, err := parseKubeconfig(raw)
-		if err != nil {
-			return nil, err
-		}
-		return []namedKube{{Name: "imported", File: one, Raw: raw}}, nil
+	if pick < 0 {
+		return kubeFile{}, errImportAgain
 	}
-	// A multi-context file is split by re-parsing the whole file for each
-	// context name: credentials stay with the matching cluster and user.
-	var out []namedKube
-	for _, name := range names {
-		part, err := extractContext(raw, name)
-		if err != nil {
-			return nil, fmt.Errorf("context %s: %w", name, err)
-		}
-		parsed, err := parseKubeconfig(part)
-		if err != nil {
-			return nil, fmt.Errorf("context %s: %w", name, err)
-		}
-		out = append(out, namedKube{Name: sanitizeClusterName(name), File: parsed, Raw: part})
-	}
-	return out, nil
+	return doc.context(pick)
 }
 
 type namedKube struct {
 	Name string
 	File kubeFile
-	Raw  []byte
 }
 
-func extractContext(raw []byte, contextName string) ([]byte, error) {
-	// For the common one-context files produced by cloud CLIs, return as-is
-	// when the only context matches or there is a single cluster.
-	parsed, err := parseKubeconfig(raw)
+// parseKubeconfigContexts splits a kubeconfig into one entry per context,
+// each with its own cluster and user. A context whose cluster or user is
+// missing fails the whole file, and so does a sign-in command kubed does
+// not run.
+func parseKubeconfigContexts(raw []byte) ([]namedKube, error) {
+	doc, err := readKubeDoc(raw)
 	if err != nil {
 		return nil, err
 	}
-	_ = parsed
-	text := string(raw)
-	if strings.Count(text, "\n- name:") <= 3 {
-		return raw, nil
+	if len(doc.Contexts) == 0 {
+		one, err := doc.only()
+		if err != nil {
+			return nil, err
+		}
+		if err := checkExec(one); err != nil {
+			return nil, err
+		}
+		return []namedKube{{Name: "imported", File: one}}, nil
 	}
-	// Fall back to the whole document; parseKubeconfig uses the first
-	// cluster and user, which matches single-cluster cloud output.
-	_ = contextName
-	return raw, nil
+	var out []namedKube
+	for i, c := range doc.Contexts {
+		k, err := doc.context(i)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkExec(k); err != nil {
+			return nil, fmt.Errorf("context %s: %w", c.Name, err)
+		}
+		out = append(out, namedKube{Name: sanitizeClusterName(c.Name), File: k})
+	}
+	return out, nil
+}
+
+// renderKubeconfig writes k as a kubeconfig with one context called name.
+// Only what kubed read and checked is written: nothing else from the file
+// the cluster came from is kept.
+func renderKubeconfig(name string, k kubeFile) ([]byte, error) {
+	return yaml.Marshal(map[string]any{
+		"apiVersion":      "v1",
+		"kind":            "Config",
+		"clusters":        []map[string]any{{"name": name, "cluster": clusterEntry(k)}},
+		"users":           []map[string]any{{"name": name, "user": userEntry(k)}},
+		"contexts":        []map[string]any{{"name": name, "context": map[string]any{"cluster": name, "user": name}}},
+		"current-context": name,
+	})
+}
+
+// clusterEntry is a kubeconfig cluster made from the fields kubed read.
+func clusterEntry(k kubeFile) map[string]any {
+	c := map[string]any{"server": k.Server}
+	if len(k.CAData) > 0 {
+		c["certificate-authority-data"] = base64.StdEncoding.EncodeToString(k.CAData)
+	}
+	if k.Insecure {
+		c["insecure-skip-tls-verify"] = true
+	}
+	return c
+}
+
+// userEntry is a kubeconfig user made from the fields kubed read. The
+// exec entry is the one kubed itself would run, or none: it is left out
+// when kubed would refuse to run it.
+func userEntry(k kubeFile) map[string]any {
+	u := map[string]any{}
+	if k.Token != "" {
+		u["token"] = k.Token
+	}
+	if len(k.CertData) > 0 {
+		u["client-certificate-data"] = base64.StdEncoding.EncodeToString(k.CertData)
+	}
+	if len(k.KeyData) > 0 {
+		u["client-key-data"] = base64.StdEncoding.EncodeToString(k.KeyData)
+	}
+	if k.Exec != nil && checkExec(k) == nil {
+		if args, err := kubeloginArgs(k.Exec); err == nil {
+			u["exec"] = map[string]any{
+				"apiVersion":         execAPIVersion(k.Exec),
+				"command":            kubeloginCommand,
+				"args":               args,
+				"interactiveMode":    "Never",
+				"provideClusterInfo": false,
+			}
+		}
+	}
+	return u
 }
 
 func serverHost(server string) (host string, err error) {
@@ -272,39 +348,6 @@ func askHostFromServer(server string) (string, error) {
 		return host, nil
 	}
 	return host + ":" + port, nil
-}
-
-func leadingSpaces(s string) int {
-	n := 0
-	for _, r := range s {
-		if r == ' ' {
-			n++
-			continue
-		}
-		if r == '\t' {
-			n += 2
-			continue
-		}
-		break
-	}
-	return n
-}
-
-func splitKV(trim string) (string, string, bool) {
-	k, v, ok := strings.Cut(trim, ":")
-	if !ok {
-		return "", "", false
-	}
-	return strings.TrimSpace(k), unquote(strings.TrimSpace(v)), true
-}
-
-func unquote(s string) string {
-	if len(s) >= 2 {
-		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
-			return s[1 : len(s)-1]
-		}
-	}
-	return s
 }
 
 func decodeB64(s string) ([]byte, error) {

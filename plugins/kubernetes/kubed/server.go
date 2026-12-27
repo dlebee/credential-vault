@@ -423,6 +423,10 @@ func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
 			failed = append(failed, item.Name+": "+err.Error())
 			continue
 		}
+		if err := checkExec(parsed); err != nil {
+			failed = append(failed, item.Name+": "+err.Error())
+			continue
+		}
 		host, err := askHostFromServer(parsed.Server)
 		if err != nil {
 			failed = append(failed, item.Name+": "+err.Error())
@@ -467,8 +471,16 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every context is checked before any is stored: a file that is
+	// refused leaves nothing behind.
+	hosts := make([]string, len(parts))
+	for i, part := range parts {
+		if hosts[i], err = askHostFromServer(part.File.Server); err != nil {
+			return nil, err
+		}
+	}
 	var added []map[string]string
-	for _, part := range parts {
+	for i, part := range parts {
 		name := part.Name
 		if override != "" && len(parts) == 1 {
 			name = override
@@ -477,7 +489,7 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		host, err := askHostFromServer(part.File.Server)
+		raw, err := renderKubeconfig(name, part.File)
 		if err != nil {
 			return nil, err
 		}
@@ -486,14 +498,14 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 			Where:   "Imported",
 			Version: "",
 			Group:   "Imported",
-			Host:    host,
+			Host:    hosts[i],
 			Server:  part.File.Server,
 			AAD:     kubeconfigNeedsKubelogin(part.File),
 		}
-		if err := d.store.put(meta, part.Raw); err != nil {
+		if err := d.store.put(meta, raw); err != nil {
 			return nil, err
 		}
-		added = append(added, map[string]string{"name": name, "host": host})
+		added = append(added, map[string]string{"name": name, "host": hosts[i]})
 	}
 	return map[string]any{"added": added}, nil
 }

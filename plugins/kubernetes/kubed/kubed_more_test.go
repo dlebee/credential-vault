@@ -27,7 +27,7 @@ func TestKubeloginExecToken(t *testing.T) {
 	}))
 	defer upstream.Close()
 	ca := pemCert(t, upstream)
-	kube := sampleExecKubeconfig(upstream.URL, ca)
+	kube := sampleExecKubeconfig(aksAddress(t, upstream), ca)
 	run := &fakeRunner{
 		bins:  map[string]bool{"kubectl": true, "kubelogin": true},
 		files: map[string][]byte{"exec-token": []byte("exec-token")},
@@ -74,7 +74,7 @@ func TestKubeloginMissing(t *testing.T) {
 	}))
 	defer upstream.Close()
 	ca := pemCert(t, upstream)
-	kube := sampleExecKubeconfig(upstream.URL, ca)
+	kube := sampleExecKubeconfig(aksAddress(t, upstream), ca)
 	run := &fakeRunner{bins: map[string]bool{"kubectl": true}}
 	cfg, cancel, errc := startDaemon(t, "prod", run)
 	defer stopDaemon(t, cancel, errc)
@@ -158,7 +158,7 @@ func TestExecTokenRefreshAnd401(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(sampleExecKubeconfig(upstream.URL, ca))
+	raw := []byte(sampleExecKubeconfig(aksAddress(t, upstream), ca))
 	if err := st.put(clusterMeta{Name: "aks-aad", AAD: true, Host: "127.0.0.1"}, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -327,6 +327,8 @@ clusters:
       - get-token
       - --login
       - azurecli
+      - --server-id
+      - 6dae42f8-4368-4678-94ff-3960e28e3630
 contexts:
 - name: c
   context:

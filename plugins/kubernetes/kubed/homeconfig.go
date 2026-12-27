@@ -63,20 +63,21 @@ func (s *store) writeHomeKubeconfigLocked() error {
 		if err != nil {
 			continue
 		}
-		var doc map[string]any
-		if yaml.Unmarshal(raw, &doc) != nil {
+		// Written from the fields kubed read and checked, the same ones it
+		// uses itself: nothing else in a stored file reaches kubectl here.
+		k, err := parseStoredKubeconfig(raw, name)
+		if err != nil {
 			continue
 		}
-		c, u, ok := oneEntry(doc)
-		if !ok {
+		if m, ok := s.findLocked(name); ok && m.Server != "" && m.Server != k.Server {
 			continue
 		}
 		id := name
 		if h.vault != "" {
 			id = h.vault + "/" + name
 		}
-		clusters = append(clusters, map[string]any{"name": id, "cluster": c})
-		users = append(users, map[string]any{"name": id, "user": u})
+		clusters = append(clusters, map[string]any{"name": id, "cluster": clusterEntry(k)})
+		users = append(users, map[string]any{"name": id, "user": userEntry(k)})
 		contexts = append(contexts, map[string]any{"name": id, "context": map[string]any{"cluster": id, "user": id}})
 	}
 	if len(contexts) == 0 {
@@ -112,45 +113,6 @@ func (s *store) writeHomeKubeconfigLocked() error {
 		return fmt.Errorf("home kubeconfig: %w", err)
 	}
 	return os.Rename(tmp, h.path)
-}
-
-// oneEntry returns the cluster and user of a single-context kubeconfig:
-// the current context's, else the first.
-func oneEntry(doc map[string]any) (cluster, user any, ok bool) {
-	list := func(k string) []any {
-		v, _ := doc[k].([]any)
-		return v
-	}
-	byName := func(items []any, name, field string) any {
-		for _, it := range items {
-			m, _ := it.(map[string]any)
-			if m != nil && (name == "" || m["name"] == name) {
-				return m[field]
-			}
-		}
-		return nil
-	}
-	ctxName, _ := doc["current-context"].(string)
-	var ctx map[string]any
-	if c, _ := byName(list("contexts"), ctxName, "context").(map[string]any); c != nil {
-		ctx = c
-	} else if c, _ := byName(list("contexts"), "", "context").(map[string]any); c != nil {
-		ctx = c
-	}
-	if ctx == nil {
-		return nil, nil, false
-	}
-	cn, _ := ctx["cluster"].(string)
-	un, _ := ctx["user"].(string)
-	cluster = byName(list("clusters"), cn, "cluster")
-	user = byName(list("users"), un, "user")
-	if cluster == nil {
-		return nil, nil, false
-	}
-	if user == nil {
-		user = map[string]any{}
-	}
-	return cluster, user, true
 }
 
 func currentContext(path string) string {

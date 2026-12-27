@@ -26,12 +26,16 @@ func (c *countingRunner) Run(context.Context, string, []string, []string, []byte
 	return []byte(`{"status":{"token":"tok","expirationTimestamp":"` + exp + `"}}`), nil, nil
 }
 
+func testExec() *execCred {
+	return &execCred{Command: "kubelogin", Args: []string{"get-token", "--login", "azurecli", "--server-id", aksServerID}}
+}
+
 // Many requests for one cluster at once run its exec credential command
 // once; they all get the token.
 func TestAuthorizeRunsExecOncePerCluster(t *testing.T) {
 	run := &countingRunner{}
 	p := &proxy{run: run}
-	creds := kubeFile{Server: "https://example.com", Exec: &execCred{Command: "token-helper", Args: []string{"get-token"}}}
+	creds := kubeFile{Server: "https://lab-dns-1.hcp.eastus.azmk8s.io:443", Exec: testExec()}
 	var wg sync.WaitGroup
 	for i := 0; i < 50; i++ {
 		wg.Add(1)
@@ -62,7 +66,7 @@ func TestAuthorizeRunsExecOncePerCluster(t *testing.T) {
 func TestAuthorizeCapsExecRunsAcrossClusters(t *testing.T) {
 	run := &countingRunner{}
 	p := &proxy{run: run}
-	creds := kubeFile{Server: "https://example.com", Exec: &execCred{Command: "token-helper"}}
+	creds := kubeFile{Server: "https://lab-dns-1.hcp.eastus.azmk8s.io:443", Exec: testExec()}
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
@@ -84,7 +88,7 @@ func TestAuthorizeCapsExecRunsAcrossClusters(t *testing.T) {
 func TestAuthorizeFetchOutlivesItsRequest(t *testing.T) {
 	run := &countingRunner{}
 	p := &proxy{run: run}
-	creds := kubeFile{Server: "https://example.com", Exec: &execCred{Command: "token-helper"}}
+	creds := kubeFile{Server: "https://lab-dns-1.hcp.eastus.azmk8s.io:443", Exec: testExec()}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if _, err := p.authorize(ctx, "lab", creds); err == nil {
