@@ -35,6 +35,9 @@ type Key struct {
 	Made string `json:"made"`
 	// Sign is true when this key signs commits.
 	Sign bool `json:"sign"`
+	// NeedsUse is true for a key made since the agent signs only with the
+	// key in use. A key without it was made earlier; see activeLocked.
+	NeedsUse bool `json:"needsUse,omitempty"`
 	// Private is the hex seed. It stays in the vault.
 	Private string `json:"private,omitempty"`
 }
@@ -108,6 +111,7 @@ func (s *keyStore) make(name, vault string, now time.Time) (Key, error) {
 		Fingerprint: fingerprint(blob),
 		Comment:     name + "@" + vault,
 		Made:        now.UTC().Format("2 Jan"),
+		NeedsUse:    true,
 		Private:     base64.StdEncoding.EncodeToString(priv),
 	}
 	s.mu.Lock()
@@ -143,14 +147,16 @@ func (s *keyStore) use(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	found := false
-	for i := range s.keys {
-		s.keys[i].Sign = s.keys[i].ID == id
-		if s.keys[i].Sign {
+	for _, k := range s.keys {
+		if k.ID == id {
 			found = true
 		}
 	}
 	if !found {
 		return fmt.Errorf("unknown key")
+	}
+	for i := range s.keys {
+		s.keys[i].Sign = s.keys[i].ID == id
 	}
 	return s.saveLocked()
 }
@@ -167,11 +173,29 @@ func (s *keyStore) signing() (Key, bool) {
 	return Key{}, false
 }
 
+// activeLocked is the key the ssh channel lists and signs with: the one
+// chosen with useKey, or none. A vault from before that rule whose only
+// key was never chosen keeps signing with it, until another key is made
+// or one is chosen.
+func (s *keyStore) activeLocked() []Key {
+	for _, k := range s.keys {
+		if k.Sign {
+			return []Key{k}
+		}
+	}
+	if len(s.keys) == 1 && !s.keys[0].NeedsUse {
+		return []Key{s.keys[0]}
+	}
+	return nil
+}
+
+// privateFor is the private half of the active key, when blob is its
+// public half.
 func (s *keyStore) privateFor(blob []byte) (ed25519.PrivateKey, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	want := base64.StdEncoding.EncodeToString(blob)
-	for _, k := range s.keys {
+	for _, k := range s.activeLocked() {
 		raw, err := base64.StdEncoding.DecodeString(strings.Fields(k.Public)[1])
 		if err != nil {
 			continue
@@ -188,8 +212,15 @@ func (s *keyStore) privateFor(blob []byte) (ed25519.PrivateKey, bool) {
 	return nil, false
 }
 
+// identities is the active key without its private half.
 func (s *keyStore) identities() []Key {
-	return s.list()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.activeLocked()
+	for i := range out {
+		out[i].Private = ""
+	}
+	return out
 }
 
 func marshalEd25519Public(pub ed25519.PublicKey) []byte {

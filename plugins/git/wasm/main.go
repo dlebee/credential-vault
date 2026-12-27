@@ -661,7 +661,7 @@ func keysTab() []any {
 		})
 	}
 	out := []any{
-		map[string]any{"text": map[string]any{"value": "Keys made in this vault. The private half never leaves the vault; git on your Mac signs through the agent.", "tone": "muted"}},
+		map[string]any{"text": map[string]any{"value": "Keys made in this vault. The private half never leaves the vault; git on your Mac signs through the agent, only with the key you set to sign commits.", "tone": "muted"}},
 		map[string]any{"table": map[string]any{
 			"id": "ssh-keys",
 			"columns": []any{
