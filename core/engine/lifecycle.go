@@ -844,12 +844,10 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 			_ = p.wasm.Close()
 			p.mu.Unlock()
 		}
-		// An http channel stays bound while locked, so its client gets
-		// "vault … is locked" (503) instead of a missing socket. Destroy
-		// and remove stop it.
-		if !hasHTTPChannel(p.manifest) {
-			_ = e.channels.Stop(vault, id)
-		}
+		// Every channel stays bound while locked: an http one answers
+		// "vault … is locked" (503), any other closes the connection, and
+		// no other program can take a loopback port the person's tools
+		// still connect to. Destroy and remove stop them.
 		_ = sess.control.Remove(id)
 	}
 	_ = e.channels.SetLocked(vault, true)
@@ -879,23 +877,8 @@ func wipe(b []byte) {
 	}
 }
 
-// hasHTTPChannel reports whether a plugin declares a channel marked http.
-func hasHTTPChannel(m *manifest.Manifest) bool {
-	if m == nil {
-		return false
-	}
-	for _, d := range m.Daemons {
-		for _, ch := range d.Channels {
-			if ch.HTTP {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // stopChannels stops every installed plugin's channels for vault, the
-// http ones a lock keeps included.
+// ones a lock keeps bound.
 func (e *Engine) stopChannels(vault string) {
 	recs, err := e.installer.Installed(vault)
 	if err != nil {

@@ -237,8 +237,8 @@ type Log struct {
 	clock    func() time.Time
 
 	// broken is set when Open's full verification fails. Later Append
-	// calls return it without writing. A cheap tip mismatch on Append
-	// does not set it. Verify always re-reads the files.
+	// calls return it without writing. A tip mismatch on Append sets
+	// failed instead. Verify always re-reads the files.
 	broken error
 
 	// failed is set when Append finds the files changed under it and
@@ -262,9 +262,12 @@ type Log struct {
 // Open opens the log in dir, creating the directory if needed.
 // It verifies the chain once and remembers the tip. A crash that left
 // a run of well-formed records past the head (one batch), then at most one cut-off
-// line at the end of the newest segment, is repaired before that check.
+// line at the end of the newest segment, is repaired before that check,
+// and a [KindRepaired] record says what was kept or dropped.
 // A log that still fails verification opens so Verify can report the
-// break; Append returns that break and does not write.
+// break; Append returns that break and does not write. The head's MAC is
+// not checked here: the state key is rarely in memory this early. The
+// first Append made with the key checks it.
 func Open(dir string, opts ...Option) (*Log, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("audit: open: directory is empty")
