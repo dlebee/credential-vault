@@ -69,8 +69,12 @@ func TestKernelCmdlineOmitsKey(t *testing.T) {
 func TestEnsureDiskSparse(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "disk.img")
-	if err := ensureDisk(path, 2<<20); err != nil {
+	made, err := ensureDisk(path, 2<<20)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !made {
+		t.Fatal("a created disk was not reported as new")
 	}
 	st, err := os.Stat(path)
 	if err != nil {
@@ -79,8 +83,9 @@ func TestEnsureDiskSparse(t *testing.T) {
 	if st.Size() != 2<<20 {
 		t.Fatalf("size %d", st.Size())
 	}
-	if err := ensureDisk(path, 4<<20); err != nil {
-		t.Fatal(err)
+	// Growing a disk that already had a size does not make it new.
+	if made, err := ensureDisk(path, 4<<20); err != nil || made {
+		t.Fatalf("made %v, err %v", made, err)
 	}
 	st, err = os.Stat(path)
 	if err != nil {
@@ -89,8 +94,8 @@ func TestEnsureDiskSparse(t *testing.T) {
 	if st.Size() != 4<<20 {
 		t.Fatalf("smaller disk not grown: %d", st.Size())
 	}
-	if err := ensureDisk(path, 2<<20); err != nil {
-		t.Fatal(err)
+	if made, err := ensureDisk(path, 2<<20); err != nil || made {
+		t.Fatalf("made %v, err %v", made, err)
 	}
 	st, err = os.Stat(path)
 	if err != nil {
@@ -108,8 +113,12 @@ func TestEnsureDiskGrowsEmptyPlaceholder(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureDisk(path, 8<<20); err != nil {
+	made, err := ensureDisk(path, 8<<20)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !made {
+		t.Fatal("the empty placeholder was not reported as a new disk")
 	}
 	st, err := os.Stat(path)
 	if err != nil {
@@ -120,6 +129,26 @@ func TestEnsureDiskGrowsEmptyPlaceholder(t *testing.T) {
 	}
 	if st.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", st.Mode().Perm())
+	}
+}
+
+// The guest formats a disk only while the host says the vault is new: from
+// the start that made the disk until an unlock has finished.
+func TestNewDiskMark(t *testing.T) {
+	disk := filepath.Join(t.TempDir(), "disk.img")
+	if isNew, err := noteNewDisk(disk, false); err != nil || isNew {
+		t.Fatalf("a disk nobody made is new: %v, %v", isNew, err)
+	}
+	if isNew, err := noteNewDisk(disk, true); err != nil || !isNew {
+		t.Fatalf("made disk: %v, %v", isNew, err)
+	}
+	// A first unlock that was stopped: the next start still says new.
+	if isNew, err := noteNewDisk(disk, false); err != nil || !isNew {
+		t.Fatalf("after a stopped first unlock: %v, %v", isNew, err)
+	}
+	clearNewDisk(disk)
+	if isNew, err := noteNewDisk(disk, false); err != nil || isNew {
+		t.Fatalf("after a finished unlock: %v, %v", isNew, err)
 	}
 }
 

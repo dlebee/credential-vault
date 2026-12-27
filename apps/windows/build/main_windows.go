@@ -10,6 +10,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -74,6 +76,15 @@ func build(version, out string, test bool) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
+	// The vault's kernel and initramfs first: every program is linked with
+	// their digests, and a vault boots no other files (apps/bootsum).
+	if err := run(".", "go", "run", "./apps/windows/images"); err != nil {
+		return fmt.Errorf("images: %w", err)
+	}
+	pins, err := imagePins("apps/windows/images/out")
+	if err != nil {
+		return fmt.Errorf("images: %w", err)
+	}
 	steps := map[string]func() error{
 		"page": func() error {
 			if _, err := os.Stat("ui/node_modules"); err != nil {
@@ -87,11 +98,9 @@ func build(version, out string, test bool) error {
 			return fresh("ui/dist", filepath.Join(out, install.UIDir))
 		},
 		"images": func() error {
-			from := "apps/windows/images/out"
-			if err := run(".", "go", "run", "./apps/windows/images"); err != nil {
-				return err
-			}
-			if err := fresh(from, filepath.Join(out, install.ImagesDir)); err != nil {
+			// Built before the steps run: the programs are linked with
+			// the images' digests.
+			if err := fresh("apps/windows/images/out", filepath.Join(out, install.ImagesDir)); err != nil {
 				return err
 			}
 			// A throwaway browser built here, to try a change to it. Without
@@ -110,7 +119,7 @@ func build(version, out string, test bool) error {
 				{install.HelperExe, "./cmd/cv", "", "Credential Vault helper"},
 			} {
 				exe := filepath.Join(out, p.exe)
-				err := run(".", "go", "build", "-trimpath", "-tags", tags, "-ldflags", strings.TrimSpace("-s -w "+p.flags), "-o", exe, p.pkg)
+				err := run(".", "go", "build", "-trimpath", "-tags", tags, "-ldflags", strings.TrimSpace("-s -w -X github.com/dlebee/credential-vault/apps/bootsum.pinned="+pins+" "+p.flags), "-o", exe, p.pkg)
 				if err == nil {
 					err = dress(exe, "ui/src/assets/app-icon.png", p.name, version)
 				}
@@ -144,6 +153,21 @@ func build(version, out string, test bool) error {
 	}
 	// Last: a folder without it is not a whole app.
 	return os.WriteFile(filepath.Join(out, install.VersionTxt), []byte(version+"\n"), 0o644)
+}
+
+// imagePins is the boot files' digests in the form the programs are linked
+// with: "vmlinuz:<sha256>,vmlinux:<sha256>,initramfs.cpio:<sha256>".
+func imagePins(dir string) (string, error) {
+	var pins []string
+	for _, name := range []string{"vmlinuz", "vmlinux", "initramfs.cpio"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(b)
+		pins = append(pins, name+":"+hex.EncodeToString(sum[:]))
+	}
+	return strings.Join(pins, ","), nil
 }
 
 // fresh makes to a copy of from.

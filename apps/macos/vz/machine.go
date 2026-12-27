@@ -3,9 +3,7 @@
 package vz
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,17 +14,16 @@ import (
 	"time"
 
 	"github.com/Code-Hex/vz/v3"
+	"github.com/dlebee/credential-vault/apps/bootsum"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/guest/agent"
 	"github.com/dlebee/credential-vault/spec/wire"
 )
 
 const (
-	bootTimeout  = 45 * time.Second
-	dialAttempt  = 2 * time.Second
-	agentPort    = agent.DefaultVsockPort
-	haltPort     = 1032
-	connectRetry = 50 * time.Millisecond
+	dialAttempt = 2 * time.Second
+	agentPort   = agent.DefaultVsockPort
+	haltPort    = 1032
 )
 
 // Machine is one vault VM.
@@ -42,6 +39,7 @@ type Machine struct {
 	consoleR  *os.File
 	consoleW  *os.File
 	serialIn  *os.File
+	staged    *stagedImages
 	listeners map[uint32]*hostListener
 	conns     map[*trackedConn]struct{}
 	done      chan struct{}
@@ -96,7 +94,32 @@ func (m *Machine) boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureDisk(m.spec.DiskPath, m.cfg.diskBytes()); err != nil {
+	// A packaged app boots only the kernel and initramfs it was built
+	// with: the disk key goes to whatever boots.
+	pins, err := bootsum.Built()
+	if err != nil {
+		return fmt.Errorf("vz: images: %w", err)
+	}
+	if pins != nil {
+		base, err := stageBase()
+		if err != nil {
+			return fmt.Errorf("vz: images: %w", err)
+		}
+		staged, err := stageImages(images, pins, base)
+		if err != nil {
+			return fmt.Errorf("vz: images: %w", err)
+		}
+		m.mu.Lock()
+		m.staged = staged
+		m.mu.Unlock()
+		images = imageFiles{Kernel: staged.Kernel, Initrd: staged.Initrd}
+	}
+	made, err := ensureDisk(m.spec.DiskPath, m.cfg.diskBytes())
+	if err != nil {
+		return fmt.Errorf("vz: disk: %w", err)
+	}
+	isNew, err := noteNewDisk(m.spec.DiskPath, made)
+	if err != nil {
 		return fmt.Errorf("vz: disk: %w", err)
 	}
 	cmdline, err := kernelCmdline(m.spec.Vault)
@@ -229,9 +252,17 @@ func (m *Machine) boot(ctx context.Context) error {
 	if err := machine.Start(); err != nil {
 		return fmt.Errorf("vz: start: %w", err)
 	}
-	if err := m.deliverKey(ctx); err != nil {
+	// The key is sent only if the boot files are still the checked ones,
+	// and it is wiped here whether or not the guest took it.
+	m.mu.Lock()
+	staged := m.staged
+	m.mu.Unlock()
+	err = deliverDiskKey(ctx, m, m.spec.DiskKey, isNew, staged.confirm)
+	m.dropStaged()
+	if err != nil {
 		return err
 	}
+	clearNewDisk(m.spec.DiskPath)
 	m.closeSerialIn()
 	return nil
 }
@@ -246,44 +277,13 @@ func (m *Machine) closeSerialIn() {
 	}
 }
 
-func (m *Machine) deliverKey(ctx context.Context) error {
-	deadline := time.Now().Add(bootTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	var last error
-	for time.Now().Before(deadline) {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("vz: start: %w", err)
-		}
-		if m.guestStopped() {
-			return errors.New("vz: guest stopped during boot")
-		}
-		st, err := m.agentStatus(ctx)
-		if err != nil {
-			last = err
-			time.Sleep(connectRetry)
-			continue
-		}
-		if st.Unlocked {
-			return nil
-		}
-		if err := m.agentUnlock(ctx); err != nil {
-			return fmt.Errorf("vz: unlock: %w", err)
-		}
-		st, err = m.agentStatus(ctx)
-		if err != nil {
-			return fmt.Errorf("vz: status after unlock: %w", err)
-		}
-		if !st.Unlocked {
-			return errors.New("vz: guest did not unlock its disk")
-		}
-		return nil
-	}
-	if last == nil {
-		last = errors.New("guest agent did not answer")
-	}
-	return fmt.Errorf("vz: boot: %w", last)
+// dropStaged removes the checked copy of the boot files.
+func (m *Machine) dropStaged() {
+	m.mu.Lock()
+	s := m.staged
+	m.staged = nil
+	m.mu.Unlock()
+	s.close()
 }
 
 func (m *Machine) agentStatus(ctx context.Context) (agent.Status, error) {
@@ -303,19 +303,16 @@ func (m *Machine) agentStatus(ctx context.Context) (agent.Status, error) {
 	return st, nil
 }
 
-func (m *Machine) agentUnlock(ctx context.Context) error {
+// agentSend writes one request line to the guest agent and reads its
+// reply. The first unlock of a new disk formats it, which takes longer.
+func (m *Machine) agentSend(ctx context.Context, line []byte) error {
 	c, err := m.dialGuest(ctx, agentPort, true)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
-	key := bytes.Clone(m.spec.DiskKey)
-	defer wipe(key)
-	if err := writeJSONLine(c, map[string]any{
-		"op":  "unlock",
-		"key": base64.StdEncoding.EncodeToString(key),
-	}); err != nil {
+	if _, err := c.Write(line); err != nil {
 		return err
 	}
 	return wire.ReadReply(c)
@@ -330,13 +327,9 @@ func writeJSONLine(w io.Writer, v any) error {
 	return err
 }
 
-func wipe(b []byte) {
-	for i := range b {
-		b[i] = 0
-	}
-}
-
 func (m *Machine) abortBoot() {
+	// A start that failed before the key was sent still holds it.
+	wipe(m.spec.DiskKey)
 	m.forceOff(false)
 	m.life.failStart()
 	m.mu.Lock()
@@ -490,6 +483,7 @@ func (m *Machine) forceOff(reset bool) {
 	}
 	m.closeConsole()
 	m.closeSerialIn()
+	m.dropStaged()
 }
 
 func (m *Machine) finish(reset bool) {

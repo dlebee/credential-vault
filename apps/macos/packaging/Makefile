@@ -39,10 +39,14 @@ images:
 native:
 	$(MAKE) -C $(ROOT)/apps/macos/native
 
-bins:
+# The app is linked with the digests of the vault images it is bundled
+# with, and boots no others (apps/bootsum). It is built after the images.
+bins: images
 	@mkdir -p "$(OUT)"
-	# production: Wails leaves out web inspection and its development server.
-	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=$(ARCH) go build -tags production -ldflags "-X main.appVersion=$(VERSION)" -o "$(OUT)/CredentialVault" ./apps/macos/app
+	# production: Wails leaves out web inspection and its development server,
+	# and the app refuses to boot images it has no digest for.
+	cd $(ROOT) && pins=$$(sh apps/macos/packaging/image-pins.sh apps/macos/images/out $(ARCH)) && \
+		CGO_ENABLED=1 GOOS=darwin GOARCH=$(ARCH) go build -tags production -ldflags "-X main.appVersion=$(VERSION) -X github.com/dlebee/credential-vault/apps/bootsum.pinned=$$pins" -o "$(OUT)/CredentialVault" ./apps/macos/app
 	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=$(ARCH) go build -o "$(OUT)/cv" ./cmd/cv
 
 devplugins:
@@ -88,6 +92,7 @@ sign:
 check:
 	sh ./check-nofakes.sh "$(MACOS)/CredentialVault" "$(MACOS)/cv"
 	sh ./check-nodevtools.sh "$(MACOS)/CredentialVault"
+	sh ./check-imagepins.sh "$(MACOS)/CredentialVault" "$(RES)/images" $(ARCH)
 	sh "$(ROOT)/third_party/vz/check.sh"
 	sh ./check-entitlements.sh "$(MACOS)/CredentialVault" "$(MACOS)/cv" "$(APP)"
 

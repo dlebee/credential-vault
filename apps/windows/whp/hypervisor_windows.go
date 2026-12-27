@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/dlebee/credential-vault/apps/bootsum"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/guest/agent"
 	"github.com/dlebee/credential-vault/spec/wire"
@@ -138,12 +139,14 @@ func (m *Machine) Start(ctx context.Context) error {
 	if err == nil {
 		err = m.life.markRunning()
 	}
+	// The key has been sent, or the start failed: either way the host
+	// keeps no copy.
+	wipe(m.spec.DiskKey)
 	if err != nil {
 		m.off(nil)
 		m.life.failStart()
 		return err
 	}
-	wipe(m.spec.DiskKey)
 	m.mu.Lock()
 	g := m.guest
 	m.mu.Unlock()
@@ -163,16 +166,33 @@ func (m *Machine) boot(ctx context.Context) error {
 	if err := Available(); err != nil {
 		return err
 	}
+	// A packaged app boots only the files it was built with: the disk key
+	// goes to whatever boots. Each file is read once, and the bytes that
+	// were hashed are the bytes the guest gets.
+	pins, err := bootsum.Built()
+	if err != nil {
+		return fmt.Errorf("whp: images: %w", err)
+	}
 	var files bootFiles
 	for name, to := range map[string]*[]byte{"vmlinuz": &files.bz, "vmlinux": &files.elf, "initramfs.cpio": &files.initrd} {
 		b, err := os.ReadFile(filepath.Join(m.cfg.Images, name))
 		if err != nil {
 			return fmt.Errorf("whp: images: %w", err)
 		}
+		if pins != nil {
+			if err := pins.CheckBytes(name, b); err != nil {
+				return fmt.Errorf("whp: images: %w", err)
+			}
+		}
 		*to = b
 	}
-	disk, err := openDisk(m.spec.DiskPath, or(m.cfg.DiskBytes, defaultDiskBytes))
+	disk, made, err := openDisk(m.spec.DiskPath, or(m.cfg.DiskBytes, defaultDiskBytes))
 	if err != nil {
+		return fmt.Errorf("whp: disk: %w", err)
+	}
+	isNew, err := noteNewDisk(m.spec.DiskPath, made)
+	if err != nil {
+		_ = disk.Close()
 		return fmt.Errorf("whp: disk: %w", err)
 	}
 	dir := m.cfg.LogDir
@@ -203,8 +223,41 @@ func (m *Machine) boot(ctx context.Context) error {
 		g.vsock.listen(port, ln)
 	}
 	m.mu.Unlock()
-	return m.deliverKey(ctx, g)
+	if err := m.deliverKey(ctx, g, isNew); err != nil {
+		return err
+	}
+	clearNewDisk(m.spec.DiskPath)
+	return nil
 }
+
+// newMarkPath is a file kept beside a disk from the start that made it
+// until its first unlock has finished. While it is there the guest is told
+// the vault is new, and only then does the guest format a disk.
+func newMarkPath(disk string) string { return disk + ".new" }
+
+// noteNewDisk leaves the mark for a disk this start made, and reports
+// whether the disk is still new.
+func noteNewDisk(disk string, made bool) (bool, error) {
+	mark := newMarkPath(disk)
+	if made {
+		f, err := os.OpenFile(mark, os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return false, err
+		}
+		return true, f.Close()
+	}
+	_, err := os.Lstat(mark)
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// clearNewDisk removes the mark once the guest has unlocked the disk.
+func clearNewDisk(disk string) { _ = os.Remove(newMarkPath(disk)) }
 
 func or(v, def int64) int64 {
 	if v > 0 {
@@ -215,22 +268,23 @@ func or(v, def int64) int64 {
 
 // openDisk opens the disk, making it (sparse) or growing the empty file the
 // engine makes. It never shrinks one. No other program can write to it while
-// it is open.
-func openDisk(path string, size int64) (*os.File, error) {
+// it is open. made is true when the disk did not exist or was empty: it has
+// never held data.
+func openDisk(path string, size int64) (disk *os.File, made bool, err error) {
 	if size < 1<<20 {
-		return nil, fmt.Errorf("size %d is too small", size)
+		return nil, false, fmt.Errorf("size %d is too small", size)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ, nil,
 		windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, false, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	f := os.NewFile(uintptr(h), path)
 	st, err := f.Stat()
@@ -238,6 +292,7 @@ func openDisk(path string, size int64) (*os.File, error) {
 		err = errors.New("not a plain file")
 	}
 	if err == nil && st.Size() < size {
+		made = st.Size() == 0
 		var n uint32
 		if err = windows.DeviceIoControl(h, windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &n, nil); err == nil {
 			err = f.Truncate(size)
@@ -245,12 +300,12 @@ func openDisk(path string, size int64) (*os.File, error) {
 	}
 	if err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, false, err
 	}
-	return f, nil
+	return f, made, nil
 }
 
-func (m *Machine) deliverKey(ctx context.Context, g *machine) error {
+func (m *Machine) deliverKey(ctx context.Context, g *machine, isNew bool) error {
 	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
 	defer cancel()
 	select {
@@ -276,7 +331,7 @@ func (m *Machine) deliverKey(ctx context.Context, g *machine) error {
 		case <-time.After(connectRetry):
 		}
 	}
-	if err := m.agentUnlock(ctx, g); err != nil {
+	if err := m.agentUnlock(ctx, g, isNew); err != nil {
 		return fmt.Errorf("whp: unlock: %w", err)
 	}
 	st, err := m.agentStatus(ctx, g)
@@ -304,16 +359,24 @@ func (m *Machine) agentStatus(ctx context.Context, g *machine) (agent.Status, er
 	return st, err
 }
 
-func (m *Machine) agentUnlock(ctx context.Context, g *machine) error {
+func (m *Machine) agentUnlock(ctx context.Context, g *machine, isNew bool) error {
 	c, err := dialGuest(ctx, g, agent.DefaultVsockPort)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
-	line := []byte(`{"op":"unlock","key":"`)
+	// One buffer, wiped after the write: the key is never in a string, and
+	// the capacity is set so that appending never leaves a copy behind.
+	const head, tail, tailNew = `{"op":"unlock","key":"`, "\"}\n", "\",\"new\":true}\n"
+	line := make([]byte, 0, len(head)+base64.StdEncoding.EncodedLen(len(m.spec.DiskKey))+len(tailNew))
+	line = append(line, head...)
 	line = base64.StdEncoding.AppendEncode(line, m.spec.DiskKey)
-	line = append(line, "\"}\n"...)
+	if isNew {
+		line = append(line, tailNew...)
+	} else {
+		line = append(line, tail...)
+	}
 	defer wipe(line)
 	if _, err := c.Write(line); err != nil {
 		return err
