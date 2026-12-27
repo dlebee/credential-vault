@@ -123,6 +123,8 @@ type engineHarness struct {
 	inet   *inetfake.Internet
 	dist   string
 	daemon string
+	// disk, when set, is the vault's disk: one folder kept between boots.
+	disk string
 }
 
 type bridge struct{ a biometric.Approver }
@@ -258,10 +260,14 @@ func (h *engineHarness) guest(g vmfake.GuestEnv) {
 		return
 	}
 	defer os.RemoveAll(dir)
+	disk := h.disk
+	if disk == "" {
+		disk = dir
+	}
 	sup, err := supervisor.New(supervisor.Config{
 		Vault:      g.Vault(),
 		Dir:        filepath.Join(dir, "run"),
-		DataDir:    filepath.Join(dir, "data"),
+		DataDir:    filepath.Join(disk, "data"),
 		KillWait:   200 * time.Millisecond,
 		ListenWait: 3 * time.Second,
 	})

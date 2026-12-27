@@ -18,6 +18,7 @@ import (
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -90,6 +91,7 @@ func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choice
 			if sess == nil {
 				return nil
 			}
+			e.clearBeforeStart(ctx, plan.Vault, rec.ID, sess.machine)
 			if _, err := e.pushPluginFiles(ctx, plan.Vault, sess.machine, rec); err != nil {
 				return err
 			}
@@ -129,7 +131,10 @@ func (e *Engine) Update(ctx context.Context, vault, id string) (installer.Update
 	return e.installer.Update(ctx, vault, id)
 }
 
-// Remove uninstalls a plugin. On an open vault the plugin is stopped live.
+// Remove uninstalls a plugin. On an open vault the plugin is stopped live
+// and what it kept in the vault, its sign-in included, is deleted. When that
+// is not possible now, Remove still succeeds, the vault's header says so,
+// and the next unlock does it.
 // The approval names the installed plugin and the vault: the app words
 // it, and reason is not shown.
 func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
@@ -143,13 +148,16 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 	stop := func() {
 		// Approved: the UI swaps "Waiting for Touch ID" for "Removing…".
 		e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "removing"})
+		// Written down first: a removal that is cut short here is finished
+		// at the next unlock.
+		e.noteRemoval(vault, id)
 		e.uninstallHook(ctx, vault, id, m)
-		if e.isOpen(vault) {
+		var machine vm.Machine
+		if sess := e.session(vault); sess != nil {
+			machine = sess.machine
 			_ = e.stopPlugin(vault, id)
-			if sess := e.session(vault); sess != nil {
-				_ = e.agentStop(ctx, sess.machine, id)
-			}
 		}
+		e.clearRemoved(ctx, vault, id, "removed", machine)
 		// The plugin is going: its ports are let go, whether the vault is
 		// open or locked (a lock keeps them bound).
 		_ = e.channels.Stop(vault, id)
@@ -894,7 +902,8 @@ func (e *Engine) auditStartFailure(vault, id string, err error) {
 // uninstallHook sends "uninstall" to each of the plugin's daemons before
 // they are stopped, so a plugin can sign out (Azure CLI runs az logout).
 // A daemon without the method, or one that does not answer within 20
-// seconds, does not hold the removal up.
+// seconds, does not hold the removal up: the vault's agent deletes the
+// sign-in after it either way (see clearRemoved).
 func (e *Engine) uninstallHook(ctx context.Context, vault, id string, m *manifest.Manifest) {
 	sess := e.session(vault)
 	if sess == nil || m == nil {

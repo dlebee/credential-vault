@@ -106,6 +106,8 @@ type adminRequest struct {
 	// need (expect).
 	Tools  []string
 	Layers []expectedLayer
+	// Keep is the installed plugins (remove-others).
+	Keep []string
 }
 
 type toolLauncher struct {
@@ -166,6 +168,15 @@ func (a *Agent) serveAdmin(ctx context.Context, conn net.Conn, body *bufio.Reade
 		_ = writeResult(conn, a.startDaemons(ctx, req))
 	case "stop":
 		_ = writeResult(conn, a.stopPlugin(req))
+	case "remove", "remove-others":
+		reply, err := a.removePlugins(req)
+		if err != nil {
+			_ = writeResult(conn, err)
+			return
+		}
+		if writeResult(conn, nil) == nil {
+			_ = json.NewEncoder(conn).Encode(reply)
+		}
 	case "seal-key":
 		pub, err := a.newSealKey(req)
 		if err != nil {
@@ -478,7 +489,21 @@ func parseAdmin(fields map[string]json.RawMessage) (adminRequest, error) {
 			}
 		}
 		return adminRequest{Op: op, Daemons: daemons}, nil
-	case "stop":
+	case "remove-others":
+		if err := onlyFields(fields, "op", "plugins"); err != nil {
+			return adminRequest{}, err
+		}
+		var keep []string
+		if err := json.Unmarshal(fields["plugins"], &keep); err != nil || keep == nil {
+			return adminRequest{}, &wire.ReplyError{Reason: "invalid plugins"}
+		}
+		for _, id := range keep {
+			if !validToolName(id) {
+				return adminRequest{}, &wire.ReplyError{Reason: "invalid plugin name"}
+			}
+		}
+		return adminRequest{Op: op, Keep: keep}, nil
+	case "stop", "remove":
 		if err := onlyFields(fields, "op", "plugin"); err != nil {
 			return adminRequest{}, err
 		}
@@ -1111,9 +1136,37 @@ func (a *Agent) stopPlugin(req adminRequest) error {
 		return &wire.ReplyError{Reason: "supervisor is not configured"}
 	}
 	a.closePluginProxies(req.Plugin)
-	// The engine sends "stop" only when it uninstalls a plugin from an open
-	// vault, so the plugin's data goes too. A failed start uses StopPlugin.
+	// The engine sends "stop" when it replaces a plugin of an open vault, and
+	// "remove" when the plugin leaves the vault. A failed start uses
+	// StopPlugin.
 	return a.sup.RemovePlugin(req.Plugin)
+}
+
+// removeReply follows "ok" on a "remove" and a "remove-others".
+type removeReply struct {
+	// Removed is the plugins something was deleted of.
+	Removed []string `json:"removed"`
+}
+
+// removePlugins stops a plugin that leaves the vault and deletes its data
+// and its sign-in ("remove"), or does so for every plugin the host does not
+// list ("remove-others").
+func (a *Agent) removePlugins(req adminRequest) (removeReply, error) {
+	reply := removeReply{Removed: []string{}}
+	if a.sup == nil {
+		return reply, &wire.ReplyError{Reason: "supervisor is not configured"}
+	}
+	if req.Op == "remove-others" {
+		gone, err := a.sup.UninstallOthers(req.Keep)
+		reply.Removed = append(reply.Removed, gone...)
+		return reply, err
+	}
+	a.closePluginProxies(req.Plugin)
+	gone, err := a.sup.Uninstall(req.Plugin)
+	if gone {
+		reply.Removed = append(reply.Removed, req.Plugin)
+	}
+	return reply, err
 }
 
 func proxyKey(plugin, daemon string) string {

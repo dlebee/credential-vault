@@ -464,7 +464,9 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	if err := e.waitAgent(ctx, machine); err != nil {
 		return fail(err)
 	}
-	// The disk is open: only now is the vault recorded as unlocked.
+	// The disk is open: what removed plugins left on it goes first.
+	e.finishRemovals(ctx, vault, machine)
+	// Only now is the vault recorded as unlocked.
 	stage = "start"
 	if err := e.vaults.Opened(vault); err != nil {
 		return fail(err)

@@ -91,6 +91,12 @@ e.ApprovalDone("prod")
   `plugin.start.failed` (with the error, cut to 300 bytes) and starts the others.
   Installing a plugin that fails to start records the same entry and returns the error.
 
+- Removing a plugin has the vault's agent delete the plugin's data folder and
+  its tool's sign-in, after the plugin's own `uninstall`. From a locked vault,
+  or when that fails, it stays written down in `vaults/<vault>/removals.json`
+  (with a MAC) and is done at the next unlock before any plugin starts; the
+  vault's header says so until then. Without a record that can be believed,
+  that unlock clears what every plugin that is not installed left.
 - Removing a plugin, or destroying a vault, removes that vault's exported
   files. When other vaults still have the plugin, shared files are rebuilt
   with the merge of one that is open; when none is open, shared files are

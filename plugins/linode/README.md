@@ -40,6 +40,8 @@ Not signed in, the tab matches the approved screen: warning status, a short expl
 
 The daemon reads the 4-byte length and the token, runs `linode-cli configure --token` with the token on stdin, and if that does not leave a config file it writes `~/.config/linode-cli`. After configure the config file is chmod `0600`. `HOME` for the tool is a state directory next to the control socket, so the token stays in the vault (and in tests, in the temp dir). The daemon then checks the token with `linode-cli account view --json`. A rejected token is not kept.
 
+Removing the plugin deletes the token: the daemon does it when asked, and the vault's agent does it after that whatever the daemon answered. From a locked vault it goes at the next unlock.
+
 Signed in, the tab shows the account, LKE clusters, **Refresh**, **Sign out**, the `linode-cli` tools row, and that the plugin reaches only `api.linode.com`.
 
 The sample trees `linode-signed-out.json` still describe the older Shell paste flow. The approved screens and this brief replace that with `askSecret`.
