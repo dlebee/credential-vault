@@ -309,29 +309,35 @@ func loadSegments(dir string) ([]segment, error) {
 	}
 	out := make([]segment, 0, len(names))
 	for _, name := range names {
-		path := filepath.Join(dir, name)
-		info, err := os.Stat(path)
+		seg, err := loadSegment(dir, name)
 		if err != nil {
-			return nil, fmt.Errorf("stat %s: %w", name, err)
+			return nil, err
 		}
-		if info.Size() > maxSegmentRead {
-			out = append(out, segment{name: name, tooBig: true})
-			continue
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", name, err)
-		}
-		if len(data) == 0 {
-			out = append(out, segment{name: name, empty: true})
-			continue
-		}
-		cut := data[len(data)-1] != '\n'
-		parts := bytes.Split(data, []byte("\n"))
-		if !cut {
-			parts = parts[:len(parts)-1]
-		}
-		out = append(out, segment{name: name, lines: parts, cut: cut})
+		out = append(out, seg)
 	}
 	return out, nil
+}
+
+func loadSegment(dir, name string) (segment, error) {
+	path := filepath.Join(dir, name)
+	info, err := os.Stat(path)
+	if err != nil {
+		return segment{}, fmt.Errorf("stat %s: %w", name, err)
+	}
+	if info.Size() > maxSegmentRead {
+		return segment{name: name, tooBig: true}, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return segment{}, fmt.Errorf("read %s: %w", name, err)
+	}
+	if len(data) == 0 {
+		return segment{name: name, empty: true}, nil
+	}
+	cut := data[len(data)-1] != '\n'
+	parts := bytes.Split(data, []byte("\n"))
+	if !cut {
+		parts = parts[:len(parts)-1]
+	}
+	return segment{name: name, lines: parts, cut: cut}, nil
 }
