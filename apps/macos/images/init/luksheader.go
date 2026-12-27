@@ -25,6 +25,10 @@ import (
 const readyLabel = "cv-ready"
 
 const (
+	// maxIterations bounds a key stretch a header may ask for. A disk
+	// formatted before the count was fixed carries what two seconds of a
+	// fast machine came to.
+	maxIterations  = 200_000_000
 	luksBinSize    = 4096
 	luksMaxDataOff = 64 << 20
 	vaultCipher    = "aes-xts-plain64"
@@ -319,7 +323,7 @@ func checkMeta(area []byte, hdrSize uint64) (luksLayout, error) {
 		if err := wantString("digest hash", dig, "hash", "sha256", "sha512"); err != nil {
 			return lay, err
 		}
-		if n, err := integer(dig["iterations"]); err != nil || n == 0 || n > 10_000_000 {
+		if n, err := integer(dig["iterations"]); err != nil || n == 0 || n > maxIterations {
 			return lay, errors.New("digest iterations")
 		}
 		if !oneString(dig["keyslots"], slotID) || !oneString(dig["segments"], "0") {
@@ -366,7 +370,7 @@ func checkKDF(kdf map[string]any) error {
 		if err := wantString("keyslot kdf hash", kdf, "hash", "sha256", "sha512"); err != nil {
 			return err
 		}
-		if n, err := integer(kdf["iterations"]); err != nil || n == 0 || n > 10_000_000 {
+		if n, err := integer(kdf["iterations"]); err != nil || n == 0 || n > maxIterations {
 			return errors.New("keyslot kdf iterations")
 		}
 	case "argon2i", "argon2id":

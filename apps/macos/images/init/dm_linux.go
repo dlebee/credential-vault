@@ -10,6 +10,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// The request is laid out by hand in dmtable.go, which also builds off
+// Linux for its tests. These lines fail to compile if its numbers are not
+// the kernel's.
+var (
+	_ = [1]struct{}{}[dmTableStatus-unix.DM_TABLE_STATUS]
+	_ = [1]struct{}{}[dmStatusTable-unix.DM_STATUS_TABLE_FLAG]
+	_ = [1]struct{}{}[dmBufferFull-unix.DM_BUFFER_FULL_FLAG]
+	_ = [1]struct{}{}[dmIoctlSize-unix.SizeofDmIoctl]
+	_ = [1]struct{}{}[dmTargetSpecSize-unix.SizeofDmTargetSpec]
+	_ = [1]struct{}{}[dmNameLen-len(unix.DmIoctl{}.Name)]
+)
+
 // readDMTable asks the kernel for the table of the mapping called name.
 func readDMTable(name string) ([]dmTarget, error) {
 	ctl, err := os.OpenFile("/dev/mapper/control", os.O_RDWR, 0)
