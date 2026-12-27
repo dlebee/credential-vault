@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"strings"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -237,7 +236,7 @@ func (c confirmFirst) Unwrap(ctx context.Context, rec MethodRecord, sealed []byt
 			if err := c.canAnswer(ctx); err != nil {
 				return nil, fmt.Errorf("%w: %w", sealer.ErrUnknownKey, err)
 			}
-			return c.Method.Unwrap(fido2.WithReason(ctx, reason), rec, sealed, reason)
+			return c.Method.Unwrap(ctx, rec, sealed, reason)
 		}
 	}
 	if c.confirm == nil {

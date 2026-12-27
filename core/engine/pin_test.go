@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/dlebee/credential-vault/core/ports/fido2"
@@ -67,6 +68,28 @@ func TestPINFromPrompt(t *testing.T) {
 		}
 		if !allZero(s.given[0]) {
 			t.Fatalf("%q: the refused bytes were not wiped", bad)
+		}
+	}
+}
+
+// The PIN window says who is asking and why, whatever the length: a reason
+// that leaves no room for the key's name is shown without it.
+func TestPINWindowSaysWhoAsks(t *testing.T) {
+	ctx := fido2.WithKeyRole(fido2.WithKeyName(context.Background(), "Blue"), fido2.RoleCurrent)
+	long := "unlock " + strings.Repeat("é", prompt.MaxFieldLen-7)
+	for asked, want := range map[string]string{
+		"unlock vault “dev” because Claude asked: “push”": "Unlock vault “dev” because Claude asked: “push” — Enter the PIN of your current security key “Blue”.",
+		long: "U" + long[1:],
+	} {
+		s := &stubPIN{answer: []byte("4821")}
+		if _, err := pinFromPrompt(s)(fido2.WithReason(ctx, asked), 8); err != nil {
+			t.Fatal(err)
+		}
+		if s.got[0].Reason != want {
+			t.Fatalf("%q", s.got[0].Reason)
+		}
+		if err := s.got[0].Validate(); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
