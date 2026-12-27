@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -34,7 +35,19 @@ import (
 //     mode, renaming it or replacing it moves the change time, which
 //     no program can set back.
 //   - The folder sits where every folder above it belongs to root, so the
-//     path itself cannot be pointed somewhere else and back.
+//     path itself cannot be pointed somewhere else and back, and on a
+//     filesystem the system mounted, not this user.
+//   - A filesystem mounted over the folder and taken away again leaves no
+//     trace in it. So every mount and unmount on the system is watched
+//     from before the folder exists, and the key is not sent when there
+//     was one: the start is done again (see errRestage).
+//
+// What this does not close: the copy's change time is first read a few
+// microseconds after the copy is made (see cloneAndLook). A program that
+// gets a writable mapping of the copy inside that gap can change its
+// content later without moving any time stamp. The gap is measured and a
+// long one makes the copy again, which leaves an attacker some tens of
+// microseconds it cannot stretch, not none.
 
 const stagePrefix = "cv-boot-"
 
@@ -47,6 +60,8 @@ type stagedImages struct {
 	dirFile *os.File
 	dirSeen seen
 	files   []*stagedFile
+	mounts  *mountWatch
+	conts   uint64
 }
 
 type stagedFile struct {
@@ -77,17 +92,32 @@ func look(f *os.File) (seen, syscall.Stat_t, error) {
 // each copy against pins. The caller confirms before it sends the disk
 // key, and closes when the guest has started.
 func stageImages(src imageFiles, pins bootsum.Pins, base string) (*stagedImages, error) {
-	dir, err := os.MkdirTemp(base, stagePrefix)
+	// Both watches start before the folder exists: nothing done to it
+	// can come before them.
+	conts := continues()
+	mounts, err := watchMounts()
 	if err != nil {
 		return nil, err
 	}
-	s := &stagedImages{dir: dir}
+	dir, err := os.MkdirTemp(base, stagePrefix)
+	if err != nil {
+		mounts.close()
+		return nil, err
+	}
+	s := &stagedImages{dir: dir, mounts: mounts, conts: conts}
 	ok := false
 	defer func() {
 		if !ok {
 			s.close()
 		}
 	}()
+	s.dirFile, err = openDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := onSystemVolume(s.dirFile, dir, base); err != nil {
+		return nil, err
+	}
 	for _, from := range []string{src.Kernel, src.Initrd} {
 		sf, err := stageFile(from, dir, pins)
 		if err != nil {
@@ -96,10 +126,6 @@ func stageImages(src imageFiles, pins bootsum.Pins, base string) (*stagedImages,
 		s.files = append(s.files, sf)
 	}
 	s.Kernel, s.Initrd = s.files[0].path, s.files[1].path
-	s.dirFile, err = os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
 	var st syscall.Stat_t
 	if s.dirSeen, st, err = look(s.dirFile); err != nil {
 		return nil, err
@@ -107,16 +133,37 @@ func stageImages(src imageFiles, pins bootsum.Pins, base string) (*stagedImages,
 	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Uid != uint32(os.Geteuid()) || st.Mode&0o077 != 0 {
 		return nil, errors.New("the folder for the boot files is not private")
 	}
+	for _, sf := range s.files {
+		if sf.seen.dev != s.dirSeen.dev {
+			return nil, errors.New("the boot files are not on the disk their folder is on")
+		}
+	}
 	ok = true
 	return s, nil
 }
+
+// maxImageBytes is the largest boot file that is copied and hashed. The
+// real ones are tens of megabytes.
+const maxImageBytes = 1 << 30
+
+// A copy is made again when making it and reading its change time took
+// longer than birthGap, at most birthTries times. Both are variables for
+// the tests.
+var (
+	birthGap   = time.Millisecond
+	birthTries = 20
+)
+
+// afterClone, when set by a test, runs between the making of a copy and
+// the first look at it.
+var afterClone func(path string)
 
 func stageFile(from, dir string, pins bootsum.Pins) (*stagedFile, error) {
 	name := filepath.Base(from)
 	path := filepath.Join(dir, name)
 	in := path + ".in"
 	if err := unix.Clonefile(from, in, 0); err != nil {
-		if err := copyFile(from, in); err != nil {
+		if err := copyFile(from, in, maxImageBytes); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
@@ -129,37 +176,35 @@ func stageFile(from, dir string, pins bootsum.Pins) (*stagedFile, error) {
 	}
 	var f *os.File
 	var was seen
-	for try := 0; ; try++ {
-		if err := unix.Clonefile(in, path, unix.CLONE_NOFOLLOW); err != nil {
-			return nil, fmt.Errorf("%s: this disk cannot make a checked copy: %w", name, err)
-		}
-		born := time.Now()
-		var err error
-		if f, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0); err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
+	for try := 1; ; try++ {
 		var st syscall.Stat_t
-		if was, st, err = look(f); err != nil {
-			f.Close()
+		var gap time.Duration
+		var err error
+		if f, was, st, gap, err = cloneAndLook(in, path); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0o7777 != 0o400 || st.Nlink != 1 || st.Uid != uint32(os.Geteuid()) {
 			f.Close()
 			return nil, fmt.Errorf("%s: the copy is not a private read-only file", name)
 		}
-		// Anything done to the copy after it was made (a mode change to
-		// open it for writing) moved its change time past born.
-		if !time.Unix(st.Ctimespec.Sec, st.Ctimespec.Nsec).After(born) {
+		if st.Size > maxImageBytes {
+			f.Close()
+			return nil, fmt.Errorf("%s: too large to be a boot file", name)
+		}
+		if gap <= birthGap {
 			break
 		}
+		// Too long between the copy and the look at it: the app was
+		// stopped or kept waiting, and the copy may have been opened for
+		// writing and closed again in that time. Make another.
 		f.Close()
 		_ = os.Remove(path)
-		if try == 2 {
-			return nil, fmt.Errorf("%s: the copy was touched while it was made", name)
+		if try >= birthTries {
+			return nil, fmt.Errorf("%s: the copy could not be made without a pause", name)
 		}
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, io.LimitReader(f, maxImageBytes+1)); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -170,25 +215,94 @@ func stageFile(from, dir string, pins bootsum.Pins) (*stagedFile, error) {
 	return &stagedFile{path: path, f: f, seen: was}, nil
 }
 
-func copyFile(from, to string) error {
-	in, err := os.Open(from)
+// cloneAndLook makes the read-only copy at path, opens it and reads what
+// later checks compare against, above all its change time. gap is how
+// long that took on a clock that keeps running while the process is
+// stopped.
+//
+// The change time read here is the copy's birth as far as anyone can
+// later tell: a mode change made after this look moves it and is seen,
+// one made before it is not. So the look has to follow the copy at once.
+// The thread is not handed to other work in between, and a gap longer
+// than a clone, an open and a stat take is treated by the caller as a
+// copy that may have been touched. That narrows the unseen time to what
+// the three calls take, some tens of microseconds; it is not zero, and a
+// program that wins it holds a writable mapping no later check sees.
+func cloneAndLook(in, path string) (f *os.File, was seen, st syscall.Stat_t, gap time.Duration, err error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	start := time.Now()
+	if err = unix.Clonefile(in, path, unix.CLONE_NOFOLLOW); err != nil {
+		return nil, was, st, 0, fmt.Errorf("this disk cannot make a checked copy: %w", err)
+	}
+	if afterClone != nil {
+		afterClone(path)
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		_ = os.Remove(path)
+		return nil, was, st, 0, err
+	}
+	err = syscall.Fstat(fd, &st)
+	gap = time.Since(start)
+	if err != nil {
+		_ = unix.Close(fd)
+		_ = os.Remove(path)
+		return nil, was, st, 0, err
+	}
+	was = seen{dev: st.Dev, ino: st.Ino, mode: st.Mode, nlink: st.Nlink, size: st.Size, ctime: st.Ctimespec}
+	return os.NewFile(uintptr(fd), path), was, st, gap, nil
+}
+
+// copyFile is for a source that cannot be cloned (another disk). The
+// source is in a folder other programs can write: it is not waited for
+// when it is a pipe, not followed when it is a link, and read up to max.
+func copyFile(from, to string, max int64) error {
+	fd, err := unix.Open(from, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
+	in := os.NewFile(uintptr(fd), from)
 	defer in.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return errors.New("not a regular file")
+	}
+	if st.Size > max {
+		return errors.New("too large to be a boot file")
+	}
 	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	n, err := io.Copy(out, io.LimitReader(in, max+1))
+	if err == nil && n > max {
+		err = errors.New("too large to be a boot file")
+	}
+	if err != nil {
 		out.Close()
+		_ = os.Remove(to)
 		return err
 	}
 	return out.Close()
 }
 
+// openDir opens a folder, and only a folder.
+func openDir(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
 // confirm reports whether the copies are still exactly the files that
-// were hashed, where they were.
+// were hashed, where they were, and whether the path to them led there
+// the whole time. An error that is errRestage means the start has to be
+// done again; any other means something was changed.
 func (s *stagedImages) confirm() error {
 	if s == nil {
 		return nil
@@ -217,6 +331,23 @@ func (s *stagedImages) confirm() error {
 	if err := syscall.Lstat(s.dir, &st); err != nil || st.Dev != now.dev || st.Ino != now.ino {
 		return errors.New("the boot files' folder was replaced while the vault was starting")
 	}
+	if at, err := mountedUnder(s.dir); err != nil {
+		return err
+	} else if at != "" {
+		return fmt.Errorf("a disk is mounted at %s, over the boot files", at)
+	}
+	// Last, what leaves no trace in the files: a filesystem that was
+	// mounted over them for a while, or the app held still.
+	changed, err := s.mounts.changed()
+	if err != nil {
+		return err
+	}
+	if changed {
+		return fmt.Errorf("a disk was mounted or unmounted while the vault was starting: %w", errRestage)
+	}
+	if continues() != s.conts {
+		return fmt.Errorf("the app was stopped and continued while the vault was starting: %w", errRestage)
+	}
 	return nil
 }
 
@@ -231,6 +362,7 @@ func (s *stagedImages) close() {
 	if s.dirFile != nil {
 		_ = s.dirFile.Close()
 	}
+	s.mounts.close()
 	_ = os.RemoveAll(s.dir)
 }
 

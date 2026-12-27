@@ -3,6 +3,7 @@
 package vz
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -89,7 +90,14 @@ func (m *Machine) Start(ctx context.Context) error {
 	return nil
 }
 
+// stageTries is how often one Start makes the boot files' copies and
+// boots from them before it gives up, when a try ended in errRestage.
+const stageTries = 3
+
 func (m *Machine) boot(ctx context.Context) error {
+	// The machine's copy of the key ends here, whatever happens. Each
+	// try works on a copy of its own, which key delivery wipes.
+	defer wipe(m.spec.DiskKey)
 	images, err := findImages(m.cfg.Images, m.cfg.arch())
 	if err != nil {
 		return err
@@ -99,20 +107,6 @@ func (m *Machine) boot(ctx context.Context) error {
 	pins, err := bootsum.Built()
 	if err != nil {
 		return fmt.Errorf("vz: images: %w", err)
-	}
-	if pins != nil {
-		base, err := stageBase()
-		if err != nil {
-			return fmt.Errorf("vz: images: %w", err)
-		}
-		staged, err := stageImages(images, pins, base)
-		if err != nil {
-			return fmt.Errorf("vz: images: %w", err)
-		}
-		m.mu.Lock()
-		m.staged = staged
-		m.mu.Unlock()
-		images = imageFiles{Kernel: staged.Kernel, Initrd: staged.Initrd}
 	}
 	made, err := ensureDisk(m.spec.DiskPath, m.cfg.diskBytes())
 	if err != nil {
@@ -126,109 +120,124 @@ func (m *Machine) boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	boot, err := vz.NewLinuxBootLoader(images.Kernel, vz.WithInitrd(images.Initrd), vz.WithCommandLine(cmdline))
-	if err != nil {
-		return fmt.Errorf("vz: boot loader: %w", err)
+	var opened bool
+	for try := 1; ; try++ {
+		opened, err = m.bootOnce(ctx, images, pins, cmdline, isNew)
+		if err == nil {
+			break
+		}
+		// A mount or unmount somewhere on the system, or the app being
+		// continued, cannot be told from an attempt to swap the boot
+		// files, and is usually neither. No key was sent: start over
+		// with new copies.
+		if !errors.Is(err, errRestage) || try >= stageTries || m.life.stopping() || ctx.Err() != nil {
+			return err
+		}
+		m.resetBoot()
 	}
-	cfg, err := vz.NewVirtualMachineConfiguration(boot, uint(m.spec.CPUs), uint64(m.spec.MemoryMB)*1024*1024)
-	if err != nil {
-		return fmt.Errorf("vz: config: %w", err)
+	// The mark goes only when this start saw the disk open with the key
+	// it sent. A guest that only says its disk is open has not shown
+	// that the first unlock finished.
+	if opened {
+		clearNewDisk(m.spec.DiskPath)
 	}
+	m.closeSerialIn()
+	return nil
+}
 
+// bootOnce makes one VM, starts it and delivers the key. Every file of
+// the host that other programs can write (disk, console log) is opened
+// before the boot files are copied, so that from the copy to the start
+// nothing waits on a file another program could hold up.
+func (m *Machine) bootOnce(ctx context.Context, images imageFiles, pins bootsum.Pins, cmdline string, isNew bool) (opened bool, err error) {
 	logPath := consolePath(m.cfg, m.spec.Vault, m.spec.DiskPath)
 	blog, err := openBoundLog(logPath, m.cfg.consoleMax())
 	if err != nil {
-		return fmt.Errorf("vz: console log: %w", err)
+		return false, fmt.Errorf("vz: console log: %w", err)
 	}
-	devnull, err := os.Open(os.DevNull)
-	if err != nil {
+	var devnull, pr, pw *os.File
+	handed := false
+	defer func() {
+		if handed {
+			return
+		}
+		for _, f := range []*os.File{pr, pw, devnull} {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
 		_ = blog.Close()
-		return err
+	}()
+	if devnull, err = os.Open(os.DevNull); err != nil {
+		return false, err
 	}
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		_ = devnull.Close()
-		_ = blog.Close()
-		return err
+	if pr, pw, err = os.Pipe(); err != nil {
+		return false, err
 	}
 	att, err := vz.NewFileHandleSerialPortAttachment(devnull, pw)
 	if err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return fmt.Errorf("vz: serial: %w", err)
+		return false, fmt.Errorf("vz: serial: %w", err)
 	}
 	con, err := vz.NewVirtioConsoleDeviceSerialPortConfiguration(att)
 	if err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return err
+		return false, err
 	}
-	cfg.SetSerialPortsVirtualMachineConfiguration([]*vz.VirtioConsoleDeviceSerialPortConfiguration{con})
-
 	dataAtt, err := vz.NewDiskImageStorageDeviceAttachment(m.spec.DiskPath, false)
 	if err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return fmt.Errorf("vz: disk attach: %w", err)
+		return false, fmt.Errorf("vz: disk attach: %w", err)
 	}
 	block, err := vz.NewVirtioBlockDeviceConfiguration(dataAtt)
 	if err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return err
+		return false, err
 	}
-	cfg.SetStorageDevicesVirtualMachineConfiguration([]vz.StorageDeviceConfiguration{block})
-
 	vs, err := vz.NewVirtioSocketDeviceConfiguration()
 	if err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return err
+		return false, err
 	}
-	cfg.SetSocketDevicesVirtualMachineConfiguration([]vz.SocketDeviceConfiguration{vs})
 	ent, err := vz.NewVirtioEntropyDeviceConfiguration()
 	if err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return err
+		return false, err
 	}
+
+	// Last before the VM: the checked copies of the boot files.
+	var staged *stagedImages
+	if pins != nil {
+		base, err := stageBase()
+		if err != nil {
+			return false, fmt.Errorf("vz: images: %w", err)
+		}
+		if staged, err = stageImages(images, pins, base); err != nil {
+			return false, fmt.Errorf("vz: images: %w", err)
+		}
+		m.mu.Lock()
+		m.staged = staged
+		m.mu.Unlock()
+		images = imageFiles{Kernel: staged.Kernel, Initrd: staged.Initrd}
+	}
+	boot, err := vz.NewLinuxBootLoader(images.Kernel, vz.WithInitrd(images.Initrd), vz.WithCommandLine(cmdline))
+	if err != nil {
+		return false, fmt.Errorf("vz: boot loader: %w", err)
+	}
+	cfg, err := vz.NewVirtualMachineConfiguration(boot, uint(m.spec.CPUs), uint64(m.spec.MemoryMB)*1024*1024)
+	if err != nil {
+		return false, fmt.Errorf("vz: config: %w", err)
+	}
+	cfg.SetSerialPortsVirtualMachineConfiguration([]*vz.VirtioConsoleDeviceSerialPortConfiguration{con})
+	cfg.SetStorageDevicesVirtualMachineConfiguration([]vz.StorageDeviceConfiguration{block})
+	cfg.SetSocketDevicesVirtualMachineConfiguration([]vz.SocketDeviceConfiguration{vs})
 	cfg.SetEntropyDevicesVirtualMachineConfiguration([]*vz.VirtioEntropyDeviceConfiguration{ent})
 	// No network device: egress is vsock only.
 
 	if ok, err := cfg.Validate(); !ok || err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return fmt.Errorf("vz: invalid config: %v", err)
+		return false, fmt.Errorf("vz: invalid config: %v", err)
 	}
 	machine, err := vz.NewVirtualMachine(cfg)
 	if err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return fmt.Errorf("vz: create vm: %w", err)
+		return false, fmt.Errorf("vz: create vm: %w", err)
 	}
 	socks := machine.SocketDevices()
 	if len(socks) == 0 {
-		_ = pr.Close()
-		_ = pw.Close()
-		_ = devnull.Close()
-		_ = blog.Close()
-		return errors.New("vz: no vsock device")
+		return false, errors.New("vz: no vsock device")
 	}
 
 	m.mu.Lock()
@@ -238,33 +247,59 @@ func (m *Machine) boot(ctx context.Context) error {
 	m.consoleR = pr
 	m.consoleW = pw
 	m.serialIn = devnull
-	pending := m.listeners
+	pending := make(map[uint32]*hostListener, len(m.listeners))
+	for port, ln := range m.listeners {
+		pending[port] = ln
+	}
 	m.mu.Unlock()
+	handed = true
 
 	go func() { _, _ = io.Copy(blog, pr) }()
 
 	for port, ln := range pending {
 		if err := ln.bind(socks[0]); err != nil {
-			return fmt.Errorf("vz: listen %d: %w", port, err)
+			return false, fmt.Errorf("vz: listen %d: %w", port, err)
 		}
 	}
 
 	if err := machine.Start(); err != nil {
-		return fmt.Errorf("vz: start: %w", err)
+		return false, fmt.Errorf("vz: start: %w", err)
 	}
-	// The key is sent only if the boot files are still the checked ones,
-	// and it is wiped here whether or not the guest took it.
-	m.mu.Lock()
-	staged := m.staged
-	m.mu.Unlock()
-	err = deliverDiskKey(ctx, m, m.spec.DiskKey, isNew, staged.confirm)
+	// The key is sent only if the boot files are still the checked ones
+	// and the path to them was never covered, and this try's copy of it
+	// is wiped whether or not the guest took it.
+	opened, err = deliverDiskKey(ctx, m, bytes.Clone(m.spec.DiskKey), isNew, staged.confirm)
 	m.dropStaged()
-	if err != nil {
-		return err
+	return opened, err
+}
+
+// resetBoot takes down a VM whose start has to be done again. Listeners
+// the caller made before Start stay: they are bound to the next VM.
+func (m *Machine) resetBoot() {
+	m.mu.Lock()
+	machine := m.vz
+	m.vz, m.sock = nil, nil
+	conns := m.conns
+	m.conns = map[*trackedConn]struct{}{}
+	listeners := make([]*hostListener, 0, len(m.listeners))
+	for _, ln := range m.listeners {
+		listeners = append(listeners, ln)
 	}
-	clearNewDisk(m.spec.DiskPath)
+	m.mu.Unlock()
+	if machine != nil && machine.CanStop() {
+		if s := machine.State(); s != vz.VirtualMachineStateStopped && s != vz.VirtualMachineStateError {
+			_ = machine.Stop()
+		}
+	}
+	for _, ln := range listeners {
+		ln.unbind()
+	}
+	for c := range conns {
+		_ = c.Close()
+	}
+	m.closeConsole()
 	m.closeSerialIn()
-	return nil
+	m.dropStaged()
 }
 
 func (m *Machine) closeSerialIn() {
@@ -296,11 +331,7 @@ func (m *Machine) agentStatus(ctx context.Context) (agent.Status, error) {
 	if err := writeJSONLine(c, map[string]any{"op": "status"}); err != nil {
 		return agent.Status{}, err
 	}
-	var st agent.Status
-	if err := json.NewDecoder(c).Decode(&st); err != nil {
-		return agent.Status{}, err
-	}
-	return st, nil
+	return readStatus(c)
 }
 
 // agentSend writes one request line to the guest agent and reads its
@@ -730,7 +761,8 @@ func (c *trackedConn) Close() error {
 	return c.Conn.Close()
 }
 
-// hostListener is a vsock listener that can be created before the VM exists.
+// hostListener is a vsock listener that can be created before the VM
+// exists, and that moves to the next VM when a start is done again.
 type hostListener struct {
 	port   uint32
 	forget func()
@@ -738,8 +770,7 @@ type hostListener struct {
 	mu     sync.Mutex
 	real   net.Listener
 	closed bool
-	ready  chan struct{}
-	once   sync.Once
+	ready  chan struct{} // closed while real is set, or for good on Close
 }
 
 func newHostListener(port uint32, forget func()) *hostListener {
@@ -747,6 +778,10 @@ func newHostListener(port uint32, forget func()) *hostListener {
 }
 
 func (l *hostListener) bind(sock *vz.VirtioSocketDevice) error {
+	return l.bindWith(func() (net.Listener, error) { return sock.Listen(l.port) })
+}
+
+func (l *hostListener) bindWith(listen func() (net.Listener, error)) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -755,39 +790,69 @@ func (l *hostListener) bind(sock *vz.VirtioSocketDevice) error {
 	if l.real != nil {
 		return nil
 	}
-	real, err := sock.Listen(l.port)
+	real, err := listen()
 	if err != nil {
 		return err
 	}
 	l.real = real
-	l.once.Do(func() { close(l.ready) })
+	close(l.ready)
 	return nil
 }
 
-func (l *hostListener) Accept() (net.Conn, error) {
-	select {
-	case <-l.ready:
-	}
+// unbind lets go of the VM the listener was bound to. Accept waits for
+// the next bind.
+func (l *hostListener) unbind() {
 	l.mu.Lock()
 	real := l.real
+	if real != nil && !l.closed {
+		l.real = nil
+		l.ready = make(chan struct{})
+	}
 	closed := l.closed
 	l.mu.Unlock()
-	if closed || real == nil {
-		return nil, net.ErrClosed
+	if real != nil && !closed {
+		_ = real.Close()
 	}
-	c, err := real.Accept()
-	if err != nil {
-		return nil, err
+}
+
+func (l *hostListener) Accept() (net.Conn, error) {
+	for {
+		l.mu.Lock()
+		ready := l.ready
+		l.mu.Unlock()
+		<-ready
+		l.mu.Lock()
+		real := l.real
+		closed := l.closed
+		l.mu.Unlock()
+		if closed {
+			return nil, net.ErrClosed
+		}
+		if real == nil {
+			continue // unbound since: wait for the next VM
+		}
+		c, err := real.Accept()
+		if err == nil {
+			return c, nil
+		}
+		l.mu.Lock()
+		moved := !l.closed && l.real != real
+		l.mu.Unlock()
+		if !moved {
+			return nil, err
+		}
 	}
-	return c, nil
 }
 
 func (l *hostListener) Close() error {
 	l.mu.Lock()
+	was := l.closed
 	l.closed = true
 	real := l.real
+	if !was && real == nil {
+		close(l.ready)
+	}
 	l.mu.Unlock()
-	l.once.Do(func() { close(l.ready) })
 	if l.forget != nil {
 		l.forget()
 	}

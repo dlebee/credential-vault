@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/dlebee/credential-vault/apps/bootsum"
 )
@@ -232,5 +234,157 @@ func TestStageBase(t *testing.T) {
 	}
 	if err := heldPath(base, uint32(os.Geteuid()), lstatOwner); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A copy that was not looked at right after it was made may have been
+// opened for writing in between and put back to read-only: its change
+// time then says nothing. Such a copy is made again.
+func TestSlowCopyIsMadeAgain(t *testing.T) {
+	fx := newBootFixture(t)
+	defer func(gap time.Duration, tries int) { birthGap, birthTries, afterClone = gap, tries, nil }(birthGap, birthTries)
+	birthGap, birthTries = 50*time.Millisecond, 3
+
+	// What a program does that stops the app right after the copy
+	// exists: take a writable descriptor and restore the mode.
+	var held []*os.File
+	defer func() {
+		for _, f := range held {
+			f.Close()
+		}
+	}()
+	touched := map[string]uint64{}
+	made := map[string]int{}
+	afterClone = func(path string) {
+		made[path]++
+		if made[path] > 1 {
+			return
+		}
+		must(t, os.Chmod(path, 0o600))
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		must(t, err)
+		held = append(held, f)
+		must(t, os.Chmod(path, 0o400))
+		var st syscall.Stat_t
+		must(t, syscall.Stat(path, &st))
+		touched[path] = st.Ino
+		time.Sleep(3 * birthGap)
+	}
+	s, err := stageImages(fx.src, fx.pins, fx.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	for _, sf := range s.files {
+		if made[sf.path] != 2 {
+			t.Fatalf("%s was made %d times", filepath.Base(sf.path), made[sf.path])
+		}
+		if sf.seen.ino == touched[sf.path] {
+			t.Fatalf("%s: the copy that was opened for writing is the one that boots", filepath.Base(sf.path))
+		}
+	}
+	if err := s.confirm(); err != nil {
+		t.Fatal(err)
+	}
+
+	// When every copy is slow the start is refused, not waved through.
+	afterClone = func(string) { time.Sleep(3 * birthGap) }
+	if s, err := stageImages(fx.src, fx.pins, fx.base); err == nil {
+		s.close()
+		t.Fatal("copies that were all made with a pause were accepted")
+	}
+	if left, _ := os.ReadDir(fx.base); len(left) != 1 {
+		t.Fatalf("refused copies were left behind: %v", left)
+	}
+}
+
+// The real bound holds on an idle machine: a copy does not need a redo.
+func TestCopyIsMadeWithinTheBound(t *testing.T) {
+	fx := newBootFixture(t)
+	made := 0
+	afterClone = func(string) { made++ }
+	defer func() { afterClone = nil }()
+	s, err := stageImages(fx.src, fx.pins, fx.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	if made > birthTries {
+		t.Fatalf("two files took %d copies", made)
+	}
+	t.Logf("copies made for two files: %d", made)
+}
+
+// An app that was stopped and continued while a vault starts does the
+// start again: the key is not sent on that try.
+func TestContinuedAppStartsAgain(t *testing.T) {
+	fx := newBootFixture(t)
+	s, err := stageImages(fx.src, fx.pins, fx.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	if err := s.confirm(); err != nil {
+		t.Fatal(err)
+	}
+	before := continues()
+	must(t, syscall.Kill(os.Getpid(), syscall.SIGCONT))
+	for deadline := time.Now().Add(5 * time.Second); continues() == before; {
+		if time.Now().After(deadline) {
+			t.Fatal("the continue signal never arrived")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := s.confirm(); !errors.Is(err, errRestage) {
+		t.Fatalf("after a continue: %v", err)
+	}
+	// The next try starts clean.
+	s2, err := stageImages(fx.src, fx.pins, fx.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.close()
+	if err := s2.confirm(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The boot files' folder is somewhere other programs can write. A pipe,
+// a link or an endless file there is refused, not waited for or read to
+// the end.
+func TestSourceCopyTakesOnlyABoundedRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	to := func() string {
+		p := filepath.Join(dir, "out")
+		_ = os.Remove(p)
+		return p
+	}
+	pipe := filepath.Join(dir, "pipe")
+	must(t, syscall.Mkfifo(pipe, 0o600))
+	if err := returnsSoon(t, "copy", func() error { return copyFile(pipe, to(), 1<<20) }); err == nil {
+		t.Fatal("a pipe was copied")
+	}
+	link := filepath.Join(dir, "link")
+	must(t, os.Symlink("/dev/zero", link))
+	if err := returnsSoon(t, "copy", func() error { return copyFile(link, to(), 1<<20) }); err == nil {
+		t.Fatal("a link was followed")
+	}
+	if err := returnsSoon(t, "copy", func() error { return copyFile("/dev/zero", to(), 1<<20) }); err == nil {
+		t.Fatal("a device was copied")
+	}
+	big := filepath.Join(dir, "big")
+	must(t, os.WriteFile(big, make([]byte, 4096), 0o600))
+	if err := copyFile(big, to(), 4095); err == nil {
+		t.Fatal("a file over the cap was copied")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out")); !os.IsNotExist(err) {
+		t.Fatalf("a refused copy was left behind: %v", err)
+	}
+	out := to()
+	if err := copyFile(big, out, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(out); err != nil || st.Size() != 4096 || st.Mode().Perm() != 0o400 {
+		t.Fatalf("copy: %v, %v", st, err)
 	}
 }
