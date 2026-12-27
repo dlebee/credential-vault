@@ -153,7 +153,7 @@ func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if vault != "" && !strings.Contains(reason, "vault "+vault) {
+	if vault != "" && !namesVault(reason, vault) {
 		reason = "Vault " + vault + ": " + reason
 	}
 	req := biometric.Request{Vault: vault, Reason: reason}
@@ -168,6 +168,31 @@ func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 		return errors.New("engine: not approved")
 	}
 	return nil
+}
+
+// namesVault reports whether reason says "vault <name>" with exactly this
+// vault's name: "vault prod2" does not name vault "prod".
+func namesVault(reason, vault string) bool {
+	want := "vault " + vault
+	for from := 0; ; {
+		i := strings.Index(reason[from:], want)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		end := start + len(want)
+		before := start == 0 || !nameByte(reason[start-1])
+		after := end == len(reason) || !nameByte(reason[end])
+		if before && after {
+			return true
+		}
+		from = start + 1
+	}
+}
+
+// nameByte reports whether c can be part of a word or a vault name.
+func nameByte(c byte) bool {
+	return c == '-' || c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
 }
 
 // Rules lists the vault's network rules.

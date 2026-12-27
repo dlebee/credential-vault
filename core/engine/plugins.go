@@ -31,7 +31,9 @@ func (e *Engine) Plan(ctx context.Context, src installer.Source, vault string, v
 
 // Install applies a plan. On an open vault the plugin is started live.
 // An update (plan.Replaces set) stops the running plugin first so the
-// supervisor can start the new daemons.
+// supervisor can start the new daemons. Its loopback ports stay bound, not
+// served, while the new files go into the vault, so no other program can
+// take one in between.
 //
 // The approval names the plugin, its version, the vault and the optional
 // tools chosen, all from the plan: the app words it, and reason is not
@@ -130,11 +132,7 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 		return errors.New("engine: nil engine")
 	}
 	m := e.installedManifest(vault, id)
-	name := ""
-	if m != nil {
-		name = m.Name
-	}
-	reason = fmt.Sprintf("Remove %s from vault %s", pluginLabel(name, id), vault)
+	reason = fmt.Sprintf("Remove %s from vault %s", pluginLabel(e.checkedName(vault, id), id), vault)
 	// Touch ID first. The plugin is stopped only once removal is approved.
 	defer e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "done"})
 	stop := func() {
@@ -147,6 +145,9 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 				_ = e.agentStop(ctx, sess.machine, id)
 			}
 		}
+		// The plugin is going: its ports are let go, whether the vault is
+		// open or locked (a lock keeps them bound).
+		_ = e.channels.Stop(vault, id)
 	}
 	if err := e.installer.RemoveAfter(ctx, vault, id, reason, stop); err != nil {
 		return err
@@ -173,17 +174,46 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 }
 
 // pluginLabel is how an approval or a prompt names a plugin: its display
-// name, which its author chose, with its id beside it when the two differ,
-// so a plugin cannot pass for another by its name alone.
+// name, which its author chose, in quotation marks with its id beside it
+// when the two differ, so a plugin cannot pass for another by its name
+// alone. The name is the plugin's own words: it is cleaned and cut as
+// promptName does, so it cannot push the id or what follows out of view.
 func pluginLabel(name, id string) string {
-	name = strings.TrimSpace(name)
+	name = promptName(name)
 	switch {
 	case name == "":
 		return id
 	case id == "" || strings.EqualFold(name, id):
 		return name
 	}
-	return name + " (" + id + ")"
+	return "“" + name + "” (" + id + ")"
+}
+
+// checkedName is the display name of an installed plugin from its
+// manifest, when that file matches the checked installed record. It is ""
+// when the plugin is not installed, the record cannot be checked yet (the
+// state key is not in memory), or the file was changed: the approval then
+// names the plugin by its id alone.
+func (e *Engine) checkedName(vault, id string) string {
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return ""
+	}
+	for _, rec := range recs {
+		if rec.ID != id {
+			continue
+		}
+		pf, err := e.pluginFiles(vault, rec)
+		if err != nil {
+			return ""
+		}
+		m, err := pf.manifest()
+		if err != nil || m.ID != id {
+			return ""
+		}
+		return m.Name
+	}
+	return ""
 }
 
 // installText is the approval sentence of an install or an update. The
@@ -337,17 +367,27 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 			pf.done()
 		}
 	}()
+	if m.ID != rec.ID {
+		return fmt.Errorf("engine: the installed cvplugin.yaml of %s is for plugin %q", rec.ID, m.ID)
+	}
 	chans, err := e.channels.Start(vault, m)
 	if err != nil {
 		return err
 	}
+	// From here a start that fails stops serving the plugin's ports and
+	// keeps them bound: they are let go only when the plugin is removed or
+	// its vault destroyed.
+	defer func() {
+		if err != nil {
+			_ = e.channels.Pause(vault, rec.ID)
+		}
+	}()
 	run := newPluginRun()
 	run.manifest, run.record, run.channels = m, rec, chans
 	run.noteSlots = make(chan struct{}, daemonNotesMax)
 	host := e.hostHandler(vault, rec.ID, m, run)
 	p, err := wasmhost.Load(ctx, wasmBytes, wasmhost.Limits{Host: host})
 	if err != nil {
-		_ = e.channels.Stop(vault, rec.ID)
 		return err
 	}
 	run.wasm, run.started = p, time.Now()
@@ -356,7 +396,6 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 		// The vault locked while the plugin was loading.
 		e.mu.Unlock()
 		_ = p.Close()
-		_ = e.channels.Stop(vault, rec.ID)
 		return fmt.Errorf("engine: vault %s is locked", vault)
 	}
 	if sess.plugins == nil {
@@ -387,13 +426,11 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 	if err := sess.control.Allow(rec.ID, daemons, notify); err != nil {
 		e.dropPlugin(vault, rec.ID)
 		_ = p.Close()
-		_ = e.channels.Stop(vault, rec.ID)
 		return err
 	}
 	if err := sess.control.Connect(ctx, rec.ID); err != nil {
 		e.dropPlugin(vault, rec.ID)
 		_ = p.Close()
-		_ = e.channels.Stop(vault, rec.ID)
 		return err
 	}
 	params, err := json.Marshal(protocol.StartParams{
@@ -414,7 +451,6 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 	if _, err := e.callPlugin(ctx, vault, rec.ID, run, protocol.MethodStart, params); err != nil {
 		e.dropPlugin(vault, rec.ID)
 		_ = p.Close()
-		_ = e.channels.Stop(vault, rec.ID)
 		_ = sess.control.Remove(rec.ID)
 		return fmt.Errorf("engine: start %s: %w", rec.ID, err)
 	}
@@ -572,6 +608,8 @@ func (e *Engine) deliverNotify(vault, plugin string, run *pluginRun, note protoc
 	e.emit(Event{Kind: EventView, Vault: vault, Plugin: plugin})
 }
 
+// stopPlugin stops a running plugin of an open vault. Its ports are no
+// longer served but stay bound.
 func (e *Engine) stopPlugin(vault, id string) error {
 	e.mu.Lock()
 	sess := e.open[vault]
@@ -586,7 +624,7 @@ func (e *Engine) stopPlugin(vault, id string) error {
 		e.endPlugin(ctx, vault, id, run, false)
 		cancel()
 	}
-	_ = e.channels.Stop(vault, id)
+	_ = e.channels.Pause(vault, id)
 	if sess != nil {
 		_ = sess.control.Remove(id)
 	}
@@ -716,7 +754,12 @@ func (e *Engine) dropExports(vault string, m *manifest.Manifest, destroyed bool)
 		if run == nil || run.wasm == nil {
 			continue
 		}
-		if run.lock(context.Background()) != nil {
+		// The other vault's plugin may be inside a long call (a person at
+		// its prompt): wait a little, then go on without its merge.
+		wctx, cancel := context.WithTimeout(context.Background(), exportMergeWait)
+		busy := run.lock(wctx) != nil
+		cancel()
+		if busy {
 			continue
 		}
 		err := e.exports.RemoveVault(m, exports.Vault{Name: vault}, others, exports.MergerFunc(func(name string, files map[string][]byte) ([]byte, error) {
@@ -738,6 +781,11 @@ func (e *Engine) dropExports(vault string, m *manifest.Manifest, destroyed bool)
 	}
 	return e.exports.RemoveVault(m, exports.Vault{Name: vault}, nil, nil)
 }
+
+// exportMergeWait is how long removing a vault's exports waits for another
+// vault's running plugin to be free to merge what is left. A var so tests
+// can shorten it.
+var exportMergeWait = 10 * time.Second
 
 // ensureExportAuditor gives the exports store the audit log of an existing
 // vault. Auditors are otherwise set only when a vault is created or unlocked.

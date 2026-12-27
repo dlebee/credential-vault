@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/spec/wire"
@@ -139,7 +141,9 @@ func (e *Engine) fetchExtra(ctx context.Context, file resolver.LockedFile, dir, 
 
 // agentHas asks the vault whether a runtime layer (name and version) or a
 // tool (name and the digest of what was pushed) is already installed on
-// its encrypted disk. Any error means no, so the caller pushes again.
+// its encrypted disk. Any error means no, so the caller pushes again. A
+// "no" for something the app has a record of is written to the vault's
+// activity log as tool.changed.
 func (e *Engine) agentHas(ctx context.Context, vault string, m vm.Machine, kind, name, version, sum string, env []string) bool {
 	c, err := e.dialAgent(ctx, m)
 	if err != nil {
@@ -167,7 +171,13 @@ func (e *Engine) agentHas(ctx context.Context, vault string, m vm.Machine, kind,
 	if err := writeJSONLine(c, req); err != nil {
 		return false
 	}
-	if wire.ReadReply(c) != nil {
+	if err := wire.ReadReply(c); err != nil {
+		var no *wire.ReplyError
+		if kept != "" && errors.As(err, &no) {
+			// The app saw this installed and the vault no longer has
+			// exactly that: say so before it is installed again.
+			e.auditToolChanged(vault, kind, name, version)
+		}
 		return false
 	}
 	if kept == "" {
@@ -175,4 +185,15 @@ func (e *Engine) agentHas(ctx context.Context, vault string, m vm.Machine, kind,
 		e.keepToolRecord(vault, key, installDigest(c))
 	}
 	return true
+}
+
+func (e *Engine) auditToolChanged(vault, kind, name, version string) {
+	fields := map[string]string{"kind": kind, "name": name, "action": "installed again"}
+	if version != "" {
+		fields["version"] = version
+	}
+	e.appendLog(LogLine{Vault: vault, Level: "warn", Message: "the vault's copy of " + kind + " " + name + " is missing or is not what was installed; it is installed again"})
+	if log, err := e.logFor(vault); err == nil {
+		_, _ = log.Append(audit.Entry{Vault: vault, Kind: KindToolChanged, Fields: fields})
+	}
 }

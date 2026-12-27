@@ -72,6 +72,11 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 		func(msg []byte) error {
 			uctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
+			// The box may have been open for minutes: a token is handed
+			// over only when that can still be recorded.
+			if err := e.logHealthy(vault); err != nil {
+				return errors.New("this vault's activity log cannot be written, so the token was not sent")
+			}
 			if err := e.agentUnseal(uctx, m, key, msg); err != nil {
 				return err
 			}
@@ -85,7 +90,7 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 		return "", err
 	}
 	opened <- nil
-	e.auditSecret(vault, plugin, daemon, channel, label, "opened.loginbox")
+	_ = e.auditSecret(vault, plugin, daemon, channel, label, "opened.loginbox")
 	limit := time.NewTimer(BoxTokenLimit)
 	defer limit.Stop()
 	select {
@@ -95,7 +100,7 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 			time.Sleep(1500 * time.Millisecond)
 			e.box.Close()
 		}()
-		e.auditSecret(vault, plugin, daemon, channel, label, "delivered.loginbox")
+		e.auditDelivered(vault, plugin, daemon, channel, label, "delivered.loginbox")
 		return "delivered", nil
 	case <-closed:
 	case <-limit.C:
@@ -106,12 +111,12 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 	// The box may have delivered just as it closed.
 	select {
 	case <-delivered:
-		e.auditSecret(vault, plugin, daemon, channel, label, "delivered.loginbox")
+		e.auditDelivered(vault, plugin, daemon, channel, label, "delivered.loginbox")
 		return "delivered", nil
 	default:
 	}
 	e.agentSealDrop(m, key)
-	e.auditSecret(vault, plugin, daemon, channel, label, "cancelled.loginbox")
+	_ = e.auditSecret(vault, plugin, daemon, channel, label, "cancelled.loginbox")
 	return "cancelled", nil
 }
 

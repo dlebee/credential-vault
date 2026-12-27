@@ -119,12 +119,14 @@ func (e *Engine) onVaultEvent(ev vaults.Event) {
 	case vaults.EventReminder:
 		e.emit(Event{Kind: EventReminder, Vault: ev.Name, Until: ev.Until, Time: ev.Time, State: "open"})
 	case vaults.EventLocked:
+		e.endUnlock(ev.Name, false)
 		_ = e.teardown(ev.Name, false)
 		e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "locked", Time: ev.Time, Until: ev.Until})
 	case vaults.EventUnlocked:
 		e.expireRules(ev.Name)
 		e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "open", Time: ev.Time, Until: ev.Until})
 	case vaults.EventDestroyed:
+		e.endUnlock(ev.Name, false)
 		_ = e.teardown(ev.Name, false)
 		e.stopChannels(ev.Name)
 		e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "destroyed", Time: ev.Time})

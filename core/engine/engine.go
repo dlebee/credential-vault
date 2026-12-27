@@ -207,6 +207,9 @@ type Engine struct {
 	// urls remembers which body each downloaded URL gave during this run.
 	urls         urlMemo
 	urlNotesOnce sync.Once
+	// toolRecordNoted lists vaults whose record of installed tools was
+	// already reported as set aside during this run.
+	toolRecordNoted map[string]bool
 }
 
 type session struct {
@@ -464,9 +467,15 @@ func New(cfg Config) (*Engine, error) {
 // holdPorts binds the loopback ports and sockets of every installed plugin
 // while its vault is still locked, as they stay bound after a lock: the
 // person's tools keep connecting to those addresses, so no other program
-// may take one between the app's start and the first unlock. A locked
-// vault's port answers nothing. Nothing here is fatal: a port that cannot
-// be bound now is tried again when the vault opens.
+// may take one between the app's start and the first unlock. Nothing is
+// served on them: a plugin is served once it has started in an open vault,
+// from its checked files. Nothing here is fatal: a port that cannot be
+// bound now is tried again when the vault opens, and the vault's activity
+// log says so.
+//
+// The manifests are read before any unlock, so they cannot be checked
+// against the installed record yet. One that names another plugin than its
+// folder's is skipped: it could only replace that plugin's listeners.
 func (e *Engine) holdPorts() {
 	list, err := e.vaults.List()
 	if err != nil {
@@ -477,7 +486,8 @@ func (e *Engine) holdPorts() {
 		if err != nil || len(recs) == 0 {
 			continue
 		}
-		if log, err := e.logFor(v.Name); err == nil {
+		log, logErr := e.logFor(v.Name)
+		if logErr == nil {
 			_ = e.channels.SetAuditor(v.Name, log)
 		}
 		_ = e.channels.SetLocked(v.Name, true)
@@ -486,12 +496,27 @@ func (e *Engine) holdPorts() {
 			if err != nil || m == nil {
 				continue
 			}
-			if _, err := e.channels.Start(v.Name, m); err != nil {
-				e.appendLog(LogLine{Vault: v.Name, Plugin: rec.ID, Level: "warn", Message: "ports not held while locked: " + err.Error()})
+			if m.ID != rec.ID {
+				e.appendLog(LogLine{Vault: v.Name, Plugin: rec.ID, Level: "warn", Message: "ports not held while locked: the installed cvplugin.yaml is for another plugin"})
+				continue
+			}
+			if _, err := e.channels.Hold(v.Name, m); err != nil {
+				msg := err.Error()
+				if len(msg) > 300 {
+					msg = msg[:300]
+				}
+				e.appendLog(LogLine{Vault: v.Name, Plugin: rec.ID, Level: "warn", Message: "ports not held while locked: " + msg})
+				if logErr == nil {
+					_, _ = log.Append(audit.Entry{Vault: v.Name, Plugin: rec.ID, Kind: KindPortsNotHeld, Fields: map[string]string{"error": msg}})
+				}
 			}
 		}
 	}
 }
+
+// KindPortsNotHeld is the audit kind written when a plugin's loopback
+// ports could not be bound at the app's start (another program has one).
+const KindPortsNotHeld = "plugin.ports.not-held"
 
 // Close stops every open vault and the egress proxy.
 func (e *Engine) Close() error {

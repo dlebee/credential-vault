@@ -124,6 +124,8 @@ func (e *Engine) agentReady(ctx context.Context, m vm.Machine, layer runtimeLaye
 		return "", err
 	}
 	defer c.Close()
+	// Making a layer ready does work in the vault, as a push does.
+	defer bound(ctx, c, agentPush)()
 	if err := writeJSONLine(c, map[string]any{
 		"op":      "runtime-ready",
 		"name":    layer.Name,

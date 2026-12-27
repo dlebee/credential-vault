@@ -255,8 +255,11 @@ type unlockRun struct {
 	byApp      bool
 	approved   bool
 	superseded bool
-	cancel     context.CancelFunc
-	done       chan struct{}
+	// ended is set when a lock, an expiry or a destroy ended this unlock
+	// after it was approved.
+	ended  bool
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // UnlockAfterApproval is the unlock a paired app asks for. afterApproval
@@ -332,12 +335,17 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		if e.starting[vault] == run {
 			delete(e.starting, vault)
 		}
-		superseded := run.superseded
+		superseded, ended := run.superseded, run.ended
 		e.mu.Unlock()
 		run.cancel()
 		close(run.done)
 		if err != nil && superseded {
 			err = ErrSuperseded
+		}
+		if err != nil && ended {
+			// The vault was locked on purpose while it was starting: the
+			// machine was stopped, and that is not a failed unlock.
+			err = nil
 		}
 	}()
 	if running {
@@ -362,6 +370,14 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		return err
 	}
 	defer wipe(key)
+	// A lock that came between the approval and this point found nothing
+	// to end: nothing is started for a window that is closed again.
+	if !e.vaultOpen(vault) {
+		e.mu.Lock()
+		run.ended = true
+		e.mu.Unlock()
+		return errLockedWhileStarting
+	}
 	// The state key is in memory now: check the files that decide what
 	// this vault may do before anything starts.
 	if err := e.checkUnlockState(ctx, vault); err != nil {
@@ -406,9 +422,7 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	stage := "boot"
 	fail := func(cause error) error {
 		_ = ln.Close()
-		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = machine.Stop(stopCtx)
-		cancel()
+		e.stopMachine(vault, machine)
 		_ = e.vaults.AbortUnlock(vault, stage, cause)
 		return cause
 	}
@@ -434,11 +448,25 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.channels.SetAuditor(vault, log)
 		_ = e.exports.SetAuditor(vault, log)
 	}
+	// A lock, an expiry or a destroy while the vault was starting ended
+	// this unlock (ctx) and found no session to stop: stop the machine
+	// here, before anything of the vault is opened to this computer.
+	if ctx.Err() != nil || !e.vaultOpen(vault) {
+		_ = router.Close()
+		return fail(errLockedWhileStarting)
+	}
 	if err := e.channels.SetMachine(vault, machine); err != nil {
 		_ = router.Close()
 		return fail(err)
 	}
 	e.channels.SetMaxPipes(vault, pipesForMemory(info.MemoryMB))
+	// Every port a lock or the app's start left bound stays closed to
+	// clients until its plugin has started from its checked files: a
+	// plugin that is refused or does not start is never served.
+	if err := e.channels.PauseVault(vault); err != nil {
+		_ = router.Close()
+		return fail(err)
+	}
 	if err := e.channels.SetLocked(vault, false); err != nil {
 		_ = router.Close()
 		return fail(err)
@@ -485,6 +513,10 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 			e.refusePlugin(vault, rec.ID, err)
 			continue
 		}
+		// A vault that locked meanwhile starts nothing more.
+		if ctx.Err() != nil || !e.isOpen(vault) {
+			break
+		}
 		// One plugin that cannot start must not keep the vault locked: it is
 		// recorded and skipped, and the others start.
 		if err := e.startPlugin(ctx, vault, rec); err != nil {
@@ -519,10 +551,50 @@ func (e *Engine) Lock(vault string) error {
 	}
 	// The window closes first: nothing below can keep the vault open.
 	lockErr := e.vaults.Lock(vault)
+	// An unlock that was approved and is still starting the vault has no
+	// session yet for teardown to stop: it is ended, and stops its own
+	// machine.
+	e.endUnlock(vault, false)
 	if err := e.teardown(vault, true); err != nil {
 		return err
 	}
 	return lockErr
+}
+
+// errLockedWhileStarting ends an unlock whose vault was locked or destroyed
+// before it had started.
+var errLockedWhileStarting = errors.New("engine: the vault was locked while it was starting")
+
+// endUnlock cancels the unlock of vault that is under way, when it was
+// already approved and the vault's window is no longer open (or always,
+// with force: the vault is being destroyed). An unlock still at its prompt
+// is left alone. The unlock stops the machine it was starting and returns.
+//
+// The window is looked at because a locked event can arrive late, after
+// the person has unlocked the vault again: that newer unlock must go on.
+func (e *Engine) endUnlock(vault string, force bool) {
+	if !force && e.vaultOpen(vault) {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if run := e.starting[vault]; run != nil && run.approved {
+		run.ended = true
+		run.cancel()
+	}
+}
+
+// stopMachine stops a vault's machine and says so in the log when that
+// fails: a machine that did not stop may still hold the vault's open disk.
+func (e *Engine) stopMachine(vault string, machine vm.Machine) {
+	if machine == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := machine.Stop(ctx); err != nil {
+		e.appendLog(LogLine{Vault: vault, Level: "error", Message: "the vault's machine did not stop: " + err.Error()})
+	}
 }
 
 // Destroy removes one vault after an approval. The approval says "Destroy
@@ -542,6 +614,7 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 		}
 	}
 	stop := func() {
+		e.endUnlock(vault, true)
 		_ = e.teardown(vault, true)
 		for _, r := range recs {
 			_ = e.channels.Stop(vault, r.ID)
@@ -575,6 +648,7 @@ func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 	}
 	stop := func() {
 		for _, v := range list {
+			e.endUnlock(v.Name, true)
 			_ = e.teardown(v.Name, true)
 			e.stopChannels(v.Name)
 		}
@@ -977,11 +1051,7 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	}
 	_ = e.channels.SetMachine(vault, nil)
 	_ = sess.control.Close()
-	if sess.machine != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = sess.machine.Stop(ctx)
-		cancel()
-	}
+	e.stopMachine(vault, sess.machine)
 	if before != nil {
 		<-before
 	}

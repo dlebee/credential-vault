@@ -4,12 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/statemac"
 )
 
 // What a vault installed is checked against what the app saw it install.
@@ -17,24 +21,51 @@ import (
 // When a tool or a runtime layer is installed, the vault answers with the
 // digest of the list of files it unpacked. The app keeps that digest here,
 // outside the vault, and sends it with every later "is it installed?"
-// question; the vault then reads the files again and answers yes only when
-// they are the ones on that list. A program inside the vault can rewrite
-// the files and the list, but not this record.
+// question; the vault's agent then reads the files again and answers yes
+// only when they are the ones on that list.
 //
-// The record is a plain file: programs on this computer are not the ones it
-// guards against, and a missing or unreadable record only means the vault's
-// own answer is taken once more (as for vaults made before the record) and
-// then kept.
+// What this guards against is a tool or a daemon inside the vault that
+// rewrites installed files, and the list beside them, between two unlocks:
+// it cannot reach this record, so the agent sees the difference and the
+// app installs the tool again and records tool.changed. It does not guard
+// against a vault whose agent itself is compromised: the agent does the
+// comparing, the app never reads the vault's files, and an agent that
+// lies is believed.
+//
+// The record carries a MAC made with the state key, like the other files
+// that decide what a vault does. A record that is missing, has no MAC or
+// does not match it is set aside: the vault's own answer is taken once
+// more (as for vaults made before the record) and kept.
 
 const toolRecordFile = "installed.json"
+
+// KindToolChanged is the audit kind written when the app holds a record of
+// what a vault installed and the vault no longer has exactly that: the
+// tool or runtime is installed again.
+const KindToolChanged = "tool.changed"
+
+// KindToolRecordReset is the audit kind written when the record of what a
+// vault installed fails its integrity check and is set aside.
+const KindToolRecordReset = "tool.record.reset"
 
 // installReplyMax bounds the line a vault adds after "ok".
 const installReplyMax = 4 << 10
 
 var toolRecordMu sync.Mutex
 
+// toolRecords is the file's shape. Files written before the MAC were the
+// bare map.
+type toolRecords struct {
+	Tools map[string]string `json:"tools"`
+	MAC   string            `json:"mac,omitempty"`
+}
+
 func (e *Engine) toolRecordPath(vault string) string {
 	return filepath.Join(e.root, "vaults", vault, toolRecordFile)
+}
+
+func toolRecordLabel(vault string) string {
+	return "vaults/" + vault + "/" + toolRecordFile
 }
 
 // toolRecordKey names one tool (by the digest pushed and its environment) or
@@ -53,16 +84,62 @@ func (e *Engine) toolRecord(vault, key string) string {
 	return e.readToolRecords(vault)[key]
 }
 
+// readToolRecords returns the record, or an empty one when the file is
+// missing, unreadable, or not vouched for by its MAC. It never returns
+// nil. The caller holds toolRecordMu.
 func (e *Engine) readToolRecords(vault string) map[string]string {
-	out := map[string]string{}
 	raw, err := os.ReadFile(e.toolRecordPath(vault))
 	if err != nil || len(raw) > 1<<20 {
-		return out
-	}
-	if json.Unmarshal(raw, &out) != nil {
 		return map[string]string{}
 	}
-	return out
+	var file toolRecords
+	if json.Unmarshal(raw, &file) != nil || file.Tools == nil {
+		// Not the shape with a MAC (an earlier bare map, null, anything
+		// else): nothing in it is vouched for.
+		file = toolRecords{}
+	}
+	if file.Tools == nil {
+		file.Tools = map[string]string{}
+	}
+	if e.keys == nil {
+		return file.Tools
+	}
+	body, err := json.Marshal(file.Tools)
+	if err != nil {
+		return map[string]string{}
+	}
+	if err := e.keys.Check(toolRecordLabel(vault), body, file.MAC); err != nil {
+		e.noteToolRecordReset(vault, err)
+		return map[string]string{}
+	}
+	return file.Tools
+}
+
+// noteToolRecordReset records, once per vault and run of the app, that the
+// record was set aside. Before the state key is in memory nothing can be
+// said about the file, and nothing is recorded.
+func (e *Engine) noteToolRecordReset(vault string, cause error) {
+	if errors.Is(cause, statemac.ErrNoKey) {
+		return
+	}
+	e.mu.Lock()
+	seen := e.toolRecordNoted[vault]
+	if e.toolRecordNoted == nil {
+		e.toolRecordNoted = map[string]bool{}
+	}
+	e.toolRecordNoted[vault] = true
+	e.mu.Unlock()
+	if seen {
+		return
+	}
+	reason := "integrity check does not match"
+	if errors.Is(cause, statemac.ErrMissing) {
+		reason = "no integrity check"
+	}
+	e.appendLog(LogLine{Vault: vault, Level: "warn", Message: "the record of installed tools was set aside (" + reason + "); the vault's own answer is taken once"})
+	if log, err := e.logFor(vault); err == nil {
+		_, _ = log.Append(audit.Entry{Vault: vault, Kind: KindToolRecordReset, Fields: map[string]string{"file": toolRecordLabel(vault), "reason": reason}})
+	}
 }
 
 func (e *Engine) keepToolRecord(vault, key, digest string) {
@@ -76,7 +153,19 @@ func (e *Engine) keepToolRecord(vault, key, digest string) {
 		return
 	}
 	all[key] = digest
-	raw, err := json.Marshal(all)
+	file := toolRecords{Tools: all}
+	if e.keys != nil {
+		body, err := json.Marshal(all)
+		if err != nil {
+			return
+		}
+		// Without the state key in memory the record is written without a
+		// MAC, and is set aside when it is next read with the key.
+		if mac, err := e.keys.Sum(toolRecordLabel(vault), body); err == nil {
+			file.MAC = mac
+		}
+	}
+	raw, err := json.Marshal(file)
 	if err != nil {
 		return
 	}
