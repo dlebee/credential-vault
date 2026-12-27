@@ -23,6 +23,10 @@ type stubCore struct {
 	installReason  string
 	installChoices installer.Choices
 	vaults         []engine.Vault
+	// logDamage is, by vault, why its activity log takes no entries;
+	// restarted lists the vaults RestartLog was called for.
+	logDamage map[string]string
+	restarted []string
 	setup          bool
 	created        engine.Created
 	unlocks        int
@@ -247,6 +251,15 @@ func (s *stubCore) Activity(string, time.Time) (egress.Snapshot, error) {
 }
 func (s *stubCore) Audit(string, audit.Filter) ([]audit.Entry, error) {
 	return []audit.Entry{}, nil
+}
+func (s *stubCore) LogDamage(vault string) string { return s.logDamage[vault] }
+func (s *stubCore) RestartLog(_ context.Context, vault string) (string, error) {
+	s.restarted = append(s.restarted, vault)
+	if s.logDamage[vault] == "" {
+		return "", audit.ErrNotDamaged
+	}
+	delete(s.logDamage, vault)
+	return "/set-aside/" + vault, nil
 }
 func (s *stubCore) Events() <-chan engine.Event { return s.events }
 

@@ -41,6 +41,9 @@ type vaultView struct {
 	OpenUntil string `json:"openUntil,omitempty"`
 	// Shells is true when interactive shells are allowed in the vault.
 	Shells bool `json:"shells"`
+	// PortWarnings are the engine's sentences about local ports of the
+	// vault that another program holds.
+	PortWarnings []string `json:"portWarnings,omitempty"`
 }
 
 type createArgs struct {

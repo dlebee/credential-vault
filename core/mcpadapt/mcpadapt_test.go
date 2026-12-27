@@ -140,23 +140,25 @@ func (l *bannerLog) all() string {
 // down: the first app's banner stays until the first app's prompt ends.
 func TestBannerBelongsToOneApproval(t *testing.T) {
 	log := &bannerLog{}
-	b := &Banner{Pending: log.pending, Done: log.done, Delay: 5 * time.Millisecond}
-	endA, ok := b.Begin("prod", "A", "why")
+	b := &Banner{Pending: log.pending, Done: log.done}
+	showA, endA, ok := b.Begin("prod", "A", "why")
 	if !ok {
 		t.Fatal("the first approval did not get the banner")
 	}
-	time.Sleep(60 * time.Millisecond)
-	endB, ok := b.Begin("prod", "B", "why")
+	showA()
+	showA()
+	showB, endB, ok := b.Begin("prod", "B", "why")
 	if ok {
 		t.Fatal("a second approval took the banner of the first")
 	}
+	showB()
 	endB()
 	// Another vault is not held up.
-	endDev, ok := b.Begin("dev", "B", "why")
+	showDev, endDev, ok := b.Begin("dev", "B", "why")
 	if !ok {
 		t.Fatal("another vault was held up")
 	}
-	time.Sleep(60 * time.Millisecond)
+	showDev()
 	if got := log.all(); got != "[pending prod A pending dev B]" {
 		t.Fatalf("events %s", got)
 	}
@@ -167,28 +169,42 @@ func TestBannerBelongsToOneApproval(t *testing.T) {
 		t.Fatalf("events %s", got)
 	}
 	// The vault is free again.
-	if end, ok := b.Begin("prod", "B", "why"); !ok {
+	if _, end, ok := b.Begin("prod", "B", "why"); !ok {
 		t.Fatal("the vault stayed taken")
 	} else {
 		end()
 	}
 }
 
-// A request that is turned away at once (another unlock of the vault is
-// under way) never shows a banner, so it cannot put its own words over a
-// prompt that is not its own or take that prompt's banner down.
-func TestBannerIsNotShownForARequestTurnedAway(t *testing.T) {
+// A banner is shown only when its request says its own prompt is going
+// up, at that moment and not after a wait. A request that is turned away
+// (another unlock of the vault is under way) never says so: it shows
+// nothing however long it takes to come back, and takes nothing down. A
+// request that ended does not show a banner afterwards.
+func TestBannerIsShownOnlyWhenTheRequestIsTaken(t *testing.T) {
 	log := &bannerLog{}
-	b := &Banner{Pending: log.pending, Done: log.done, Delay: 50 * time.Millisecond}
-	for i := 0; i < 20; i++ {
-		end, ok := b.Begin("prod", "B", "why")
-		if !ok {
-			t.Fatal("not free")
-		}
-		end()
+	b := &Banner{Pending: log.pending, Done: log.done}
+	_, end, ok := b.Begin("prod", "B", "why")
+	if !ok {
+		t.Fatal("not free")
 	}
-	time.Sleep(120 * time.Millisecond)
+	// Turned away slowly: far longer than any fixed wait would cover.
+	time.Sleep(150 * time.Millisecond)
+	end()
 	if got := log.all(); got != "[]" {
+		t.Fatalf("a request that was turned away showed a banner: %s", got)
+	}
+	show, end, ok := b.Begin("prod", "A", "why")
+	if !ok {
+		t.Fatal("not free")
+	}
+	show()
+	if got := log.all(); got != "[pending prod A]" {
+		t.Fatalf("the banner was not up at once: %s", got)
+	}
+	end()
+	show()
+	if got := log.all(); got != "[pending prod A done prod]" {
 		t.Fatalf("events %s", got)
 	}
 }

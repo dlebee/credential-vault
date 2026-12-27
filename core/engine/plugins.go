@@ -151,6 +151,7 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 		// The plugin is going: its ports are let go, whether the vault is
 		// open or locked (a lock keeps them bound).
 		_ = e.channels.Stop(vault, id)
+		e.setPortWarnings(vault, id, nil)
 	}
 	if err := e.installer.RemoveAfter(ctx, vault, id, reason, stop); err != nil {
 		return err
@@ -250,7 +251,7 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 			adds = append(adds, "the installed copy was changed on "+device.This)
 		}
 		if plan.NewHosts > 0 {
-			adds = append(adds, countOf(plan.NewHosts, "new address", "new addresses"))
+			adds = append(adds, newAddresses(plan.NewHosts, plan.NewHostNames))
 		}
 		if plan.NewTools > 0 {
 			adds = append(adds, countOf(plan.NewTools, "new tool", "new tools"))
@@ -272,6 +273,38 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 	if len(chosen) > 0 {
 		slices.Sort(chosen)
 		text += " with " + strings.Join(chosen, " and ")
+	}
+	return text
+}
+
+// namedAddresses is how many new addresses an update's approval names
+// before it says "and N more".
+const namedAddresses = 3
+
+// newAddresses says which addresses an update adds: up to namedAddresses
+// by name, then how many more. The names come from the new release's
+// manifest and are cleaned like every other word of a plugin's. Without
+// names it gives the count alone.
+func newAddresses(n int, names []string) string {
+	var shown []string
+	for _, name := range names {
+		if len(shown) == namedAddresses {
+			break
+		}
+		if name = promptName(name); name != "" {
+			shown = append(shown, name)
+		}
+	}
+	if len(shown) == 0 || len(names) != n {
+		return countOf(n, "new address", "new addresses")
+	}
+	text := "new address "
+	if n > 1 {
+		text = "new addresses "
+	}
+	text += strings.Join(shown, ", ")
+	if more := n - len(shown); more > 0 {
+		text += " and " + strconv.Itoa(more) + " more"
 	}
 	return text
 }
@@ -382,6 +415,8 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 	if err != nil {
 		return err
 	}
+	// The plugin's ports are the app's now.
+	e.setPortWarnings(vault, rec.ID, nil)
 	// From here a start that fails stops serving the plugin's ports and
 	// keeps them bound: they are let go only when the plugin is removed or
 	// its vault destroyed.

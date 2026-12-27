@@ -319,4 +319,26 @@ func TestPortTakenAtStartIsRecorded(t *testing.T) {
 	if got := helloAddr(h); got != addr {
 		t.Fatalf("address moved from %s to %s", addr, got)
 	}
+	// The vault's status says it, in words for the person, until the
+	// port is the app's again.
+	warnings := func() []string {
+		t.Helper()
+		list, err := h.eng.ListVaults()
+		if err != nil || len(list) != 1 {
+			t.Fatalf("vaults: %+v %v", list, err)
+		}
+		return list[0].PortWarnings
+	}
+	_, port, _ := net.SplitHostPort(addr)
+	want := "Port " + port + " (Hello) is held by another program. Tools using it are not talking to this vault."
+	if got := warnings(); len(got) != 1 || got[0] != want {
+		t.Fatalf("warnings %q, want %q", got, want)
+	}
+	other.Close()
+	if err := h.unlockWith(1); err != nil {
+		t.Fatal(err)
+	}
+	if got := warnings(); len(got) != 0 {
+		t.Fatalf("warnings after the plugin took its port back: %q", got)
+	}
 }

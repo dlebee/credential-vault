@@ -144,6 +144,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.activityNetwork(args)
 	case "activity.audit":
 		return b.activityAudit(args)
+	case "activity.restartLog":
+		return b.activityRestartLog(ctx, args)
 	case "settings.get":
 		return b.settingsGet(args)
 	case "settings.general":
@@ -214,6 +216,8 @@ func (b *Bridge) vaultList(args json.RawMessage) (any, error) {
 			State:     v.State,
 			OpenUntil: timeString(v.OpenUntil),
 			Shells:    v.Shells,
+
+			PortWarnings: v.PortWarnings,
 		}
 	}
 	if out == nil {
@@ -1212,7 +1216,35 @@ func (b *Bridge) activityAudit(args json.RawMessage) (any, error) {
 	if rows == nil {
 		rows = []audit.Entry{}
 	}
-	return map[string]any{"entries": rows}, nil
+	out := map[string]any{"entries": rows}
+	// A log that takes no entries: the page says so and offers to start a
+	// new one (activity.restartLog).
+	if why := b.core.LogDamage(a.Vault); why != "" {
+		out["damaged"] = why
+	}
+	return out, nil
+}
+
+// activityRestartLog sets a damaged activity log aside and starts a new
+// one, after the person's approval, which the engine words and asks. An
+// empty vault is the app's own log.
+func (b *Bridge) activityRestartLog(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		Vault string `json:"vault"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.Vault != "" {
+		if err := checkVault(a.Vault); err != nil {
+			return nil, err
+		}
+	}
+	archive, err := b.core.RestartLog(ctx, a.Vault)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"restarted": true, "setAside": archive}, nil
 }
 
 func (b *Bridge) settingsGet(args json.RawMessage) (any, error) {

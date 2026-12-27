@@ -10,7 +10,6 @@ import (
 	"errors"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
@@ -106,76 +105,70 @@ func RemoveRule(remove func(vault, host, who string) error, vault, host string, 
 	return err
 }
 
-// BannerDelay is how long an approval must have been waiting before its
-// banner is shown. An unlock the engine turns away because another one is
-// under way comes back well within it, so it never shows a banner for a
-// prompt that is not its own.
-const BannerDelay = 100 * time.Millisecond
-
 // Banner shows the page's "an app asked" banner for the approvals paired
 // apps ask for, one vault at a time. The banner of a vault belongs to the
 // approval that claimed it: another app's request for the same vault gets
 // no banner and is told the vault is busy, and only the owner takes its
 // banner down. Pending and Done are the engine's ApprovalPending and
 // ApprovalDone.
+//
+// Claiming the banner does not show it. It is shown when the caller says
+// its prompt is the one going up: for an unlock, from the engine's own
+// signal that the request became the vault's unlock
+// (engine.UnlockForApp's accepted), so a request the engine turns away
+// never puts its words over a prompt that is not its own.
 type Banner struct {
 	Pending func(vault, app, reason string)
 	Done    func(vault string)
-	// Delay replaces BannerDelay when it is not zero.
-	Delay time.Duration
 
 	mu sync.Mutex
 	up map[string]*claim
 }
 
 type claim struct {
-	timer *time.Timer
 	shown bool
 	ended bool
 }
 
 // Begin claims vault's banner for one approval of app. ok is false while
-// another approval of the vault holds it. end takes the banner down, if
-// it was shown, and gives the vault back; it may be called more than once.
-func (b *Banner) Begin(vault, app, reason string) (end func(), ok bool) {
+// another approval of the vault holds it. show puts the banner up (once;
+// not after end); end takes it down, if it was shown, and gives the vault
+// back. Both may be called more than once.
+func (b *Banner) Begin(vault, app, reason string) (show, end func(), ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.up == nil {
 		b.up = map[string]*claim{}
 	}
 	if b.up[vault] != nil {
-		return func() {}, false
+		return func() {}, func() {}, false
 	}
 	c := &claim{}
 	b.up[vault] = c
-	delay := b.Delay
-	if delay <= 0 {
-		delay = BannerDelay
-	}
-	c.timer = time.AfterFunc(delay, func() {
+	show = func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if c.ended {
+		if c.ended || c.shown {
 			return
 		}
 		c.shown = true
 		if b.Pending != nil {
 			b.Pending(vault, app, reason)
 		}
-	})
-	return func() {
+	}
+	end = func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if c.ended {
 			return
 		}
 		c.ended = true
-		c.timer.Stop()
 		if b.up[vault] == c {
 			delete(b.up, vault)
 		}
 		if c.shown && b.Done != nil {
 			b.Done(vault)
 		}
-	}, true
+	}
+	return show, end, true
 }

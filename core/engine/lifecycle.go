@@ -38,6 +38,11 @@ type Vault struct {
 	OpenUntil time.Time     `json:"openUntil,omitempty"`
 	// Shells is true when interactive shells are allowed in the vault.
 	Shells bool `json:"shells"`
+	// PortWarnings says, one sentence each, which of the vault's local
+	// ports another program held when the app started: tools that use
+	// such a port are talking to that program, not to this vault. Empty
+	// when every port is the app's.
+	PortWarnings []string `json:"portWarnings,omitempty"`
 }
 
 // Created is the result of CreateVault. Setup shows the recovery code;
@@ -78,6 +83,8 @@ func (e *Engine) ListVaults() ([]Vault, error) {
 			State:     string(v.State),
 			OpenUntil: v.OpenUntil,
 			Shells:    v.Shells,
+
+			PortWarnings: e.portWarnings(v.Name),
 		}
 	}
 	return out, nil
@@ -237,7 +244,7 @@ func (e *Engine) CreateVault(ctx context.Context, name string, opt vaults.Option
 
 // Unlock opens the vault window, boots the VM, starts plugins, and serves egress.
 func (e *Engine) Unlock(ctx context.Context, vault, reason string, d time.Duration) error {
-	return e.unlock(ctx, vault, reason, d, nil, false)
+	return e.unlock(ctx, vault, reason, d, nil, nil, false)
 }
 
 // ErrUnlockInProgress answers a paired app that asks to unlock a vault
@@ -269,10 +276,21 @@ type unlockRun struct {
 // of the vault is under way it returns ErrUnlockInProgress; if the person
 // presses Unlock before approving it, it returns ErrSuperseded.
 func (e *Engine) UnlockAfterApproval(ctx context.Context, vault, reason string, d time.Duration, afterApproval func()) error {
-	return e.unlock(ctx, vault, reason, d, afterApproval, true)
+	return e.unlock(ctx, vault, reason, d, nil, afterApproval, true)
 }
 
-func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Duration, afterApproval func(), byApp bool) (err error) {
+// UnlockForApp is UnlockAfterApproval with one more signal. accepted runs
+// once, when this request has become the vault's unlock and is about to
+// ask the person: not when it is turned away because another unlock is
+// under way, not for a vault that is already open, and not after the
+// person took the request over. A caller shows its "an app asked" notice
+// from accepted, so the notice is never up for a prompt that is not this
+// request's own.
+func (e *Engine) UnlockForApp(ctx context.Context, vault, reason string, d time.Duration, accepted, afterApproval func()) error {
+	return e.unlock(ctx, vault, reason, d, accepted, afterApproval, true)
+}
+
+func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Duration, accepted, afterApproval func(), byApp bool) (err error) {
 	notify := func() {
 		if afterApproval != nil {
 			afterApproval()
@@ -359,6 +377,16 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.teardown(vault, true)
 	}
 
+	if accepted != nil {
+		// The run is this request's, unless the person took it over in
+		// the meantime.
+		e.mu.Lock()
+		mine := e.starting[vault] == run && !run.superseded
+		e.mu.Unlock()
+		if mine {
+			accepted()
+		}
+	}
 	key, err := e.vaults.UnlockPending(ctx, vault, reason, d)
 	if err == nil {
 		e.mu.Lock()
@@ -628,6 +656,7 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 		_ = e.teardown(vault, true)
 		for _, r := range recs {
 			_ = e.channels.Stop(vault, r.ID)
+			e.setPortWarnings(vault, r.ID, nil)
 		}
 	}
 	if err := e.vaults.DestroyAfter(ctx, vault, "Destroy vault "+vault, stop); err != nil {

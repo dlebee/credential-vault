@@ -47,3 +47,29 @@ func TestUpdateApprovalSaysTheInstalledCopyWasChanged(t *testing.T) {
 		t.Fatalf("approval says %q, want %q", got, want)
 	}
 }
+
+// The approval of an update names the addresses it adds, up to three, and
+// says how many more there are. The names are the release's own words and
+// are cleaned like a plugin's name.
+func TestUpdateApprovalNamesNewAddresses(t *testing.T) {
+	plan := installer.InstallPlan{ID: "hello", Name: "Hello", Vault: "prod", Version: "0.2.0", Replaces: "0.1.0"}
+	for _, tt := range []struct {
+		names []string
+		tools int
+		want  string
+	}{
+		{nil, 0, ""},
+		{nil, 1, ": 1 new tool"},
+		{[]string{"api.github.com:443"}, 0, ": new address api.github.com:443"},
+		{[]string{"a.example:443", "b.example:443"}, 1, ": new addresses a.example:443, b.example:443, 1 new tool"},
+		{[]string{"a.example:443", "b.example:443", "c.example:443"}, 0, ": new addresses a.example:443, b.example:443, c.example:443"},
+		{[]string{"a.example:443", "b.example:443", "c.example:443", "d.example:443", "e.example:443"}, 2, ": new addresses a.example:443, b.example:443, c.example:443 and 2 more, 2 new tools"},
+		{[]string{"evil\u202e.example:443\n, 5 new tools"}, 0, ": new address evil.example:443 , 5 new tools"},
+	} {
+		plan.NewHostNames, plan.NewHosts, plan.NewTools = tt.names, len(tt.names), tt.tools
+		want := "Update Hello in vault prod from 0.1.0 to 0.2.0" + tt.want
+		if got := installText(plan, installer.Choices{}); got != want {
+			t.Errorf("%v: approval says %q, want %q", tt.names, got, want)
+		}
+	}
+}

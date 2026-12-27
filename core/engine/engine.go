@@ -11,6 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -207,6 +210,9 @@ type Engine struct {
 	// urls remembers which body each downloaded URL gave during this run.
 	urls         urlMemo
 	urlNotesOnce sync.Once
+	// portWarn holds, per vault and plugin, the warnings for loopback
+	// ports another program held when the app started (see portWarnings).
+	portWarn map[string]map[string][]string
 	// toolRecordNoted lists vaults whose record of installed tools was
 	// already reported as set aside during this run.
 	toolRecordNoted map[string]bool
@@ -506,12 +512,79 @@ func (e *Engine) holdPorts() {
 					msg = msg[:300]
 				}
 				e.appendLog(LogLine{Vault: v.Name, Plugin: rec.ID, Level: "warn", Message: "ports not held while locked: " + msg})
+				e.setPortWarnings(v.Name, rec.ID, e.heldByOthers(v.Name, rec, m))
 				if logErr == nil {
 					_, _ = log.Append(audit.Entry{Vault: v.Name, Plugin: rec.ID, Kind: KindPortsNotHeld, Fields: map[string]string{"error": msg}})
 				}
 			}
 		}
 	}
+}
+
+// heldByOthers says, for each loopback port of plugin m that is recorded
+// for vault and that this app could not bind, that another program holds
+// it. It is called when binding the plugin's ports failed, so none of
+// them is bound by the app itself.
+func (e *Engine) heldByOthers(vault string, rec installer.Record, m *manifest.Manifest) []string {
+	name := promptName(rec.Name)
+	if name == "" {
+		name = rec.ID
+	}
+	var out []string
+	for _, daemon := range m.Daemons {
+		for ch, spec := range daemon.Channels {
+			if spec.Type != manifest.ChannelTCP {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(e.root, "channels", vault, rec.ID, ch, "port"))
+			if err != nil {
+				continue
+			}
+			port, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil || port < 1 || port > 65535 {
+				continue
+			}
+			ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			if err == nil {
+				_ = ln.Close()
+				continue
+			}
+			out = append(out, fmt.Sprintf("Port %d (%s) is held by another program. Tools using it are not talking to this vault.", port, name))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// setPortWarnings replaces the port warnings of one plugin of vault; none
+// clears them.
+func (e *Engine) setPortWarnings(vault, plugin string, warnings []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(warnings) == 0 {
+		delete(e.portWarn[vault], plugin)
+		return
+	}
+	if e.portWarn == nil {
+		e.portWarn = map[string]map[string][]string{}
+	}
+	if e.portWarn[vault] == nil {
+		e.portWarn[vault] = map[string][]string{}
+	}
+	e.portWarn[vault][plugin] = warnings
+}
+
+// portWarnings lists vault's port warnings, sorted. A warning stays until
+// its plugin's ports are bound (the plugin starts) or the plugin is gone.
+func (e *Engine) portWarnings(vault string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []string
+	for _, w := range e.portWarn[vault] {
+		out = append(out, w...)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // KindPortsNotHeld is the audit kind written when a plugin's loopback

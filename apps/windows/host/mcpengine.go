@@ -7,7 +7,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/mcpadapt"
@@ -88,13 +87,15 @@ func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, windo
 		// are told it was already open.
 		return mcp.UnlockResult{Result: "already-open"}, mcp.ErrAlreadyOpen
 	}
-	end, ok := m.banner.Begin(vault, app, reason)
+	show, end, ok := m.banner.Begin(vault, app, reason)
 	if !ok {
 		// Another app's approval for this vault is up.
 		return mcp.UnlockResult{}, mcp.ErrBusy
 	}
 	defer end()
-	err := m.eng.UnlockAfterApproval(ctx, vault, reason, window, func() {
+	// The banner goes up when the engine has made this request the
+	// vault's unlock, not for one it turns away.
+	err := m.eng.UnlockForApp(ctx, vault, reason, window, show, func() {
 		end()
 		mcp.ApprovalAnswered(ctx)
 	})
@@ -114,10 +115,11 @@ func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, windo
 // Extend implements mcp.Engine: more time for an open vault, after an
 // approval. The banner shows while the prompt is up, as for an unlock.
 func (m *MCPEngine) Extend(ctx context.Context, vault, app, reason string, window time.Duration) (mcp.UnlockResult, error) {
-	end, ok := m.banner.Begin(vault, app, reason)
+	show, end, ok := m.banner.Begin(vault, app, reason)
 	if !ok {
 		return mcp.UnlockResult{}, mcp.ErrBusy
 	}
+	show()
 	err := m.eng.Extend(ctx, vault, reason, window)
 	end()
 	if err != nil {
@@ -164,12 +166,17 @@ func (m *MCPEngine) Lock(_ context.Context, vault string) error {
 	return nil
 }
 
+// activityTail is how many of the newest audit entries a paired app's
+// activity question is answered from: enough for what the tool may return
+// after its filter, without reading the whole log.
+const activityTail = 2000
+
 // Activity implements mcp.Engine. What a paired app may see of the audit
 // log is decided in one place, mcp.FilterActivity, for the pairing that
 // asks.
 func (m *MCPEngine) Activity(_ context.Context, vault string, limit int, caller mcp.Caller) ([]mcp.ActivityEntry, error) {
 	// Audit returns newest first, which is what the tool promises.
-	entries, err := m.eng.Audit(vault, audit.Filter{})
+	entries, err := m.eng.AuditTail(vault, activityTail)
 	if err != nil {
 		return nil, err
 	}

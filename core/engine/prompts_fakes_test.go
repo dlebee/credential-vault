@@ -4,15 +4,18 @@ package engine_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/engine"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/vaults"
@@ -191,5 +194,121 @@ func TestRemoveDoesNotWaitOnAnotherVaultsPrompt(t *testing.T) {
 	}
 	if err := h.eng.Lock("staging"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// AuditTail gives the newest entries first, no more than asked.
+func TestAuditTail(t *testing.T) {
+	h := newHarness(t)
+	h.createAndUnlock()
+	for _, kind := range []string{"test.one", "test.two", "test.three"} {
+		if err := h.eng.AppendAudit("prod", kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := h.eng.AuditTail("prod", 2)
+	if err != nil || len(rows) != 2 || rows[0].Kind != "test.three" || rows[1].Kind != "test.two" {
+		t.Fatalf("tail: %+v %v", rows, err)
+	}
+	all, err := h.eng.AuditTail("prod", 2000)
+	if err != nil || len(all) < 4 || all[0].Kind != "test.three" {
+		t.Fatalf("tail of everything: %d entries, %v", len(all), err)
+	}
+}
+
+// An app's unlock is told the moment it has become the vault's unlock,
+// before the person is asked. A request that is turned away because
+// another unlock is under way, or that finds the vault open, is never told
+// so: it has no prompt of its own to put a notice beside.
+func TestUnlockForAppSaysWhenItIsTaken(t *testing.T) {
+	h := newHarness(t)
+	h.setup()
+	h.approve(1)
+	if _, err := h.eng.CreateVault(context.Background(), "prod", vaults.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var order []string
+	second := 0
+	var secondErr error
+	h.approve(1)
+	err := h.eng.UnlockForApp(ctx, "prod", "unlock prod", 0, func() {
+		order = append(order, "accepted")
+		if n := len(h.bio.Requests()); n != 1+1 { // setup and create asked; this unlock has not yet
+			order = append(order, "asked-before-accepted")
+		}
+		// Another app asks while this one is under way.
+		secondErr = h.eng.UnlockForApp(ctx, "prod", "unlock prod", 0, func() { second++ }, nil)
+	}, func() { order = append(order, "answered") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, " "); got != "accepted answered" {
+		t.Fatalf("signals: %q, want accepted then answered", got)
+	}
+	if secondErr != engine.ErrUnlockInProgress || second != 0 {
+		t.Fatalf("a request that was turned away: err %v, told it was taken %d times", secondErr, second)
+	}
+	// The vault is open now: nothing to take.
+	open := 0
+	if err := h.eng.UnlockForApp(ctx, "prod", "unlock prod", 0, func() { open++ }, nil); err != nil || open != 0 {
+		t.Fatalf("unlock of an open vault: err %v, told it was taken %d times", err, open)
+	}
+}
+
+// The installation's own activity log can be started over too. Every
+// approval is written to that log, so while it is damaged the approval
+// that sets it aside cannot be recorded in it: the approval still counts,
+// a refusal still refuses.
+func TestInstallationLogCanBeStartedOver(t *testing.T) {
+	h := newHarness(t)
+	h.createAndUnlock()
+	ctx := context.Background()
+	if why := h.eng.LogDamage(""); why != "" {
+		t.Fatalf("a sound log is damaged: %s", why)
+	}
+	if _, err := h.eng.RestartLog(ctx, ""); !errors.Is(err, audit.ErrNotDamaged) {
+		t.Fatalf("restart of a sound log: %v", err)
+	}
+	dir := filepath.Join(h.root, "audit", "_install")
+	if err := os.WriteFile(filepath.Join(dir, "head.json"), []byte(`{"broken":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.AppendAudit("_install", "test.probe"); err == nil {
+		t.Fatal("the log still takes entries: nothing to check")
+	}
+	if why := h.eng.LogDamage(""); why == "" {
+		t.Fatal("a damaged installation log is not reported")
+	}
+	if err := h.bio.Script(biometric.Cancelled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.eng.RestartLog(ctx, ""); err == nil {
+		t.Fatal("the log was set aside after a refusal")
+	}
+	if why := h.eng.LogDamage(""); why == "" {
+		t.Fatal("a refused request repaired the log")
+	}
+	h.approve(1)
+	archive, err := h.eng.RestartLog(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lastApproval(h); got != "Set aside Credential Vault's own activity log and start a new one? The old one was changed outside the app or is damaged." {
+		t.Fatalf("approval says %q", got)
+	}
+	if !strings.HasPrefix(archive, dir) {
+		t.Fatalf("old files in %q", archive)
+	}
+	if why := h.eng.LogDamage(""); why != "" {
+		t.Fatalf("still damaged: %s", why)
+	}
+	// Approvals work again.
+	h.approve(1)
+	if err := h.eng.Approve(ctx, "", "Turn on installing plugins from a development folder"); err != nil {
+		t.Fatalf("an approval after the new log: %v", err)
+	}
+	if _, err := h.eng.RestartLog(ctx, "nosuchvault"); err == nil {
+		t.Fatal("a log was started for a vault that does not exist")
 	}
 }

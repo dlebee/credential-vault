@@ -75,7 +75,7 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 			// The box may have been open for minutes: a token is handed
 			// over only when that can still be recorded.
 			if err := e.logHealthy(vault); err != nil {
-				return errors.New("this vault's activity log cannot be written, so the token was not sent")
+				return errors.New("the token was not sent: " + logDamagedText)
 			}
 			if err := e.agentUnseal(uctx, m, key, msg); err != nil {
 				return err

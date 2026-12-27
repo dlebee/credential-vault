@@ -198,6 +198,7 @@ func (ins *Installer) Update(ctx context.Context, vault, id string) (Update, err
 	}
 
 	plan.NewHosts, plan.NewTools = len(diff.NewHosts), len(diff.NewTools)
+	plan.NewHostNames = append([]string(nil), diff.NewHosts...)
 	up := Update{Plan: plan, Diff: diff}
 	if diff.Asks() || !ins.quiet || installed == copyChanged {
 		up.NeedsApproval = true

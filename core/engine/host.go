@@ -542,7 +542,7 @@ func (e *Engine) hostAsk(ctx context.Context, vault, plugin string, req protocol
 func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manifest.Manifest, run *pluginRun, req protocol.Request) (json.RawMessage, error) {
 	// A secret is handed over only when that can be recorded.
 	if err := e.logHealthy(vault); err != nil {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, "this vault's activity log cannot be written: quit and reopen Credential Vault")
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, logDamagedText)
 	}
 	var params struct {
 		Daemon  string `json:"daemon"`
@@ -612,7 +612,7 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 	// again now, so a secret is not handed over when that cannot be
 	// recorded.
 	if err := e.logHealthy(vault); err != nil {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, "this vault's activity log cannot be written, so the value was not sent: quit and reopen Credential Vault")
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, "the value was not sent: "+logDamagedText)
 	}
 	if err := writeSecret(ctx, sess.machine, plugin, params.Daemon, params.Channel, value); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
@@ -802,6 +802,10 @@ func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req prot
 func (e *Engine) officialRun(run *pluginRun) bool {
 	return run != nil && e.installer.Official(run.record)
 }
+
+// logDamagedText is what a plugin is told when something it asked for is
+// refused because the vault's activity log takes no entries.
+const logDamagedText = "this vault's activity log is damaged and takes no entries: open the vault's Activity page in Credential Vault and start a new log there"
 
 // logHealthy reports whether vault's activity log can take entries.
 func (e *Engine) logHealthy(vault string) error {

@@ -91,6 +91,9 @@ type InstallPlan struct {
 	// update adds to what is installed. Zero for a new install.
 	NewHosts int
 	NewTools int
+	// NewHostNames are the addresses NewHosts counts, sorted, so the
+	// approval can name them.
+	NewHostNames []string
 	// InstalledChanged is true for an update when the installed
 	// cvplugin.yaml or tool lock is not the one that was installed (it was
 	// changed on this computer). Nothing in it is believed: NewHosts and
