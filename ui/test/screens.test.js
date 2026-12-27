@@ -157,6 +157,33 @@ describe("screens", () => {
     expect(text(again.root)).toContain("The audit log is kept on this Mac");
   });
 
+  it("shows a damaged activity log with one button that starts a new one", async () => {
+    const { root, bridge } = await mount("#/DAudit/prod");
+    await waitFor(() => text(root).includes("vault.unlock"));
+    expect(text(root)).not.toContain("Start a new activity log");
+    bridge.state.logDamaged = "head is not valid JSON";
+    bridge.emit("activity.tick", { vault: "prod" });
+    await waitFor(() => text(root).includes("Start a new activity log"));
+    expect(text(root)).toContain("takes no new entries");
+    const button = [...root.querySelectorAll("button")].find((b) => b.textContent.includes("Start a new activity log"));
+    button.click();
+    await waitFor(() => text(root).includes("log.started-over"));
+    await waitFor(() => !text(root).includes("Start a new activity log"));
+    expect(bridge.state.logDamaged).toBe("");
+  });
+
+  it("says in the vault's header when another program holds one of its ports", async () => {
+    const first = await mount("#/DVault/prod");
+    await waitFor(() => text(first.root).includes("kubectl"));
+    expect(text(first.root)).not.toContain("is held by another program");
+    document.body.innerHTML = "";
+    const withWarning = createFakeBridge();
+    withWarning.state.vaults[0].portWarnings = ["Port 12345 (Kubernetes) is held by another program. Tools using it are not talking to this vault."];
+    const { root, bridge } = await mount("#/DVault/prod", withWarning);
+    await waitFor(() => text(root).includes("Port 12345 (Kubernetes) is held by another program. Tools using it are not talking to this vault."));
+    expect(bridge.state.vaults[0].portWarnings.length).toBe(1);
+  });
+
   it("renders rules with Block and Unblock", async () => {
     const { root, bridge } = await mount("#/DRules/prod");
     await waitFor(() => text(root).includes("rule can't be removed"));

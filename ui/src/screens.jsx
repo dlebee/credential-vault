@@ -721,7 +721,7 @@ export function ShellsScreen({ vault, now, onKeep, onLock, pending, locked, onUn
   );
 }
 
-export function ActivityScreen({ vault, snap, entries, loading, error, now, onKeep, onLock, pending, locked, onUnlock, audit, onDismissError }) {
+export function ActivityScreen({ vault, snap, entries, loading, error, now, onKeep, onLock, pending, locked, onUnlock, audit, onDismissError, logDamaged, onRestartLog }) {
   const name = vaultName(vault);
   const rules = asArray(pick(snap, "rules", "Rules"));
   const refused = asArray(pick(snap, "refused", "Refused"));
@@ -738,6 +738,16 @@ export function ActivityScreen({ vault, snap, entries, loading, error, now, onKe
       <VaultHeader vault={vault} now={now} onKeep={onKeep} onLock={onLock} pending={pending} />
       <VaultTabs vault={name} screen={audit ? "DAudit" : "DActivity"} />
       <TabPanel labelledBy={vaultTabId(name, audit ? "DAudit" : "DActivity")}>
+      {logDamaged ? (
+        <div class="banner reminder-banner" role="alert">
+          <span class="banner-text">
+            This vault's activity log was changed outside the app or is damaged, and takes no new entries. Starting a new log keeps the old files in a folder beside it.
+          </span>
+          <button type="button" class="btn s" onClick={onRestartLog} disabled={!!pending}>
+            Start a new activity log
+          </button>
+        </div>
+      ) : null}
       {locked ? (
         <UnlockCard vault={vault} pending={pending} onUnlock={onUnlock} />
       ) : (

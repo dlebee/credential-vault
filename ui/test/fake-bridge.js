@@ -487,7 +487,12 @@ export function createFakeBridge(overrides = {}) {
       case "activity.network":
         return state.activity;
       case "activity.audit":
-        return { entries: state.audit };
+        return state.logDamaged ? { entries: state.audit, damaged: state.logDamaged } : { entries: state.audit };
+      case "activity.restartLog":
+        if (!state.logDamaged) throw new Error("this log is not damaged");
+        state.logDamaged = "";
+        state.audit = [{ Time: new Date().toISOString(), Vault: args.vault, Plugin: "", Kind: "log.started-over", Fields: {} }];
+        return { restarted: true, setAside: "/set-aside" };
       case "settings.get":
         return state.settings;
       case "settings.general":

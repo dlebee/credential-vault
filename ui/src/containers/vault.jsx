@@ -57,6 +57,8 @@ export function VaultContainer({
   const shownPluginRef = useRef("");
   const [snap, setSnap] = useState(null);
   const [audit, setAudit] = useState([]);
+  // Why the vault's activity log takes no entries ("" when it does), by vault.
+  const [logDamage, setLogDamage] = useState({});
   // What the Network or Audit tab shows now, so ticks redraw only changes.
   const activityShownRef = useRef({ key: "", text: "" });
   const [pendingHost, setPendingHost] = useState("");
@@ -175,6 +177,10 @@ export function VaultContainer({
         ? await bridge.call("activity.audit", { vault: v })
         : await bridge.call("activity.network", { vault: v });
       const data = isAudit ? asArray(pick(res, "entries", "Entries")) : res;
+      if (isAudit) {
+        const why = pick(res, "damaged", "Damaged") || "";
+        setLogDamage((prev) => (prev[v] === why ? prev : { ...prev, [v]: why }));
+      }
       const text = JSON.stringify(data);
       if (quiet && activityShownRef.current.text === text) return;
       activityShownRef.current = { key, text };
@@ -340,6 +346,18 @@ export function VaultContainer({
       await bridge.call("vault.lock", { vault: name });
       await refreshVaults();
     });
+  // The engine asks for the approval and words it.
+  const onRestartLog = () =>
+    screen.run(
+      "restartLog",
+      async () => {
+        await bridge.call("activity.restartLog", { vault: name });
+        setLogDamage((prev) => ({ ...prev, [name]: "" }));
+        activityShownRef.current = { key: "", text: "" };
+        await loadActivity(name, true);
+      },
+      { touchId: true, onTouchId }
+    );
   const onKeep = () =>
     screen.run(
       "keep",
@@ -483,6 +501,8 @@ export function VaultContainer({
         locked={locked}
         onUnlock={onUnlock}
         audit={route.screen === "DAudit"}
+        logDamaged={route.screen === "DAudit" ? logDamage[name] : ""}
+        onRestartLog={onRestartLog}
       />
     );
   } else if (route.screen === "DRules") {
