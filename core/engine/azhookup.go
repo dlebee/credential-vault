@@ -145,28 +145,38 @@ func (e *Engine) azMacHookup(_ context.Context, vault, plugin, home, op string, 
 		if err := a.on(); err != nil {
 			return fail(err)
 		}
-		if e.azRecordState(vault) != azRecordOn {
+		if !e.azOn(vault) {
 			if err := e.writeAZRecord(); err != nil {
 				_ = a.off()
 				return fail(fmt.Errorf("az in Terminal was not switched on: %w", err))
 			}
+			e.azServeAgain()
+			e.azTellAll(vault, false)
 		}
 		e.auditHookup(vault, plugin, op, a.profile)
 	case "off":
 		// The record goes first: the switch is off even when the block
 		// cannot be taken out.
+		was := e.azOn(vault)
 		if err := e.removeAZRecord(); err != nil {
 			return fail(err)
 		}
+		e.azStopServing()
 		e.auditHookup(vault, plugin, op, a.profile)
-		if err := a.off(); err != nil {
+		err := a.off()
+		if was {
+			// After an error the plugin whose tab was used stops there, so it
+			// is told as well.
+			e.azTellAll(vault, err != nil)
+		}
+		if err != nil {
 			return fail(err)
 		}
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "op must be get, on or off")
 	}
 	state := "off"
-	if e.azRecordState(vault) == azRecordOn {
+	if e.azOn(vault) {
 		state = "on"
 	}
 	return marshalResp(req.ID, map[string]any{"state": state, "file": tildePath(a.profile, home)}, 0, "")

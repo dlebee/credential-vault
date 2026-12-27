@@ -275,7 +275,13 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, run *plu
 	merge := exports.MergerFunc(func(name string, files map[string][]byte) ([]byte, error) {
 		return e.holdShared(plugin, name, files)
 	})
-	if err := e.exports.Put(m, vault, params.Name, body, vaults, merge); err != nil {
+	put := func(body []byte) error { return e.exports.Put(m, vault, params.Name, body, vaults, merge) }
+	if e.officialAZ(m, run) {
+		err = e.azExport(vault, run, params.Name, body, put)
+	} else {
+		err = put(body)
+	}
+	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	if hasSharedExport(m) {

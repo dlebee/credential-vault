@@ -45,9 +45,6 @@ const (
 	azRecordRefused        // a record that is not vouched for
 )
 
-// azMu serializes the switch: its record, the link and the block.
-var azMu sync.Mutex
-
 // azAdopters holds the keyrings whose "Trust changed files" seals the record.
 var azAdopters sync.Map
 
@@ -83,6 +80,9 @@ func (e *Engine) azRecordState(vault string) int {
 	}
 	return azRecordOn
 }
+
+// azOn reports whether the switch is on. The caller holds azMu.
+func (e *Engine) azOn(vault string) bool { return e.azRecordState(vault) == azRecordOn }
 
 // writeAZRecord records that the person switched on. Without the state key
 // nothing is written.

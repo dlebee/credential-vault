@@ -49,6 +49,9 @@ func (a azHookup) off() error {
 	return nil
 }
 
+// azOn reports whether the switch is on. The caller holds azMu.
+func (e *Engine) azOn(string) bool { return e.azHookupFor("").state() == "on" }
+
 // azMacHookup answers the switch. approve asks the person; it is called
 // before the switch goes from off to on, and at no other time.
 func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string, req protocol.Request, approve func() error) (json.RawMessage, error) {
@@ -71,12 +74,29 @@ func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string
 		if err := e.azPath(ctx); err != nil {
 			return fail(err)
 		}
-		if err := os.WriteFile(a.marker, nil, 0o600); err != nil {
+		azMu.Lock()
+		err := os.WriteFile(a.marker, nil, 0o600)
+		if err == nil {
+			e.azServeAgain()
+			e.azTellAll(vault, false)
+		}
+		azMu.Unlock()
+		if err != nil {
 			return fail(err)
 		}
 		e.auditHookup(vault, plugin, op, azHookupFile)
 	case "off":
-		if err := a.off(); err != nil {
+		azMu.Lock()
+		was := e.azOn(vault)
+		err := a.off()
+		if err == nil {
+			e.azStopServing()
+		}
+		if err == nil && was {
+			e.azTellAll(vault, false)
+		}
+		azMu.Unlock()
+		if err != nil {
 			return fail(err)
 		}
 		if err := e.inHome(func() error { return os.RemoveAll(a.config) }); err != nil {

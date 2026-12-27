@@ -41,7 +41,17 @@ import (
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
-func TestEngineAzureCLIFlow(t *testing.T) {
+// azLab is an engine on fakes with the real plugin and daemon, and az played
+// by the stand-in.
+type azLab struct {
+	eng  *engine.Engine
+	bio  *biofake.Approver
+	root string // the data folder; the home folder is home in it
+	src  installer.Source
+}
+
+func newAZLab(t *testing.T) azLab {
+	t.Helper()
 	requireWasip1(t)
 	rootPlugin := moduleRoot(t)
 	dist := t.TempDir()
@@ -174,6 +184,115 @@ func TestEngineAzureCLIFlow(t *testing.T) {
 	if err := eng.Setup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	return azLab{eng: eng, bio: bio, root: root, src: installer.Source{
+		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/azure-cli"},
+		Folder: &releases.LocalFolder{Dir: dist},
+	}}
+}
+
+// addVault makes an open vault with Azure CLI, signed in.
+func (l azLab) addVault(t *testing.T, vault string) {
+	t.Helper()
+	ctx := context.Background()
+	approveN(t, l.bio, 1)
+	if _, err := l.eng.CreateVault(ctx, vault, vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	approveN(t, l.bio, 1)
+	if err := l.eng.Unlock(ctx, vault, "unlock "+vault, 0); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := l.eng.Plan(ctx, l.src, vault, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveN(t, l.bio, 1)
+	if err := l.eng.Install(ctx, plan, installer.Choices{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.eng.PluginEvent(ctx, vault, "azure-cli", protocol.UIParams{Kind: protocol.UIClick, ID: "azure-sign-in"}); err != nil {
+		t.Fatal(err)
+	}
+	azWait(t, "the sign-in in "+vault, func() bool {
+		view, err := l.eng.PluginView(ctx, vault, "azure-cli")
+		return err == nil && strings.Contains(string(view), "Signed in to Azure")
+	})
+}
+
+func (l azLab) toggle(t *testing.T, vault string, on bool) {
+	t.Helper()
+	if on {
+		approveN(t, l.bio, 1)
+	}
+	if _, err := l.eng.PluginEvent(context.Background(), vault, "azure-cli", protocol.UIParams{Kind: protocol.UIToggle, ID: "az-on-mac", On: &on}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (l azLab) exported(vault, name string) string {
+	raw, _ := os.ReadFile(filepath.Join(l.root, "exports", "azure-cli", "az", vault, name))
+	return string(raw)
+}
+
+func azWait(t *testing.T, what string, fn func() bool) {
+	t.Helper()
+	for end := time.Now().Add(15 * time.Second); !fn(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("waited too long for %s", what)
+		}
+	}
+}
+
+// az in Terminal is one switch for the whole Mac: switched in one vault's
+// tab, another open vault serves az, or stops, with nobody opening its tab.
+func TestEngineSwitchReachesTheOtherVault(t *testing.T) {
+	l := newAZLab(t)
+	l.addVault(t, "prod")
+	l.addVault(t, "dev")
+	// az asks the vault's proxy for a sign-in page, with what dev exported
+	// while it was on.
+	var client *http.Client
+	answers := func() bool {
+		resp, err := client.Get("https://login.microsoftonline.com/common/discovery/instance?api-version=1.1")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}
+	for range 2 {
+		l.toggle(t, "prod", true)
+		azWait(t, "dev to export its files", func() bool { return l.exported("dev", "proxy") != "" })
+		if !strings.Contains(l.exported("dev", "msal_token_cache.json"), "cv-placeholder-") {
+			t.Fatal("dev has an address and no placeholders")
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(l.exported("dev", "ca.pem"))) {
+			t.Fatal("no certificate from dev")
+		}
+		proxy, err := url.Parse(strings.TrimSpace(l.exported("dev", "proxy")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client = &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool}, DisableKeepAlives: true}}
+		if !answers() {
+			t.Fatal("switched on in prod, dev does not answer az")
+		}
+		l.toggle(t, "prod", false)
+		for _, name := range []string{"proxy", "ca.pem", "azureProfile.json", "msal_token_cache.json"} {
+			if got := l.exported("dev", name); got != "" {
+				t.Fatalf("switched off in prod, dev's %s holds %q", name, got)
+			}
+		}
+		if answers() {
+			t.Fatal("switched off in prod, dev still answers az")
+		}
+	}
+}
+
+func TestEngineAzureCLIFlow(t *testing.T) {
+	l := newAZLab(t)
+	eng, bio, root, src := l.eng, l.bio, l.root, l.src
 	approveN(t, bio, 1)
 	if _, err := eng.CreateVault(context.Background(), "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
 		t.Fatal(err)
@@ -183,10 +302,6 @@ func TestEngineAzureCLIFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	src := installer.Source{
-		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/azure-cli"},
-		Folder: &releases.LocalFolder{Dir: dist},
-	}
 	plan, err := eng.Plan(context.Background(), src, "prod", nil)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
