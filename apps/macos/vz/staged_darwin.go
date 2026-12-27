@@ -147,11 +147,16 @@ func stageImages(src imageFiles, pins bootsum.Pins, base string) (*stagedImages,
 const maxImageBytes = 1 << 30
 
 // A copy is made again when making it and reading its change time took
-// longer than birthGap, at most birthTries times. Both are variables for
-// the tests.
+// longer than birthGap, at most birthTries times with birthPause in
+// between. On a quiet Mac the three calls take well under a tenth of
+// that. While other programs keep the disk busy most tries take a few
+// milliseconds and about one in seven is quick enough (measured), hence
+// the many tries: a start is not refused because a backup is running.
+// All three are variables for the tests.
 var (
 	birthGap   = time.Millisecond
-	birthTries = 20
+	birthTries = 300
+	birthPause = time.Millisecond
 )
 
 // afterClone, when set by a test, runs between the making of a copy and
@@ -200,8 +205,9 @@ func stageFile(from, dir string, pins bootsum.Pins) (*stagedFile, error) {
 		f.Close()
 		_ = os.Remove(path)
 		if try >= birthTries {
-			return nil, fmt.Errorf("%s: the copy could not be made without a pause", name)
+			return nil, fmt.Errorf("%s: the copy could not be made without a pause (this Mac is very busy, or another program is holding the app up): try again", name)
 		}
+		time.Sleep(birthPause)
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.LimitReader(f, maxImageBytes+1)); err != nil {
