@@ -64,7 +64,14 @@ type clusterRow struct {
 	Where    string `json:"where"`
 	Version  string `json:"version"`
 	LastUsed string `json:"lastUsed"`
+	// Insecure: the cluster's kubeconfig turns the check of its server's
+	// certificate off.
+	Insecure bool `json:"insecure"`
 }
+
+// certNotCheckedNote is shown beside a cluster whose kubeconfig has
+// insecure-skip-tls-verify.
+const certNotCheckedNote = "server certificate not checked"
 
 type discovered struct {
 	ID      string `json:"id"`
@@ -487,6 +494,8 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 				Name string `json:"name"`
 				Host string `json:"host"`
 				Via  string `json:"via"`
+				// "true" when the kubeconfig has insecure-skip-tls-verify.
+				CertNotChecked string `json:"certNotChecked"`
 			} `json:"added"`
 			Failed []string `json:"failed"`
 		} `json:"result"`
@@ -518,17 +527,18 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 		hosts := make([]string, 0, len(note.Result.Added))
 		names := make([]string, 0, len(note.Result.Added))
 		via := map[string]string{}
+		var unchecked []string
 		for _, c := range note.Result.Added {
 			hosts = append(hosts, c.Host)
 			names = append(names, c.Name)
+			if c.CertNotChecked == "true" {
+				unchecked = append(unchecked, c.Name)
+			}
 			if c.Via != "" {
 				via[c.Host] = c.Via
 			}
 		}
-		reason := "Add cluster " + names[0]
-		if len(names) > 1 {
-			reason = fmt.Sprintf("Add %d clusters", len(names))
-		}
+		reason := addReason(names, unchecked)
 		kept := names
 		if allowed, err := askHosts(hosts, reason, via); err != nil {
 			// Some parts may have been approved before one was refused:
@@ -562,6 +572,36 @@ func applyAdded(raw json.RawMessage, auditPrefix string) error {
 		return fmt.Errorf("%v: dropped %s", lastDecline, strings.Join(dropped, ", "))
 	}
 	return nil
+}
+
+// addReason is the plugin's words in the approval for new clusters'
+// addresses. For a cluster whose kubeconfig has insecure-skip-tls-verify
+// they start by saying that its server's certificate will not be checked:
+// the cluster's token then goes to whoever answers at that address. The
+// warning comes first and is short, because the app cuts long words from
+// the end when a prompt is full of addresses.
+func addReason(names, unchecked []string) string {
+	reason := "Add cluster " + names[0]
+	if len(names) > 1 {
+		reason = fmt.Sprintf("Add %d clusters", len(names))
+	}
+	if len(unchecked) == 0 {
+		return reason
+	}
+	if len(names) == 1 {
+		return "Server certificate NOT checked. " + reason
+	}
+	reason = fmt.Sprintf("Server certificate NOT checked for %d of %d. %s. Not checked: ", len(unchecked), len(names), reason)
+	for i, n := range unchecked {
+		if i > 0 && len(reason)+len(n) > 200 {
+			return reason + fmt.Sprintf(", and %d more", len(unchecked)-i)
+		}
+		if i > 0 {
+			reason += ", "
+		}
+		reason += n
+	}
+	return reason
 }
 
 func refresh() error {
@@ -778,11 +818,15 @@ func homeView() map[string]any {
 		if ver == "" {
 			ver = "—"
 		}
+		where := r.Where
+		if r.Insecure {
+			where = strings.TrimPrefix(where+" · "+certNotCheckedNote, " · ")
+		}
 		tableRows = append(tableRows, map[string]any{
 			"id": r.Name,
 			"cells": map[string]any{
 				"cluster": r.Name,
-				"where":   r.Where,
+				"where":   where,
 				"version": ver,
 			},
 		})

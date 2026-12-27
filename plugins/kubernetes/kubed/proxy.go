@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -30,7 +33,7 @@ type proxy struct {
 	store  *store
 	run    Runner
 	now    func() time.Time
-	tokens sync.Map // cluster -> cachedExec
+	tokens sync.Map // execKey -> cachedExec
 
 	// trMu guards trs: one upstream transport per cluster, kept across
 	// requests so connections are reused. Each upstream connection leaves
@@ -40,7 +43,8 @@ type proxy struct {
 	trs  map[string]clusterTransport
 
 	// flightMu guards flights: at most one exec credential run per
-	// cluster at a time; requests that arrive meanwhile wait for it.
+	// cluster at a time; requests that arrive meanwhile wait for it. It
+	// is also held to put a token in the cache and to forget a cluster.
 	flightMu sync.Mutex
 	flights  map[string]*tokenFlight
 	// execSlots caps exec credential runs across all clusters. Each run
@@ -68,7 +72,20 @@ type clusterTransport struct {
 
 const execRefreshSkew = 30 * time.Second
 
+// apiMethods are the methods the Kubernetes API uses. Any other (TRACE,
+// CONNECT, a made-up one) is refused before a credential is read: a
+// server may answer such a request by sending it back, token included.
+var apiMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true,
+	http.MethodPatch: true, http.MethodDelete: true, http.MethodOptions: true,
+}
+
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !apiMethods[r.Method] {
+		w.Header().Set("Allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+		http.Error(w, "this method is not used by the Kubernetes API", http.StatusMethodNotAllowed)
+		return
+	}
 	name, rest := splitClusterPath(r.URL.Path)
 	if name == "" {
 		name = strings.TrimSpace(r.Header.Get("X-Cv-Cluster"))
@@ -78,7 +95,13 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cluster name missing: put it in the path or X-Cv-Cluster", http.StatusBadRequest)
 		return
 	}
-	meta, creds, err := p.store.get(name)
+	// "." and ".." are steps in a path, not names: no cluster is served
+	// under one, also one stored before such names were refused.
+	if onlyDots(name) {
+		http.Error(w, "a cluster name cannot be only dots: remove this cluster and add it again under another name", http.StatusNotFound)
+		return
+	}
+	_, creds, err := p.store.get(name)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -89,18 +112,33 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cluster server is invalid", http.StatusBadGateway)
 		return
 	}
+	// Whom kubed will trust as this cluster is settled before its sign-in
+	// is used: with a certificate authority that cannot be read, no token
+	// is fetched and nothing is sent.
+	upgrade := isUpgrade(r)
+	var rt http.RoundTripper
+	var tlsCfg *tls.Config
+	if upgrade {
+		tlsCfg, err = tlsConfig(creds)
+	} else {
+		rt, err = p.transport(name, creds)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
 	auth, err := p.authorize(r.Context(), name, creds)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	ans := answerCheck{p: p, cluster: name, tokenKey: execKey(name, creds), target: target, token: auth}
 
-	if isUpgrade(r) {
-		p.serveUpgrade(w, r, target, rest, creds, auth)
+	if upgrade {
+		p.serveUpgrade(w, r, target, rest, creds, auth, tlsCfg, ans)
 		return
 	}
 
-	cluster := name
 	rp := &httputil.ReverseProxy{
 		FlushInterval: -1,
 		Director: func(req *http.Request) {
@@ -112,17 +150,149 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			stripClientCreds(req.Header)
 			applyClusterCreds(req, creds, auth)
 		},
-		Transport: p.transport(cluster, creds),
-		ModifyResponse: func(resp *http.Response) error {
-			if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-				p.tokens.Delete(cluster)
-			}
-			return nil
-		},
-		ErrorHandler: proxyError,
+		Transport:      rt,
+		ModifyResponse: ans.check,
+		ErrorHandler:   proxyError,
 	}
-	_ = meta
 	rp.ServeHTTP(w, r)
+}
+
+// answerCheck looks at what a cluster answered before any of it goes back
+// to the caller.
+type answerCheck struct {
+	p        *proxy
+	cluster  string
+	tokenKey string
+	target   *url.URL // the cluster's stored address
+	token    string   // the bearer token kubed added, if any
+}
+
+// maxCheckedBody is the largest answer body read whole to look for the
+// token. Longer answers and answers of unknown length (watches, logs) are
+// passed on as they come.
+const maxCheckedBody = 64 << 10
+
+// minCheckedToken keeps a very short token from matching ordinary text.
+const minCheckedToken = 16
+
+var (
+	errRedirectElsewhere = errors.New("the cluster's answer was refused: it redirects to an address outside this cluster")
+	errTokenInAnswer     = errors.New("the cluster's answer was refused: it contains the sign-in token the vault keeps for this cluster")
+)
+
+// check refuses an answer that would move the caller to another cluster's
+// credentials or hand back this cluster's token. A redirect inside the
+// cluster is rewritten to the cluster's own path on the channel.
+func (a answerCheck) check(resp *http.Response) error {
+	if resp == nil {
+		return nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		a.p.tokens.Delete(a.tokenKey)
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if _, has := resp.Header["Location"]; has {
+			loc, err := channelLocation(a.cluster, a.target, resp.Request.URL, resp.Header.Get("Location"))
+			if err != nil {
+				return err
+			}
+			resp.Header.Set("Location", loc)
+		}
+	}
+	if len(a.token) < minCheckedToken {
+		return nil
+	}
+	for _, vals := range resp.Header {
+		for _, v := range vals {
+			if strings.Contains(v, a.token) {
+				return errTokenInAnswer
+			}
+		}
+	}
+	if resp.Body == nil || resp.ContentLength <= 0 || resp.ContentLength > maxCheckedBody || !plainTextAnswer(resp) {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckedBody+1))
+	_ = resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(body, []byte(a.token)) {
+		return errTokenInAnswer
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return nil
+}
+
+// plainTextAnswer reports whether resp is uncompressed JSON, YAML or text.
+func plainTextAnswer(resp *http.Response) bool {
+	if enc := strings.TrimSpace(resp.Header.Get("Content-Encoding")); enc != "" && !strings.EqualFold(enc, "identity") {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(mt, "text/") || strings.HasSuffix(mt, "json") || strings.HasSuffix(mt, "yaml")
+}
+
+// channelLocation turns the Location of a redirect the cluster sent in
+// answer to sent into one the caller can follow on the channel. Every
+// cluster of the vault is a path on the same channel address, and kubed
+// adds a cluster's credentials to whatever arrives under its path, so the
+// only redirect passed back is one that stays in the same cluster: same
+// scheme, host and port as the cluster's stored address, under its base
+// path. It is returned as "/<cluster>/...". Anything else is refused.
+func channelLocation(cluster string, target, sent *url.URL, location string) (string, error) {
+	ref, err := url.Parse(location)
+	if err != nil {
+		return "", errRedirectElsewhere
+	}
+	to := sent.ResolveReference(ref)
+	if to.Opaque != "" || to.User != nil || to.Scheme != target.Scheme || hostAndPort(to) != hostAndPort(target) {
+		return "", errRedirectElsewhere
+	}
+	// No "." or ".." may be left for the caller to resolve: it would
+	// lead out of the cluster's path.
+	if strings.Contains(to.Path, `\`) {
+		return "", errRedirectElsewhere
+	}
+	for _, seg := range strings.Split(to.Path, "/") {
+		if seg == "." || seg == ".." {
+			return "", errRedirectElsewhere
+		}
+	}
+	path := to.EscapedPath()
+	if base := strings.TrimSuffix(target.EscapedPath(), "/"); base != "" {
+		if path != base && !strings.HasPrefix(path, base+"/") {
+			return "", errRedirectElsewhere
+		}
+		path = path[len(base):]
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	out := "/" + cluster + path
+	if to.RawQuery != "" || to.ForceQuery {
+		out += "?" + to.RawQuery
+	}
+	if to.Fragment != "" {
+		out += "#" + to.EscapedFragment()
+	}
+	return out, nil
+}
+
+// hostAndPort is u's host in lower case with its port, the scheme's own
+// when none is written.
+func hostAndPort(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 func proxyError(w http.ResponseWriter, r *http.Request, err error) {
@@ -136,18 +306,26 @@ func proxyError(w http.ResponseWriter, r *http.Request, err error) {
 	http.Error(w, msg, http.StatusBadGateway)
 }
 
-func (p *proxy) serveUpgrade(w http.ResponseWriter, r *http.Request, target *url.URL, rest string, creds kubeFile, auth string) {
+// serveUpgrade sends an upgrade request (exec, attach, port-forward) on a
+// connection of its own. The two sides are joined only once the cluster
+// has answered 101. Any other answer is checked and returned like a normal
+// one, and the connection is closed: nothing the caller writes after its
+// request reaches the cluster without going through ServeHTTP again.
+func (p *proxy) serveUpgrade(w http.ResponseWriter, r *http.Request, target *url.URL, rest string, creds kubeFile, auth string, tlsCfg *tls.Config, ans answerCheck) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "upgrade not supported", http.StatusInternalServerError)
 		return
 	}
-	up, err := p.dialUpstream(target, creds)
+	up, err := p.dialUpstream(target, tlsCfg)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer up.Close()
+	// A caller that goes away while the cluster has not answered yet.
+	stop := context.AfterFunc(r.Context(), func() { _ = up.Close() })
+	defer stop()
 
 	out := r.Clone(r.Context())
 	out.URL.Scheme = target.Scheme
@@ -161,16 +339,67 @@ func (p *proxy) serveUpgrade(w http.ResponseWriter, r *http.Request, target *url
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	client, _, err := hj.Hijack()
+	br := bufio.NewReader(up)
+	var resp *http.Response
+	for {
+		if resp, err = http.ReadResponse(br, out); err != nil {
+			proxyError(w, r, err)
+			return
+		}
+		// 100 Continue and the like come before the real answer.
+		if resp.StatusCode >= 200 || resp.StatusCode == http.StatusSwitchingProtocols {
+			break
+		}
+	}
+	defer resp.Body.Close()
+	if err := ans.check(resp); err != nil {
+		proxyError(w, r, err)
+		return
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		h := w.Header()
+		for k, vals := range resp.Header {
+			if !hopHeaders[k] {
+				h[k] = vals
+			}
+		}
+		h.Set("Connection", "close")
+		w.WriteHeader(resp.StatusCode)
+		rc := http.NewResponseController(w)
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := resp.Body.Read(buf)
+			if n > 0 {
+				if _, werr := w.Write(buf[:n]); werr != nil {
+					return
+				}
+				_ = rc.Flush()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+	client, brw, err := hj.Hijack()
 	if err != nil {
 		return
 	}
 	defer client.Close()
-	go func() { _, _ = io.Copy(up, client) }()
-	_, _ = io.Copy(client, up)
+	resp.Body = nil
+	if err := resp.Write(client); err != nil {
+		return
+	}
+	go func() { _, _ = io.Copy(up, brw) }()
+	_, _ = io.Copy(client, br)
 }
 
-func (p *proxy) dialUpstream(target *url.URL, creds kubeFile) (net.Conn, error) {
+// hopHeaders belong to one connection and are not copied to the caller.
+var hopHeaders = map[string]bool{
+	"Connection": true, "Keep-Alive": true, "Proxy-Authenticate": true, "Proxy-Connection": true,
+	"Te": true, "Trailer": true, "Transfer-Encoding": true, "Upgrade": true,
+}
+
+func (p *proxy) dialUpstream(target *url.URL, tlsCfg *tls.Config) (net.Conn, error) {
 	host := target.Host
 	if !strings.Contains(host, ":") {
 		if target.Scheme == "https" {
@@ -194,7 +423,7 @@ func (p *proxy) dialUpstream(target *url.URL, creds kubeFile) (net.Conn, error) 
 	if target.Scheme != "https" {
 		return raw, nil
 	}
-	cfg := tlsConfig(creds)
+	cfg := tlsCfg.Clone()
 	cfg.ServerName = target.Hostname()
 	tlsConn := tls.Client(raw, cfg)
 	if err := tlsConn.Handshake(); err != nil {
@@ -259,22 +488,26 @@ func (c *prefixConn) Read(p []byte) (int, error) {
 // server, so every request and watch for one cluster shares a connection.
 // Upgrades (exec, port-forward) do not use it: serveUpgrade dials its own
 // HTTP/1.1 connection.
-func (p *proxy) transport(cluster string, creds kubeFile) http.RoundTripper {
+func (p *proxy) transport(cluster string, creds kubeFile) (http.RoundTripper, error) {
 	key := transportKey(creds)
 	p.trMu.Lock()
 	defer p.trMu.Unlock()
 	if ct, ok := p.trs[cluster]; ok {
 		if ct.key == key {
-			return ct.tr
+			return ct.tr, nil
 		}
 		ct.tr.CloseIdleConnections()
+		delete(p.trs, cluster)
+	}
+	tr, err := newUpstreamTransport(creds)
+	if err != nil {
+		return nil, err
 	}
 	if p.trs == nil {
 		p.trs = map[string]clusterTransport{}
 	}
-	tr := newUpstreamTransport(creds)
 	p.trs[cluster] = clusterTransport{key: key, tr: tr}
-	return tr
+	return tr, nil
 }
 
 func transportKey(creds kubeFile) string {
@@ -287,32 +520,62 @@ func transportKey(creds kubeFile) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func newUpstreamTransport(creds kubeFile) *http.Transport {
+func newUpstreamTransport(creds kubeFile) (*http.Transport, error) {
+	cfg, err := tlsConfig(creds)
+	if err != nil {
+		return nil, err
+	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ForceAttemptHTTP2 = true
-	tr.TLSClientConfig = tlsConfig(creds)
+	tr.TLSClientConfig = cfg
 	tr.Proxy = http.ProxyFromEnvironment
 	tr.ResponseHeaderTimeout = 0
 	tr.DisableCompression = true
-	return tr
+	return tr, nil
 }
 
-func tlsConfig(creds kubeFile) *tls.Config {
+// errCAAtUse is what a stored cluster answers when the certificate
+// authority in its kubeconfig cannot be read.
+var errCAAtUse = errors.New("this cluster's certificate authority cannot be read: remove it and add it again")
+
+// clusterRoots is the pool a cluster's server certificate must chain to
+// when its kubeconfig gives a certificate authority: that authority and no
+// other. Nil with no error means the kubeconfig gives none.
+func clusterRoots(creds kubeFile) (*x509.CertPool, error) {
+	if len(creds.CAData) == 0 {
+		return nil, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(creds.CAData) {
+		return nil, errCAAtUse
+	}
+	return pool, nil
+}
+
+// tlsConfig is how kubed checks the cluster's server. A kubeconfig that
+// names the cluster's certificate authority is taken at its word, as
+// kubectl does: only that authority is trusted for the cluster, not the
+// system's roots beside it. The system's roots are for a kubeconfig that
+// names none.
+func tlsConfig(creds kubeFile) (*tls.Config, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if creds.Insecure {
 		cfg.InsecureSkipVerify = true
 	}
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
+	pool, err := clusterRoots(creds)
+	if err != nil {
+		return nil, err
 	}
-	if path := os.Getenv("SSL_CERT_FILE"); path != "" {
-		if pem, err := os.ReadFile(path); err == nil {
-			pool.AppendCertsFromPEM(pem)
+	if pool == nil {
+		pool, err = x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
 		}
-	}
-	if len(creds.CAData) > 0 {
-		pool.AppendCertsFromPEM(creds.CAData)
+		if path := os.Getenv("SSL_CERT_FILE"); path != "" {
+			if pem, err := os.ReadFile(path); err == nil {
+				pool.AppendCertsFromPEM(pem)
+			}
+		}
 	}
 	cfg.RootCAs = pool
 	if len(creds.CertData) > 0 && len(creds.KeyData) > 0 {
@@ -320,7 +583,7 @@ func tlsConfig(creds kubeFile) *tls.Config {
 			cfg.Certificates = []tls.Certificate{cert}
 		}
 	}
-	return cfg
+	return cfg, nil
 }
 
 func (p *proxy) clock() time.Time {
@@ -337,7 +600,11 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 	if creds.Exec == nil {
 		return "", nil
 	}
-	if v, ok := p.tokens.Load(cluster); ok {
+	// A cached token belongs to the cluster it was fetched for: this
+	// name, this address and this sign-in. Another cluster that later
+	// takes the name does not get it.
+	key := execKey(cluster, creds)
+	if v, ok := p.tokens.Load(key); ok {
 		if cached, _ := v.(cachedExec); cached.token != "" && p.tokenFresh(cached) {
 			return cached.token, nil
 		}
@@ -346,7 +613,7 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 	// (a cluster watcher's first lists) would otherwise start kubelogin
 	// and az once per request.
 	p.flightMu.Lock()
-	if f, ok := p.flights[cluster]; ok {
+	if f, ok := p.flights[key]; ok {
 		p.flightMu.Unlock()
 		select {
 		case <-f.done:
@@ -359,7 +626,7 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 		p.flights = map[string]*tokenFlight{}
 	}
 	f := &tokenFlight{done: make(chan struct{})}
-	p.flights[cluster] = f
+	p.flights[key] = f
 	p.flightMu.Unlock()
 	// The fetch does not belong to the request that started it: it waits
 	// for a slot and runs to the end even if that request gives up, so
@@ -370,7 +637,7 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 		f.token, f.err = p.runExec(context.Background(), cluster, creds)
 		<-p.execSlots
 		p.flightMu.Lock()
-		delete(p.flights, cluster)
+		delete(p.flights, key)
 		p.flightMu.Unlock()
 		close(f.done)
 	}()
@@ -432,8 +699,66 @@ func (p *proxy) runExec(ctx context.Context, cluster string, creds kubeFile) (to
 			cached.exp = exp
 		}
 	}
-	p.tokens.Store(cluster, cached)
+	p.cacheToken(cluster, creds, cached)
 	return doc.Status.Token, nil
+}
+
+// execKey names the cache entry of a cluster's exec token: the cluster's
+// name and a digest of what the token is for (the address it goes to, how
+// that server is checked, the sign-in entry).
+func execKey(cluster string, creds kubeFile) string {
+	h := sha256.New()
+	part := func(b []byte) {
+		fmt.Fprintf(h, "%d:", len(b))
+		h.Write(b)
+	}
+	part([]byte(creds.Server))
+	part(creds.CAData)
+	fmt.Fprintf(h, "%t", creds.Insecure)
+	if creds.Exec != nil {
+		part([]byte(creds.Exec.Command))
+		for _, a := range creds.Exec.Args {
+			part([]byte(a))
+		}
+	}
+	return cluster + "\x00" + hex.EncodeToString(h.Sum(nil))
+}
+
+// cacheToken keeps a fetched token, unless the cluster was removed or
+// replaced while the fetch ran.
+func (p *proxy) cacheToken(cluster string, creds kubeFile, cached cachedExec) {
+	key := execKey(cluster, creds)
+	p.flightMu.Lock()
+	defer p.flightMu.Unlock()
+	if p.store != nil {
+		if _, now, err := p.store.get(cluster); err != nil || execKey(cluster, now) != key {
+			return
+		}
+	}
+	p.tokens.Store(key, cached)
+}
+
+// forget drops what kubed holds in memory for removed clusters: cached
+// exec tokens and the connections to their servers.
+func (p *proxy) forget(names []string) {
+	p.flightMu.Lock()
+	p.tokens.Range(func(k, _ any) bool {
+		for _, n := range names {
+			if strings.HasPrefix(k.(string), n+"\x00") {
+				p.tokens.Delete(k)
+			}
+		}
+		return true
+	})
+	p.flightMu.Unlock()
+	p.trMu.Lock()
+	for _, n := range names {
+		if ct, ok := p.trs[n]; ok {
+			ct.tr.CloseIdleConnections()
+			delete(p.trs, n)
+		}
+	}
+	p.trMu.Unlock()
 }
 
 func (p *proxy) tokenFresh(cached cachedExec) bool {

@@ -231,6 +231,16 @@ func parseStoredKubeconfig(raw []byte, name string) (kubeFile, error) {
 	return doc.context(pick)
 }
 
+// checkCA refuses a kubeconfig whose certificate-authority-data holds no
+// certificate kubed can read. Such a cluster could only be reached by
+// trusting something other than what the file names.
+func checkCA(k kubeFile) error {
+	if _, err := clusterRoots(k); err != nil {
+		return errors.New("the certificate authority in this kubeconfig cannot be read")
+	}
+	return nil
+}
+
 type namedKube struct {
 	Name string
 	File kubeFile
@@ -253,6 +263,9 @@ func parseKubeconfigContexts(raw []byte) ([]namedKube, error) {
 		if err := checkExec(one); err != nil {
 			return nil, err
 		}
+		if err := checkCA(one); err != nil {
+			return nil, err
+		}
 		return []namedKube{{Name: "imported", File: one}}, nil
 	}
 	var out []namedKube
@@ -262,6 +275,9 @@ func parseKubeconfigContexts(raw []byte) ([]namedKube, error) {
 			return nil, err
 		}
 		if err := checkExec(k); err != nil {
+			return nil, fmt.Errorf("context %s: %w", c.Name, err)
+		}
+		if err := checkCA(k); err != nil {
 			return nil, fmt.Errorf("context %s: %w", c.Name, err)
 		}
 		out = append(out, namedKube{Name: sanitizeClusterName(c.Name), File: k})

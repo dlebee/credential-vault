@@ -427,12 +427,20 @@ func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
 			failed = append(failed, item.Name+": "+err.Error())
 			continue
 		}
+		if err := checkCA(parsed); err != nil {
+			failed = append(failed, item.Name+": "+err.Error())
+			continue
+		}
 		host, err := askHostFromServer(parsed.Server)
 		if err != nil {
 			failed = append(failed, item.Name+": "+err.Error())
 			continue
 		}
 		name, err := d.store.uniqueName(item.Name)
+		if errors.Is(err, errDotName) {
+			failed = append(failed, item.Name+": "+err.Error())
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -451,7 +459,7 @@ func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
 		}
 		// via: the plugin whose integration listed it, for the rule.
 		via, _, _ := strings.Cut(item.ID, "|")
-		added = append(added, map[string]string{"name": name, "host": host, "via": via})
+		added = append(added, addedEntry(name, host, via, parsed))
 	}
 	if len(added) == 0 && len(failed) > 0 {
 		return nil, fmt.Errorf("no cluster was added: %s", strings.Join(failed, "; "))
@@ -477,6 +485,13 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 	for i, part := range parts {
 		if hosts[i], err = askHostFromServer(part.File.Server); err != nil {
 			return nil, err
+		}
+		name := part.Name
+		if override != "" && len(parts) == 1 {
+			name = override
+		}
+		if _, err := checkClusterName(name); err != nil {
+			return nil, fmt.Errorf("cluster %s: %w", name, err)
 		}
 	}
 	var added []map[string]string
@@ -505,9 +520,23 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 		if err := d.store.put(meta, raw); err != nil {
 			return nil, err
 		}
-		added = append(added, map[string]string{"name": name, "host": hosts[i]})
+		added = append(added, addedEntry(name, hosts[i], "", part.File))
 	}
 	return map[string]any{"added": added}, nil
+}
+
+// addedEntry is what the tab is told about a cluster just stored, to ask
+// for its address. certNotChecked is there when the kubeconfig turns the
+// check of the server's certificate off, so the approval can say so.
+func addedEntry(name, host, via string, k kubeFile) map[string]string {
+	e := map[string]string{"name": name, "host": host}
+	if via != "" {
+		e["via"] = via
+	}
+	if k.Insecure {
+		e["certNotChecked"] = "true"
+	}
+	return e
 }
 
 func (d *daemon) removeClusters(params json.RawMessage) (any, *rpcError) {
@@ -520,6 +549,9 @@ func (d *daemon) removeClusters(params json.RawMessage) (any, *rpcError) {
 	before := d.store.list()
 	if err := d.store.remove(p.Names); err != nil {
 		return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+	}
+	if d.proxy != nil {
+		d.proxy.forget(p.Names)
 	}
 	return map[string]any{"removed": p.Names, "unusedHosts": unusedHosts(before, d.store.list())}, nil
 }

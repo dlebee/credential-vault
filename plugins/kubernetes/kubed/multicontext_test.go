@@ -265,7 +265,7 @@ func TestParseCloudTokenKubeconfigs(t *testing.T) {
 	const doks = `apiVersion: v1
 clusters:
 - cluster:
-    certificate-authority-data: Y2E=
+    certificate-authority-data: ` + fixtureCA + `
     server: https://1a2b3c.k8s.ondigitalocean.com
   name: do-nyc1-lab
 contexts:
@@ -287,7 +287,7 @@ preferences: {}
 
 clusters:
 - cluster:
-    certificate-authority-data: Y2E=
+    certificate-authority-data: ` + fixtureCA + `
     server: https://abc.us-east-1.linodelke.net:443
   name: lke123
 
@@ -311,7 +311,7 @@ current-context: lke123-ctx
 		lke:  {Server: "https://abc.us-east-1.linodelke.net:443", Token: "lke-token"},
 	} {
 		got, err := parseKubeconfig([]byte(raw))
-		if err != nil || got.Server != want.Server || got.Token != want.Token || string(got.CAData) != "ca" || got.Exec != nil {
+		if err != nil || got.Server != want.Server || got.Token != want.Token || base64.StdEncoding.EncodeToString(got.CAData) != fixtureCA || got.Exec != nil {
 			t.Fatalf("%+v %v", got, err)
 		}
 		if err := checkExec(got); err != nil {

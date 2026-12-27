@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,10 @@ type clusterMeta struct {
 	Server   string `json:"server"`
 	AAD      bool   `json:"aad"`
 	SourceID string `json:"sourceId,omitempty"`
+	// Insecure says the cluster's kubeconfig has insecure-skip-tls-verify:
+	// its server's certificate is not checked. It is read from the stored
+	// kubeconfig, never taken from the caller.
+	Insecure bool   `json:"insecure,omitempty"`
 	LastUsed string `json:"lastUsed,omitempty"`
 }
 
@@ -78,7 +83,13 @@ func (s *store) load() error {
 		return fmt.Errorf("clusters.json: %w", err)
 	}
 	s.meta = doc.Clusters
-	for _, c := range s.meta {
+	for i, c := range s.meta {
+		// A cluster stored before this was recorded gets it from its file.
+		if raw, err := os.ReadFile(s.kubePath(c.Name)); err == nil {
+			if k, err := parseStoredKubeconfig(raw, c.Name); err == nil {
+				s.meta[i].Insecure = k.Insecure
+			}
+		}
 		if c.LastUsed == "" {
 			continue
 		}
@@ -169,9 +180,13 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 	if err := checkExec(parsed); err != nil {
 		return fmt.Errorf("cluster %s: %w", meta.Name, err)
 	}
+	if err := checkCA(parsed); err != nil {
+		return fmt.Errorf("cluster %s: %w", meta.Name, err)
+	}
 	if raw, err = renderKubeconfig(meta.Name, parsed); err != nil {
 		return err
 	}
+	meta.Insecure = parsed.Insecure
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.findLocked(meta.Name); exists {
@@ -311,5 +326,17 @@ func checkClusterName(name string) (string, error) {
 	if strings.TrimSpace(name) == "" || safe == "" {
 		return "", fmt.Errorf("cluster name is empty")
 	}
+	if onlyDots(safe) {
+		return "", errDotName
+	}
 	return safe, nil
+}
+
+// errDotName refuses a cluster name made only of dots. The name is the
+// first part of the cluster's path on the channel, and "." or ".." there
+// is read by a client as a step in the path, not as a name.
+var errDotName = errors.New("a cluster name cannot be only dots: give it another name")
+
+func onlyDots(name string) bool {
+	return name != "" && strings.Trim(name, ".") == ""
 }

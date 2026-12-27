@@ -1,16 +1,21 @@
 package main
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 )
+
+// fixtureCA is certificate-authority-data as the cloud tools write it: a
+// certificate in PEM, in base64. It is nobody's authority.
+const fixtureCA = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJaVENDQVF1Z0F3SUJBZ0lCQVRBS0JnZ3Foa2pPUFFRREFqQWFNUmd3RmdZRFZRUURFdzkwWlhOMExXTnMKZFhOMFpYSXRZMkV3SGhjTk1qWXdNVEF4TURBd01EQXdXaGNOTkRZd01UQXhNREF3TURBd1dqQWFNUmd3RmdZRApWUVFERXc5MFpYTjBMV05zZFhOMFpYSXRZMkV3V1RBVEJnY3Foa2pPUFFJQkJnZ3Foa2pPUFFNQkJ3TkNBQVNQClV6TTJWQnk2K3FrLzdpaFMyU0NRajlzRnpCNnhEVjNLN1dXcUlGRVFDTHRHSXJQbkthdVhZNVdESFUrZVZsamkKUHZERW9YTWEvVzVNRmpyc04xUlFvMEl3UURBT0JnTlZIUThCQWY4RUJBTUNBZ1F3RHdZRFZSMFRBUUgvQkFVdwpBd0VCL3pBZEJnTlZIUTRFRmdRVUJCTlEwc2dDMXd6SmhqMHV4MkgvSU9RVHJIc3dDZ1lJS29aSXpqMEVBd0lEClNBQXdSUUloQU1JdWRMTzM3RFlPc0JQTUZsUERyUlZVZllDU2NDUWZXWTJYQUFuRll4RjZBaUJWOFdZbkt4K1kKKzI5M1VyTTZGVnNObkQ0anRMWGdRT1NMRXJBQS8zWm5RZz09Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
 
 // azKubeconfig is laid out the way az aks get-credentials writes it: list
 // entries start with "- cluster:", "- context:" and "- name:".
 const azKubeconfig = `apiVersion: v1
 clusters:
 - cluster:
-    certificate-authority-data: Y2E=
+    certificate-authority-data: ` + fixtureCA + `
     server: https://aks-prod-dns-1a2b3c.hcp.eastus.azmk8s.io:443
   name: aks-prod
 contexts:
@@ -41,7 +46,7 @@ users:
 const azCertKubeconfig = `apiVersion: v1
 clusters:
 - cluster:
-    certificate-authority-data: Y2E=
+    certificate-authority-data: ` + fixtureCA + `
     server: https://aks-lab-dns-9f8e.hcp.westus2.azmk8s.io:443
   name: aks-lab
 contexts:
@@ -65,7 +70,7 @@ func TestParseAzKubeconfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.Server != "https://aks-prod-dns-1a2b3c.hcp.eastus.azmk8s.io:443" || string(k.CAData) != "ca" {
+	if k.Server != "https://aks-prod-dns-1a2b3c.hcp.eastus.azmk8s.io:443" || base64.StdEncoding.EncodeToString(k.CAData) != fixtureCA {
 		t.Fatalf("cluster: %+v", k)
 	}
 	if k.Exec == nil || k.Exec.Command != "kubelogin" || len(k.Exec.Args) != 5 || !kubeconfigNeedsKubelogin(k) {

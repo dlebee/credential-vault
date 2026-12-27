@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/promptwords"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/components"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -414,8 +415,9 @@ type fakeHost struct {
 	params       map[string][]string
 	exports      []string
 	asks         []string
+	reasons      []string // the words of each askHosts call
 	prompts      int
-	clusters     []map[string]string
+	clusters     []map[string]any
 	status       map[string]any
 	statusErr    error
 	declineAsk   bool
@@ -529,11 +531,13 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			return json.Marshal(resp)
 		case "askHosts":
 			var params struct {
-				Hosts []string `json:"hosts"`
+				Hosts  []string `json:"hosts"`
+				Reason string   `json:"reason"`
 			}
 			_ = json.Unmarshal(got.Params, &params)
 			h.mu.Lock()
 			h.prompts++
+			h.reasons = append(h.reasons, params.Reason)
 			decline := h.declineAsk
 			for _, host := range params.Hosts {
 				h.asks = append(h.asks, host)
@@ -616,7 +620,7 @@ func (h *fakeHost) fakeKubed(method string, params json.RawMessage) (json.RawMes
 		}
 		kept := h.clusters[:0]
 		for _, c := range h.clusters {
-			if !drop[c["name"]] {
+			if name, _ := c["name"].(string); !drop[name] {
 				kept = append(kept, c)
 			}
 		}
@@ -639,7 +643,7 @@ func (h *fakeHost) fakeKubed(method string, params json.RawMessage) (json.RawMes
 func (h *fakeHost) addCluster(name, where, version string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.clusters = append(h.clusters, map[string]string{"name": name, "where": where, "version": version})
+	h.clusters = append(h.clusters, map[string]any{"name": name, "where": where, "version": version})
 }
 
 func (h *fakeHost) setJobStatus(st map[string]any) {
@@ -897,5 +901,85 @@ func TestPluginWasmKubectlOnMacSwitch(t *testing.T) {
 	uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &off})
 	if h.mac != "off" {
 		t.Fatalf("off: mac=%q", h.mac)
+	}
+}
+
+func (h *fakeHost) lastReason() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.reasons) == 0 {
+		return ""
+	}
+	return h.reasons[len(h.reasons)-1]
+}
+
+// The approval for a new cluster's address carries the plugin's words.
+// For a cluster whose kubeconfig turns the check of the server's
+// certificate off they say so first, in words the app shows as written
+// and keeps when it has to cut them; the cluster's row says it too.
+func TestPluginWasmApprovalSaysWhenCertificateIsNotChecked(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	done := func(added string) string {
+		t.Helper()
+		_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+		_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
+		_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0"}})
+		_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+		view := uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "addDone", Params: json.RawMessage(`{"kind":"add","result":{"added":[` + added + `]}}`)})
+		mustTree(t, view, "after add")
+		return h.lastReason()
+	}
+	const warning = "Server certificate NOT checked"
+	long := strings.Repeat("n", 63)
+	for _, tc := range []struct {
+		added, want string
+	}{
+		{`{"name":"lab","host":"lab.example.com"}`, "Add cluster lab"},
+		{`{"name":"a","host":"a.example.com"},{"name":"b","host":"b.example.com"}`, "Add 2 clusters"},
+		{`{"name":"lab","host":"lab.example.com","certNotChecked":"true"}`, warning + ". Add cluster lab"},
+		{`{"name":"` + long + `","host":"lab.example.com","certNotChecked":"true"}`, warning + ". Add cluster " + long},
+		{`{"name":"a","host":"a.example.com"},{"name":"b","host":"b.example.com","certNotChecked":"true"},{"name":"c","host":"c.example.com","certNotChecked":"true"}`,
+			warning + " for 2 of 3. Add 3 clusters. Not checked: b, c"},
+	} {
+		got := done(tc.added)
+		if got != tc.want {
+			t.Fatalf("reason %q, want %q", got, tc.want)
+		}
+		if !strings.Contains(got, warning) {
+			continue
+		}
+		// What the app does with a plugin's words: clean them, drop them
+		// whole if they read like its own prompt, cut them from the end.
+		shown, err := promptwords.Clean(got, 0)
+		if err != nil || shown != got || promptwords.PromptPhrase(shown) != "" {
+			t.Fatalf("the app would not show %q as written: %q %v, prompt phrase %q", got, shown, err, promptwords.PromptPhrase(shown))
+		}
+		if cut, _ := promptwords.Clean(got, 60); !strings.HasPrefix(cut, warning) {
+			t.Fatalf("cut to 60 characters the warning is lost: %q", cut)
+		}
+	}
+	// Forty unchecked clusters: every name does not fit, the count does.
+	var many []string
+	for i := 0; i < 40; i++ {
+		many = append(many, `{"name":"cluster-number-`+strings.Repeat("x", 20)+`","host":"h.example.com","certNotChecked":"true"}`)
+	}
+	if got := done(strings.Join(many, ",")); !strings.HasPrefix(got, warning+" for 40 of 40. Add 40 clusters. Not checked: cluster-number-") || !strings.HasSuffix(got, " more") || len(got) > 512 {
+		t.Fatalf("long list: %d characters: %q", len(got), got)
+	}
+
+	// The table says it beside the cluster.
+	h.mu.Lock()
+	h.clusters = []map[string]any{
+		{"name": "lab", "where": "Imported", "version": "", "insecure": true},
+		{"name": "prod", "where": "Imported", "version": ""},
+	}
+	h.mu.Unlock()
+	view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
+	if strings.Count(view, "Imported · server certificate not checked") != 1 {
+		t.Fatalf("the table does not mark the one cluster: %s", view)
 	}
 }
