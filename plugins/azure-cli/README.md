@@ -60,7 +60,7 @@ Exports, per vault under `az/<vault>/`, empty while the switch is off:
 | `ca.pem` | the vault's certificate (public part) |
 | `proxy` | the channel's address |
 
-az writes in its folder, so the wrapper keeps a copy per vault in `<root>/az-mac/<vault>`, with your own `~/.azure/config` (defaults, output format) copied in. `~/.azure` is only read; extensions are shared through `AZURE_EXTENSION_DIR`.
+az writes in its folder, so the wrapper keeps a copy per vault in `<root>/az-mac/<vault>`, with your own `~/.azure/config` (defaults, output format) copied in. The copy goes when Azure CLI is removed from that vault or the vault is destroyed; with the last vault the switch goes off too. `~/.azure` is only read; extensions are shared through `AZURE_EXTENSION_DIR`.
 
 The wrapper checks these files before az sees them (`cmd/cv/az.go`), and refuses with a sentence naming the file otherwise:
 

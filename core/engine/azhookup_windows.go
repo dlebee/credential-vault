@@ -109,13 +109,19 @@ func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string
 	return marshalResp(req.ID, map[string]any{"state": a.state(), "file": azHookupFile}, 0, "")
 }
 
-// azHookupOffIfLast turns the hookup off when Azure CLI leaves its last vault.
+// azHookupOffIfLast removes az's own folder of a vault that Azure CLI left,
+// and turns the hookup off when that was its last vault.
 func (e *Engine) azHookupOffIfLast(vault string) {
+	home, homeErr := e.hookupHome()
+	a := e.azHookupFor(home)
+	if homeErr == nil && vault != "" {
+		_ = e.inHome(func() error { return os.RemoveAll(filepath.Join(a.config, vault)) })
+	}
 	if len(e.vaultsWith("azure-cli", vault)) > 0 {
 		return
 	}
-	home, homeErr := e.hookupHome()
-	a := e.azHookupFor(home)
+	azMu.Lock()
+	defer azMu.Unlock()
 	if a.state() == "off" || a.off() != nil {
 		return
 	}

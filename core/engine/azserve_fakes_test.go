@@ -206,9 +206,15 @@ func (a *azSwitchHarness) addVault(vault string) {
 	if err := a.eng.Unlock(ctx, vault, "unlock "+vault, 0); err != nil {
 		a.t.Fatal(err)
 	}
+	a.install(vault, "azure-cli", a.dist)
+}
+
+func (a *azSwitchHarness) install(vault, id, dist string) {
+	a.t.Helper()
+	ctx := context.Background()
 	plan, err := a.eng.Plan(ctx, installer.Source{
-		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/azure-cli"},
-		Folder: &releases.LocalFolder{Dir: a.dist},
+		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/" + id},
+		Folder: &releases.LocalFolder{Dir: dist},
 	}, vault, nil)
 	if err != nil {
 		a.t.Fatal(err)
@@ -345,5 +351,102 @@ func TestAZSwitchOffHoldsWithABusyPlugin(t *testing.T) {
 	a.toggle("prod", false)
 	if !a.isOff("dev") {
 		t.Fatalf("off with dev hung: dev has %q, served %v", a.exported("dev"), a.served("dev"))
+	}
+}
+
+// When Azure CLI or Kubernetes leaves a vault, by Remove or because the
+// vault is destroyed, what the app made for that vault goes too, and with
+// the last vault their switches go off. The person's own files are what
+// they were.
+func TestSwitchesGoOffWithTheLastVault(t *testing.T) {
+	ctx := context.Background()
+	for name, leave := range map[string]func(a *azSwitchHarness, vault string) error{
+		"remove": func(a *azSwitchHarness, vault string) error {
+			for _, id := range []string{"azure-cli", "kubernetes"} {
+				a.approve(1)
+				if err := a.eng.Remove(ctx, vault, id, ""); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"destroy": func(a *azSwitchHarness, vault string) error {
+			a.approve(1)
+			return a.eng.Destroy(ctx, vault, "")
+		},
+		"destroy all": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAZSwitch(t)
+			own := map[string]string{
+				filepath.Join(a.home, ".zshrc"):               "export A=1\n",
+				filepath.Join(a.home, ".kube", "config"):      "current-context: mine\n",
+				filepath.Join(a.home, ".azure", "config"):     "[core]\n",
+				filepath.Join(a.root, "az-mac-notes", "file"): "mine\n",
+			}
+			for path, body := range own {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			kube := buildWasmPlugin(t, "kubernetes", "plugins/kubernetes", []string{"kube/config", "kube/{{vault}}.config"},
+				map[string][]string{"hellod": {"api"}}, "", "", "", "")
+			for _, v := range []string{"prod", "dev"} {
+				a.addVault(v)
+				a.install(v, "kubernetes", kube)
+				if err := os.MkdirAll(filepath.Join(a.root, "az-mac", v), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.toggle("prod", true)
+			a.approve(1)
+			if got := a.eng.MacHookup("prod", "kubernetes", "on"); !strings.Contains(got, `"state":"on"`) {
+				t.Fatalf("kubernetes: %s", got)
+			}
+			there := func(path string) bool { _, err := os.Lstat(path); return err == nil }
+			link := filepath.Join(a.root, "bin", "az")
+			if !there(link) {
+				t.Fatal("az is not on")
+			}
+
+			if leave == nil {
+				a.approve(1)
+				if err := a.eng.DestroyAll(ctx, ""); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := leave(a, "prod"); err != nil {
+					t.Fatal(err)
+				}
+				if there(filepath.Join(a.root, "az-mac", "prod")) || !there(filepath.Join(a.root, "az-mac", "dev")) {
+					t.Error("not exactly prod's az folder went")
+				}
+				if raw, _ := os.ReadFile(filepath.Join(a.home, ".zshrc")); !there(link) || !strings.Contains(string(raw), "export PATH=") {
+					t.Error("az went off while dev has it")
+				}
+				if got := a.eng.MacHookup("dev", "kubernetes", "get"); !strings.Contains(got, `"state":"on"`) {
+					t.Errorf("kubectl went off while dev has it: %s", got)
+				}
+				if err := leave(a, "dev"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, path := range []string{link, filepath.Join(a.root, "az-mac"), filepath.Join(a.root, "az-terminal.json"), filepath.Join(a.home, ".kube", "config.credential-vault-original")} {
+				if there(path) {
+					t.Errorf("%s is still there", path)
+				}
+			}
+			for path, body := range own {
+				if raw, err := os.ReadFile(path); err != nil || string(raw) != body {
+					t.Errorf("%s holds %q (%v), want %q", path, raw, err, body)
+				}
+				if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+					t.Errorf("%s is not the person's file", path)
+				}
+			}
+		})
 	}
 }

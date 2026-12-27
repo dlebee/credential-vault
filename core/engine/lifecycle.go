@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -661,18 +662,50 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 			e.setPortWarnings(vault, r.ID, nil)
 		}
 	}
+	switches := e.macSwitches(vault)
 	if err := e.vaults.DestroyAfter(ctx, vault, "Destroy vault "+vault, stop); err != nil {
 		return err
 	}
+	// The vault is gone: one clean-up that fails does not stop the others.
+	var failed error
 	for _, m := range ms {
 		if err := e.dropExports(vault, m, true); err != nil {
-			return fmt.Errorf("engine: destroy %s: remove %s exports: %w", vault, m.ID, err)
+			failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: remove %s exports: %w", vault, m.ID, err))
 		}
 	}
+	e.switchesOffIfLast(vault, switches)
 	if err := e.wranglerHookupDrop(ctx, vault); err != nil {
-		return fmt.Errorf("engine: destroy %s: wrangler's settings: %w", vault, err)
+		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: wrangler's settings: %w", vault, err))
 	}
-	return nil
+	return failed
+}
+
+// macSwitches lists the plugins of vault whose "Use on this Mac" switch is
+// one for the whole Mac and goes off with the last vault that has them.
+// When the vault's plugins cannot be read it lists every such plugin.
+func (e *Engine) macSwitches(vault string) []string {
+	all := []string{"kubernetes", azPlugin}
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return all
+	}
+	return slices.DeleteFunc(all, func(id string) bool {
+		return !slices.ContainsFunc(recs, func(r installer.Record) bool { return r.ID == id })
+	})
+}
+
+// switchesOffIfLast does for a destroyed vault what Remove does for each of
+// its plugins in ids. Wrangler's switch is tied to one vault and has its own
+// (wranglerHookupDrop).
+func (e *Engine) switchesOffIfLast(vault string, ids []string) {
+	for _, id := range ids {
+		switch id {
+		case "kubernetes":
+			e.kubeHookupOffIfLast(vault)
+		case azPlugin:
+			e.azHookupOffIfLast(vault)
+		}
+	}
 }
 
 // DestroyAll removes every vault after an approval that says "Destroy all
@@ -694,8 +727,15 @@ func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 			e.stopChannels(v.Name)
 		}
 	}
+	switches := map[string][]string{}
+	for _, v := range list {
+		switches[v.Name] = e.macSwitches(v.Name)
+	}
 	if err := e.vaults.DestroyAllAfter(ctx, "Destroy all vaults", stop); err != nil {
 		return err
+	}
+	for _, v := range list {
+		e.switchesOffIfLast(v.Name, switches[v.Name])
 	}
 	if v := e.wranglerVault(); v != "" {
 		return e.wranglerHookupDrop(ctx, v)

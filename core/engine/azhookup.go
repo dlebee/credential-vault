@@ -191,9 +191,13 @@ func (e *Engine) azLeftoverOff(vault, plugin string, a azHookup) {
 	}
 }
 
-// azHookupOffIfLast turns the hookup off when Azure CLI leaves its last
-// vault, so nothing of it stays in ~/.zshrc.
+// azHookupOffIfLast removes az's own folder of a vault that Azure CLI left,
+// and turns the hookup off when that was its last vault, so nothing of it
+// stays in ~/.zshrc.
 func (e *Engine) azHookupOffIfLast(vault string) {
+	if vault != "" {
+		_ = os.RemoveAll(filepath.Join(e.root, "az-mac", vault))
+	}
 	if len(e.vaultsWith("azure-cli", vault)) > 0 {
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
@@ -73,4 +74,15 @@ func SetExportMergeWait(d time.Duration) time.Duration {
 	old := exportMergeWait
 	exportMergeWait = d
 	return old
+}
+
+// MacHookup asks for a plugin's "Use on this Mac" switch as the catalog's
+// plugin id of vault does.
+func (e *Engine) MacHookup(vault, id, op string) string {
+	req, err := protocol.NewRequest(protocol.NumberID(1), "macHookup", map[string]string{"op": op})
+	if err != nil {
+		return err.Error()
+	}
+	raw, _ := e.hostMacHookup(context.Background(), vault, id, &manifest.Manifest{ID: id, Repository: manifest.OfficialRepository}, req)
+	return string(raw)
 }
