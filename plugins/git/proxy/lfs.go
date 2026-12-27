@@ -7,7 +7,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,10 +21,6 @@ const maxLFSBatch = 8 << 20
 // maxLFSBatchRequest is the largest batch request the proxy reads when
 // pushing is off. git-lfs puts 100 objects in one, about 100 bytes each.
 const maxLFSBatchRequest = 1 << 20
-
-// channelHostRE is the Host header of a request that came in on the git
-// channel: a name or address with an optional port.
-var channelHostRE = regexp.MustCompile(`^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$`)
 
 // downloadsOnly reads a batch request to a host with pushing off and
 // refuses it (a status and a message) unless it asks for downloads. The
@@ -105,12 +100,8 @@ type lfsBatch struct {
 	// sent is the credential the proxy added; its host is the git host
 	// the request was for.
 	*sent
-	// base is where the request came in, with the host: http://<channel>/<host>.
-	base string
-}
-
-func newLFSBatch(channel string, c *sent) *lfsBatch {
-	return &lfsBatch{sent: c, base: "http://" + channel + "/" + c.host}
+	// channel is where the request came in.
+	channel channel
 }
 
 // filter replaces resp's body with the checked answer, or with a refusal
@@ -144,7 +135,7 @@ func (f *lfsBatch) filter(resp *http.Response) {
 		}
 		return
 	}
-	if !f.clean(doc) {
+	if !f.clean(doc, "") {
 		// Nothing to take out: the answer goes on byte for byte.
 		if f.carriesAny(doc) || f.carries(string(b)) {
 			f.refuse(resp, "contains the vault's token")
@@ -185,11 +176,12 @@ func decodeJSONObject(b []byte) (map[string]any, bool) {
 // the git host is pointed back at the channel without its credentials,
 // and an Authorization field that holds the proxy's credential is removed
 // wherever it is: links to other hosts, and echoes outside the actions.
-// It reports whether it changed anything.
-func (f *lfsBatch) clean(v any) (changed bool) {
+// name is what v is called in the answer, such as download. It reports
+// whether it changed anything.
+func (f *lfsBatch) clean(v any, name string) (changed bool) {
 	switch x := v.(type) {
 	case map[string]any:
-		if href, ok := x["href"].(string); ok && f.link(x, href) {
+		if href, ok := x["href"].(string); ok && f.link(x, href, name) {
 			changed = true
 		}
 		for k, c := range x {
@@ -198,13 +190,13 @@ func (f *lfsBatch) clean(v any) (changed bool) {
 				changed = true
 				continue
 			}
-			if f.clean(c) {
+			if f.clean(c, k) {
 				changed = true
 			}
 		}
 	case []any:
 		for _, c := range x {
-			if f.clean(c) {
+			if f.clean(c, "") {
 				changed = true
 			}
 		}
@@ -213,17 +205,19 @@ func (f *lfsBatch) clean(v any) (changed bool) {
 }
 
 // link rewrites one action whose href is on the git host. Links to other
-// hosts (presigned storage links) keep their href and their headers.
-func (f *lfsBatch) link(action map[string]any, href string) bool {
+// hosts (presigned storage links) keep their href and their headers. The
+// link to download an object gets a ticket, so git-lfs fetches it without
+// the local token and can be sent on to a storage host.
+func (f *lfsBatch) link(action map[string]any, href, name string) bool {
 	u, err := url.Parse(href)
-	if err != nil || !f.sameHost(u) {
+	if err != nil || !sameGitHost(u, f.host) {
 		return false
 	}
-	local := f.base + u.EscapedPath()
-	if u.RawQuery != "" {
-		local += "?" + u.RawQuery
+	if m := gitPathRE.FindStringSubmatch(u.Path); name == "download" && m != nil && isLFSObject(m[1]) {
+		action["href"] = f.channel.ticketLink(u)
+	} else {
+		action["href"] = f.channel.link(u)
 	}
-	action["href"] = local
 	if h, ok := action["header"].(map[string]any); ok {
 		for k := range h {
 			if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Proxy-Authorization") || strings.EqualFold(k, "Cookie") {
@@ -232,21 +226,6 @@ func (f *lfsBatch) link(action map[string]any, href string) bool {
 		}
 	}
 	return true
-}
-
-// sameHost reports whether u is on the git host the proxy sends to:
-// that name on the scheme's own port.
-func (f *lfsBatch) sameHost(u *url.URL) bool {
-	if !strings.EqualFold(u.Hostname(), f.host) {
-		return false
-	}
-	switch u.Scheme {
-	case "https":
-		return u.Port() == "" || u.Port() == "443"
-	case "http":
-		return u.Port() == "" || u.Port() == "80"
-	}
-	return false
 }
 
 func (f *lfsBatch) refuse(resp *http.Response, why string) {

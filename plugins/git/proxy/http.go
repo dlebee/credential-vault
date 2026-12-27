@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var gitPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/(info/refs|git-upload-pack|git-receive-pack|info/lfs/objects/batch|info/lfs/objects/[0-9a-f]{64}(?:/[0-9]+)?|gitlab-lfs/objects/[0-9a-f]{64}(?:/[0-9]+)?|info/lfs/verify|info/lfs/locks(?:/[A-Za-z0-9/_-]*)?)$`)
@@ -32,7 +33,19 @@ func gitHandler(cfg *config) http.Handler {
 }
 
 func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
-	if !localTokenOK(r.Header.Get("X-CV-Token"), cfg.store.local()) {
+	if !loopbackHostRE.MatchString(r.Host) {
+		text(w, http.StatusBadRequest, "vault: bad Host header: the vault's git address is 127.0.0.1")
+		return
+	}
+	local, now := cfg.store.local(), time.Now()
+	// ticket: a download without the local token, on a link the proxy made.
+	query, ticket := ticketQuery(r, local, now)
+	if ticket {
+		r = r.Clone(r.Context())
+		r.URL.RawQuery = query
+		ticket = len(r.Header.Values("X-CV-Token")) == 0
+	}
+	if !ticket && !localTokenOK(r.Header.Get("X-CV-Token"), local) {
 		text(w, http.StatusForbidden, "credential-vault: missing or wrong access token")
 		return
 	}
@@ -40,6 +53,10 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 	d := decide(r.Method, r.URL.Path, r.URL.Query().Get("service"), hosts)
 	if d.Code != 0 {
 		text(w, d.Code, d.Reason)
+		return
+	}
+	if ticket && !isLFSObject(d.Kind) {
+		text(w, http.StatusForbidden, "credential-vault: missing or wrong access token")
 		return
 	}
 	// Only its body says whether a batch asks for downloads or uploads.
@@ -68,16 +85,13 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 	if bearer {
 		auth = "Bearer " + token
 	}
-	// A batch answer names the follow-up requests. Those to the git host
+	// Redirects and the links of a batch answer that lead to the git host
 	// are sent back to the address this request came in on.
+	came := channel{addr: r.Host, host: d.Host, local: local, now: now}
 	added := newSent(d.Host, user, token, auth)
 	var batch *lfsBatch
 	if kind == lfsBatchKind {
-		if !channelHostRE.MatchString(r.Host) {
-			text(w, http.StatusBadRequest, "vault: bad Host header")
-			return
-		}
-		batch = newLFSBatch(r.Host, added)
+		batch = &lfsBatch{sent: added, channel: came}
 	}
 	tr := http.DefaultTransport
 	if cfg.client != nil && cfg.client.Transport != nil {
@@ -123,6 +137,9 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 				resp.ContentLength = int64(len(msg))
 				resp.Header.Set("Content-Length", strconv.Itoa(len(msg)))
 				resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
+				return nil
+			}
+			if came.redirect(resp, r.Method, d, hosts, ticket) {
 				return nil
 			}
 			if batch != nil {
@@ -179,7 +196,7 @@ func decide(method, path, service string, hosts []Host) decision {
 	}
 	// An LFS object is uploaded with PUT, on the LFS path or on the path
 	// GitLab names in its batch answers.
-	lfsObject := d.Kind != lfsBatchKind && (strings.HasPrefix(d.Kind, "info/lfs/objects/") || strings.HasPrefix(d.Kind, "gitlab-lfs/objects/"))
+	lfsObject := isLFSObject(d.Kind)
 	// Taking or releasing a lock changes the repository's locks for everyone.
 	// Listing them (GET) does not, and git-lfs asks locks/verify itself.
 	lfsLock := method == http.MethodPost && strings.HasPrefix(d.Kind, "info/lfs/locks") && d.Kind != "info/lfs/locks/verify"
@@ -188,6 +205,11 @@ func decide(method, path, service string, hosts []Host) decision {
 		d.Code, d.Reason = http.StatusForbidden, pushOff(d.Host)
 	}
 	return d
+}
+
+// isLFSObject reports whether a kind of path is one LFS object.
+func isLFSObject(kind string) bool {
+	return kind != lfsBatchKind && (strings.HasPrefix(kind, "info/lfs/objects/") || strings.HasPrefix(kind, "gitlab-lfs/objects/"))
 }
 
 func pushOff(host string) string {

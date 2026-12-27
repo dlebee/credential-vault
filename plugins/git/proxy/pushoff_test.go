@@ -155,15 +155,15 @@ func TestPushOffRefusesAnUnclearBatch(t *testing.T) {
 	}
 }
 
-// lfsClient is a repository on this machine whose origin is the test git
+// gitClient is a repository on this machine whose origin is the test git
 // host, with a temporary home and the two rules the exported config holds.
-type lfsClient struct {
+type gitClient struct {
 	t         *testing.T
 	git, work string
 	env       []string
 }
 
-func newLFSClient(t *testing.T, cfg *config, channel string) *lfsClient {
+func newLFSClient(t *testing.T, cfg *config, channel string) *gitClient {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -172,20 +172,26 @@ func newLFSClient(t *testing.T, cfg *config, channel string) *lfsClient {
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("git-lfs is not installed")
 	}
+	c := newGitClient(t, git, cfg, channel)
+	c.ok("lfs", "install", "--local")
+	return c
+}
+
+func newGitClient(t *testing.T, git string, cfg *config, channel string) *gitClient {
+	t.Helper()
 	home := t.TempDir()
-	c := &lfsClient{t: t, git: git, work: t.TempDir(), env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(home, "gitconfig"), "GIT_TERMINAL_PROMPT=0",
+	c := &gitClient{t: t, git: git, work: t.TempDir(), env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(home, "gitconfig"), "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=lab", "GIT_AUTHOR_EMAIL=lab@example.invalid", "GIT_COMMITTER_NAME=lab", "GIT_COMMITTER_EMAIL=lab@example.invalid"}}
 	global := fmt.Sprintf("[http \"%s/\"]\n\textraHeader = X-CV-Token: %s\n[url \"%s/%s/\"]\n\tinsteadOf = https://%s/\n[credential]\n\thelper =\n", channel, cfg.store.local(), channel, lfsTestHost, lfsTestHost)
 	if err := os.WriteFile(filepath.Join(home, "gitconfig"), []byte(global), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c.ok("init", "-q", "-b", "main")
-	c.ok("lfs", "install", "--local")
 	c.ok("remote", "add", "origin", "https://"+lfsTestHost+"/o/r.git")
 	return c
 }
 
-func (c *lfsClient) run(args ...string) (string, error) {
+func (c *gitClient) run(args ...string) (string, error) {
 	cmd := exec.Command(c.git, args...)
 	cmd.Dir, cmd.Env = c.work, c.env
 	out, err := cmd.CombinedOutput()
@@ -193,7 +199,7 @@ func (c *lfsClient) run(args ...string) (string, error) {
 	return string(out), err
 }
 
-func (c *lfsClient) ok(args ...string) string {
+func (c *gitClient) ok(args ...string) string {
 	c.t.Helper()
 	out, err := c.run(args...)
 	if err != nil {
@@ -204,7 +210,7 @@ func (c *lfsClient) ok(args ...string) string {
 
 // commitPointer commits a.bin as an LFS file whose content is only on the
 // git host.
-func (c *lfsClient) commitPointer(content []byte) (oid string) {
+func (c *gitClient) commitPointer(content []byte) (oid string) {
 	c.t.Helper()
 	sum := sha256.Sum256(content)
 	oid = hex.EncodeToString(sum[:])

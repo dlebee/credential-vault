@@ -44,7 +44,7 @@ func TestProxyGitHubAndDeny(t *testing.T) {
 	}
 
 	cli := unixHTTPClient(cfg.GitSocket)
-	req, _ := http.NewRequest(http.MethodGet, "http://git/github.com/acme/widgets/info/refs?service=git-upload-pack", nil)
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/github.com/acme/widgets/info/refs?service=git-upload-pack", nil)
 	req.Header.Set("X-CV-Token", status.Result.LocalToken)
 	resp, err := cli.Do(req)
 	if err != nil {
@@ -59,7 +59,7 @@ func TestProxyGitHubAndDeny(t *testing.T) {
 		t.Fatalf("body %s", body)
 	}
 
-	req, _ = http.NewRequest(http.MethodPost, "http://git/github.com/acme/widgets/git-upload-pack", strings.NewReader("0000"))
+	req, _ = http.NewRequest(http.MethodPost, "http://127.0.0.1/github.com/acme/widgets/git-upload-pack", strings.NewReader("0000"))
 	req.Header.Set("X-CV-Token", status.Result.LocalToken)
 	resp, err = cli.Do(req)
 	if err != nil {
@@ -70,7 +70,7 @@ func TestProxyGitHubAndDeny(t *testing.T) {
 		t.Fatalf("fetch status %d", resp.StatusCode)
 	}
 
-	req, _ = http.NewRequest(http.MethodGet, "http://git/github.com/acme/widgets/info/refs?service=git-receive-pack", nil)
+	req, _ = http.NewRequest(http.MethodGet, "http://127.0.0.1/github.com/acme/widgets/info/refs?service=git-receive-pack", nil)
 	req.Header.Set("X-CV-Token", status.Result.LocalToken)
 	resp, err = cli.Do(req)
 	if err != nil {
@@ -83,7 +83,7 @@ func TestProxyGitHubAndDeny(t *testing.T) {
 	}
 
 	rpc(t, cfg.ControlSocket, `{"jsonrpc":"2.0","id":5,"method":"saveHost","params":{"id":"github","push":"allowed"}}`)
-	req, _ = http.NewRequest(http.MethodGet, "http://git/github.com/acme/widgets/info/refs?service=git-receive-pack", nil)
+	req, _ = http.NewRequest(http.MethodGet, "http://127.0.0.1/github.com/acme/widgets/info/refs?service=git-receive-pack", nil)
 	req.Header.Set("X-CV-Token", status.Result.LocalToken)
 	resp, err = cli.Do(req)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestProxyGitHubAndDeny(t *testing.T) {
 		t.Fatalf("push allow status %d", resp.StatusCode)
 	}
 
-	req, _ = http.NewRequest(http.MethodGet, "http://git/gitlab.com/acme/widgets/info/refs?service=git-upload-pack", nil)
+	req, _ = http.NewRequest(http.MethodGet, "http://127.0.0.1/gitlab.com/acme/widgets/info/refs?service=git-upload-pack", nil)
 	req.Header.Set("X-CV-Token", status.Result.LocalToken)
 	resp, err = cli.Do(req)
 	if err != nil {
@@ -106,7 +106,7 @@ func TestProxyGitHubAndDeny(t *testing.T) {
 		t.Fatalf("non-matching %d %s", resp.StatusCode, miss)
 	}
 
-	req, _ = http.NewRequest(http.MethodGet, "http://git/github.com/acme/widgets/info/refs?service=git-upload-pack", nil)
+	req, _ = http.NewRequest(http.MethodGet, "http://127.0.0.1/github.com/acme/widgets/info/refs?service=git-upload-pack", nil)
 	resp, err = cli.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +137,7 @@ func TestUnauthorizedBecomesForbidden(t *testing.T) {
 	}
 	_ = json.Unmarshal(st, &status)
 	cli := unixHTTPClient(cfg.GitSocket)
-	req, _ := http.NewRequest(http.MethodGet, "http://git/github.com/acme/widgets/info/refs?service=git-upload-pack", nil)
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/github.com/acme/widgets/info/refs?service=git-upload-pack", nil)
 	req.Header.Set("X-CV-Token", status.Result.LocalToken)
 	resp, err := cli.Do(req)
 	if err != nil {
@@ -244,7 +244,7 @@ func TestProxyCloneWithProviderToken(t *testing.T) {
 	}
 	_ = json.Unmarshal(st, &status)
 	get := func() int {
-		req, _ := http.NewRequest(http.MethodGet, "http://git/github.com/acme/widgets/info/refs?service=git-upload-pack", nil)
+		req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/github.com/acme/widgets/info/refs?service=git-upload-pack", nil)
 		req.Header.Set("X-CV-Token", status.Result.LocalToken)
 		resp, err := unixHTTPClient(cfg.GitSocket).Do(req)
 		if err != nil {

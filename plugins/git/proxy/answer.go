@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -125,13 +126,18 @@ func (c *sent) inHeader(h http.Header) bool {
 
 // refuse replaces resp, headers included, with a 502 that says msg.
 func (c *sent) refuse(resp *http.Response, msg string) {
+	replaceAnswer(resp, http.StatusBadGateway, "vault: "+msg)
+}
+
+// replaceAnswer replaces resp, headers included, with a text answer.
+func replaceAnswer(resp *http.Response, code int, msg string) {
 	if resp.Body != nil {
 		_ = resp.Body.Close()
 	}
-	resp.StatusCode, resp.Status = http.StatusBadGateway, "502 Bad Gateway"
+	resp.StatusCode, resp.Status = code, strconv.Itoa(code)+" "+http.StatusText(code)
 	resp.Header = http.Header{}
 	resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
-	setBody(resp, []byte("vault: "+msg+"\n"))
+	setBody(resp, []byte(msg+"\n"))
 }
 
 // refuseAnswer refuses an answer that holds the credential.

@@ -116,6 +116,32 @@ type lfsAction struct {
 	Header map[string]string `json:"header"`
 }
 
+// plainLinks checks that every download link of actions has a ticket and
+// the address the local token is not sent to, and returns the actions
+// with those links as they would be without.
+func plainLinks(t *testing.T, px *httptest.Server, actions map[string]lfsAction) map[string]lfsAction {
+	t.Helper()
+	out := map[string]lfsAction{}
+	for name, a := range actions {
+		if name == "download" {
+			a.Href = plainLink(t, px, a.Href)
+		}
+		out[name] = a
+	}
+	return out
+}
+
+func plainLink(t *testing.T, px *httptest.Server, href string) string {
+	t.Helper()
+	at := strings.Replace(px.URL, "127.0.0.1", ticketHost, 1)
+	rest, ok := strings.CutPrefix(href, at)
+	i := strings.LastIndex(rest, ticketParam)
+	if !ok || i < 1 {
+		t.Fatalf("download link %q has no ticket", href)
+	}
+	return px.URL + rest[:i-1]
+}
+
 type lfsAnswer struct {
 	Header  map[string]string `json:"header"`
 	Objects []struct {
@@ -172,8 +198,8 @@ func TestLFSBatchSameHostActionsComeBackThroughTheChannel(t *testing.T) {
 		"upload":   {Href: local + "/info/lfs/objects/" + lfsTestOID + "/5", Header: map[string]string{"Transfer-Encoding": "chunked"}},
 		"verify":   {Href: local + "/info/lfs/verify", Header: map[string]string{"Accept": "application/vnd.git-lfs"}},
 	}
-	if !reflect.DeepEqual(got.Actions, want) {
-		t.Fatalf("actions\n got %+v\nwant %+v", got.Actions, want)
+	if plain := plainLinks(t, px, got.Actions); !reflect.DeepEqual(plain, want) {
+		t.Fatalf("actions\n got %+v\nwant %+v", plain, want)
 	}
 	if got.OID != lfsTestOID || got.Size != 5 || !strings.Contains(body, `"expires_in":3600`) || !strings.Contains(body, `"authenticated":true`) {
 		t.Fatalf("other fields changed: %s", body)
@@ -207,7 +233,7 @@ func TestLFSBatchGitLabLinks(t *testing.T) {
 		"download": {Href: local + "/gitlab-lfs/objects/" + lfsTestOID + "?download_mode=proxy", Header: map[string]string{}},
 		"upload":   {Href: local + "/gitlab-lfs/objects/" + lfsTestOID + "/5", Header: map[string]string{"Content-Type": "application/octet-stream"}},
 	}
-	if got := parseLFSAnswer(t, body).Objects[0].Actions; !reflect.DeepEqual(got, want) {
+	if got := plainLinks(t, px, parseLFSAnswer(t, body).Objects[0].Actions); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions\n got %+v\nwant %+v", got, want)
 	}
 }
@@ -290,7 +316,7 @@ func TestLFSBatchEchoOutsideActionsIsRemoved(t *testing.T) {
 	if !reflect.DeepEqual(a.Header, map[string]string{"X-Keep": "1"}) || len(a.Objects[0].Header) != 0 {
 		t.Fatalf("headers %+v %+v", a.Header, a.Objects[0].Header)
 	}
-	if !strings.Contains(body, `"href":"`+px.URL+"/"+lfsTestHost+"/o/r.git/info/lfs/objects/"+lfsTestOID+`"`) {
+	if !strings.Contains(body, `"href":"`+strings.Replace(px.URL, "127.0.0.1", ticketHost, 1)+"/"+lfsTestHost+"/o/r.git/info/lfs/objects/"+lfsTestOID+"?"+ticketParam) {
 		t.Fatalf("link not rewritten: %s", body)
 	}
 }
@@ -482,7 +508,9 @@ func TestLFSFollowUpRequestsGoThroughTheVault(t *testing.T) {
 						continue
 					}
 					href := actions[step.action].Href
-					if !strings.HasPrefix(href, px.URL+"/"+lfsTestHost+"/") {
+					if step.action == "download" {
+						plainLink(t, px, href)
+					} else if !strings.HasPrefix(href, px.URL+"/"+lfsTestHost+"/") {
 						t.Fatalf("%s link %q does not go through the channel", step.action, href)
 					}
 					resp, got := lfsDo(t, cfg, step.method, href, step.body)
@@ -561,7 +589,7 @@ func TestDecideLFSActionPaths(t *testing.T) {
 func TestLFSBatchBadHostHeader(t *testing.T) {
 	reached := false
 	cfg, px := lfsProxy(t, func(w http.ResponseWriter, r *http.Request) { reached = true }, pushDenied, lfsTestHost)
-	for _, host := range []string{"evil.example/x?", "a b", "user@127.0.0.1:1", `x"y`} {
+	for _, host := range []string{"evil.example/x?", "a b", "user@127.0.0.1:1", `x"y`, "evil.example", "127.0.0.1.evil.example:80"} {
 		req, _ := http.NewRequest(http.MethodPost, px.URL+lfsBatchPath, strings.NewReader(`{"operation":"download"}`))
 		req.Host = host
 		req.Header.Set("Content-Type", lfsJSONType)
