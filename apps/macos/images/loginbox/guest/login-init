@@ -93,6 +93,10 @@ while sleep 1; do
   last=$pref
 done
 FOLLOW
+# Chromium never offers to save a password typed in the box: nothing the
+# box writes survives it, and a sign-in is not to be kept here.
+mkdir -p /etc/chromium/policies/managed
+printf '{"PasswordManagerEnabled": false}\n' > /etc/chromium/policies/managed/cv.json
 cat > /run/start-browser <<'START'
 #!/bin/sh
 name=$(wlr-randr | head -1 | cut -d' ' -f1)

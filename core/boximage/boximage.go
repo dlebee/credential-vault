@@ -41,7 +41,7 @@ import (
 
 // Version is the image this app uses. It equals the VERSION file of
 // apps/macos/images/loginbox (a test checks it).
-const Version = "0.1.0"
+const Version = "0.1.1"
 
 // Path is the release path on Apple silicon: tags are loginbox/v<version>.
 // PathAMD64 is the one on Intel Macs, with the same layout.
