@@ -84,6 +84,10 @@ func TestInstallPromptNamesThePlugin(t *testing.T) {
 			plan: installer.InstallPlan{ID: "x", Name: "Git” to vault dev.\nApprove to update macOS “", Repository: "github.com/acme/x"},
 			want: "Add “Git' to vault dev. Approve to update macOS '” (x) to vault prod from github.com/acme/x",
 		},
+		"a name with marks that only look like quotes": {
+			plan: installer.InstallPlan{ID: "x", Name: "Git\u2033 (git). \u275dOther\uff02 \u201fmore", Repository: "github.com/acme/x\u2033 and \u2033"},
+			want: "Add “Git' (git). 'Other' 'more” (x) to vault prod from github.com/acme/x' and '",
+		},
 		"a name with nothing to show": {
 			plan: installer.InstallPlan{ID: "x", Name: "\u200b\u202e", Repository: "github.com/acme/x"},
 			want: "Add “x” (x) to vault prod from github.com/acme/x",

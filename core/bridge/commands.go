@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/engine"
@@ -20,6 +19,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/promptwords"
 	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -961,26 +961,11 @@ func installReason(plan installer.InstallPlan, optional map[string]bool) string 
 }
 
 // quotable is s made safe to show inside quotes in an approval prompt:
-// one line, nothing invisible, no quotation mark that could close ours,
-// and at most max characters.
+// one line, nothing invisible, no mark that reads as a quotation mark and
+// could close ours, and at most max characters. It is the cleaning every
+// prompt uses for words the app did not write.
 func quotable(s string, max int) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case unicode.In(r, unicode.Pi, unicode.Pf) || r == '"' || r == '„' || r == '‚' || r == '＂':
-			b.WriteRune('\'')
-		case unicode.In(r, unicode.Cf, unicode.Mn, unicode.Me):
-		case unicode.IsSpace(r) || unicode.IsControl(r) || !unicode.IsPrint(r):
-			b.WriteRune(' ')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	out := strings.Join(strings.Fields(b.String()), " ")
-	if rs := []rune(out); len(rs) > max {
-		out = strings.TrimSpace(string(rs[:max-1])) + "…"
-	}
-	return out
+	return promptwords.Name(s, max)
 }
 
 // humanFor is a duration as an approval prompt says it: "30 minutes",
