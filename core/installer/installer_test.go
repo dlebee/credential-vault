@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
+	"github.com/dlebee/credential-vault/core/device"
 	fakebio "github.com/dlebee/credential-vault/core/fakes/biometric"
 	fakereleases "github.com/dlebee/credential-vault/core/fakes/releases"
 	faketools "github.com/dlebee/credential-vault/core/fakes/toolsrc"
@@ -590,6 +591,103 @@ func TestUpdate(t *testing.T) {
 				t.Fatalf("audit = %+v", rows)
 			}
 		})
+	}
+}
+
+// Whatever an update adds is in its plan and needs an approval, even when
+// quiet updates are on: programs, files, channels, the right to ask for
+// hosts, and a tool taken from another place. A pin that moves to a newer
+// version of the same file is not another place.
+func TestUpdatePlanCarriesEverythingNew(t *testing.T) {
+	t.Parallel()
+	pin := func(version, url string) string {
+		return "tools:\n  helper:\n    version: \"" + version + "\"\n    url: \"" + url + "\"\n    sha256: \"" + strings.Repeat("cd", 32) + "\"\n"
+	}
+	const helper = "https://example.com/v1.0.0/helper-1.0.0"
+	const channel = "      raw:\n        type: unix\n"
+	for _, tt := range []struct {
+		name             string
+		v1extra, v2extra string
+		v2channel        string
+		changed          bool
+		check            func(installer.UpdateDiff) bool
+		also             string
+	}{
+		{name: "nothing", check: func(d installer.UpdateDiff) bool { return !d.Asks() }},
+		{name: "a file", v2extra: "exports:\n  - config\n  - \"{{vault}}.conf\"\n",
+			check: func(d installer.UpdateDiff) bool {
+				return reflect.DeepEqual(d.NewExports, []string{"config", "prod.conf"})
+			},
+			also: "It also adds 2 files on " + device.This},
+		{name: "a channel", v2channel: channel,
+			check: func(d installer.UpdateDiff) bool { return reflect.DeepEqual(d.NewChannels, []string{"hellod/raw"}) },
+			also:  "It also adds 1 local port or socket"},
+		{name: "dynamic", v2extra: "networkRules:\n  dynamic: true\n",
+			check: func(d installer.UpdateDiff) bool { return d.DynamicOn },
+			also:  "It also may ask for more addresses later"},
+		{name: "a pin from another place", v1extra: pin("1.0.0", helper), v2extra: pin("1.0.0", "https://files.example.org/helper-1.0.0"),
+			check: func(d installer.UpdateDiff) bool {
+				return reflect.DeepEqual(d.NewSources, []installer.ToolSource{{Name: "helper", Source: "pin", URL: "https://files.example.org/helper-1.0.0"}})
+			},
+			also: "It also gets 1 tool from another source"},
+		{name: "a newer pin from the same place", v1extra: pin("1.0.0", helper), v2extra: pin("1.1.0", "https://example.com/v1.1.0/helper-1.1.0"),
+			check: func(d installer.UpdateDiff) bool { return !d.Asks() && len(d.ChangedTools) == 1 }},
+		{name: "a changed installed copy", v1extra: "exports:\n  - config\n", v2extra: "exports:\n  - config\n", changed: true,
+			check: func(d installer.UpdateDiff) bool {
+				return reflect.DeepEqual(d.NewDaemons, []string{"hellod"}) && reflect.DeepEqual(d.NewExports, []string{"config"})
+			},
+			also: "It also adds 1 program in the vault and 1 file on " + device.This},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, true)
+			v2 := helloFiles(t, "0.2.0", tt.v2extra)
+			v2["cvplugin.yaml"] = []byte(strings.Replace(string(v2["cvplugin.yaml"]), "    channels:\n", "    channels:\n"+tt.v2channel, 1))
+			h.publishVersions(t, map[string]map[string][]byte{"v0.1.0": helloFiles(t, "0.1.0", tt.v1extra), "v0.2.0": v2})
+			src := installer.Source{Repo: portreleases.Repo{Owner: "acme", Name: "cv-hello"}, Client: h.rel, Tag: "v0.1.0"}
+			plan, err := h.ins.Plan(context.Background(), src, "prod", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.bio.Script(biometric.Approved); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.ins.Apply(context.Background(), plan, installer.Choices{}, "Add Hello 0.1.0 to vault prod."); err != nil {
+				t.Fatal(err)
+			}
+			if tt.changed {
+				installed := filepath.Join(h.root, "plugins", "prod", "hello", "0.1.0", "cvplugin.yaml")
+				if err := os.WriteFile(installed, helloFiles(t, "0.1.0", tt.v1extra+"# changed\n")["cvplugin.yaml"], 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			up, err := h.ins.Update(context.Background(), "prod", "hello")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tt.check(up.Diff) || !reflect.DeepEqual(up.Plan.Diff, up.Diff) {
+				t.Fatalf("diff = %+v, in the plan %+v", up.Diff, up.Plan.Diff)
+			}
+			if got := up.Plan.Diff.Also(); got != tt.also {
+				t.Fatalf("also = %q, want %q", got, tt.also)
+			}
+			if asks := tt.also != ""; up.NeedsApproval != asks || up.Applied == asks {
+				t.Fatalf("approval = %v, applied = %v", up.NeedsApproval, up.Applied)
+			}
+		})
+	}
+}
+
+// Everything that is new fits one sentence, each kind by its count.
+func TestUpdateDiffCountsInOneSentence(t *testing.T) {
+	d := installer.UpdateDiff{NewDaemons: []string{"a"}, NewExports: []string{"b", "c"}, NewChannels: []string{"d/e", "d/f"},
+		NewSources: []installer.ToolSource{{Name: "g"}, {Name: "h"}}, DynamicOn: true}
+	want := "It also adds 1 program in the vault, 2 files on " + device.This + " and 2 local ports or sockets, gets 2 tools from another source and may ask for more addresses later"
+	if got := d.Also(); got != want {
+		t.Fatalf("also = %q, want %q", got, want)
+	}
+	if !(installer.UpdateDiff{NewSources: d.NewSources}).Asks() {
+		t.Fatal("a tool from another source is not something new")
 	}
 }
 

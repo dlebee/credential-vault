@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 )
 
 // A sentence names a vault only with exactly its name: "vault prod2", or
@@ -71,5 +74,44 @@ func TestUpdateApprovalNamesNewAddresses(t *testing.T) {
 		if got := installText(plan, installer.Choices{}); got != want {
 			t.Errorf("%v: approval says %q, want %q", tt.names, got, want)
 		}
+	}
+}
+
+// The approval of an update says, after the addresses and tools it adds,
+// that there is more: programs, files, channels, tools from another source
+// and the right to ask for addresses. One that adds nothing says nothing.
+func TestUpdateApprovalSaysThereIsMore(t *testing.T) {
+	plan := installer.InstallPlan{ID: "kubernetes", Name: "Kubernetes", Vault: "prod", Version: "0.4.0", Replaces: "0.3.0"}
+	const base = "Update Kubernetes in vault prod from 0.3.0 to 0.4.0"
+	if got := installText(plan, installer.Choices{}); got != base {
+		t.Fatalf("approval says %q, want %q", got, base)
+	}
+	plan.Diff = installer.UpdateDiff{NewDaemons: []string{"relay"}, NewExports: []string{"a", "b"}}
+	want := base + ". It also adds 1 program in the vault and 2 files on " + device.This
+	if got := installText(plan, installer.Choices{}); got != want {
+		t.Fatalf("approval says %q, want %q", got, want)
+	}
+	plan.NewHosts, plan.NewHostNames = 1, []string{"a.example:443"}
+	want = base + ": new address a.example:443. It also adds 1 program in the vault and 2 files on " + device.This
+	if got := installText(plan, installer.Choices{}); got != want {
+		t.Fatalf("approval says %q, want %q", got, want)
+	}
+}
+
+// Long addresses do not push the counts out of the approval, nor make it
+// longer than an approval may be: fewer addresses are named instead.
+func TestUpdateApprovalFits(t *testing.T) {
+	plan := installer.InstallPlan{ID: "hello", Name: strings.Repeat("n", 80), Vault: strings.Repeat("v", 32), Version: "0.2.0", Replaces: "0.1.0", InstalledChanged: true}
+	for _, c := range "abcd" {
+		plan.NewHostNames = append(plan.NewHostNames, strings.Repeat(string(c), 60)+".example:443")
+	}
+	plan.NewHosts = len(plan.NewHostNames)
+	plan.Diff = installer.UpdateDiff{NewDaemons: []string{"relay"}}
+	got := installText(plan, installer.Choices{})
+	if n := utf8.RuneCountInString(got); n > biometric.MaxReasonLen {
+		t.Fatalf("%d characters: %q", n, got)
+	}
+	if !strings.Contains(got, "4 new addresses") && !strings.Contains(got, "more") || !strings.HasSuffix(got, ". It also adds 1 program in the vault") {
+		t.Fatalf("approval says %q", got)
 	}
 }

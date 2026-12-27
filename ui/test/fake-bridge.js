@@ -429,23 +429,23 @@ export function createFakeBridge(overrides = {}) {
         if (args.now && state.checkError) throw new Error(state.checkError);
         return { update: !!state.newerRelease };
       case "plugin.update": {
-        // As the bridge: an update that adds hosts or tools changes nothing
+        // As the bridge: an update that asks for anything new changes nothing
         // on the first call and answers with a planId; the second call,
         // with that planId, applies it.
-        const asks = state.updateAsks || { newHosts: [], newTools: [] };
-        const adds = (asks.newHosts || []).length + (asks.newTools || []).length > 0;
+        const asks = { newHosts: [], newTools: [], newDaemons: [], newExports: [], newChannels: [], newSources: [], dynamic: false, ...state.updateAsks };
+        const adds = asks.dynamic || Object.values(asks).some((v) => Array.isArray(v) && v.length > 0);
         if (args.planId) {
           if (args.planId !== state.updatePlan) throw new Error("unknown plan");
           state.updatePlan = "";
         } else if (adds) {
           state.updatePlan = "plan-" + args.vault + "-" + args.plugin;
-          return { updated: false, newHosts: asks.newHosts || [], newTools: asks.newTools || [], planId: state.updatePlan, version: "9.9.9" };
+          return { ...asks, updated: false, planId: state.updatePlan, version: "9.9.9" };
         }
         state.updated = (state.updated || []).concat(args.vault + "/" + args.plugin);
         for (const p of state.plugins[args.vault] || []) {
           if (p.ID === args.plugin) delete p.Notice;
         }
-        return { updated: true, newHosts: asks.newHosts || [], newTools: asks.newTools || [] };
+        return { ...asks, updated: true };
       }
       case "plugin.view":
         return { view: state.views[args.plugin] || { stack: [{ text: { value: "plugin is not running" } }] } };

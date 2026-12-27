@@ -1055,6 +1055,32 @@ describe("screens", () => {
     expect(bridge.state.updated || []).toHaveLength(0);
   });
 
+  it.each([
+    ["a daemon", { newDaemons: ["relay"] }, "New daemons, which run in the vault: relay"],
+    ["a file", { newExports: ["prod/config"] }, "New files it makes on your Mac: ~/.cv/exports/kubernetes/prod/config"],
+    ["a channel", { newChannels: ["kubed/raw"] }, "New local ports or sockets: kubed/raw"],
+    ["asking for hosts later", { dynamic: true }, "May ask for your approval to reach more hosts later."],
+    [
+      "a tool from another source",
+      { newSources: [{ name: "kubectl", source: "pin", url: "https://files.example.com/kubectl" }, { name: "k9s", source: "github:acme/k9s" }] },
+      "Tools from another source: kubectl from pin (https://files.example.com/kubectl), k9s from github:acme/k9s",
+    ],
+  ])("shows an update that adds only %s before anything is applied", async (_what, asks, want) => {
+    const bridge = createFakeBridge();
+    bridge.state.newerRelease = true;
+    bridge.state.updateAsks = asks;
+    const { root } = await mount("#/DVault/prod", bridge);
+    const button = (where) => [...root.querySelectorAll(where + "button")].find((b) => b.textContent.startsWith("Update"));
+    await waitFor(() => button(""));
+    button("").click();
+    await waitFor(() => text(root).includes("This update asks for:"));
+    expect(text(root.querySelector("[role=dialog]"))).toContain(want);
+    expect(bridge.state.updated || []).toHaveLength(0);
+    button("[role=dialog] ").click();
+    await waitFor(() => (bridge.state.updated || []).length);
+    expect(bridge.state.updated).toEqual(["prod/kubernetes"]);
+  });
+
   it("shows an app notice on a plugin that needs an update, with an Update button", async () => {
     const bridge = createFakeBridge();
     const msg = "Update Git: this version of Credential Vault needs Git 0.2.0 or newer to set up git on this Mac.";

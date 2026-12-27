@@ -1,9 +1,11 @@
 package bridge_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/core/vaults"
@@ -304,5 +306,56 @@ func TestQuietUpdateIsOneCall(t *testing.T) {
 	stub.mu.Unlock()
 	if n != 0 {
 		t.Fatal("a written update was installed again")
+	}
+}
+
+// An update that adds no address and no tool is still shown before
+// anything is asked when it adds something else, whatever that is.
+func TestUpdateShowsEveryKindOfNew(t *testing.T) {
+	for name, c := range map[string]struct {
+		diff installer.UpdateDiff
+		key  string
+		want string
+		asks string
+	}{
+		"daemon":  {installer.UpdateDiff{NewDaemons: []string{"relay"}}, "newDaemons", `["relay"]`, "adds 1 program in the vault"},
+		"file":    {installer.UpdateDiff{NewExports: []string{"config"}}, "newExports", `["config"]`, "adds 1 file on " + device.This},
+		"channel": {installer.UpdateDiff{NewChannels: []string{"proxy/raw"}}, "newChannels", `["proxy/raw"]`, "adds 1 local port or socket"},
+		"dynamic": {installer.UpdateDiff{DynamicOn: true}, "dynamic", `true`, "may ask for more addresses later"},
+		"source": {installer.UpdateDiff{NewSources: []installer.ToolSource{{Name: "git", Source: "pin", URL: "https://files.example.com/git"}}},
+			"newSources", `[{"name":"git","source":"pin","url":"https://files.example.com/git"}]`, "gets 1 tool from another source"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := newStub()
+			stub.installed = []installer.Record{{ID: "git", Version: "0.1.0"}}
+			stub.update = updateOf("0.2.0", nil, nil)
+			stub.update.Diff = c.diff
+			_, mem := startBridge(t, stub)
+			got := call(t, mem, "u1", "plugin.update", `{"vault":"prod","plugin":"git"}`)
+			res, _ := got["result"].(map[string]any)
+			planID, _ := res["planId"].(string)
+			if got["ok"] != true || res["updated"] != false || planID == "" {
+				t.Fatalf("first answer: %v", got)
+			}
+			if shown, _ := json.Marshal(res[c.key]); string(shown) != c.want {
+				t.Fatalf("%s = %s, want %s", c.key, shown, c.want)
+			}
+			stub.mu.Lock()
+			n := len(stub.applied)
+			stub.mu.Unlock()
+			if n != 0 {
+				t.Fatal("the update was applied before what is new was shown")
+			}
+			got = call(t, mem, "u2", "plugin.update", `{"vault":"prod","plugin":"git","planId":"`+planID+`"}`)
+			if got["ok"] != true || got["result"].(map[string]any)["updated"] != true {
+				t.Fatalf("second call: %v", got)
+			}
+			stub.mu.Lock()
+			reason := stub.installReason
+			stub.mu.Unlock()
+			if want := "Update git in vault prod. It also " + c.asks; reason != want {
+				t.Fatalf("asked %q, want %q", reason, want)
+			}
+		})
 	}
 }

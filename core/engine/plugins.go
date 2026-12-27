@@ -12,10 +12,12 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -242,24 +244,7 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 		from = " from " + promptName(plan.Repository)
 	}
 	if plan.Replaces != "" {
-		// An update comes from where the plugin was installed from.
-		text := fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
-		var adds []string
-		if plan.InstalledChanged {
-			// What is installed could not be compared with: everything
-			// the new version asks for is counted.
-			adds = append(adds, "the installed copy was changed on "+device.This)
-		}
-		if plan.NewHosts > 0 {
-			adds = append(adds, newAddresses(plan.NewHosts, plan.NewHostNames))
-		}
-		if plan.NewTools > 0 {
-			adds = append(adds, countOf(plan.NewTools, "new tool", "new tools"))
-		}
-		if len(adds) > 0 {
-			text += ": " + strings.Join(adds, ", ")
-		}
-		return text
+		return updateText(plan, label)
 	}
 	text := fmt.Sprintf("Add %s %s to vault %s%s", label, plan.Version, plan.Vault, from)
 	// One approval covers the plugin and the optional tools chosen with
@@ -277,18 +262,52 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 	return text
 }
 
+// updateText is the approval sentence of an update: what it adds, with up
+// to namedAddresses addresses by name, then in counts whatever else is
+// new. When all of it is longer than an approval may be, fewer addresses
+// are named, so the counts are never what is left out. An update comes
+// from where the plugin was installed from, so that is not said again.
+func updateText(plan installer.InstallPlan, label string) string {
+	var text string
+	for named := namedAddresses; named >= 0; named-- {
+		text = fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
+		var adds []string
+		if plan.InstalledChanged {
+			// What is installed could not be compared with: everything
+			// the new version asks for is counted.
+			adds = append(adds, "the installed copy was changed on "+device.This)
+		}
+		if plan.NewHosts > 0 {
+			adds = append(adds, newAddresses(plan.NewHosts, plan.NewHostNames, named))
+		}
+		if plan.NewTools > 0 {
+			adds = append(adds, countOf(plan.NewTools, "new tool", "new tools"))
+		}
+		if len(adds) > 0 {
+			text += ": " + strings.Join(adds, ", ")
+		}
+		if also := plan.Diff.Also(); also != "" {
+			text += ". " + also
+		}
+		if utf8.RuneCountInString(text) <= biometric.MaxReasonLen {
+			break
+		}
+	}
+	return text
+}
+
 // namedAddresses is how many new addresses an update's approval names
 // before it says "and N more".
 const namedAddresses = 3
 
-// newAddresses says which addresses an update adds: up to namedAddresses
-// by name, then how many more. The names come from the new release's
+// newAddresses says which addresses an update adds: up to named of
+// them, then how many more. The names come from the new release's
 // manifest and are cleaned like every other word of a plugin's. Without
 // names it gives the count alone.
-func newAddresses(n int, names []string) string {
+func newAddresses(n int, names []string, named int) string {
 	var shown []string
 	for _, name := range names {
-		if len(shown) == namedAddresses {
+		if len(shown) == named {
 			break
 		}
 		if name = promptName(name); name != "" {

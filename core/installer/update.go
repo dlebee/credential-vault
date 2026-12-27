@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/resolver"
@@ -16,9 +18,10 @@ import (
 // UpdateDiff is what an update adds on top of the installed plugin.
 //
 // Asks is true when the update adds a host, a tool, a daemon, a channel,
-// or an export, or turns dynamic rules on. A newer build of a tool that
-// was already locked is ChangedTools and does not by itself count as
-// something new. Removed hosts and tools are applied but are not "new".
+// or an export, turns dynamic rules on, or takes a tool from another
+// source. A newer build of a tool that was already locked, from the same
+// source, is ChangedTools and does not by itself count as something new.
+// Removed hosts and tools are applied but are not "new".
 type UpdateDiff struct {
 	// NewHosts are static hosts the new release adds, sorted.
 	NewHosts []string
@@ -26,6 +29,9 @@ type UpdateDiff struct {
 	NewTools []resolver.Locked
 	// ChangedTools are tools whose locked file moved, sorted by name.
 	ChangedTools []resolver.ToolChange
+	// NewSources are tools that were already locked and now come from
+	// somewhere else, sorted by name.
+	NewSources []ToolSource
 	// DynamicOn is true when the installed plugin could not ask for
 	// hosts and the new release sets networkRules.dynamic.
 	DynamicOn bool
@@ -39,12 +45,68 @@ type UpdateDiff struct {
 	NewChannels []string
 }
 
+// ToolSource is where an update takes a tool from.
+type ToolSource struct {
+	// Name is the tool.
+	Name string
+	// Source is who vouches for the file, as in PlannedTool.
+	Source string
+	// URL is the address of a pinned file. Empty for every other source.
+	URL string
+}
+
+// Also says in counts what the update adds apart from addresses and
+// tools, as a sentence of the approval without its full stop. It is empty
+// when there is nothing more to say. It holds none of the plugin's words.
+func (d UpdateDiff) Also() string {
+	var adds, says []string
+	if n := len(d.NewDaemons); n > 0 {
+		adds = append(adds, countOf(n, "program", "programs")+" in the vault")
+	}
+	if n := len(d.NewExports); n > 0 {
+		adds = append(adds, countOf(n, "file", "files")+" on "+device.This)
+	}
+	if n := len(d.NewChannels); n > 0 {
+		adds = append(adds, countOf(n, "local port or socket", "local ports or sockets"))
+	}
+	if len(adds) > 0 {
+		says = append(says, "adds "+listOf(adds))
+	}
+	if n := len(d.NewSources); n > 0 {
+		says = append(says, "gets "+countOf(n, "tool", "tools")+" from another source")
+	}
+	if d.DynamicOn {
+		says = append(says, "may ask for more addresses later")
+	}
+	if len(says) == 0 {
+		return ""
+	}
+	return "It also " + listOf(says)
+}
+
+func countOf(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
+
+// listOf joins parts as "a", "a and b", or "a, b and c".
+func listOf(parts []string) string {
+	last := len(parts) - 1
+	if last < 1 {
+		return strings.Join(parts, "")
+	}
+	return strings.Join(parts[:last], ", ") + " and " + parts[last]
+}
+
 // Asks reports whether the update asks for something the installed
 // plugin did not have. QuietUpdates may skip the prompt only when this
 // is false.
 func (d UpdateDiff) Asks() bool {
 	return len(d.NewHosts) > 0 || len(d.NewTools) > 0 || d.DynamicOn ||
-		len(d.NewDaemons) > 0 || len(d.NewExports) > 0 || len(d.NewChannels) > 0
+		len(d.NewDaemons) > 0 || len(d.NewExports) > 0 || len(d.NewChannels) > 0 ||
+		len(d.NewSources) > 0
 }
 
 // Update is the result of planning the newest release of an installed plugin.
@@ -199,6 +261,7 @@ func (ins *Installer) Update(ctx context.Context, vault, id string) (Update, err
 
 	plan.NewHosts, plan.NewTools = len(diff.NewHosts), len(diff.NewTools)
 	plan.NewHostNames = append([]string(nil), diff.NewHosts...)
+	plan.Diff = diff
 	up := Update{Plan: plan, Diff: diff}
 	if diff.Asks() || !ins.quiet || installed == copyChanged {
 		up.NeedsApproval = true
@@ -264,6 +327,7 @@ func diffRelease(oldM, newM *manifest.Manifest, oldLock, newLock resolver.Lock, 
 		NewDaemons:   addedNames(daemonNames(oldM), daemonNames(newM)),
 		NewExports:   addedNames(oldExports, newExports),
 		NewChannels:  addedChannels(oldM, newM),
+		NewSources:   movedSources(oldM, newM, oldLock, newLock),
 	}
 	if diff.NewTools == nil {
 		diff.NewTools = []resolver.Locked{}
@@ -277,6 +341,40 @@ func diffRelease(oldM, newM *manifest.Manifest, oldLock, newLock resolver.Lock, 
 		len(addedChannels(newM, oldM)) > 0 ||
 		(dynamicOf(oldM) && !dynamicOf(newM))
 	return diff, removed, nil
+}
+
+// movedSources are the tools of both locks that the new manifest takes
+// from another place: another from, another url, or another party that
+// vouches for the file. A tool the old lock did not have is a new tool.
+func movedSources(oldM, newM *manifest.Manifest, oldLock, newLock resolver.Lock) []ToolSource {
+	old := map[string]resolver.Locked{}
+	for _, tool := range oldLock.Tools {
+		old[tool.Name] = tool
+	}
+	out := []ToolSource{}
+	for _, tool := range newLock.Tools {
+		was, ok := old[tool.Name]
+		if !ok || (was.VerifiedBy == tool.VerifiedBy && sourceOf(oldM.Tools[tool.Name]) == sourceOf(newM.Tools[tool.Name])) {
+			continue
+		}
+		src := ToolSource{Name: tool.Name, Source: tool.VerifiedBy}
+		if newM.Tools[tool.Name].URL != "" {
+			src.URL = tool.URL
+		}
+		out = append(out, src)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// sourceOf is where the manifest takes a tool from. The version is left
+// out of a url, so a pin that only moves to a newer version of the same
+// file keeps its source.
+func sourceOf(t manifest.Tool) string {
+	if t.URL == "" {
+		return strings.TrimSpace(t.From)
+	}
+	return strings.ReplaceAll(t.URL, strings.TrimPrefix(t.Version, "v"), "{version}")
 }
 
 func addedHosts(old, new []string) []string {

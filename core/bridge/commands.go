@@ -819,7 +819,7 @@ func (b *Bridge) pluginRemove(ctx context.Context, args json.RawMessage) (any, e
 }
 
 // pluginUpdate updates an installed plugin to its newest release. An
-// update that adds network addresses or tools takes two calls: the first
+// update that asks for anything new takes two calls: the first
 // reads the release and answers with what is new, changing nothing; the
 // second, with the planId of that answer, applies exactly the release that
 // was shown, after an approval that says how much is new.
@@ -844,29 +844,24 @@ func (b *Bridge) pluginUpdate(ctx context.Context, args json.RawMessage) (any, e
 	up, err := b.core.Update(ctx, a.Vault, a.Plugin)
 	if err != nil {
 		if errors.Is(err, installer.ErrCurrent) {
-			return updateResult{Updated: false, NewHosts: []string{}, NewTools: []string{}}, nil
+			return updateView(installer.Update{}), nil
 		}
 		return nil, err
 	}
-	hosts := append([]string{}, up.Diff.NewHosts...)
-	tools := make([]string, 0, len(up.Diff.NewTools))
-	for _, t := range up.Diff.NewTools {
-		tools = append(tools, t.Name)
-	}
-	res := updateResult{NewHosts: hosts, NewTools: tools, Version: up.Plan.Version}
+	res := updateView(up)
 	switch {
 	case up.Applied:
 		res.Updated = true
 	case !up.NeedsApproval:
-	case len(hosts) > 0 || len(tools) > 0:
+	case up.Diff.Asks():
 		// Nothing is asked until the person has seen what is new.
-		id, err := b.storeUpdate(shownUpdate{plan: up.Plan, hosts: hosts, tools: tools})
+		id, err := b.storeUpdate(shownUpdate{plan: up.Plan, diff: up.Diff, res: res})
 		if err != nil {
 			return nil, err
 		}
 		res.PlanID = id
 	default:
-		if err := b.core.Install(ctx, up.Plan, installer.Choices{}, updateReason(a.Plugin, a.Vault, 0, 0)); err != nil {
+		if err := b.core.Install(ctx, up.Plan, installer.Choices{}, updateReason(a.Plugin, a.Vault, up.Diff)); err != nil {
 			return nil, mapApprove(err)
 		}
 		res.Updated = true
@@ -874,8 +869,8 @@ func (b *Bridge) pluginUpdate(ctx context.Context, args json.RawMessage) (any, e
 	return res, nil
 }
 
-// applyShownUpdate is the second call of an update that adds hosts or
-// tools. The plan is the one the first call read: a release published
+// applyShownUpdate is the second call of an update that asks for
+// something new. The plan is the one the first call read: a release published
 // since is not installed in its place.
 func (b *Bridge) applyShownUpdate(ctx context.Context, a updateArgs) (any, error) {
 	up, err := b.takeUpdate(a.PlanID)
@@ -899,16 +894,41 @@ func (b *Bridge) applyShownUpdate(ctx context.Context, a updateArgs) (any, error
 	if current == "" || current != up.plan.Replaces {
 		return nil, errf("This plugin changed since the update was shown. Check for the update again.")
 	}
-	reason := updateReason(a.Plugin, a.Vault, len(up.hosts), len(up.tools))
+	reason := updateReason(a.Plugin, a.Vault, up.diff)
 	if err := b.core.Install(ctx, up.plan, installer.Choices{}, reason); err != nil {
 		return nil, mapApprove(err)
 	}
-	return updateResult{Updated: true, NewHosts: up.hosts, NewTools: up.tools, Version: up.plan.Version}, nil
+	res := up.res
+	res.Updated = true
+	return res, nil
+}
+
+// updateView is the answer for up, with everything it adds.
+func updateView(up installer.Update) updateResult {
+	d := up.Diff
+	res := updateResult{
+		NewHosts:    append([]string{}, d.NewHosts...),
+		NewTools:    make([]string, 0, len(d.NewTools)),
+		NewDaemons:  append([]string{}, d.NewDaemons...),
+		NewExports:  append([]string{}, d.NewExports...),
+		NewChannels: append([]string{}, d.NewChannels...),
+		NewSources:  make([]updateSource, 0, len(d.NewSources)),
+		Dynamic:     d.DynamicOn,
+		Version:     up.Plan.Version,
+	}
+	for _, t := range d.NewTools {
+		res.NewTools = append(res.NewTools, t.Name)
+	}
+	for _, s := range d.NewSources {
+		res.NewSources = append(res.NewSources, updateSource{Name: s.Name, Source: s.Source, URL: s.URL})
+	}
+	return res
 }
 
 // updateReason is the approval text of an update. It says how many
-// network addresses and tools the update adds.
-func updateReason(plugin, vault string, hosts, tools int) string {
+// network addresses and tools the update adds, then what else is new.
+func updateReason(plugin, vault string, diff installer.UpdateDiff) string {
+	hosts, tools := len(diff.NewHosts), len(diff.NewTools)
 	reason := "Update " + plugin + " in vault " + vault
 	var adds []string
 	if hosts > 0 {
@@ -919,6 +939,9 @@ func updateReason(plugin, vault string, hosts, tools int) string {
 	}
 	if len(adds) > 0 {
 		reason += ": " + strings.Join(adds, ", ")
+	}
+	if also := diff.Also(); also != "" {
+		reason += ". " + also
 	}
 	return reason
 }

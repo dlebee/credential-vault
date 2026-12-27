@@ -586,8 +586,10 @@ func (b *Bridge) storePlan(plan installer.InstallPlan) (string, error) {
 // shownUpdate is an update the page was told about and has not applied:
 // the release that was read and what it adds.
 type shownUpdate struct {
-	plan         installer.InstallPlan
-	hosts, tools []string
+	plan installer.InstallPlan
+	diff installer.UpdateDiff
+	// res is the answer that showed what is new.
+	res updateResult
 }
 
 func (b *Bridge) storeUpdate(up shownUpdate) (string, error) {

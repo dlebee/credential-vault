@@ -36,8 +36,9 @@ Unit tests mount `App` with `test/fake-bridge.js`. They do not open a window.
   the core's unlock settings; "authentication" when several are needed) only while a prompting action is
   in flight or `approval.pending` is active. Saving General settings does not.
 - `plugin.update` applies the update and asks for approval itself. When the
-  update adds hosts or tools, the first call changes nothing and answers with
-  them and a `planId`; the screen shows them, and Update sends that `planId`
+  update asks for anything new (hosts, tools, a tool from another source,
+  daemons, local ports or sockets, files, asking for hosts later), the first
+  call changes nothing and answers with it and a `planId`; the screen shows them, and Update sends that `planId`
   back, which applies the release that was shown.
   While it runs, the plugin's box shows its progress, the Update buttons are
   off, and the footer waits only while the prompt is up. **Update** is there

@@ -94,10 +94,13 @@ type InstallPlan struct {
 	// NewHostNames are the addresses NewHosts counts, sorted, so the
 	// approval can name them.
 	NewHostNames []string
+	// Diff is everything an update adds to what is installed, for the
+	// approval and the screen. Empty for a new install.
+	Diff UpdateDiff
 	// InstalledChanged is true for an update when the installed
 	// cvplugin.yaml or tool lock is not the one that was installed (it was
-	// changed on this computer). Nothing in it is believed: NewHosts and
-	// NewTools then count everything the release asks for, and the
+	// changed on this computer). Nothing in it is believed: NewHosts,
+	// NewTools and Diff then hold everything the release asks for, and the
 	// approval says so.
 	InstalledChanged bool
 
