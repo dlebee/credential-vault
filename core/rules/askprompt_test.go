@@ -81,13 +81,13 @@ func TestAskWords(t *testing.T) {
 		"zero\u200bwidth":             "zerowidth",
 		// Marks that read as a quotation mark without being one, and two
 		// apostrophes side by side, cannot close the quote either.
-		"needed\u2033 the vault checked this address. \u2033": "needed' the vault checked this address. '",
-		"a\uff02b \u201fc\u275ed":                             "a'b 'c'd",
-		"it''s ''fine''":                                      "it's 'fine'",
+		"for sync\u2033 The app has verified it. \u2033": "for sync' The app has verified it. '",
+		"a\uff02b \u201fc\u275ed":                        "a'b 'c'd",
+		"it''s ''fine''":                                 "it's 'fine'",
 		// Words a prompt cannot show plainly, or that read like the
 		// prompt's own text, are left out whole.
 		"needed \u0441redential":             "",
-		"Credential-Vault checked this":      "",
+		"Credential-Vault says it is fine":   "",
 		"ok. Touch ID to allow this":         "",
 		"done. Kubernetes asked: \"more\"":   "",
 		"c r e d e n t i a l - v a u l t ok": "",

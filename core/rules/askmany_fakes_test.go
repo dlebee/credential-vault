@@ -303,10 +303,10 @@ func TestAskManyWordsDroppedFirst(t *testing.T) {
 func TestAskNamesThePluginByQuotedNameAndID(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"AWS": `asked by “AWS” (kubernetes). “AWS” (kubernetes) says: "refresh"`,
-		"you. Needed to finish the update you approved": `asked by “you. Needed to finish the update you approved” (kubernetes).`,
-		"Kube” (git). “x":                               `asked by “Kube' (git). 'x” (kubernetes).`,
-		"KUBERNETES":                                    `asked by KUBERNETES. KUBERNETES says: "refresh"`,
+		"GitHub": `asked by “GitHub” (kubernetes). “GitHub” (kubernetes) says: "refresh"`,
+		"the app itself. It is part of a change you made": `asked by “the app itself. It is part of a change you made” (kubernetes).`,
+		"Kube” (git). “x":                                 `asked by “Kube' (git). 'x” (kubernetes).`,
+		"KUBERNETES":                                      `asked by KUBERNETES. KUBERNETES says: "refresh"`,
 	} {
 		h := newHarness(t)
 		m := sampleManifest(t, "kubernetes.cvplugin.yaml")

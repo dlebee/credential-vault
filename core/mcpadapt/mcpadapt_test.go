@@ -11,6 +11,7 @@ import (
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/fido2"
 	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/core/vaults"
 )
@@ -28,8 +29,8 @@ func TestUnlockErrorGoesByTheErrorNotItsText(t *testing.T) {
 		"touch id timed out":       {fmt.Errorf("vaults: approval %s: %w", biometric.TimedOut, vaults.ErrNotApproved), mcp.ErrTimeout},
 		"key store prompt ran out": {fmt.Errorf("vaults: unlock prod: %w (timedout)", vaults.ErrNotApproved), mcp.ErrTimeout},
 		"key store prompt refused": {fmt.Errorf("vaults: unlock prod: %w (cancelled)", vaults.ErrNotApproved), mcp.ErrDenied},
-		"key not touched":          {fmt.Errorf("vaults: unlock prod: %w: %w", vaults.ErrNotApproved, errors.New("fido2: the key was not touched")), mcp.ErrDenied},
-		"declined on the key":      {fmt.Errorf("unlock: %w: %w", vaults.ErrChosenMethod, fmt.Errorf("%w: declined on the security key", vaults.ErrRuleNotMet)), mcp.ErrDenied},
+		"key not touched":          {fmt.Errorf("vaults: unlock prod: %w: %w", vaults.ErrNotApproved, fido2.ErrNotTouched), mcp.ErrDenied},
+		"declined on the key":      {fmt.Errorf("unlock: %w: %w", vaults.ErrChosenMethod, fmt.Errorf("%w: %w", vaults.ErrRuleNotMet, fido2.ErrDeclined)), mcp.ErrDenied},
 		"rule not met":             {fmt.Errorf("unlock: %w", vaults.ErrRuleNotMet), mcp.ErrDenied},
 		"another unlock under way": {engine.ErrUnlockInProgress, mcp.ErrBusy},
 		"the person took over":     {fmt.Errorf("x: %w", engine.ErrSuperseded), mcp.ErrBusy},
@@ -55,7 +56,7 @@ func TestUnlockErrorGoesByTheErrorNotItsText(t *testing.T) {
 	if got := ExtendError(fmt.Errorf("vaults: extend prod: %w", vaults.ErrLocked)); !errors.Is(got, mcp.ErrLocked) {
 		t.Fatalf("locked: %v", got)
 	}
-	if got := ExtendError(fmt.Errorf("vaults: extend prod: %w: %w", vaults.ErrNotApproved, errors.New("fido2: declined on the security key"))); !errors.Is(got, mcp.ErrDenied) {
+	if got := ExtendError(fmt.Errorf("vaults: extend prod: %w: %w", vaults.ErrNotApproved, fido2.ErrDeclined)); !errors.Is(got, mcp.ErrDenied) {
 		t.Fatalf("declined extension: %v", got)
 	}
 }
@@ -68,7 +69,7 @@ func TestRuleError(t *testing.T) {
 		"blocked":   {fmt.Errorf("rules: add: %w", rules.ErrBlocked), mcp.ErrRuleBlocked},
 		"declined":  {fmt.Errorf("rules: approval cancelled: %w", rules.ErrNotApproved), mcp.ErrDenied},
 		"timed out": {fmt.Errorf("rules: approval %s: %w", biometric.TimedOut, rules.ErrNotApproved), mcp.ErrTimeout},
-		"key":       {fmt.Errorf("rules: %w: fido2: the key was not touched", vaults.ErrNotApproved), mcp.ErrDenied},
+		"key":       {fmt.Errorf("rules: %w: %w", vaults.ErrNotApproved, fido2.ErrNotTouched), mcp.ErrDenied},
 	} {
 		if got := RuleError(c.err); !errors.Is(got, c.want) {
 			t.Errorf("%s: %v, want %v", name, got, c.want)

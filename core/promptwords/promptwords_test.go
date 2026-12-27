@@ -59,8 +59,8 @@ func TestLabel(t *testing.T) {
 		{"", "azure-cli", "azure-cli"},
 		{"\u200b", "azure-cli", "azure-cli"},
 		{"Kubernetes", "kubernetes", "Kubernetes"},
-		{"AWS", "evil", "“AWS” (evil)"},
-		{"x” (aws). “y", "evil", "“x' (aws). 'y” (evil)"},
+		{"GitHub", "other", "“GitHub” (other)"},
+		{"x” (git). “y", "other", "“x' (git). 'y” (other)"},
 	} {
 		if got := Label(c.name, c.id, 60); got != c.want {
 			t.Errorf("Label(%q, %q) = %q, want %q", c.name, c.id, got, c.want)
