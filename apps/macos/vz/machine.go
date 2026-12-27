@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"sync"
@@ -108,11 +109,7 @@ func (m *Machine) boot(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("vz: images: %w", err)
 	}
-	made, err := ensureDisk(m.spec.DiskPath, m.cfg.diskBytes())
-	if err != nil {
-		return fmt.Errorf("vz: disk: %w", err)
-	}
-	isNew, err := noteNewDisk(m.spec.DiskPath, made)
+	isNew, err := ensureDisk(m.spec.DiskPath, m.cfg.diskBytes())
 	if err != nil {
 		return fmt.Errorf("vz: disk: %w", err)
 	}
@@ -135,11 +132,13 @@ func (m *Machine) boot(ctx context.Context) error {
 		}
 		m.resetBoot()
 	}
-	// The mark goes only when this start saw the disk open with the key
+	// The marks change only when this start saw the disk open with the key
 	// it sent. A guest that only says its disk is open has not shown
 	// that the first unlock finished.
 	if opened {
-		clearNewDisk(m.spec.DiskPath)
+		if err := noteUsedDisk(m.spec.DiskPath); err != nil {
+			log.Printf("vz: disk: %v", err) // the vault is open; the next start tries again
+		}
 	}
 	m.closeSerialIn()
 	return nil

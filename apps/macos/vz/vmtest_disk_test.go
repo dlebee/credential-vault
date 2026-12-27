@@ -103,6 +103,28 @@ func TestVaultDiskFormatsOnceAndReopens(t *testing.T) {
 	if !bytes.Equal(before, headerOf(t, dir)) {
 		t.Fatal("the header changed after a wrong key")
 	}
+
+	// Without its file the used vault stays locked and nothing is made in
+	// its place. With the file back it opens.
+	disk := filepath.Join(dir, "disk.img")
+	if err := os.Rename(disk, disk+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startDisk(t, dir, bytes.Clone(key)); err == nil || !strings.Contains(err.Error(), "missing or empty") {
+		t.Fatalf("start without the disk: %v", err)
+	}
+	if _, err := os.Stat(disk); !os.IsNotExist(err) {
+		t.Fatalf("a disk was made in place of the missing one: %v", err)
+	}
+	if err := os.Rename(disk+".away", disk); err != nil {
+		t.Fatal(err)
+	}
+	m, err = startDisk(t, dir, bytes.Clone(key))
+	if err != nil {
+		dumpConsole(t, dir)
+		t.Fatalf("with the disk back: %v", err)
+	}
+	stopDisk(t, m)
 }
 
 func headerOf(t *testing.T, dir string) []byte {

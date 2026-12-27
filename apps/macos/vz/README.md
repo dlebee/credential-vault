@@ -30,9 +30,10 @@ err = m.Start(ctx)
 op `guest/agent` expects. The key is not written on the kernel command line.
 The machine's copy of the key and the line it was sent in are wiped as soon
 as the delivery returns, whether or not the guest took it. `"new":true` is
-added from the start that made the disk until an unlock has finished (a
+added from the start that makes the disk until an unlock has finished (a
 `disk.img.new` file beside the disk remembers it): only then does the guest
-format a disk.
+format a disk. The first unlock leaves `disk.img.used` instead: from then on
+a missing or empty disk fails the start and is never made again.
 
 A build linked with its images' digests (`apps/bootsum`; `make app` does
 it) boots no other kernel or initramfs, and a packaged build (the

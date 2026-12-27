@@ -1,6 +1,7 @@
 package vz
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +84,9 @@ func TestEnsureDiskSparse(t *testing.T) {
 	if st.Size() != 2<<20 {
 		t.Fatalf("size %d", st.Size())
 	}
+	if err := noteUsedDisk(path); err != nil {
+		t.Fatal(err)
+	}
 	// Growing a disk that already had a size does not make it new.
 	if made, err := ensureDisk(path, 4<<20); err != nil || made {
 		t.Fatalf("made %v, err %v", made, err)
@@ -132,23 +136,108 @@ func TestEnsureDiskGrowsEmptyPlaceholder(t *testing.T) {
 	}
 }
 
+const testDisk = 4 << 20
+
+// ensure readies the disk as a start does and reports whether it is new.
+func ensure(t *testing.T, disk string) (isNew bool, err error) {
+	t.Helper()
+	isNew, err = ensureDisk(disk, testDisk)
+	if err != nil {
+		return false, err
+	}
+	if st, err := os.Stat(disk); err != nil || st.Size() != testDisk {
+		t.Fatalf("size: %v, %v", st, err)
+	}
+	return isNew, nil
+}
+
 // The guest formats a disk only while the host says the vault is new: from
-// the start that made the disk until an unlock has finished.
-func TestNewDiskMark(t *testing.T) {
+// the start that makes the disk until an unlock has finished.
+func TestDiskIsNewUntilItWasUnlocked(t *testing.T) {
 	disk := filepath.Join(t.TempDir(), "disk.img")
-	if isNew, err := noteNewDisk(disk, false); err != nil || isNew {
-		t.Fatalf("a disk nobody made is new: %v, %v", isNew, err)
+	if err := os.WriteFile(disk, nil, 0o600); err != nil { // as the engine makes it
+		t.Fatal(err)
 	}
-	if isNew, err := noteNewDisk(disk, true); err != nil || !isNew {
-		t.Fatalf("made disk: %v, %v", isNew, err)
+	for range 2 { // the first start may stop before the unlock
+		if isNew, err := ensure(t, disk); err != nil || !isNew {
+			t.Fatalf("before the first unlock: new %v, %v", isNew, err)
+		}
 	}
-	// A first unlock that was stopped: the next start still says new.
-	if isNew, err := noteNewDisk(disk, false); err != nil || !isNew {
-		t.Fatalf("after a stopped first unlock: %v, %v", isNew, err)
+	if err := noteUsedDisk(disk); err != nil {
+		t.Fatal(err)
 	}
-	clearNewDisk(disk)
-	if isNew, err := noteNewDisk(disk, false); err != nil || isNew {
-		t.Fatalf("after a finished unlock: %v, %v", isNew, err)
+	if isNew, err := ensure(t, disk); err != nil || isNew {
+		t.Fatalf("after it: new %v, %v", isNew, err)
+	}
+	// A new-disk mark put back by hand does not get a used disk formatted.
+	if err := os.WriteFile(newMarkPath(disk), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isNew, err := ensure(t, disk); err != nil || isNew {
+		t.Fatalf("with both marks: new %v, %v", isNew, err)
+	}
+}
+
+// A start that stops right after it marked the disk, before the disk grew.
+func TestDiskMarkedButNotGrown(t *testing.T) {
+	disk := filepath.Join(t.TempDir(), "disk.img")
+	if err := errors.Join(os.WriteFile(disk, nil, 0o600), writeMark(newMarkPath(disk))); err != nil {
+		t.Fatal(err)
+	}
+	if isNew, err := ensure(t, disk); err != nil || !isNew {
+		t.Fatalf("new %v, %v", isNew, err)
+	}
+}
+
+// The mark is there before the disk grows: with no mark possible, the disk
+// stays empty, and the next start still finds a new one.
+func TestDiskDoesNotGrowUnmarked(t *testing.T) {
+	disk := filepath.Join(t.TempDir(), "disk.img")
+	if err := errors.Join(os.WriteFile(disk, nil, 0o600), os.Mkdir(newMarkPath(disk), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensure(t, disk); err == nil {
+		t.Fatal("opened without its mark")
+	}
+	if st, err := os.Stat(disk); err != nil || st.Size() != 0 {
+		t.Fatalf("the disk grew: %v, %v", st, err)
+	}
+}
+
+func TestUsedDiskThatIsGone(t *testing.T) {
+	disk := filepath.Join(t.TempDir(), "disk.img")
+	if _, err := ensure(t, disk); err != nil {
+		t.Fatal(err)
+	}
+	if err := noteUsedDisk(disk); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(disk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensure(t, disk); !errors.Is(err, errDiskGone) {
+		t.Fatalf("a deleted disk: %v", err)
+	}
+	if _, err := os.Stat(disk); !os.IsNotExist(err) {
+		t.Fatalf("a file was made in its place: %v", err)
+	}
+	if err := os.WriteFile(disk, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensure(t, disk); !errors.Is(err, errDiskGone) {
+		t.Fatalf("an emptied disk: %v", err)
+	}
+}
+
+// A vault from before the used mark: its disk is not new, and is marked at
+// its next unlock.
+func TestDiskFromBeforeTheUsedMark(t *testing.T) {
+	disk := filepath.Join(t.TempDir(), "disk.img")
+	if err := errors.Join(os.WriteFile(disk, nil, 0o600), os.Truncate(disk, testDisk)); err != nil {
+		t.Fatal(err)
+	}
+	if isNew, err := ensure(t, disk); err != nil || isNew {
+		t.Fatalf("new %v, %v", isNew, err)
 	}
 }
 

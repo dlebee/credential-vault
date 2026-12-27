@@ -83,7 +83,7 @@ func TestDiskFilesAreOnlyRegularFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = returnsSoon(t, "new-disk mark", func() error {
-		_, err := noteNewDisk(disk, true)
+		_, err := ensureDisk(disk, 1<<20)
 		return err
 	})
 	if err == nil {

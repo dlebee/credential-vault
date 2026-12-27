@@ -1,6 +1,7 @@
 package vz
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,9 +116,11 @@ func checkVaultToken(vault string) error {
 }
 
 // ensureDisk creates a sparse disk at path when it is missing, and grows
-// a smaller one (such as the empty file the engine makes) to size. made is
-// true when the disk did not exist or was empty: it has never held data.
-func ensureDisk(path string, size int64) (made bool, err error) {
+// a smaller one (such as the empty file the engine makes) to size. isNew is
+// true until the guest has unlocked the disk once (see newMarkPath). A used
+// disk that is gone or empty is errDiskGone, and no file is made in its
+// place.
+func ensureDisk(path string, size int64) (isNew bool, err error) {
 	if path == "" {
 		return false, fmt.Errorf("vz: disk path is empty")
 	}
@@ -127,83 +130,120 @@ func ensureDisk(path string, size int64) (made bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, err
 	}
+	used, err := marked(usedMarkPath(path))
+	if err != nil {
+		return false, err
+	}
 	st, err := os.Stat(path)
-	if err == nil {
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	missing := err != nil
+	if !missing {
 		if st.IsDir() {
 			return false, fmt.Errorf("vz: disk path is a directory")
 		}
 		if !st.Mode().IsRegular() {
 			return false, fmt.Errorf("vz: disk path is not a regular file")
 		}
-		if st.Size() >= size {
-			return false, nil
+	}
+	if missing || st.Size() == 0 {
+		if used {
+			return false, errDiskGone
 		}
-		// The engine creates an empty placeholder when the vault is made.
-		// Grow it (sparse: no real space is used until written). A disk
-		// is never shrunk.
-		f, err := openPlainFile(path, os.O_WRONLY, 0)
-		if err != nil {
+		// Before the disk is made or grows: a start that stops in between
+		// must find a disk that is still new, not one that can never be
+		// opened.
+		if err := writeMark(newMarkPath(path)); err != nil {
 			return false, err
 		}
-		if now, serr := f.Stat(); serr != nil || now.Size() != st.Size() {
-			_ = f.Close()
-			return false, fmt.Errorf("vz: disk changed while it was being opened")
-		}
-		err = f.Truncate(size)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		return err == nil && st.Size() == 0, err
 	}
-	if !os.IsNotExist(err) {
+	if missing {
+		err = makeDisk(path, size)
+	} else if st.Size() < size {
+		err = growDisk(path, st.Size(), size)
+	}
+	if err != nil || used {
 		return false, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		if os.IsExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	err = f.Truncate(size)
-	cerr := f.Close()
-	if err != nil {
-		_ = os.Remove(path)
-		return false, err
-	}
-	return cerr == nil, cerr
+	return marked(newMarkPath(path))
 }
 
-// newMarkPath is a file kept beside a disk from the start that made it
+func makeDisk(path string, size int64) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	err = f.Truncate(size)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
+}
+
+// growDisk grows a disk that was seen with size was (sparse: no real space
+// is used until written). A disk is never shrunk.
+func growDisk(path string, was, size int64) error {
+	f, err := openPlainFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if now, serr := f.Stat(); serr != nil || now.Size() != was {
+		_ = f.Close()
+		return fmt.Errorf("vz: disk changed while it was being opened")
+	}
+	err = f.Truncate(size)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// newMarkPath is a file kept beside a disk from the start that makes it
 // until its first unlock has finished. While it is there the guest is told
 // the vault is new, and only then does the guest format a disk. A first
 // unlock that was stopped half way is so finished by the next one, and a
 // disk that has held data is never formatted because its header changed.
 func newMarkPath(disk string) string { return disk + ".new" }
 
-// noteNewDisk leaves the mark for a disk this start made, and reports
-// whether the disk is still new.
-func noteNewDisk(disk string, made bool) (bool, error) {
-	mark := newMarkPath(disk)
-	if made {
-		f, err := openPlainFile(mark, os.O_CREATE|os.O_WRONLY, 0o600)
-		if err != nil {
-			return false, err
-		}
-		return true, f.Close()
+// usedMarkPath is a file kept beside a disk from its first unlock on. A
+// disk that has it is never new again: without the mark, a deleted disk
+// would be made again, empty, and nobody told.
+func usedMarkPath(disk string) string { return disk + ".used" }
+
+// errDiskGone is a used vault's disk that is missing or empty.
+var errDiskGone = errors.New("this vault's disk file is missing or empty, so the vault stays locked instead of starting over with an empty disk; put the file back, or destroy the vault and create it again")
+
+func writeMark(path string) error {
+	f, err := openPlainFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
 	}
-	_, err := os.Lstat(mark)
-	if err == nil {
-		return true, nil
-	}
+	return f.Close()
+}
+
+func marked(path string) (bool, error) {
+	_, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
-	return false, err
+	return err == nil, err
 }
 
-// clearNewDisk removes the mark once the guest has unlocked the disk.
-func clearNewDisk(disk string) { _ = os.Remove(newMarkPath(disk)) }
+// noteUsedDisk marks a disk the guest has unlocked as used. The used mark
+// comes first: a stop between the two leaves both, and used wins.
+func noteUsedDisk(disk string) error {
+	if err := writeMark(usedMarkPath(disk)); err != nil {
+		return err
+	}
+	if err := os.Remove(newMarkPath(disk)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
 
 func consolePath(cfg Config, vault, diskPath string) string {
 	dir := cfg.LogDir
