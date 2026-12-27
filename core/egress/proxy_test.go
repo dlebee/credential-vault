@@ -1370,3 +1370,53 @@ func TestManyRefusedDestinationsAreCapped(t *testing.T) {
 		t.Fatalf("%d entries for the rest, want 1", rest)
 	}
 }
+
+// The entry for the rest names the first few destinations it stands for,
+// so a burst of junk at the start of a minute does not hide where the
+// vault tried to connect afterwards.
+func TestRestOfRefusalsKeepsSampleDestinations(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.install(t, "git", "proxy", "example.com:443")
+	for i := 0; i < maxPendingRefusals; i++ {
+		if code, _ := h.roundTrip(t, fmt.Sprintf("junk%d.example:443", i), false); code != 403 {
+			t.Fatalf("status %d", code)
+		}
+	}
+	later := maxRefusalSample + 4
+	for i := 0; i < later; i++ {
+		for range 2 { // a repeat is not a new sample
+			if code, _ := h.roundTrip(t, fmt.Sprintf("real%d.example:443", i), false); code != 403 {
+				t.Fatalf("status %d", code)
+			}
+		}
+	}
+	h.clock.add(time.Minute)
+	if err := h.proxy.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.log.Query(audit.Filter{Kind: EventRefused}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range rows {
+		if row.Fields["status_detail"] != reasonManyRefusals {
+			continue
+		}
+		found = true
+		var want []string
+		for i := 0; i < maxRefusalSample; i++ {
+			want = append(want, fmt.Sprintf("real%d.example:443", i))
+		}
+		if got := row.Fields["sample"]; got != strings.Join(want, ", ") {
+			t.Fatalf("sample %q, want %q", got, strings.Join(want, ", "))
+		}
+		if row.Fields["count"] != fmt.Sprint(2*later) || row.Fields["dst_host"] != "" {
+			t.Fatalf("entry for the rest: %+v", row)
+		}
+	}
+	if !found {
+		t.Fatal("no entry for the rest")
+	}
+}

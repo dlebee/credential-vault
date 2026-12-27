@@ -187,6 +187,20 @@ func TestEncryptedClientHelloRefused(t *testing.T) {
 			t.Fatalf("%s: %v, want %v", name, err, errECH)
 		}
 	}
+	// The codepoints of the drafts before it, and the encrypted server
+	// name extension that came first, hide the name the same way.
+	for _, ext := range []int{0xfe08, 0xfe09, 0xfe0a, 0xfe0b, 0xfe0c, 0xffce} {
+		old := []byte{byte(ext >> 8), byte(ext), 0, 4, 1, 2, 3, 4}
+		if _, err := parseClientHello(clientHello("cover.example.com", old)); !errors.Is(err, errECH) {
+			t.Fatalf("extension %#x beside a cover name: %v, want %v", ext, err, errECH)
+		}
+	}
+	for _, ext := range []int{0xfe07, 0xfe0e, 0xffcd, 0xffcf} {
+		near := []byte{byte(ext >> 8), byte(ext), 0, 4, 1, 2, 3, 4}
+		if got, err := parseClientHello(clientHello("example.com", near)); err != nil || got != "example.com" {
+			t.Fatalf("extension %#x: %q %v", ext, got, err)
+		}
+	}
 	// Another extension beside the name changes nothing.
 	other := []byte{0, 0x2b, 0, 3, 2, 3, 4}
 	if got, err := parseClientHello(clientHello("example.com", other)); err != nil || got != "example.com" {

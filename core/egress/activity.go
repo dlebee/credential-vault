@@ -3,6 +3,7 @@ package egress
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -123,6 +124,9 @@ type refusalBucket struct {
 	start time.Time
 	count int
 	entry audit.Entry
+	// sample are the first few different destinations merged into a
+	// bucket that names none (see maxPendingRefusals).
+	sample []string
 }
 
 // Snapshot returns the activity counters and recent connections for vault.
@@ -287,8 +291,15 @@ func (p *Proxy) noteRefusalActivity(id Identity, hostport, rule, reason string, 
 // and reason) of one vault are kept apart within one window. A vault's
 // daemons choose where they connect, so without a cap they choose how many
 // entries the log gets. Past it, the rest of the window is one entry that
-// names no destination.
+// names no single destination. It keeps the first maxRefusalSample
+// different ones in "sample", so a burst of junk does not hide every
+// destination that follows it.
 const maxPendingRefusals = 64
+
+const maxRefusalSample = 8
+
+// maxSampleLen is how much of one destination the sample keeps.
+const maxSampleLen = 80
 
 const reasonManyRefusals = "more refused connections than are listed one by one"
 
@@ -307,7 +318,12 @@ func (p *Proxy) pendingLocked(vault string) int {
 // a new one. A burst whose window has closed is written first.
 func (p *Proxy) bucketRefusal(key refusalKey, entry audit.Entry, at time.Time) error {
 	p.mu.Lock()
+	sample := ""
 	if p.buckets[key] == nil && p.pendingLocked(key.vault) >= maxPendingRefusals {
+		sample = key.hostport
+		if sample == "" {
+			sample = entry.Fields["dst_host"]
+		}
 		key = refusalKey{vault: key.vault, reason: reasonManyRefusals}
 		fields := make(map[string]string, len(entry.Fields))
 		for k, v := range entry.Fields {
@@ -323,13 +339,16 @@ func (p *Proxy) bucketRefusal(key refusalKey, entry audit.Entry, at time.Time) e
 		if at.Sub(b.start) < refusalWindow && !at.Before(b.start) {
 			b.count++
 			b.entry = entry
+			b.addSample(sample)
 			p.mu.Unlock()
 			return nil
 		}
 		flush = b
 		delete(p.buckets, key)
 	}
-	p.buckets[key] = &refusalBucket{start: at, count: 1, entry: entry}
+	nb := &refusalBucket{start: at, count: 1, entry: entry}
+	nb.addSample(sample)
+	p.buckets[key] = nb
 	p.scheduleLocked()
 	p.mu.Unlock()
 	if flush != nil {
@@ -445,6 +464,23 @@ func (p *Proxy) scheduleLocked() {
 
 // writeBucket appends one aggregated refusal. The count field is the
 // number of refusals in the window.
+// addSample keeps dest among the bucket's sample destinations while there
+// is room for another different one.
+func (b *refusalBucket) addSample(dest string) {
+	if dest == "" || len(b.sample) >= maxRefusalSample {
+		return
+	}
+	if len(dest) > maxSampleLen {
+		dest = dest[:maxSampleLen] + "..."
+	}
+	for _, have := range b.sample {
+		if have == dest {
+			return
+		}
+	}
+	b.sample = append(b.sample, dest)
+}
+
 func (p *Proxy) writeBucket(b *refusalBucket) error {
 	if b == nil {
 		return nil
@@ -455,6 +491,9 @@ func (p *Proxy) writeBucket(b *refusalBucket) error {
 		fields[k] = v
 	}
 	fields["count"] = strconv.Itoa(b.count)
+	if len(b.sample) > 0 {
+		fields["sample"] = strings.Join(b.sample, ", ")
+	}
 	e.Fields = fields
 	return p.append(e.Vault, e)
 }

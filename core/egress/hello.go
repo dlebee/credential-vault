@@ -28,6 +28,14 @@ var (
 // as padding (GREASE), since the two cannot be told apart.
 const extECH = 0xfe0d
 
+// hidesName reports whether a hello extension carries an encrypted server
+// name: encrypted_client_hello, the codepoints its drafts used before it
+// (0xfe08 to 0xfe0c), or the earlier encrypted_server_name (0xffce). Some
+// servers still answer the older ones.
+func hidesName(ext int) bool {
+	return ext == extECH || (ext >= 0xfe08 && ext <= 0xfe0c) || ext == 0xffce
+}
+
 // maxHelloBody is the largest TLS record payload accepted as a ClientHello.
 // A TLS record cannot be larger than 2^14 bytes.
 const maxHelloBody = 16 << 10
@@ -280,7 +288,7 @@ func parseClientHello(rec []byte) (string, error) {
 		if !ok {
 			return "", errBadHello
 		}
-		if et == extECH {
+		if hidesName(et) {
 			return "", errECH
 		}
 		if et != 0 || sni != "" {
