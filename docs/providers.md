@@ -10,9 +10,9 @@ A provider (shown in the app as a **plugin**) handles one kind of credential. Th
 Each provider lives in `src/providers/<name>/` and has:
 
 - **guest part:** installs its tools in the vault, holds the credential, and serves requests;
-- **host part (optional):** the stand-in the user's own tools see;
-- **policy:** which requests count as read, write or secret-reading, for step-up approvals;
-- **deny list:** commands that would print a raw secret and are always refused.
+- **host part (optional):** the stand-in the user's own tools see.
+
+Requests are not sorted into reads, writes and secret reads, and no command is refused for what it prints: inside the window the sign-in can do what its account allows ([known-risks R2, R21](known-risks.md)).
 
 ## First providers
 
@@ -39,7 +39,7 @@ Stand-in contexts stay in sync with the vault. When a context is added inside th
 | DigitalOcean | doctl 2.19.0 (certs) | api.digitalocean.com | `doctl auth init` in the vault's Shell (add the Shell plugin) | DOKS |
 | Linode | linode-cli 5.71.0, 20 hashed wheels (libc, python, certs) | api.linode.com | `linode-cli configure --token` in the vault's Shell (no device code; add the Shell plugin) | LKE |
 
-**Linode.** Its tab shows the account (`linode-cli account view`) or the instructions above. The cluster picker lists LKE clusters with `linode-cli lke clusters-list`; adding one runs `linode-cli lke kubeconfig-view <id>`, `base64 -d` and a `kubectl` merge into `/root/.kube/config`, all inside the vault in one script, so the kubeconfig (it holds the cluster's token) never reaches the output. LKE API servers are `<id>.<region>.linodelke.net`, two labels under the domain, so a wildcard would cover every customer's cluster: each cluster's exact host is approved with Touch ID instead. Commands that print a credential are refused for the app: `lke kubeconfig-view`, `get-kubeconfig`, `profile token-create`, `account client-create` and `client-reset-secret`, `object-storage keys-create`, `profile tfa-enable`, database `*-creds*`/`*credentials*` commands, and `configure` (interactive: use the shell).
+**Linode.** Its tab shows the account (`linode-cli account view`) or the instructions above. The cluster picker lists LKE clusters with `linode-cli lke clusters-list`; adding one runs `linode-cli lke kubeconfig-view <id>`, `base64 -d` and a `kubectl` merge into `/root/.kube/config`, all inside the vault in one script, so the kubeconfig (it holds the cluster's token) never reaches the output. LKE API servers are `<id>.<region>.linodelke.net`, two labels under the domain, so a wildcard would cover every customer's cluster: each cluster's exact host is approved with Touch ID instead. The app runs only the commands its tab needs; nothing on the Mac can send others to `linode-cli`.
 
 **Removing a cluster** deletes its context (and its cluster and user entries when nothing else uses them) and drops its approved address when no other cluster in the kubeconfig uses that address.
 

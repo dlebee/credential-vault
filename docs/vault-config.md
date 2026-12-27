@@ -11,13 +11,9 @@ max_window = "30m"           # the longest window a caller (or agent) may ask fo
 memory = "1G"
 network = "egress-only"      # no inbound from the host network
 
-# Requests that need a fresh Touch ID, even inside an open window
-step_up = ["write", "exec", "port-forward", "secrets-read"]
-
 [[provider]]
 type = "azure-cli"
 tenant = "contoso.onmicrosoft.com"
-deny = ["account get-access-token"]   # never print raw tokens
 
 [[provider]]
 type = "kube-context"
@@ -26,4 +22,4 @@ contexts = ["prod-eastus", "prod-westeu"]
 
 ## Suggested split
 
-Split vaults by risk, not by tool: for example, `dev` (long windows, no step-up) and `prod` (short windows, step-up for anything that changes state). Each vault is unlocked separately, so opening `dev` leaves `prod` sealed.
+Split vaults by risk, not by tool: for example, `dev` (long windows) and `prod` (short windows, signed in with an account that can do only what you need there). Each vault is unlocked separately, so opening `dev` leaves `prod` sealed.

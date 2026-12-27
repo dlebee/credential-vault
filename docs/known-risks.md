@@ -16,7 +16,8 @@ What credential-vault does **not** fully defend against today. Each entry says w
 ## R2: Same-user processes during a read window
 
 - **What:** any process running as the user can send requests through an open vault's proxy or CLI.
-- **Narrowed by:** step-up approvals for writes, exec and secret reads; deny lists for raw-secret commands; short windows; optionally, checking the code signature of the calling process.
+- **Narrowed by:** short windows, and the vault's own sign-in staying inside: tools on the host hold a stand-in, and the vault adds the real credential to the request.
+- **Not limited:** inside the window every request the sign-in allows goes through, writes, `exec` and secret reads included. Nothing asks again for single requests. What such a request brings back can outlive the window (R21).
 
 ## R3: Lookalike approval prompts
 
@@ -32,8 +33,9 @@ What credential-vault does **not** fully defend against today. Each entry says w
 
 ## R4: Secrets leaking through output
 
-- **What:** a command run inside a vault prints a secret, for example a token, `--debug` output or `config view --raw`, and the output goes back to the host.
-- **Narrowed by:** per-provider deny lists, redaction of known token formats in output, and no interactive shell into a vault.
+- **What:** output that holds a secret ends up on the host: an answer to a request, or text on the screen of a vault's Shell.
+- **Narrowed by:** tools on the host never hold the vault's sign-in, so `kubectl -v=10`, `kubectl config view --raw`, `gh auth token`, `az account get-access-token` or git's trace options print a stand-in. The Shell is off for a vault until you switch it on, and opening one asks for approval.
+- **Not covered:** in the Shell you can print any sign-in of that vault. Output is not searched for tokens and no command is refused for printing one.
 
 ## R5: Root can read the app's memory
 
@@ -111,15 +113,15 @@ What's left:
 
 ## R10: gh in Terminal runs as any same-user process
 
-- **What:** while a vault with the GitHub CLI is open and "gh in Terminal" is on, any process running as you can run `~/.cv/bin/gh` (or dial `~/.cv/run/exec.sock`) and use the vault's GitHub sign-in, e.g. `gh api` with any endpoint the token allows. That's the same model as the stand-in kubeconfig and the git route: the unlock window is the consent.
-- **Narrowed by:** a locked vault refuses; changing the sign-in needs a fresh touch; commands that print the token are refused and token shapes are hidden in the output; the Mac can't inject `GH_TOKEN`, a pager, an editor or another host; every run is audited with the peer process. The deny list parses arguments and isn't a boundary on its own: gh aliases made earlier in the vault's Shell tab still expand inside the vault.
-- **Future work:** a per-run fresh touch as an option; refuse gh aliases inside the vault when streamed.
+- **What:** while a vault with the GitHub CLI is open and "gh in Terminal" is on (it is on by default), any process running as you can use the vault's GitHub sign-in: through `gh`, or by sending its own requests to the vault's socket (`~/.cv/sockets/<vault>/github-cli/api.sock`), to any endpoint the token allows. That's the same model as the stand-in kubeconfig and the git route: the unlock window is the consent.
+- **Narrowed by:** a locked vault refuses; gh on the Mac holds a placeholder, so `gh auth token` prints that; the vault drops the caller's own credentials and adds the token only for `github.com`, `api.github.com` and `uploads.github.com`; the sign-in itself is changed only from the plugin's tab.
+- **Not covered:** the activity log records that the socket was used, with byte counts, not each request. What GitHub hands out on request can outlive the window (R21).
 
 ## R11: az in Terminal runs as any same-user process
 
 - **What:** while a vault with Azure CLI is open and "Use this sign-in for az in Terminal" is on, any process running as you can run `az`, or send its own requests with the exported placeholder, and act in Azure as the vault's account. That's the same model as gh and the stand-in kubeconfig: the unlock window is the consent. Changes in Azure aren't confirmed one by one.
 - **Narrowed by:** off by default, and switching it on needs approval: on macOS the switch is a record of the app's own, checked with the state key, so a line added to `~/.zshrc` by another program switches nothing on; a locked vault answers nothing; the token never leaves the vault and goes only to Microsoft's own hosts for its audience; placeholders are signed, and the files that hold them are 0600; the vault's network rules decide which hosts can be reached.
-- **Not covered:** secrets that are a command's own answer (registry tokens, storage keys, SAS links, Key Vault secrets, AKS admin kubeconfigs) reach the Mac and outlive the unlock window. az and its extensions run on the Mac, so a tampered one sees what it asks for, but not the token.
+- **Not covered:** secrets that are a command's own answer (registry tokens, storage keys, SAS links, Key Vault secrets, AKS admin kubeconfigs, new passwords for app registrations, Azure DevOps session tokens) reach the Mac and outlive the unlock window (R21). az and its extensions run on the Mac, so a tampered one sees what it asks for, but not the token.
 
 ## R12: Plugins in one vault are not kept apart
 
@@ -140,6 +142,7 @@ What's left:
 - **What:** tools on the Mac reach a vault through fixed addresses on `127.0.0.1` and Unix sockets. The app binds every port and socket of every installed plugin when it starts and keeps them bound until the plugin is removed or its vault destroyed: while the vault is locked, while a plugin is updated, and when a plugin could not start. They are served only while the vault is open and the plugin started from checked files; otherwise the port passes nothing to the vault and answers that the plugin is not running (503 on an http channel). While the app is **not running**, a port is free for any program, another account's included, and a tool that connects then talks to that program.
 - **A port another program already holds when the app starts** is not taken and not moved. The app records `plugin.ports.not-held` in the vault's activity log and the vault's header says "Port … (plugin) is held by another program. Tools using it are not talking to this vault." The warning stays until the plugin starts, is removed, or the vault is destroyed. Until then a tool that does not check a certificate is talking to that program.
 - The git channel is plain HTTP on `127.0.0.1` with a local token in an `X-CV-Token` header. The token is made once, kept in the vault and written into the git config on the Mac; it does not change. A program that holds the port when git connects receives the token with the request, and can use it against the real channel later while the vault is open, as any process running as you already can by reading the git config.
+- wrangler's address is plain HTTP on `127.0.0.1` too. If you set a Cloudflare token of your own in a terminal that already has the vault's address, wrangler sends that token there; while the app is not running, a program holding the port receives it.
 - **Narrowed by:**
   - channels declared with TLS have a listener certificate from the vault's own CA and require a client certificate, so a tool that checks the certificate refuses a program on a taken port;
   - a taken port is reported and never moved silently to another one;
@@ -201,3 +204,13 @@ What's left:
 
 - **What:** the egress proxy matches a connection's rule against the server name in its TLS hello, and refuses a hello that hides the name: Encrypted Client Hello, the codepoints its drafts used (0xfe08 to 0xfe0c) and the older encrypted server name extension (0xffce). It reads the first hello only.
 - **What's left:** a second hello sent after the server's HelloRetryRequest is not inspected. On a rule that allows plain (non-TLS) streams, a TLS hello sent after a plaintext start (STARTTLS) is not inspected either. In both cases the connection still goes only to the address the rule allowed; what is not checked is the name asked for inside it, which matters for a host that serves many names.
+
+## R21: What is made or read through an open vault outlives the window
+
+- **What:** the vault keeps its own sign-in, not everything that sign-in can produce. While a vault is open, any process running as you can ask the service for a new credential or read a stored secret, and the answer is on the Mac. It works without the vault and after it locks, until it expires or you revoke it at the service. Examples:
+  - Kubernetes: `kubectl create token`, certificate requests, the content of Secrets;
+  - GitHub: runner registration tokens, deploy keys, SSH keys added to the account;
+  - Azure: the list in R11;
+  - Cloudflare: registry passwords for container images, and other keys wrangler can create.
+- **Why it is not refused:** this is what the sign-in is for. Refusing or confirming such requests would break everyday work, and the same thing can usually be asked for in more than one way.
+- **Narrowed by:** short windows; signing in to a vault with an account that can do only what that vault is for; the service's own audit log, which names what was created.

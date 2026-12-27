@@ -92,7 +92,7 @@ An answer that holds a token the proxy put in its request (the main one, an auxi
 
 Limits:
 
-- Only the hosts in the manifest are allowed at first. Key Vault, Storage, Azure DevOps and the rest need a network rule in the vault.
+- Only the hosts in the manifest are allowed at first. Key Vault, Storage, `dev.azure.com` and the rest need a network rule in the vault. One Azure DevOps host is allowed from the start, `app.vssps.visualstudio.com`, which lists your organizations for the Git plugin. It takes the Azure DevOps token like the others, and it also has a call that returns an Azure DevOps session token, which works without the vault.
 - Hosts where a customer's own code can read the request (`*.scm.azurewebsites.net`, container apps) never get a token. Commands that need one there work in the vault's Shell tab.
 - `az login`, `az logout` and `az account clear` are refused while a vault is used.
 - Some commands' own output is a secret: `az acr login` (a registry token of a few hours, kept by docker), `az aks get-credentials`, storage keys and SAS links, Key Vault secrets. They reach the Mac as they would from any az.

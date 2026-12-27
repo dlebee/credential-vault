@@ -32,7 +32,7 @@ The plugin reaches `api.cloudflare.com` and `dash.cloudflare.com`, nothing else.
 
 They reach every wrangler: `npx wrangler`, `npm run deploy`, a global one. An address names one vault, so the switch is on for one vault at a time.
 
-- macOS: a marked line in `~/.zshrc` reads `<root>/wrangler/env.sh` (0600). A terminal that already has a Cloudflare token or key of your own keeps it.
+- macOS: a marked line in `~/.zshrc` reads `<root>/wrangler/env.sh` (0600). A terminal that already has a Cloudflare token or key of your own keeps it. If you set a token later in a terminal that has the vault's address (`export`, direnv, or in front of one command), wrangler sends it to that address too: unset `CLOUDFLARE_API_BASE_URL` there first.
 - Windows: the two are your own environment variables. If you already have a `CLOUDFLARE_API_TOKEN` there, the switch refuses.
 
 Off, removing the plugin or removing the vault takes them out again (`core/engine/wranglerhookup.go`).
