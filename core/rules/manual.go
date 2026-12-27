@@ -291,8 +291,10 @@ func addText(vault, canon string, req AddRequest) string {
 		return text
 	}
 	text += ". " + req.App + " asked"
-	if req.Reason != "" {
-		text += ": “" + req.Reason + "”"
+	// The app's words stay inside their quotes: a quote mark in them
+	// would end the quote early and pass the rest off as the vault's.
+	if words := askWords(req.Reason); words != "" {
+		text += ": “" + words + "”"
 	}
 	return text
 }

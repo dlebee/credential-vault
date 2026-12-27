@@ -100,6 +100,15 @@ func (p *pluginState) title() string {
 	return p.Manifest.Name
 }
 
+// asker is how a prompt names the plugin that asked: its display name, or
+// its id when it has none.
+func (p *pluginState) asker(id string) string {
+	if t := p.title(); t != "" {
+		return t
+	}
+	return id
+}
+
 func (st *fileState) list() []Rule {
 	out := make([]Rule, 0, len(st.Rules))
 	for _, r := range st.Rules {

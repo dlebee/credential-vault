@@ -221,7 +221,7 @@ func TestScenarioAskHostsNamesEveryHost(t *testing.T) {
 		if len(r.Hosts) != len(hosts) || !slicesContains(r.Hosts, "collector.unrelated-example.net:443") || r.Reason != askListReason {
 			t.Fatalf("review %+v", r)
 		}
-		if o.prompts[0] != fmt.Sprintf("Allow Hello in prod to reach the 13 addresses you just reviewed (list %s).", r.Fingerprint) {
+		if o.prompts[0] != fmt.Sprintf("Allow vault prod to reach the 13 addresses you just reviewed (list %s), asked by Hello.", r.Fingerprint) {
 			t.Fatalf("Touch ID %q", o.prompts[0])
 		}
 		requireNamed(t, o, 1)

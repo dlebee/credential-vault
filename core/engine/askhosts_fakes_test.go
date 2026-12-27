@@ -134,7 +134,7 @@ func TestAskHostsLongListReviewed(t *testing.T) {
 	if r.Plugin != "Hello" || r.Vault != "prod" || r.Reason != "Add 13 clusters" {
 		t.Fatalf("review %+v", r)
 	}
-	want := fmt.Sprintf("Allow Hello in prod to reach the 13 addresses you just reviewed (list %s).", r.Fingerprint)
+	want := fmt.Sprintf("Allow vault prod to reach the 13 addresses you just reviewed (list %s), asked by Hello.", r.Fingerprint)
 	if prompts[0] != want {
 		t.Fatalf("Touch ID %q, want %q", prompts[0], want)
 	}

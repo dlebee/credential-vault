@@ -28,6 +28,10 @@ type askPrompt struct {
 	text  string
 }
 
+// A rule lets every daemon in the vault connect, whichever plugin asked
+// for it, so every prompt says the vault may reach the address and names
+// the plugin only as the one that asked.
+
 // askPrompts splits hosts into prompts whose text fits the Touch ID
 // limit and names every address it would allow. A list that fits in one
 // prompt gives one prompt. The plugin's reason goes after the addresses,
@@ -64,7 +68,7 @@ func askPrompts(title, vault string, hosts []string, listed func([]string) strin
 			cur = nil
 		}
 		alone := []string{h}
-		if runes(askHead(title, vault, alone, listed, 0, 0)) > biometric.MaxReasonLen {
+		if runes(askHead("", vault, alone, listed, 0, 0)) > biometric.MaxReasonLen {
 			return nil, fmt.Errorf("rules: ask: address %s is too long to show in an approval prompt", h)
 		}
 		cur = alone
@@ -82,8 +86,11 @@ func askPrompts(title, vault string, hosts []string, listed func([]string) strin
 		text := askHead(title, vault, g, listed, part, of)
 		if runes(text) > biometric.MaxReasonLen {
 			// An address that only just fits alone: the part label goes
-			// before the address does.
+			// before the address does, and then who asked.
 			text = askHead(title, vault, g, listed, 0, 0)
+		}
+		if runes(text) > biometric.MaxReasonLen {
+			text = askHead("", vault, g, listed, 0, 0)
 		}
 		if room := biometric.MaxReasonLen - runes(text) - runes(wordsFrame(title)); wordsLen > 0 && room >= askWordsMin {
 			text += fmt.Sprintf(wordsFormat, title, clipWords(words, room))
@@ -97,13 +104,14 @@ func askPrompts(title, vault string, hosts []string, listed func([]string) strin
 }
 
 // askHead is a prompt's text without the plugin's words. part and of
-// number the prompt when the list is split; zero means it is not.
+// number the prompt when the list is split; zero means it is not. An
+// empty title leaves out who asked.
 func askHead(title, vault string, hosts []string, listed func([]string) string, part, of int) string {
 	var b strings.Builder
 	if of > 0 {
 		fmt.Fprintf(&b, "Part %d of %d. ", part, of)
 	}
-	fmt.Fprintf(&b, "Allow %s in %s to reach ", title, vault)
+	fmt.Fprintf(&b, "Allow vault %s to reach ", vault)
 	if len(hosts) == 1 {
 		b.WriteString(hosts[0])
 	} else {
@@ -111,6 +119,9 @@ func askHead(title, vault string, hosts []string, listed func([]string) string, 
 	}
 	if listed != nil {
 		b.WriteString(listed(hosts))
+	}
+	if title != "" {
+		fmt.Fprintf(&b, ", asked by %s", title)
 	}
 	b.WriteString(".")
 	return b.String()
@@ -198,7 +209,7 @@ func listFingerprint(vault, title string, hosts []string) string {
 
 // reviewedText is the one Touch ID text after the review window.
 func reviewedText(title, vault string, n int, fingerprint string) string {
-	return fmt.Sprintf("Allow %s in %s to reach the %d addresses you just reviewed (list %s).", title, vault, n, fingerprint)
+	return fmt.Sprintf("Allow vault %s to reach the %d addresses you just reviewed (list %s), asked by %s.", vault, n, fingerprint, title)
 }
 
 // askFields is the rules.ask audit entry for hosts added by one approval.
