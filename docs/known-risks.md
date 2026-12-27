@@ -120,14 +120,14 @@ What's left:
 ## R11: az in Terminal runs as any same-user process
 
 - **What:** while a vault with Azure CLI is open and "Use this sign-in for az in Terminal" is on, any process running as you can run `az`, or send its own requests with the exported placeholder, and act in Azure as the vault's account. That's the same model as gh and the stand-in kubeconfig: the unlock window is the consent. Changes in Azure aren't confirmed one by one.
-- **Narrowed by:** off by default, and switching it on needs approval: on macOS the switch is a record of the app's own, checked with the state key, so a line added to `~/.zshrc` by another program switches nothing on; a locked vault answers nothing; the token never leaves the vault and goes only to Microsoft's own hosts for its audience; placeholders are signed, and the files that hold them are 0600; the vault's network rules decide which hosts can be reached.
+- **Narrowed by:** off by default, and switching it on needs approval: on macOS the switch is a record of the app's own, checked with the state key, so a line added to `~/.zshrc` by another program switches nothing on; switching it off in any vault's tab stops every open vault at once, without waiting for a plugin, and destroying or removing the last vault with Azure CLI switches it off; a locked vault answers nothing; the token never leaves the vault and goes only to Microsoft's own hosts for its audience; placeholders are signed, and the files that hold them are 0600; the vault's network rules decide which hosts can be reached.
 - **Not covered:** secrets that are a command's own answer (registry tokens, storage keys, SAS links, Key Vault secrets, AKS admin kubeconfigs, new passwords for app registrations, Azure DevOps session tokens) reach the Mac and outlive the unlock window (R21). az and its extensions run on the Mac, so a tampered one sees what it asks for, but not the token.
 
 ## R12: Plugins in one vault are not kept apart
 
 - **What:** a vault is one VM. Every plugin's daemons run in it as root, with one shared home folder and one disk. Network rules belong to the vault: a host any plugin was allowed can be reached by every daemon in the vault, and the plugin and daemon names on a connection are what the daemon says about itself. So a compromised daemon can read the other plugins' sign-ins in that vault and send data to any host the vault may reach.
 - **Narrowed by:** the approval for a network rule says the *vault* may reach the address and names the plugin only as the one that asked, by its name in quotes and its id; a plugin's files are checked against its release before they are used (R8); after an unlock only a plugin that started from checked files is served on its local ports (R14).
-- Put credentials that must not meet in different vaults: the VM is the boundary, not the plugin.
+- Put credentials that must not meet in different vaults: the VM is the boundary, not the plugin. On the Mac the app writes the shared kubeconfig itself, and a vault's own file may name only that vault's port, certificates and contexts.
 
 ## R13: A compromised daemon can stay in an open vault's disk
 
