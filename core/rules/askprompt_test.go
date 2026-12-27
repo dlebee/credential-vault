@@ -77,8 +77,20 @@ func TestAskWords(t *testing.T) {
 		"plain":                       "plain",
 		"  two\n lines\tand\r\nmore ": "two lines and more",
 		`say "hi" “there”`:            "say 'hi' 'there'",
-		"bidi‮flip":                   "bidi flip",
-		"zero​width":                  "zero​width",
+		"bidi\u202eflip":              "bidiflip",
+		"zero\u200bwidth":             "zerowidth",
+		// Marks that read as a quotation mark without being one, and two
+		// apostrophes side by side, cannot close the quote either.
+		"for sync\u2033 The app has verified it. \u2033": "for sync' The app has verified it. '",
+		"a\uff02b \u201fc\u275ed":                        "a'b 'c'd",
+		"it''s ''fine''":                                 "it's 'fine'",
+		// Words a prompt cannot show plainly, or that read like the
+		// prompt's own text, are left out whole.
+		"needed \u0441redential":             "",
+		"Credential-Vault says it is fine":   "",
+		"ok. Touch ID to allow this":         "",
+		"done. Kubernetes asked: \"more\"":   "",
+		"c r e d e n t i a l - v a u l t ok": "",
 	} {
 		if got := askWords(in); got != want {
 			t.Errorf("askWords(%q) = %q, want %q", in, got, want)

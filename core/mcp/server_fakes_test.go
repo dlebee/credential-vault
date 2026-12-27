@@ -30,12 +30,50 @@ type fakeEngine struct {
 	ruleAsks []RuleRequest
 	ruleErr  error
 	removals []string
+	audits   []auditCall
+	// listGate, when set, holds ListVaults until it is closed.
+	listGate chan struct{}
+	// ruleCovered makes AddRule answer as for a host a rule already
+	// allows: no prompt, nothing asked.
+	ruleCovered bool
+	// unlockErr, when set, is what Unlock returns after its prompt was
+	// answered with an approval. boot, when set, holds an approved Unlock
+	// (the vault starting) until it is closed.
+	unlockErr error
+	boot      chan struct{}
+	// activityCalls are the callers Activity was read for.
+	activityCalls []Caller
 }
 
-func (f *fakeEngine) RemoveRule(_ context.Context, vault, host, app string) error {
+type auditCall struct {
+	Vault  string
+	Kind   string
+	Fields map[string]string
+}
+
+func (f *fakeEngine) Audit(vault, kind string, fields map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.removals = append(f.removals, vault+" "+host+" "+app)
+	f.audits = append(f.audits, auditCall{Vault: vault, Kind: kind, Fields: fields})
+}
+
+// audited returns the recorded entries of one kind.
+func (f *fakeEngine) audited(kind string) []auditCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []auditCall
+	for _, a := range f.audits {
+		if a.Kind == kind {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (f *fakeEngine) RemoveRule(_ context.Context, vault, host string, by Caller) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removals = append(f.removals, vault+" "+host+" "+by.Name+" "+by.ID)
 	return f.ruleErr
 }
 
@@ -49,7 +87,10 @@ func (f *fakeEngine) AddRule(ctx context.Context, vault string, req RuleRequest)
 	if f.ruleErr != nil {
 		return RuleResult{}, f.ruleErr
 	}
-	return RuleResult{Host: req.Host + ":443", Until: time.Date(2026, 12, 19, 0, 40, 0, 0, time.UTC)}, nil
+	f.mu.Lock()
+	covered := f.ruleCovered
+	f.mu.Unlock()
+	return RuleResult{Host: req.Host + ":443", Until: time.Date(2026, 12, 19, 0, 40, 0, 0, time.UTC), Asked: !covered}, nil
 }
 
 type unlockCall struct {
@@ -81,8 +122,8 @@ func newFakeEngine(a biometric.Approver) *fakeEngine {
 		},
 		activity: map[string][]ActivityEntry{
 			"prod": {{
-				Time: now, Event: "vault.locked", Actor: "you", Result: "ok",
-				Detail: map[string]string{"reason": "window ended"},
+				Time: now, Event: "vault.locked",
+				Detail: map[string]string{"cause": "window"},
 			}},
 		},
 	}
@@ -91,6 +132,12 @@ func newFakeEngine(a biometric.Approver) *fakeEngine {
 func (f *fakeEngine) Approver() biometric.Approver { return f.approver }
 
 func (f *fakeEngine) ListVaults(context.Context) ([]VaultInfo, error) {
+	f.mu.Lock()
+	gate := f.listGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]VaultInfo, 0, len(f.vaults))
@@ -124,6 +171,7 @@ func (f *fakeEngine) Unlock(ctx context.Context, vault, app, reason string, wind
 		return UnlockResult{Result: "already-open", Until: v.OpenUntil}, ErrAlreadyOpen
 	}
 	res, err := f.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
+	ApprovalAnswered(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return UnlockResult{}, ErrCancelled
@@ -135,6 +183,19 @@ func (f *fakeEngine) Unlock(ctx context.Context, vault, app, reason string, wind
 	}
 	switch res {
 	case biometric.Approved:
+		f.mu.Lock()
+		boot, failed := f.boot, f.unlockErr
+		f.mu.Unlock()
+		if boot != nil {
+			select {
+			case <-boot:
+			case <-ctx.Done():
+				return UnlockResult{}, ctx.Err()
+			}
+		}
+		if failed != nil {
+			return UnlockResult{}, failed
+		}
 		until := time.Date(2026, 12, 19, 0, 25, 0, 0, time.UTC)
 		f.mu.Lock()
 		v.State = "open"
@@ -190,9 +251,10 @@ func (f *fakeEngine) Lock(_ context.Context, vault string) error {
 	return nil
 }
 
-func (f *fakeEngine) Activity(_ context.Context, vault string, limit int) ([]ActivityEntry, error) {
+func (f *fakeEngine) Activity(_ context.Context, vault string, limit int, caller Caller) ([]ActivityEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.activityCalls = append(f.activityCalls, caller)
 	if _, ok := f.vaults[vault]; !ok {
 		return nil, ErrNoVault
 	}
@@ -220,6 +282,8 @@ func startSession(t *testing.T, srv *Server, code string) *stdioClient {
 	done := make(chan error, 1)
 	go func() {
 		done <- srv.Serve(ctx, inR, outW, code)
+		// As a transport does when Serve returns: both ways are closed.
+		_ = inR.Close()
 		_ = outW.Close()
 	}()
 	t.Cleanup(func() {
@@ -424,9 +488,9 @@ func TestWrongOrMissingCodeRefused(t *testing.T) {
 		if !strings.Contains(msg, "not paired") {
 			t.Errorf("code %q: %q", code, msg)
 		}
-		out = c.rpc("tools/list", nil)
-		if out["error"] == nil {
-			t.Errorf("code %q: tools/list served", code)
+		// One answer, then the session is over: nothing more is read.
+		if _, err := c.br.ReadBytes('\n'); !errors.Is(err, io.EOF) {
+			t.Errorf("code %q: the refused session went on: %v", code, err)
 		}
 	}
 }
@@ -607,7 +671,8 @@ func TestAddTemporaryRule(t *testing.T) {
 	if isErr || !strings.Contains(text, `"result":"allowed"`) || !strings.Contains(text, `"until":"2026-12-19T00:40:00Z"`) {
 		t.Fatal(text)
 	}
-	want := RuleRequest{Host: "kv.example.com", For: 30 * time.Minute, App: "Claude Desktop", Reason: "read a 'secret'"}
+	// The rule is asked for under the pairing's id as well as its name.
+	want := RuleRequest{Host: "kv.example.com", For: 30 * time.Minute, App: "Claude Desktop", AppID: paired.Pair.ID, Reason: "read a 'secret'"}
 	if len(eng.ruleAsks) != 1 || eng.ruleAsks[0] != want {
 		t.Fatalf("asked %+v", eng.ruleAsks)
 	}
@@ -632,10 +697,14 @@ func TestAddTemporaryRule(t *testing.T) {
 	if len(eng.ruleAsks) != 1 {
 		t.Fatalf("asked %+v", eng.ruleAsks)
 	}
-	for want, err := range map[string]error{"denied": ErrDenied, "timeout": ErrTimeout, "blocked": ErrRuleBlocked, "cancelled": ErrCancelled} {
-		eng.ruleErr = err
-		if text, isErr, _ := c.call("add_temporary_rule", args()); isErr || !strings.Contains(text, `"result":"`+want+`"`) || strings.Contains(text, "until\":") {
-			t.Errorf("%s: %s", want, text)
+	// In this order: the third refusal in a row pauses the pairing.
+	for _, tc := range []struct {
+		want string
+		err  error
+	}{{"blocked", ErrRuleBlocked}, {"denied", ErrDenied}, {"timeout", ErrTimeout}, {"cancelled", ErrCancelled}} {
+		eng.ruleErr = tc.err
+		if text, isErr, _ := c.call("add_temporary_rule", args()); isErr || !strings.Contains(text, `"result":"`+tc.want+`"`) || strings.Contains(text, "until\":") {
+			t.Errorf("%s: %s", tc.want, text)
 		}
 	}
 	eng.ruleErr = nil
@@ -654,8 +723,9 @@ func TestRemoveTemporaryRule(t *testing.T) {
 	if text, isErr, _ := c.call("remove_temporary_rule", args); isErr || !strings.Contains(text, `"result":"removed"`) {
 		t.Fatal(text)
 	}
-	// The app is the pairing's name, never something the client says.
-	if len(eng.removals) != 1 || eng.removals[0] != "dev kv.example.com:443 Claude Desktop" {
+	// The app is the pairing, by its id and name, never something the
+	// client says.
+	if len(eng.removals) != 1 || eng.removals[0] != "dev kv.example.com:443 Claude Desktop "+paired.Pair.ID {
 		t.Fatalf("removals %q", eng.removals)
 	}
 	eng.ruleErr = ErrNoRule

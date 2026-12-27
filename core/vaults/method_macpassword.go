@@ -21,6 +21,8 @@ const MethodMacPassword = "macpassword"
 type macPassword struct {
 	s    sealer.Sealer
 	keys sealer.PasswordKeys
+	// proved is told the public key each approved unwrap used.
+	proved func(keyID, publicKey string)
 }
 
 func (macPassword) Kind() string { return MethodMacPassword }
@@ -31,18 +33,21 @@ func (macPassword) Prompt() PromptOptions {
 }
 
 func (p macPassword) Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error) {
-	return p.s.Wrap(ctx, rec.sealerRef(), share)
+	return sealerWrap(ctx, p.s, rec, share)
 }
 
 func (p macPassword) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
-	return p.s.Unwrap(ctx, rec.sealerRef(), sealed, reason)
+	return sealerUnwrap(ctx, p.s, rec, sealed, reason, p.proved)
 }
 
-// Usable wraps a one-byte probe, as Touch ID does: only a key that is gone
-// or no longer valid fails it. The probe ciphertext is discarded.
+// Usable, as for Touch ID: only a key that is gone or no longer valid
+// makes it false.
 func (p macPassword) Usable(ctx context.Context, rec MethodRecord) bool {
-	_, err := p.s.Wrap(ctx, rec.sealerRef(), []byte{0})
-	return !errors.Is(err, sealer.ErrKeyInvalidated) && !errors.Is(err, sealer.ErrUnknownKey)
+	return sealerUsable(ctx, p.s, rec)
+}
+
+func (p macPassword) storedKey(ctx context.Context, rec MethodRecord) (string, error) {
+	return sealerStoredKey(ctx, p.s, rec)
 }
 
 func (p macPassword) Forget(ctx context.Context, rec MethodRecord) error {
@@ -85,7 +90,7 @@ func (p macPassword) Enroll(ctx context.Context, id, _ string) (MethodRecord, er
 	if err != nil {
 		return MethodRecord{}, fmt.Errorf("vaults: Mac password: create key: %w", err)
 	}
-	return MethodRecord{ID: id, Kind: MethodMacPassword, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}, nil
+	return MethodRecord{ID: id, Kind: MethodMacPassword, Key: refDisk(ref)}, nil
 }
 
 var errMacPasswordUnavailable = errors.New("vaults: the Mac password is not available in this build")

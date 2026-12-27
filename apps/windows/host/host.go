@@ -269,6 +269,7 @@ func start(cfg Config) (_ *app, err error) {
 	}
 	gh.setOpen(a.openVaults)
 	a.settings.SetKeys(a.eng.StateKeys())
+	a.eng.SetFolderCheck(a.settings.CheckDeveloperFolder)
 	if dev {
 		a.eng.RefreshRules()
 	}
@@ -404,7 +405,7 @@ type sockets struct {
 
 func (s *sockets) MCP(ctx context.Context, token string, stream io.ReadWriteCloser) error {
 	defer stream.Close()
-	return s.mcp.Serve(ctx, stream, stream, token)
+	return s.mcp.ServePeer(ctx, stream, stream, token, mcp.Peer{PID: appsock.PeerPID(stream)})
 }
 
 func (s *sockets) SSHAgentFor(ctx context.Context, publicKey string) (string, error) {

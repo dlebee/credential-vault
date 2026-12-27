@@ -40,6 +40,7 @@ data, and a carriage return are refused.
 | `{"op":"mcp","token":"<pairing token>"}` | The connection is the MCP stdio stream. No ack. |
 | `{"op":"sshAgentFor","publicKey":"<ssh public key line>"}` | `{"socket":"<absolute path>"}` or `{"error":"..."}` |
 | `{"op":"status"}` | `{"version":"...","vaults":[{"name","state"}]}` |
+| `{"op":"shell","vault":"<name>","cols":80,"rows":24}` | `{}` and then `spec/wire` shell frames, or `{"error":"..."}`. The vault must be a vault name: 1 to 32 of `a-z`, `0-9` and `-` |
 | any other `op` | `{"error":"unknown op"}` |
 
 ## Decisions
@@ -60,6 +61,19 @@ data, and a carriage return are refused.
   `SSHAgentFor` and `Status` wait up to 10s for the reply, or until the
   context deadline. `MCP` clears the deadline after the open line so the
   stdio copy can run as long as the client stays connected.
+- At most 128 connections are served at once. One more is closed as soon
+  as it is accepted, with no reply.
+- An `mcp` connection that sends nothing for 15 minutes is closed. The
+  launcher (`cv mcp`) connects again on its next request. A shell has no
+  idle limit: a terminal may sit for as long as the person likes.
+- A reply waits at most 30s for the peer to take it, and so does each
+  write on an `mcp` stream.
+- `PeerPID(stream)` gives a handler the process on the other end of the
+  `mcp` stream it was handed (`LOCAL_PEERPID` on darwin, `SO_PEERCRED` on
+  linux, `SIO_AF_UNIX_GETPEERPID` on Windows), or 0. It is for the audit
+  log, not for a decision.
+- The `shell` op refuses a vault that is not a vault name before the
+  handler is called, so nothing else can reach an approval prompt.
 - Status with a nil vault list is written as `"vaults":[]`.
 - Open lines stay capped at 4 KiB. A status reply may be up to 64 KiB so
   a list of 200 vaults fits.
@@ -70,7 +84,6 @@ data, and a carriage return are refused.
 
 ## Open issues
 
-- The macOS app still has to implement `Handler` on the engine and
-  `core/mcp`, and call `Listen` at `<root>/run/app.sock`.
 - There is no pairing check in this package. A bad MCP token is the
-  handler's problem: `core/mcp` refuses each request on the stream.
+  handler's problem: `core/mcp` answers the first request on the stream
+  with the reason, reads no more, and returns, and the connection closes.

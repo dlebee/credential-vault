@@ -6,6 +6,7 @@ import { href } from "./routes.js";
 import { shellPost } from "./shell.js";
 import { BrandLock, Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
+  asArray,
   formatMemory,
   lockingSoon,
   pick,
@@ -251,6 +252,12 @@ export function VaultHeader({ vault, now, onKeep, onLock, pending }) {
         ) : null}
       </div>
     </div>
+    {/* The engine's own sentences: a local port of this vault that another program holds. */}
+    {asArray(pick(vault, "portWarnings", "PortWarnings")).map((w) => (
+      <div class="banner reminder-banner" role="alert" key={w}>
+        <span class="banner-text">{w}</span>
+      </div>
+    ))}
     </>
   );
 }

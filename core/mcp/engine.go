@@ -27,7 +27,47 @@ var (
 	ErrRuleBlocked = errors.New("mcp: host is blocked")
 	// ErrNoRule means the app asked for no rule for the host that still exists.
 	ErrNoRule = errors.New("mcp: no such rule")
+	// ErrBusy means another unlock of the vault is under way, or the
+	// person took the unlock over; the app may ask again later.
+	ErrBusy = errors.New("mcp: another unlock is under way")
+	// ErrBadMethod means the unlock method the app named is not one the
+	// unlock rule takes. Nothing was asked.
+	ErrBadMethod = errors.New("mcp: not an unlock method of the rule")
+	// ErrFailed means the unlock or the approval failed for a reason the
+	// paired app is not told. Engine adapters return it in place of an
+	// error whose text the app must not see.
+	ErrFailed = errors.New("mcp: failed")
 )
+
+// Caller is the paired app a call comes from, from the pairing record the
+// connection authenticated with. ID is the pairing's id and says who it
+// is; Name is the name the person gave it and may be reused by a later
+// pairing.
+type Caller struct {
+	ID   string
+	Name string
+}
+
+type answeredKey struct{}
+
+// withAnswered returns ctx carrying fn for ApprovalAnswered.
+func withAnswered(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, answeredKey{}, fn)
+}
+
+// ApprovalAnswered tells the server that the approval of the unlock that
+// runs under ctx has been answered, whatever the answer. The server's
+// wait for an answer ends there: what follows (the vault starting) is not
+// cut short by it. An Engine's Unlock calls it once the prompt is gone.
+// Without the call the wait covers the whole unlock.
+func ApprovalAnswered(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(answeredKey{}).(func()); ok && fn != nil {
+		fn()
+	}
+}
 
 // Engine is what the MCP tools need from the vault engine.
 // core/engine is expected to satisfy this interface. Implementations
@@ -37,7 +77,8 @@ type Engine interface {
 	ListVaults(ctx context.Context) ([]VaultInfo, error)
 	// DescribeVault returns one vault. An unknown name is ErrNoVault.
 	DescribeVault(ctx context.Context, name string) (VaultInfo, error)
-	// Unlock asks Touch ID with reason and opens the vault for window.
+	// Unlock asks Touch ID with reason and opens the vault for window. It
+	// calls ApprovalAnswered(ctx) when the prompt has been answered.
 	// app is the paired name from the pairing record the connection
 	// authenticated with. reason is the exact dialog text, already
 	// naming that app and quoting its reason. A zero window means the
@@ -50,32 +91,45 @@ type Engine interface {
 	// Lock locks the vault. No Touch ID.
 	Lock(ctx context.Context, vault string) error
 	// AddRule asks the user to let an open vault reach req.Host for a
-	// limited time. It returns the rule's end, or zero when the host was
-	// already allowed without one.
+	// limited time. It returns the rule that allows the host and whether
+	// the user was asked: a host that was already allowed is answered
+	// without a prompt, with Asked false.
 	AddRule(ctx context.Context, vault string, req RuleRequest) (RuleResult, error)
-	// RemoveRule removes a rule app asked for and closes its connections.
-	// Any other rule is ErrNoRule. No approval.
-	RemoveRule(ctx context.Context, vault, host, app string) error
-	// Activity returns a filtered summary for the vault, newest first.
-	// limit is 1 to 50. Entries must not contain commands, output or secrets.
-	Activity(ctx context.Context, vault string, limit int) ([]ActivityEntry, error)
+	// RemoveRule removes a rule the pairing by asked for and closes its
+	// connections. Any other rule is ErrNoRule. No approval.
+	RemoveRule(ctx context.Context, vault, host string, by Caller) error
+	// Activity returns a filtered summary for the vault, newest first, as
+	// caller may see it. limit is 1 to 50. Implementations read a bounded
+	// part of the end of the audit log, pass it through FilterActivity
+	// and return nothing else.
+	Activity(ctx context.Context, vault string, limit int, caller Caller) ([]ActivityEntry, error)
+	// Audit records one entry in vault's audit log, or in the
+	// installation's log when vault is "". The server calls it for
+	// connections, tool calls, refusals and pauses. A failure to record is
+	// the implementation's to handle: it must not fail the call.
+	Audit(vault, kind string, fields map[string]string)
 	// Approver is Touch ID for pairing and for turning MCP back on.
 	Approver() biometric.Approver
 }
 
 // RuleRequest is a temporary network rule a paired app asks for. App is the
-// paired name; Reason is the app's own words, cleaned.
+// paired name and AppID the pairing's id; Reason is the app's own words,
+// cleaned.
 type RuleRequest struct {
 	Host   string
 	For    time.Duration
 	App    string
+	AppID  string
 	Reason string
 }
 
-// RuleResult is the rule that allows the host now.
+// RuleResult is the rule that allows the host now. Until is zero for a
+// rule without an end. Asked is true only when the user was shown the
+// approval for this request and gave it.
 type RuleResult struct {
 	Host  string
 	Until time.Time
+	Asked bool
 }
 
 // VaultInfo is one vault as a paired app may see it. Names only.
@@ -140,12 +194,12 @@ type UnlockResult struct {
 	Until time.Time
 }
 
-// ActivityEntry is one allow-listed audit line.
+// ActivityEntry is one allow-listed audit line. FilterActivity makes them.
 type ActivityEntry struct {
-	Time   time.Time         `json:"time"`
-	Event  string            `json:"event"`
-	Actor  string            `json:"actor,omitempty"`
-	Result string            `json:"result,omitempty"`
+	Time  time.Time `json:"time"`
+	Event string    `json:"event"`
+	// Plugin is the plugin id the entry is about, for the kinds that have one.
+	Plugin string            `json:"plugin,omitempty"`
 	Detail map[string]string `json:"detail,omitempty"`
 }
 

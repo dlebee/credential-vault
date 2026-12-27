@@ -127,9 +127,11 @@ type Bridge struct {
 	desktop   ClaudeDesktopInstaller
 	limits    FileLimiter
 
-	mu     sync.Mutex
-	tr     Transport
-	plans  map[string]installer.InstallPlan
+	mu    sync.Mutex
+	tr    Transport
+	plans map[string]installer.InstallPlan
+	// shown are updates the page was told about and may still apply.
+	shown  map[string]shownUpdate
 	shells map[string]*engine.Shell
 	closed bool
 	cancel context.CancelFunc
@@ -579,6 +581,54 @@ func (b *Bridge) storePlan(plan installer.InstallPlan) (string, error) {
 	}
 	b.plans[id] = plan
 	return id, nil
+}
+
+// shownUpdate is an update the page was told about and has not applied:
+// the release that was read and what it adds.
+type shownUpdate struct {
+	plan         installer.InstallPlan
+	hosts, tools []string
+}
+
+func (b *Bridge) storeUpdate(up shownUpdate) (string, error) {
+	id, err := newPlanID()
+	if err != nil {
+		return "", err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.shown == nil {
+		b.shown = map[string]shownUpdate{}
+	}
+	// One shown update for each plugin of a vault: a newer answer replaces
+	// the older one, whose planId stops working.
+	for k, old := range b.shown {
+		if old.plan.Vault == up.plan.Vault && old.plan.ID == up.plan.ID {
+			delete(b.shown, k)
+		}
+	}
+	if len(b.shown) >= MaxPlans {
+		for k := range b.shown {
+			delete(b.shown, k)
+			break
+		}
+	}
+	b.shown[id] = up
+	return id, nil
+}
+
+func (b *Bridge) takeUpdate(id string) (shownUpdate, error) {
+	if id == "" || len(id) > 64 {
+		return shownUpdate{}, errf("unknown plan")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	up, ok := b.shown[id]
+	if !ok {
+		return shownUpdate{}, errf("unknown plan")
+	}
+	delete(b.shown, id)
+	return up, nil
 }
 
 func (b *Bridge) takePlan(id string) (installer.InstallPlan, error) {

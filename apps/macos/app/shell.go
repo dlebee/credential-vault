@@ -8,6 +8,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/dlebee/credential-vault/core/appsock"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/spec/wire"
 )
@@ -15,7 +16,10 @@ import (
 // Shell serves `cv shell <vault>`: a terminal from the person's own
 // terminal window. Any program running as this user can reach the app
 // socket, so each shell opened this way asks for Touch ID first. The vault
-// must be open and allow shells.
+// must exist, be open and allow shells: that is checked before anything is
+// asked, so a prompt only ever names a vault a shell can open in.
+// The socket asks for one shell at a time and pauses these requests after
+// a few in a row that were not approved (see appsock.ErrNotApproved).
 func (h *Handler) Shell(ctx context.Context, vault string, cols, rows int) (func(io.ReadWriter) error, error) {
 	if h == nil || h.Engine == nil {
 		return nil, errors.New("engine is not ready")
@@ -27,8 +31,17 @@ func (h *Handler) Shell(ctx context.Context, vault string, cols, rows int) (func
 	if !ok {
 		return nil, errors.New("shells are not available")
 	}
+	list, err := h.Engine.ListVaults()
+	if err != nil {
+		return nil, err
+	}
+	if err := shellRefusal(list, vault); err != nil {
+		return nil, err
+	}
 	if err := eng.Approve(ctx, vault, "Open a shell in vault "+vault+" from a terminal"); err != nil {
-		return nil, errors.New("the shell was not approved")
+		// The socket counts these: it asks for one shell at a time and
+		// pauses the requests after a few that were not approved.
+		return nil, appsock.ErrNotApproved
 	}
 	var (
 		mu      sync.Mutex
@@ -91,4 +104,21 @@ func (h *Handler) Shell(ctx context.Context, vault string, cols, rows int) (func
 		defer mu.Unlock()
 		return wire.WriteShellFrame(stream, wire.ShellExit, b[:])
 	}, nil
+}
+
+// shellRefusal says why no shell can open in vault, or nil when one can.
+func shellRefusal(list []engine.Vault, vault string) error {
+	for _, v := range list {
+		if v.Name != vault {
+			continue
+		}
+		if v.State != "open" {
+			return errors.New("vault " + vault + " is locked")
+		}
+		if !v.Shells {
+			return errors.New("shells are turned off for vault " + vault + " (turn them on in its Settings tab)")
+		}
+		return nil
+	}
+	return errors.New("no vault named " + vault)
 }

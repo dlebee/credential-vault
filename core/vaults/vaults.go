@@ -119,8 +119,6 @@ const (
 	AuditShells = "vault.shells"
 	// AuditUnlockRuleAdopted records the move to the unlock rule format.
 	AuditUnlockRuleAdopted = "unlock.rule-adopted"
-	// AuditUnlockRuleRestored records the return to the Touch ID format.
-	AuditUnlockRuleRestored = "unlock.rule-restored"
 	// AuditUnlockRuleSet records a new unlock rule: fields from, to.
 	AuditUnlockRuleSet = "unlock.rule-set"
 )
@@ -403,12 +401,24 @@ type Manager struct {
 	// draft is a wizard step finished but not written (see WithDeferredSetup).
 	draft *setupDraft
 	keys  *statemac.Keyring
+	// rulePin is the unlock rule (ruleData) identity.json is held to while
+	// the app runs, once one was accepted or written with the state key in
+	// memory (rulerecord.go). Nil until then.
+	rulePin []byte
+
+	// proved holds, by sealer key id, the public key an approved unwrap
+	// used since the app started (methodrecord.go).
+	provedMu sync.Mutex
+	proved   map[string]string
 
 	// testMethods adds method kinds in this package's tests only.
 	testMethods map[string]Method
 	// testWriteIdentity, when set (tests only), runs instead of each write
 	// of identity.json by writeIdentity and can make it fail.
 	testWriteIdentity func(*identityDisk) error
+	// testConfigureRead, when set (tests only), runs after Configure first
+	// read vault.json and before it reads it again.
+	testConfigureRead func()
 }
 
 type window struct {
@@ -580,6 +590,12 @@ func vaultInfo(v storedVault) Vault {
 // The caller owns the returned slice and should wipe it. The manager does
 // not keep a copy. reason is the Touch ID sentence, passed unchanged to
 // the sealer.
+//
+// On an installation whose unlock settings carry no record this app can
+// check (see [ErrNeedsTrust]) the key is still returned, and
+// Keys().Adopted() is false after the call: the caller must not use the
+// key before [Manager.ApproveTrust] succeeded, and gives up the unlock
+// (AbortUnlock, or Lock) when it does not.
 func (m *Manager) Unlock(ctx context.Context, name, reason string, d time.Duration) ([]byte, error) {
 	return m.unlock(ctx, name, reason, d, AuditUnlocked)
 }
@@ -685,7 +701,31 @@ func (m *Manager) unlock(ctx context.Context, name, reason string, d time.Durati
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+
+	// The master key must open this vault's disk key before it is kept as
+	// the state key: a key that opens nothing here never checks a file.
+	disk, err := openAES(master, diskBlob, diskAAD(name))
+	if err != nil {
+		_ = m.note(name, name, AuditUnlockFailed, map[string]string{"cause": "disk-key"})
+		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
+	}
+	// Until the checks below pass, the disk key goes nowhere.
+	released := false
+	defer func() {
+		if !released {
+			wipe(disk)
+		}
+	}()
+	if len(disk) != keyLen {
+		return nil, fmt.Errorf("vaults: unlock %s: disk key is %d bytes", name, len(disk))
+	}
+	if err := m.keepMaster(master, &saved); err != nil && !errors.Is(err, ErrNeedsTrust) {
+		m.noteApproval(name, name, "unlock", err)
+		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
+	}
+	// With ErrNeedsTrust the installation now counts as not adopted, and
+	// the caller asks the person to trust its settings before the key is
+	// used (see Unlock).
 
 	// The window and the shells switch decide access: check them now that
 	// the state key is in memory, and take the window from the checked file.
@@ -704,25 +744,13 @@ func (m *Manager) unlock(ctx context.Context, name, reason string, d time.Durati
 		}
 	}
 
-	disk, err := openAES(master, diskBlob, diskAAD(name))
-	if err != nil {
-		_ = m.note(name, name, AuditUnlockFailed, map[string]string{"cause": "disk-key"})
-		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
-	}
-	if len(disk) != keyLen {
-		wipe(disk)
-		return nil, fmt.Errorf("vaults: unlock %s: disk key is %d bytes", name, len(disk))
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, err := loadVault(m.root, name); err != nil {
-		wipe(disk)
 		return nil, fmt.Errorf("vaults: unlock %s: %w", name, err)
 	}
 	until := m.now().Add(dur)
 	if err := m.audit(name, name, action, unlockedFields(dur, reason)); err != nil {
-		wipe(disk)
 		return nil, err
 	}
 	m.arm(name, until)
@@ -730,9 +758,8 @@ func (m *Manager) unlock(ctx context.Context, name, reason string, d time.Durati
 		m.windows[name].pending = reason
 	}
 	m.emit(Event{Kind: EventUnlocked, Name: name, Until: until})
-	out := bytes.Clone(disk)
-	wipe(disk)
-	return out, nil
+	released = true
+	return disk, nil
 }
 
 // KeepOpen sets an open vault's window to d from now. Zero uses the vault's own
@@ -740,6 +767,10 @@ func (m *Manager) unlock(ctx context.Context, name, reason string, d time.Durati
 // unlock windows and must not exceed the app-wide cap. The approval text is
 // built here, because the caller does not supply a reason: "Keep vault
 // <name> open for <duration>".
+//
+// The vault's own window comes from the checked file. After the approval
+// the vault must still be open and its file must still give the time the
+// prompt named; an answer that comes after ctx ended changes nothing.
 //
 // A locked vault returns [ErrLocked]. The caller unlocks it instead.
 func (m *Manager) KeepOpen(ctx context.Context, name string, d time.Duration) error {
@@ -749,51 +780,35 @@ func (m *Manager) KeepOpen(ctx context.Context, name string, d time.Duration) er
 	if err := checkName(name); err != nil {
 		return err
 	}
-	if d == 0 {
-		// Zero restarts the vault's own unlock window from now, capped by
-		// the app-wide maximum.
-		m.mu.Lock()
-		v, err := loadVault(m.root, name)
-		max := m.max
-		m.mu.Unlock()
-		if err != nil {
-			return fmt.Errorf("vaults: keep open %s: %w", name, err)
-		}
-		if d, err = resolveWindow(v.UnlockFor, max, true); err != nil {
-			return fmt.Errorf("vaults: keep open %s: %w", name, err)
-		}
-	}
-	dur, err := resolveWindow(d, m.max, false)
-	if err != nil {
-		return fmt.Errorf("vaults: keep open %s: %w", name, err)
-	}
-	reason := keepReason(name, dur)
-
+	fail := func(err error) error { return fmt.Errorf("vaults: keep open %s: %w", name, err) }
 	m.mu.Lock()
-	m.expireDue()
-	if _, err := loadVault(m.root, name); err != nil {
-		m.mu.Unlock()
-		return fmt.Errorf("vaults: keep open %s: %w", name, err)
-	}
-	if m.windows[name] == nil {
-		m.mu.Unlock()
-		return fmt.Errorf("vaults: keep open %s: %w", name, ErrLocked)
-	}
+	dur, err := m.keepWindow(name, d)
 	m.mu.Unlock()
+	if err != nil {
+		return fail(err)
+	}
 
-	if err := m.approve(ctx, name, reason); err != nil {
+	if err := m.approve(ctx, name, keepReason(name, dur)); err != nil {
 		m.noteApproval(name, name, "keep-open", err)
-		return fmt.Errorf("vaults: keep open %s: %w", name, err)
+		return fail(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	if err := statemac.RunGate(ctx); err != nil {
+		return fail(err)
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.expireDue()
-	if _, err := loadVault(m.root, name); err != nil {
-		return fmt.Errorf("vaults: keep open %s: %w", name, err)
+	// The vault must still be open, and its file must still give the time
+	// the prompt named.
+	now, err := m.keepWindow(name, d)
+	if err != nil {
+		return fail(err)
 	}
-	if m.windows[name] == nil {
-		return fmt.Errorf("vaults: keep open %s: %w", name, ErrLocked)
+	if now != dur {
+		return fail(errors.New("the vault's unlock window changed during approval"))
 	}
 	until := m.now().Add(dur)
 	if err := m.audit(name, name, AuditKeptOpen, map[string]string{"for": dur.String()}); err != nil {
@@ -802,6 +817,36 @@ func (m *Manager) KeepOpen(ctx context.Context, name string, d time.Duration) er
 	m.arm(name, until)
 	m.emit(Event{Kind: EventUnlocked, Name: name, Until: until})
 	return nil
+}
+
+// keepWindow is how long KeepOpen keeps name open: d, or for 0 the vault's
+// own window, taken from the checked file and capped by the app-wide
+// maximum. A vault that is not open returns ErrLocked. The caller holds
+// m.mu.
+func (m *Manager) keepWindow(name string, d time.Duration) (time.Duration, error) {
+	m.expireDue()
+	dur := d
+	if d != 0 {
+		var err error
+		if dur, err = resolveWindow(d, m.max, false); err != nil {
+			return 0, err
+		}
+	}
+	v, err := loadVault(m.root, name)
+	if err != nil {
+		return 0, err
+	}
+	if m.windows[name] == nil {
+		return 0, ErrLocked
+	}
+	if d != 0 {
+		return dur, nil
+	}
+	// The stored window decides how long: it counts only with a valid MAC.
+	if err := m.verifyVault(v); err != nil {
+		return 0, err
+	}
+	return resolveWindow(v.UnlockFor, m.max, true)
 }
 
 // Extend gives an open vault d more, counted from the approval, for an app
@@ -1069,11 +1114,15 @@ func (m *Manager) approve(ctx context.Context, vault, reason string) error {
 }
 
 func (m *Manager) noteApproval(dir, vault, action string, err error) {
-	if !errors.Is(err, ErrNotApproved) && !errors.Is(err, sealer.ErrKeyInvalidated) {
+	if !errors.Is(err, ErrNotApproved) && !errors.Is(err, sealer.ErrKeyInvalidated) && !errors.Is(err, statemac.ErrOtherKey) {
 		return
 	}
 	result := "not-approved"
-	if errors.Is(err, sealer.ErrKeyInvalidated) {
+	switch {
+	case errors.Is(err, statemac.ErrOtherKey):
+		// identity.json opened a key that is not the one in use.
+		result = "other-key"
+	case errors.Is(err, sealer.ErrKeyInvalidated):
 		result = "key-invalidated"
 	}
 	fields := map[string]string{"action": action, "result": result}
@@ -1116,7 +1165,7 @@ func (m *Manager) logger(name string) (*audit.Log, error) {
 	if l, ok := m.logs[name]; ok {
 		return l, nil
 	}
-	l, err := audit.Open(filepath.Join(m.root, "audit", name), audit.WithClock(m.now))
+	l, err := audit.Open(filepath.Join(m.root, "audit", name), audit.WithClock(m.now), audit.WithKeys(m.keys))
 	if err != nil {
 		return nil, err
 	}

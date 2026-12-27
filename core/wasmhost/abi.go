@@ -168,7 +168,7 @@ func (p *Plugin) answer(ctx context.Context, off uint64) (uint64, error) {
 }
 
 func (p *Plugin) hostVarGet(ctx context.Context, keyOff uint64) uint64 {
-	key, err := p.readRegion(ctx, keyOff, p.limits.MaxInput)
+	key, err := p.readRegion(ctx, keyOff, MaxVarKey)
 	if err != nil {
 		trap(fmt.Errorf("wasmhost: var key: %w", err))
 	}
@@ -185,7 +185,7 @@ func (p *Plugin) hostVarGet(ctx context.Context, keyOff uint64) uint64 {
 }
 
 func (p *Plugin) hostVarSet(ctx context.Context, keyOff, valOff uint64) {
-	key, err := p.readRegion(ctx, keyOff, p.limits.MaxInput)
+	key, err := p.readRegion(ctx, keyOff, MaxVarKey)
 	if err != nil {
 		trap(fmt.Errorf("wasmhost: var key: %w", err))
 	}

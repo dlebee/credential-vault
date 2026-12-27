@@ -26,6 +26,8 @@ func withMinApp(t *testing.T, dist, minApp string) string {
 
 func TestPlanRefusesNewerMinApp(t *testing.T) {
 	h := newHarness(t, func(c *engine.Config) { c.AppVersion = "0.8.0" })
+	// A released app installs from a folder only with its switch on.
+	h.eng.SetFolderCheck(func(context.Context) error { return nil })
 	h.createAndUnlock()
 	dir := withMinApp(t, h.dist, "0.9.0")
 	err := h.installHello(dir)
@@ -46,6 +48,7 @@ func TestPlanRefusesNewerMinApp(t *testing.T) {
 
 	// The same release installs on an app that is new enough.
 	ok := newHarness(t, func(c *engine.Config) { c.AppVersion = "0.9.0" })
+	ok.eng.SetFolderCheck(func(context.Context) error { return nil })
 	ok.createAndUnlock()
 	if err := ok.installHello(withMinApp(t, ok.dist, "0.9.0")); err != nil {
 		t.Fatal(err)

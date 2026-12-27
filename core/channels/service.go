@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +77,15 @@ const (
 	// ReasonBusy means the vault already had MaxPipesPerVault connections
 	// open from the Mac: the client is told to come back later.
 	ReasonBusy = "busy"
+	// ReasonIdle means a client connected to a plain tcp channel and sent
+	// nothing for firstDataTimeout.
+	ReasonIdle = "idle"
+	// ReasonStopped means the vault is open but this plugin is not being
+	// served: it did not start, is being updated, or its files were refused.
+	ReasonStopped = "stopped"
+	// ReasonCrowded means a silent connection to a plain tcp channel was
+	// closed to make room for a newer one.
+	ReasonCrowded = "crowded"
 	// FieldRepeats is on a refusal entry: how many more refusals of the
 	// same kind on the same channel were not written since the last one.
 	FieldRepeats = "repeats"
@@ -89,6 +100,32 @@ const (
 // memory, not the VM's vsock limit. A client over the cap gets "busy"
 // (503) and the vault keeps serving. A var for tests.
 var MaxPipesPerVault = 1024
+
+// firstDataTimeout is how long a connection to a plain tcp channel may
+// stay silent after it connects. Any account on the computer can connect
+// to a loopback port, so a connection reaches the vault and counts toward
+// MaxPipesPerVault only once it has sent something. A tls channel has its
+// handshake deadline instead.
+const firstDataTimeout = handshakeTimeout
+
+// WaitingPerChannel is how many connections to one plain tcp channel may
+// be held at once before they have sent anything. One more closes the one
+// that has waited longest, so idle connections from another account cannot
+// keep the person's own tools out. A var for tests.
+var WaitingPerChannel = 32
+
+// refusalsPerChannel is how many refused connections to one channel may be
+// answered at once (an answer reads the client's request first, for up to
+// refusalWait). The ones past it are closed with no answer. A var for
+// tests.
+var refusalsPerChannel = 16
+
+const (
+	// refusalReadMax bounds what is read of a refused client's request.
+	refusalReadMax = 64 << 10
+	// refusalWait bounds how long a refused client is read and answered.
+	refusalWait = 2 * time.Second
+)
 
 // refuseEvery is how often one kind of refusal on one channel is written
 // to the audit log; the ones between are counted in the next entry.
@@ -128,6 +165,10 @@ type Service struct {
 	pipes   map[*pipe]*endpoint
 	// refused throttles refusal entries: key is endpoint key + reason.
 	refused map[string]*refuseCount
+	// firstData replaces firstDataTimeout when set. Tests set it.
+	firstData time.Duration
+	// seq numbers pipes in the order they were accepted.
+	seq uint64
 }
 
 type refuseCount struct {
@@ -150,9 +191,13 @@ type vaultState struct {
 
 type running struct {
 	stopped bool
-	wg      sync.WaitGroup
-	ends    []*endpoint
-	info    map[string]protocol.Channel
+	// paused means the listeners are bound but nothing is served: every
+	// connection is refused until Start is called for the plugin again.
+	paused bool
+	specs  []chanSpec
+	wg     sync.WaitGroup
+	ends   []*endpoint
+	info   map[string]protocol.Channel
 }
 
 type endpoint struct {
@@ -166,9 +211,22 @@ type endpoint struct {
 	tlsCfg  *tls.Config
 	unix    string
 	http    bool
+	// gone is set when the endpoint left its run (the plugin's channels
+	// changed). Service.mu guards it and refusing.
+	gone bool
+	// refusing counts the refusals being answered now.
+	refusing int
 }
 
 type pipe struct {
+	// waiting is true while the pipe is held for its first bytes and does
+	// not count toward the vault's cap. Service.mu guards it.
+	waiting bool
+	// seq orders pipes by when they were accepted; crowded is set when the
+	// pipe was closed to make room for a newer one. Service.mu guards both.
+	seq     uint64
+	crowded bool
+
 	mu     sync.Mutex
 	closed bool
 	c      net.Conn
@@ -369,8 +427,10 @@ func (s *Service) SetAuditor(vault string, a Auditor) error {
 
 // SetLocked marks the vault locked or unlocked.
 // Locked closes every open pipe for the vault. New connections are closed
-// with no bytes until SetLocked(vault, false). Listeners stay bound, so
-// the ports do not move.
+// with no bytes (an http channel answers 503) until SetLocked(vault,
+// false). Listeners stay bound, tcp and unix alike, so the ports do not
+// move and no other program can take a port while the vault is locked.
+// Only Stop and Close release them. A plugin that was paused stays paused.
 func (s *Service) SetLocked(vault string, locked bool) error {
 	if s == nil {
 		return errors.New("channels: nil service")
@@ -396,12 +456,82 @@ func (s *Service) SetLocked(vault string, locked bool) error {
 	return nil
 }
 
-// Start listens for every channel in m and returns the map for the plugin
-// start method. A second Start for the same vault and plugin, while the
-// first is still running, returns the same addresses. Ports and
-// certificates are remembered under the service root, so a later Open of
-// the same root binds the same ports.
-func (s *Service) Start(vault string, m *manifest.Manifest) (out map[string]protocol.Channel, err error) {
+// Start listens for every channel in m, serves them, and returns the map
+// for the plugin start method. A second Start for the same vault and
+// plugin, while the first is still running, returns the same addresses and
+// keeps the listeners: that is how an unlock finds the ports a lock left
+// bound, and how a paused plugin is served again. If m declares other
+// channels than the running ones (the plugin was updated), only the
+// channels that changed or went away are closed and only the new ones are
+// opened; a channel that stays the same keeps its listener and its open
+// connections. Ports and certificates are remembered under the service
+// root, so a later Open of the same root binds the same ports.
+func (s *Service) Start(vault string, m *manifest.Manifest) (map[string]protocol.Channel, error) {
+	return s.bind(vault, m, true)
+}
+
+// Hold binds every channel in m as Start does, without serving them: a
+// connection is refused until Start is called for the plugin. A plugin
+// that is already bound with the same channels is left as it is, served or
+// not.
+func (s *Service) Hold(vault string, m *manifest.Manifest) (map[string]protocol.Channel, error) {
+	return s.bind(vault, m, false)
+}
+
+// Pause stops serving the plugin and keeps its listeners bound: open pipes
+// are closed and new connections are refused, so no other program can take
+// the plugin's ports, until Start is called for it again. Pausing a plugin
+// that is not bound is not an error.
+func (s *Service) Pause(vault, plugin string) error {
+	if s == nil {
+		return errors.New("channels: nil service")
+	}
+	if err := checkName(vault, "vault"); err != nil {
+		return err
+	}
+	if err := checkName(plugin, "plugin"); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	var pipes []*pipe
+	if r := s.runs[runKey(vault, plugin)]; r != nil && !s.closed {
+		r.paused = true
+		pipes = s.takePipes(vault, plugin)
+	}
+	s.mu.Unlock()
+	for _, p := range pipes {
+		p.close()
+	}
+	return nil
+}
+
+// PauseVault pauses every bound plugin of the vault.
+func (s *Service) PauseVault(vault string) error {
+	if s == nil {
+		return errors.New("channels: nil service")
+	}
+	if err := checkName(vault, "vault"); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	var pipes []*pipe
+	if !s.closed {
+		prefix := runKey(vault, "")
+		for key, r := range s.runs {
+			if strings.HasPrefix(key, prefix) {
+				r.paused = true
+			}
+		}
+		pipes = s.takePipes(vault, "")
+	}
+	s.mu.Unlock()
+	for _, p := range pipes {
+		p.close()
+	}
+	return nil
+}
+
+func (s *Service) bind(vault string, m *manifest.Manifest, serve bool) (out map[string]protocol.Channel, err error) {
 	if s == nil {
 		return nil, errors.New("channels: nil service")
 	}
@@ -429,8 +559,12 @@ func (s *Service) Start(vault string, m *manifest.Manifest) (out map[string]prot
 		s.mu.Unlock()
 		return nil, fmt.Errorf("channels: %s: %w", vault, ErrNoAuditor)
 	}
-	if r := s.runs[key]; r != nil {
-		copied := copyChannels(r.info)
+	old := s.runs[key]
+	if old != nil && slices.Equal(old.specs, specs) {
+		if serve {
+			old.paused = false
+		}
+		copied := copyChannels(old.info)
 		s.mu.Unlock()
 		return copied, nil
 	}
@@ -442,27 +576,67 @@ func (s *Service) Start(vault string, m *manifest.Manifest) (out map[string]prot
 		s.pending = map[string]bool{}
 	}
 	s.pending[key] = true
+	// The channels changed. What stays the same keeps its listener; what
+	// changed or went away is closed before the new ones are bound, since
+	// a channel that changed binds the port it had.
+	kept := map[chanSpec]*endpoint{}
+	var dropped []*endpoint
+	var pipes []*pipe
+	if old != nil {
+		var ends []*endpoint
+		var keptSpecs []chanSpec
+		for i, sp := range old.specs {
+			ep := old.ends[i]
+			if slices.Contains(specs, sp) {
+				kept[sp] = ep
+				ends = append(ends, ep)
+				keptSpecs = append(keptSpecs, sp)
+				continue
+			}
+			ep.gone = true
+			dropped = append(dropped, ep)
+			delete(old.info, sp.name)
+		}
+		old.ends, old.specs = ends, keptSpecs
+		for p, ep := range s.pipes {
+			if ep.gone && ep.key == key {
+				pipes = append(pipes, p)
+				delete(s.pipes, p)
+			}
+		}
+	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.pending, key)
 		s.mu.Unlock()
 	}()
+	for _, ep := range dropped {
+		closeListener(ep)
+	}
+	for _, p := range pipes {
+		p.close()
+	}
 
-	var ends []*endpoint
+	var fresh []*endpoint
 	defer func() {
 		if err != nil {
-			for _, ep := range ends {
+			for _, ep := range fresh {
 				closeListener(ep)
 			}
 		}
 	}()
 
+	var ends []*endpoint
 	info := map[string]protocol.Channel{}
 	for _, sp := range specs {
-		ep, buildErr := s.listenOne(vault, m.ID, key, sp)
-		if buildErr != nil {
-			return nil, buildErr
+		ep := kept[sp]
+		if ep == nil {
+			var buildErr error
+			if ep, buildErr = s.listenOne(vault, m.ID, key, sp); buildErr != nil {
+				return nil, buildErr
+			}
+			fresh = append(fresh, ep)
 		}
 		ends = append(ends, ep)
 		info[sp.name] = ep.info
@@ -473,13 +647,23 @@ func (s *Service) Start(vault string, m *manifest.Manifest) (out map[string]prot
 		s.mu.Unlock()
 		return nil, ErrClosed
 	}
+	if s.runs[key] != old || (old != nil && old.stopped) {
+		// Stopped, or started by someone else, while this one was binding.
+		s.mu.Unlock()
+		return nil, fmt.Errorf("channels: %s/%s: %w", vault, m.ID, ErrBusy)
+	}
 	if s.runs == nil {
 		s.runs = map[string]*running{}
 	}
-	r := &running{ends: ends, info: info}
-	s.runs[key] = r
-	for i := range ends {
-		ep := ends[i]
+	r := old
+	if r == nil {
+		r = &running{paused: !serve}
+		s.runs[key] = r
+	} else if serve {
+		r.paused = false
+	}
+	r.ends, r.info, r.specs = ends, info, specs
+	for _, ep := range fresh {
 		r.wg.Add(1)
 		go func() {
 			defer r.wg.Done()
@@ -491,8 +675,9 @@ func (s *Service) Start(vault string, m *manifest.Manifest) (out map[string]prot
 	return copied, nil
 }
 
-// Stop closes the plugin's listeners and open pipes.
-// Remembered ports and certificates stay. Stopping a plugin that is not
+// Stop closes the plugin's listeners and open pipes, so its ports are free
+// for any program: it is for a plugin that is removed and a vault that is
+// destroyed. Pause keeps them. Remembered ports and certificates stay. Stopping a plugin that is not
 // running is not an error.
 func (s *Service) Stop(vault, plugin string) error {
 	if s == nil {
@@ -702,7 +887,7 @@ func (s *Service) spawn(ep *endpoint, c net.Conn) bool {
 		return false
 	}
 	r := s.runs[ep.key]
-	if r == nil || r.stopped {
+	if r == nil || r.stopped || ep.gone {
 		return false
 	}
 	r.wg.Add(1)
@@ -715,26 +900,60 @@ func (s *Service) spawn(ep *endpoint, c net.Conn) bool {
 
 func (s *Service) serveConn(ep *endpoint, raw net.Conn) {
 	p := newPipe(raw)
-	ok, reason := s.track(ep, p)
-	if !ok {
+	client := net.Conn(raw)
+	refuse := func(reason string) {
 		if reason != "" {
 			_ = s.audit(ep, KindRefuse, pipeFields(ep, 0, 0, reason))
 		}
 		// A tls channel has had no handshake yet: plain bytes there would
 		// be noise, so only plain channels answer here.
 		if reason == ReasonLocked && ep.tlsCfg == nil {
-			httpRefuse(ep, raw, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
+			s.httpRefuse(ep, client, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
+		}
+		if reason == ReasonOff {
+			s.httpRefuse(ep, client, "vault "+ep.vault+" is not running: unlock it in Credential Vault")
+		}
+		if reason == ReasonStopped && ep.tlsCfg == nil {
+			s.httpRefuse(ep, client, "plugin "+ep.plugin+" is not running in vault "+ep.vault+": see Credential Vault")
 		}
 		if reason == ReasonBusy {
-			refuseBusy(ep, raw)
+			s.refuseBusy(ep, client)
 		}
 		_ = raw.Close()
+	}
+	if ep.plainTCP() {
+		// Nothing is known about who connected. The connection is held,
+		// outside the cap, until it sends something; a lock or a stop
+		// closes it like any pipe.
+		if ok, reason := s.hold(ep, p); !ok {
+			refuse(reason)
+			return
+		}
+		first, err := readFirst(raw, s.firstDataWait())
+		if err != nil {
+			crowded := s.untrack(p)
+			var ne net.Error
+			if crowded {
+				_ = s.audit(ep, KindRefuse, pipeFields(ep, 0, 0, ReasonCrowded))
+			} else if !p.alive() {
+				s.auditIfLocked(ep)
+			} else if errors.As(err, &ne) && ne.Timeout() {
+				_ = s.audit(ep, KindRefuse, pipeFields(ep, 0, 0, ReasonIdle))
+			}
+			p.close()
+			return
+		}
+		client = &prefixConn{Conn: raw, first: first}
+	}
+	ok, reason := s.track(ep, p)
+	if !ok {
+		s.untrack(p)
+		refuse(reason)
 		return
 	}
 	defer s.untrack(p)
 	defer p.close()
 
-	client := net.Conn(raw)
 	if ep.tlsCfg != nil {
 		_ = raw.SetDeadline(time.Now().Add(handshakeTimeout))
 		tc := tls.Server(raw, ep.tlsCfg)
@@ -764,14 +983,14 @@ func (s *Service) serveConn(ep *endpoint, raw net.Conn) {
 	}
 	if s.isLocked(ep.vault) {
 		_ = s.audit(ep, KindRefuse, pipeFields(ep, 0, 0, ReasonLocked))
-		httpRefuse(ep, client, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
+		s.httpRefuse(ep, client, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
 		return
 	}
 	machine := s.machineOf(ep.vault)
 	if machine == nil {
 		if p.alive() {
 			_ = s.audit(ep, KindRefuse, pipeFields(ep, 0, 0, ReasonOff))
-			httpRefuse(ep, client, "vault "+ep.vault+" is not running: unlock it in Credential Vault")
+			s.httpRefuse(ep, client, "vault "+ep.vault+" is not running: unlock it in Credential Vault")
 		}
 		return
 	}
@@ -841,26 +1060,81 @@ func (s *Service) auditIfLocked(ep *endpoint) {
 	}
 }
 
+// plainTCP reports whether ep is a loopback port without tls.
+func (ep *endpoint) plainTCP() bool { return ep.unix == "" && ep.tlsCfg == nil }
+
+// hold registers p while it waits for the client's first bytes. A held
+// pipe is closed by a lock, a pause or a stop but does not count toward
+// the vault's cap. One channel holds WaitingPerChannel of them; one more
+// closes the one that has waited longest.
+func (s *Service) hold(ep *endpoint, p *pipe) (bool, string) {
+	ok, reason, oldest := s.register(ep, p, true)
+	if oldest != nil {
+		oldest.close()
+	}
+	return ok, reason
+}
+
+// track counts p toward the vault's cap, whether or not it was held.
 func (s *Service) track(ep *endpoint, p *pipe) (bool, string) {
+	ok, reason, _ := s.register(ep, p, false)
+	return ok, reason
+}
+
+// register records p. With waiting set it may return the held pipe that p
+// replaced, for the caller to close.
+func (s *Service) register(ep *endpoint, p *pipe, waiting bool) (bool, string, *pipe) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return false, ""
+		return false, "", nil
 	}
 	r := s.runs[ep.key]
-	if r == nil || r.stopped {
-		return false, ""
+	if r == nil || r.stopped || ep.gone {
+		return false, "", nil
 	}
 	v := s.vaults[ep.vault]
 	if v == nil || v.locked {
-		return false, ReasonLocked
+		return false, ReasonLocked, nil
+	}
+	if r.paused {
+		return false, ReasonStopped, nil
+	}
+	if v.machine == nil && ep.plainTCP() {
+		return false, ReasonOff, nil
 	}
 	if s.pipes == nil {
 		s.pipes = map[*pipe]*endpoint{}
 	}
+	if p.seq == 0 {
+		s.seq++
+		p.seq = s.seq
+	}
+	if waiting {
+		n := 0
+		var oldest *pipe
+		for other, at := range s.pipes {
+			if at != ep || other == p || !other.waiting {
+				continue
+			}
+			n++
+			if oldest == nil || other.seq < oldest.seq {
+				oldest = other
+			}
+		}
+		if n < WaitingPerChannel || oldest == nil {
+			oldest = nil
+		} else {
+			oldest.crowded = true
+			delete(s.pipes, oldest)
+		}
+		p.waiting = true
+		s.pipes[p] = ep
+		return true, "", oldest
+	}
 	open := 0
-	for _, other := range s.pipes {
-		if other.vault == ep.vault {
+	for other, at := range s.pipes {
+		if at.vault == ep.vault && other != p && !other.waiting {
 			open++
 		}
 	}
@@ -869,16 +1143,70 @@ func (s *Service) track(ep *endpoint, p *pipe) (bool, string) {
 		limit = v.maxPipes
 	}
 	if open >= limit {
-		return false, ReasonBusy
+		return false, ReasonBusy, nil
 	}
+	p.waiting = false
 	s.pipes[p] = ep
-	return true, ""
+	return true, "", nil
 }
 
-func (s *Service) untrack(p *pipe) {
+func (s *Service) firstDataWait() time.Duration {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.firstData > 0 {
+		return s.firstData
+	}
+	return firstDataTimeout
+}
+
+// readFirst waits up to d for the client's first bytes and returns them.
+func readFirst(c net.Conn, d time.Duration) ([]byte, error) {
+	buf := make([]byte, 4096)
+	_ = c.SetReadDeadline(time.Now().Add(d))
+	n, err := c.Read(buf)
+	_ = c.SetReadDeadline(time.Time{})
+	if n == 0 {
+		if err == nil {
+			err = io.ErrNoProgress
+		}
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+// prefixConn is a connection whose first bytes were already read.
+type prefixConn struct {
+	net.Conn
+	first []byte
+}
+
+func (c *prefixConn) Read(b []byte) (int, error) {
+	if len(c.first) > 0 {
+		n := copy(b, c.first)
+		c.first = c.first[n:]
+		return n, nil
+	}
+	return c.Conn.Read(b)
+}
+
+// CloseWrite half-closes the connection, as [wire.Splice] asks.
+func (c *prefixConn) CloseWrite() error {
+	type closeWriter interface {
+		CloseWrite() error
+	}
+	if cw, ok := c.Conn.(closeWriter); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+// untrack forgets p and reports whether it was closed to make room for a
+// newer waiting connection.
+func (s *Service) untrack(p *pipe) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.pipes, p)
-	s.mu.Unlock()
+	return p.crowded
 }
 
 func (s *Service) isLocked(vault string) bool {
@@ -910,8 +1238,8 @@ func (s *Service) Stats(vault string) Stats {
 		}
 		pool = v.pool
 	}
-	for _, ep := range s.pipes {
-		if ep.vault == vault {
+	for p, ep := range s.pipes {
+		if ep.vault == vault && !p.waiting {
 			st.Open++
 		}
 	}
@@ -1009,12 +1337,16 @@ func (s *Service) throttleRefuse(key string) (bool, int) {
 // refuseBusy answers a connection over the cap: a plain HTTP channel gets
 // a 503 at once; a TLS channel gets its handshake first, so kubectl and
 // other clients read the 503 instead of a dropped connection.
-func refuseBusy(ep *endpoint, raw net.Conn) {
+func (s *Service) refuseBusy(ep *endpoint, raw net.Conn) {
 	msg := "vault " + ep.vault + " has too many connections open from this Mac; try again shortly"
 	if ep.tlsCfg == nil {
-		httpRefuse(ep, raw, msg)
+		s.httpRefuse(ep, raw, msg)
 		return
 	}
+	if !s.refusalSlot(ep) {
+		return
+	}
+	defer s.refusalDone(ep)
 	_ = raw.SetDeadline(time.Now().Add(handshakeTimeout))
 	// HTTP/1.1 only, so the 503 below is what the client expects to read.
 	cfg := ep.tlsCfg.Clone()
@@ -1025,6 +1357,24 @@ func refuseBusy(ep *endpoint, raw net.Conn) {
 	}
 	writeRefusal(tc, msg)
 	_ = tc.Close()
+}
+
+// refusalSlot reports whether one more refusal on ep may be answered now.
+// A true answer is given back with refusalDone.
+func (s *Service) refusalSlot(ep *endpoint) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ep.refusing >= refusalsPerChannel {
+		return false
+	}
+	ep.refusing++
+	return true
+}
+
+func (s *Service) refusalDone(ep *endpoint) {
+	s.mu.Lock()
+	ep.refusing--
+	s.mu.Unlock()
 }
 
 func pipeFields(ep *endpoint, to, from int64, reason string) map[string]string {
@@ -1112,18 +1462,27 @@ func copyChannels(in map[string]protocol.Channel) map[string]protocol.Channel {
 // httpRefuse answers an http channel's refused connection with 503 and a
 // one-line JSON message, so the client can say why. Other channels get no
 // bytes, as before. The request head is read first (briefly) so the client
-// is not cut off mid-write.
-func httpRefuse(ep *endpoint, c net.Conn, msg string) {
+// is not cut off mid-write. Anyone on the computer can connect and be
+// refused, so only refusalsPerChannel are answered at once on one channel:
+// the rest get no bytes and the caller closes them.
+func (s *Service) httpRefuse(ep *endpoint, c net.Conn, msg string) {
 	if !ep.http || c == nil {
 		return
 	}
+	if !s.refusalSlot(ep) {
+		return
+	}
+	defer s.refusalDone(ep)
 	writeRefusal(c, msg)
 }
 
-// writeRefusal reads the client's request and answers 503 with msg.
+// writeRefusal reads the client's request and answers 503 with msg. At
+// most refusalReadMax bytes are read, for at most refusalWait, whatever
+// the client sends: a request that is longer, or has no end, gets the
+// plain answer.
 func writeRefusal(c net.Conn, msg string) {
-	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-	req, _ := http.ReadRequest(bufio.NewReader(c))
+	_ = c.SetDeadline(time.Now().Add(refusalWait))
+	req, _ := http.ReadRequest(bufio.NewReader(io.LimitReader(c, refusalReadMax)))
 	answer := map[string]any{"message": "credential-vault: " + msg}
 	if req != nil && strings.HasPrefix(req.URL.Path, "/client/v4/") {
 		// Cloudflare's API: wrangler shows only errors in its own shape.

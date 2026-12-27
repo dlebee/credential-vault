@@ -96,6 +96,80 @@ describe("plugin update", () => {
     expect(updates(root)[0].disabled).toBe(false);
   });
 
+  it("shows new hosts and tools before anything is asked, then applies that plan", async () => {
+    const bridge = createFakeBridge();
+    Object.assign(bridge.state, { newerRelease: true, updateAsks: { newHosts: ["a.example.com:443", "b.example.com:443"], newTools: ["jq"] } });
+    const calls = [];
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      if (cmd === "plugin.update") calls.push({ ...args });
+      return call(cmd, args);
+    };
+    const vault = open(bridge);
+    const { root } = await mount("#/DVault/" + vault, bridge);
+    await waitFor(() => updates(root).length);
+    updates(root)[0].click();
+    const dialog = () => document.querySelector(".dialog, [role=dialog]");
+    await waitFor(() => dialog() && text(dialog()).includes("This update asks for"));
+    expect(text(dialog())).toContain("New hosts: a.example.com:443, b.example.com:443");
+    expect(text(dialog())).toContain("New tools: jq");
+
+    // The first call named no plan and changed nothing.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].planId).toBeUndefined();
+    expect(bridge.state.updated || []).toHaveLength(0);
+
+    // Saying yes sends the plan that was shown, once.
+    const yes = [...dialog().querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Update"));
+    yes.click();
+    await waitFor(() => (bridge.state.updated || []).length === 1);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].planId).toBe("plan-" + vault + "-" + calls[0].plugin);
+    expect(calls[1].plugin).toBe(calls[0].plugin);
+    await waitFor(() => !dialog());
+    expect(dialog()).toBeNull();
+  });
+
+  it("changes nothing when the person closes what the update asks for", async () => {
+    const bridge = createFakeBridge();
+    Object.assign(bridge.state, { newerRelease: true, updateAsks: { newHosts: ["a.example.com:443"], newTools: [] } });
+    const calls = [];
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      if (cmd === "plugin.update") calls.push({ ...args });
+      return call(cmd, args);
+    };
+    const { root } = await mount("#/DVault/" + open(bridge), bridge);
+    await waitFor(() => updates(root).length);
+    updates(root)[0].click();
+    const dialog = () => document.querySelector(".dialog, [role=dialog]");
+    await waitFor(() => dialog() && text(dialog()).includes("This update asks for"));
+    const no = [...dialog().querySelectorAll("button")].find((b) => /cancel|close|not now/i.test(b.textContent));
+    no.click();
+    await waitFor(() => !dialog());
+    expect(calls).toHaveLength(1);
+    expect(bridge.state.updated || []).toHaveLength(0);
+    expect(updates(root)[0].disabled).toBe(false);
+  });
+
+  it("updates in one call when nothing new is asked for", async () => {
+    const bridge = createFakeBridge();
+    Object.assign(bridge.state, { newerRelease: true });
+    const calls = [];
+    const call = bridge.call.bind(bridge);
+    bridge.call = (cmd, args) => {
+      if (cmd === "plugin.update") calls.push({ ...args });
+      return call(cmd, args);
+    };
+    const { root } = await mount("#/DVault/" + open(bridge), bridge);
+    await waitFor(() => updates(root).length);
+    updates(root)[0].click();
+    await waitFor(() => (bridge.state.updated || []).length === 1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].planId).toBeUndefined();
+    expect(document.body.textContent).not.toContain("This update asks for");
+  });
+
   it("checks when asked: up to date, then a failure, then an update", async () => {
     const bridge = createFakeBridge();
     const { root } = await mount("#/DVault/" + open(bridge), bridge);

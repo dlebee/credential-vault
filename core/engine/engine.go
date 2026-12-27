@@ -11,6 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -175,15 +178,17 @@ type Engine struct {
 	vaults    *vaults.Manager
 	rules     *rules.Store
 	installer *installer.Installer
-	exports   *exports.Store
-	channels  *channels.Service
-	egress    *egress.Proxy
+	// folderCheck says whether installing from a folder is on (SetFolderCheck).
+	folderCheck func(context.Context) error
+	exports     *exports.Store
+	channels    *channels.Service
+	egress      *egress.Proxy
 
 	mu   sync.Mutex
 	open map[string]*session
 	// starting holds vaults whose unlock is under way (Touch ID or VM
 	// boot). A second unlock of the same vault returns at once.
-	starting map[string]bool
+	starting map[string]*unlockRun
 	// shells holds each vault's open shells by id.
 	shells   map[string]map[string]*Shell
 	shellSeq int
@@ -191,12 +196,26 @@ type Engine struct {
 	logs     []LogLine
 	closed   bool
 	cancel   context.CancelFunc
-	gen      map[string]uint64
+	// stopWatch ends the reading of vault events alone.
+	stopWatch context.CancelFunc
+	// closing holds, per vault, a channel that is closed when the teardown
+	// under way has finished.
+	closing map[string]chan struct{}
+	gen     map[string]uint64
 	// ruleTimers holds, per vault, the next look at rules that end.
 	ruleTimers map[string]vaults.Timer
 	// refresh lists vaults whose rules are refreshed from their checked
 	// manifests at the next unlock (dev builds, see RefreshRules).
 	refresh map[string]bool
+	// urls remembers which body each downloaded URL gave during this run.
+	urls         urlMemo
+	urlNotesOnce sync.Once
+	// portWarn holds, per vault and plugin, the warnings for loopback
+	// ports another program held when the app started (see portWarnings).
+	portWarn map[string]map[string][]string
+	// toolRecordNoted lists vaults whose record of installed tools was
+	// already reported as set aside during this run.
+	toolRecordNoted map[string]bool
 }
 
 type session struct {
@@ -215,10 +234,26 @@ type session struct {
 }
 
 type pluginRun struct {
-	mu       sync.Mutex
-	wasm     *wasmhost.Plugin
-	manifest *manifest.Manifest
-	record   installer.Record
+	// mu is held by whoever is calling plugin.wasm.
+	mu callLock
+	// asks ends what the plugin waits on through the app: a person at a
+	// prompt, an approval, a daemon's answer. It ends first when the vault
+	// locks, so a call that is under way can return.
+	asks    context.Context
+	endAsks context.CancelFunc
+	// ctx ends every call into plugin.wasm, running or waiting.
+	ctx  context.Context
+	kill context.CancelFunc
+	// noteSlots bounds the daemon notes being handled at once.
+	noteSlots chan struct{}
+	noteDrops atomic.Int64
+	// eventGate and callGate bound the audit entries the plugin and its
+	// daemons can cause.
+	eventGate auditGate
+	callGate  auditGate
+	wasm      *wasmhost.Plugin
+	manifest  *manifest.Manifest
+	record    installer.Record
 	// channels are the channel addresses the app gave this plugin at start.
 	channels map[string]protocol.Channel
 	pending  []pendingExport
@@ -300,7 +335,8 @@ func New(cfg Config) (*Engine, error) {
 		clock:        clock,
 		sources:      cfg.Sources,
 		open:         map[string]*session{},
-		starting:     map[string]bool{},
+		closing:      map[string]chan struct{}{},
+		starting:     map[string]*unlockRun{},
 		events:       make(chan Event, eventBuffer),
 		gen:          map[string]uint64{},
 		ruleTimers:   map[string]vaults.Timer{},
@@ -378,6 +414,9 @@ func New(cfg Config) (*Engine, error) {
 		Releases:   cfg.Releases,
 		Clock:      clock.Now,
 		AppVersion: cfg.AppVersion,
+		FolderAllowed: func(ctx context.Context) error {
+			return e.folderAllowed(ctx, cfg.AppVersion)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -423,9 +462,134 @@ func New(cfg Config) (*Engine, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
-	go e.watchVaults(ctx)
+	wctx, stopWatch := context.WithCancel(ctx)
+	e.stopWatch = stopWatch
+	go e.watchVaults(wctx)
+	go e.reconcileLoop(ctx)
+	e.holdPorts()
 	return e, nil
 }
+
+// holdPorts binds the loopback ports and sockets of every installed plugin
+// while its vault is still locked, as they stay bound after a lock: the
+// person's tools keep connecting to those addresses, so no other program
+// may take one between the app's start and the first unlock. Nothing is
+// served on them: a plugin is served once it has started in an open vault,
+// from its checked files. Nothing here is fatal: a port that cannot be
+// bound now is tried again when the vault opens, and the vault's activity
+// log says so.
+//
+// The manifests are read before any unlock, so they cannot be checked
+// against the installed record yet. One that names another plugin than its
+// folder's is skipped: it could only replace that plugin's listeners.
+func (e *Engine) holdPorts() {
+	list, err := e.vaults.List()
+	if err != nil {
+		return
+	}
+	for _, v := range list {
+		recs, err := e.installer.Installed(v.Name)
+		if err != nil || len(recs) == 0 {
+			continue
+		}
+		log, logErr := e.logFor(v.Name)
+		if logErr == nil {
+			_ = e.channels.SetAuditor(v.Name, log)
+		}
+		_ = e.channels.SetLocked(v.Name, true)
+		for _, rec := range recs {
+			m, err := e.loadManifest(v.Name, rec.ID, rec.Version)
+			if err != nil || m == nil {
+				continue
+			}
+			if m.ID != rec.ID {
+				e.appendLog(LogLine{Vault: v.Name, Plugin: rec.ID, Level: "warn", Message: "ports not held while locked: the installed cvplugin.yaml is for another plugin"})
+				continue
+			}
+			if _, err := e.channels.Hold(v.Name, m); err != nil {
+				msg := err.Error()
+				if len(msg) > 300 {
+					msg = msg[:300]
+				}
+				e.appendLog(LogLine{Vault: v.Name, Plugin: rec.ID, Level: "warn", Message: "ports not held while locked: " + msg})
+				e.setPortWarnings(v.Name, rec.ID, e.heldByOthers(v.Name, rec, m))
+				if logErr == nil {
+					_, _ = log.Append(audit.Entry{Vault: v.Name, Plugin: rec.ID, Kind: KindPortsNotHeld, Fields: map[string]string{"error": msg}})
+				}
+			}
+		}
+	}
+}
+
+// heldByOthers says, for each loopback port of plugin m that is recorded
+// for vault and that this app could not bind, that another program holds
+// it. It is called when binding the plugin's ports failed, so none of
+// them is bound by the app itself.
+func (e *Engine) heldByOthers(vault string, rec installer.Record, m *manifest.Manifest) []string {
+	name := promptName(rec.Name)
+	if name == "" {
+		name = rec.ID
+	}
+	var out []string
+	for _, daemon := range m.Daemons {
+		for ch, spec := range daemon.Channels {
+			if spec.Type != manifest.ChannelTCP {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(e.root, "channels", vault, rec.ID, ch, "port"))
+			if err != nil {
+				continue
+			}
+			port, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil || port < 1 || port > 65535 {
+				continue
+			}
+			ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			if err == nil {
+				_ = ln.Close()
+				continue
+			}
+			out = append(out, fmt.Sprintf("Port %d (%s) is held by another program. Tools using it are not talking to this vault.", port, name))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// setPortWarnings replaces the port warnings of one plugin of vault; none
+// clears them.
+func (e *Engine) setPortWarnings(vault, plugin string, warnings []string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(warnings) == 0 {
+		delete(e.portWarn[vault], plugin)
+		return
+	}
+	if e.portWarn == nil {
+		e.portWarn = map[string]map[string][]string{}
+	}
+	if e.portWarn[vault] == nil {
+		e.portWarn[vault] = map[string][]string{}
+	}
+	e.portWarn[vault][plugin] = warnings
+}
+
+// portWarnings lists vault's port warnings, sorted. A warning stays until
+// its plugin's ports are bound (the plugin starts) or the plugin is gone.
+func (e *Engine) portWarnings(vault string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []string
+	for _, w := range e.portWarn[vault] {
+		out = append(out, w...)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// KindPortsNotHeld is the audit kind written when a plugin's loopback
+// ports could not be bound at the app's start (another program has one).
+const KindPortsNotHeld = "plugin.ports.not-held"
 
 // Close stops every open vault and the egress proxy.
 func (e *Engine) Close() error {

@@ -13,6 +13,7 @@ void cv_sealer_cancel(int64_t token);
 import "C"
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,17 +25,17 @@ type realNative struct{}
 
 var nextToken atomic.Int64
 
-func (realNative) create(id, label string, policy Policy) error {
+func (realNative) create(id, label string, policy Policy) ([]byte, error) {
 	np, err := policy.native()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var h, p *C.uint8_t
 	var hl, pl C.long
 	var cerr *C.char
 	rc := C.cv_sealer_create(C.int32_t(np), &h, &hl, &p, &pl, &cerr)
 	if rc != 0 {
-		return fmt.Errorf("sealer: create: %s", takeErr(cerr))
+		return nil, fmt.Errorf("sealer: create: %s", takeErr(cerr))
 	}
 	handle := C.GoBytes(unsafe.Pointer(h), C.int(hl))
 	pub := C.GoBytes(unsafe.Pointer(p), C.int(pl))
@@ -42,53 +43,77 @@ func (realNative) create(id, label string, policy Policy) error {
 	C.free(unsafe.Pointer(p))
 	defer wipe(handle)
 	if len(pub) != wrapPubLen {
-		return errors.New("sealer: create: bad public key")
+		return nil, errors.New("sealer: create: bad public key")
 	}
 	if err := writeKeyFile(id, label, policy, handle, pub); err != nil {
-		return err
+		return nil, err
 	}
-	return nil
+	// The enclave's answer, kept in memory: never the file read back.
+	return pub, nil
 }
 
-func (realNative) wrap(id, label string, plaintext []byte) ([]byte, int32, string) {
-	_, pub, err := readKeyFile(id, label)
+func (realNative) wrap(id, label string, want, plaintext []byte) ([]byte, int32, string) {
+	handle, pub, err := readKeyFile(id, label)
+	wipe(handle)
 	if err != nil {
 		if errors.Is(err, errUnknownFile) {
 			return nil, codeUnknownKey, "unknown key"
 		}
 		return nil, codeError, err.Error()
 	}
-	blob, err := sealTo(pub, plaintext, []byte(label))
+	if len(want) != wrapPubLen {
+		return nil, codeNoPublicKey, "no public key to seal to"
+	}
+	// The file is only asked whether it still names the expected key. The
+	// seal goes to the expected key, whatever the file says.
+	if !bytes.Equal(pub, want) {
+		return nil, codeKeyMismatch, "the key file names another public key"
+	}
+	blob, err := sealTo(want, plaintext, []byte(label))
 	if err != nil {
 		return nil, codeError, err.Error()
 	}
 	return blob, codeOK, ""
 }
 
-func (realNative) unwrap(ctx context.Context, id, label string, wrapped []byte, reason string) ([]byte, int32, string) {
+func (realNative) unwrap(ctx context.Context, id, label string, wrapped []byte, reason string) ([]byte, []byte, int32, string) {
 	handle, pub, policy, err := readKeyRecord(id, label)
+	if err != nil {
+		if errors.Is(err, errUnknownFile) {
+			return nil, nil, codeUnknownKey, "unknown key"
+		}
+		return nil, nil, codeError, err.Error()
+	}
+	defer wipe(handle)
+	eph, _, _, err := splitBlob(wrapped)
+	if err != nil {
+		return nil, nil, codeError, err.Error()
+	}
+	shared, code, detail := agree(ctx, handle, eph, reason, policy.AllowsPassword())
+	if code != codeOK {
+		wipe(shared)
+		return nil, nil, code, detail
+	}
+	defer wipe(shared)
+	// pub is the one read with the handle above, before the prompt: the
+	// file is not read again, so what is returned is what opened the blob.
+	plain, err := openWith(shared, pub, wrapped, []byte(label))
+	if err != nil {
+		return nil, nil, codeError, err.Error()
+	}
+	return plain, pub, codeOK, ""
+}
+
+func (realNative) public(id, label string) ([]byte, int32, string) {
+	handle, pub, err := readKeyFile(id, label)
+	wipe(handle)
 	if err != nil {
 		if errors.Is(err, errUnknownFile) {
 			return nil, codeUnknownKey, "unknown key"
 		}
 		return nil, codeError, err.Error()
 	}
-	defer wipe(handle)
-	eph, _, _, err := splitBlob(wrapped)
-	if err != nil {
-		return nil, codeError, err.Error()
-	}
-	shared, code, detail := agree(ctx, handle, eph, reason, policy.AllowsPassword())
-	if code != codeOK {
-		wipe(shared)
-		return nil, code, detail
-	}
-	defer wipe(shared)
-	plain, err := openWith(shared, pub, wrapped, []byte(label))
-	if err != nil {
-		return nil, codeError, err.Error()
-	}
-	return plain, codeOK, ""
+	return pub, codeOK, ""
 }
 
 func (realNative) delete(id, label string) (int32, string) {

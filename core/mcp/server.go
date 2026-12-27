@@ -9,8 +9,10 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
 	"github.com/dlebee/credential-vault/core/statemac"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,13 +27,34 @@ type Server struct {
 	pairings *Pairings
 	clock    Clock
 	wait     time.Duration
+	// sleep holds back the answer to a wrong pairing code. Tests replace it.
+	sleep func(ctx context.Context, d time.Duration)
+
+	limMu           sync.Mutex
+	limits          map[string]*pairLimit
+	repeats         map[string]*callRepeat
+	wrongCodes      int
+	lastWrongCode   time.Time
+	lastRefusedNote time.Time
+	refusedMore     int
+
+	// actMu lets one activity read run at a time; actCache holds the last
+	// answers for activityReuse.
+	actMu    sync.Mutex
+	actCache map[string]activityAnswer
+}
+
+type activityAnswer struct {
+	at      time.Time
+	entries []ActivityEntry
 }
 
 // ServerConfig tunes a Server. Zero values use defaults.
 type ServerConfig struct {
 	// Clock is used for lastSeenAgo and last-used. Nil uses the pairings clock, then WallClock.
 	Clock Clock
-	// UnlockWait is how long unlock_vault waits for Touch ID. Zero uses 60s.
+	// UnlockWait is how long unlock_vault waits for the approval to be
+	// answered. Zero uses 60s.
 	UnlockWait time.Duration
 }
 
@@ -53,14 +76,25 @@ func NewServerConfig(engine Engine, pairings *Pairings, cfg ServerConfig) *Serve
 	if wait <= 0 {
 		wait = defaultUnlockWait
 	}
-	return &Server{engine: engine, pairings: pairings, clock: clock, wait: wait}
+	return &Server{engine: engine, pairings: pairings, clock: clock, wait: wait, sleep: sleepCtx}
 }
 
-// Serve reads JSON-RPC 2.0 messages from in, one per line, and writes
-// replies to out. code is the pairing code from --token-file. A missing
-// or unknown code, or MCP turned off, refuses every request with a clear
-// message. Serve returns when in ends or ctx is done.
+// Serve is ServePeer for a transport that knows nothing about the other end.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer, code string) error {
+	return s.ServePeer(ctx, in, out, code, Peer{})
+}
+
+// ServePeer reads JSON-RPC 2.0 messages from in, one per line, and writes
+// replies to out. code is the pairing code from --token-file. A missing
+// or unknown code, or MCP turned off, is refused before anything is
+// served: the first request is answered with a clear message and ServePeer
+// returns, so the caller closes the connection. A message over the size
+// limit ends the session. ServePeer returns when in ends or ctx is done.
+//
+// When in has an Admitted() method, it is called once the pairing code
+// has been accepted. A transport uses it to tell a paired session from a
+// connection that has not shown a code yet, which it gives little time.
+func (s *Server) ServePeer(ctx context.Context, in io.Reader, out io.Writer, code string, peer Peer) error {
 	if s == nil {
 		return errors.New("mcp: nil server")
 	}
@@ -71,21 +105,25 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer, code st
 		ctx = context.Background()
 	}
 
-	sess := &session{s: s, out: out, code: code}
+	sess := &session{s: s, out: out, code: code, peer: peer, slots: make(chan struct{}, maxCalls)}
 	br := bufio.NewReaderSize(in, 64<<10)
+	if refuse := s.admit(ctx, code, peer); refuse != "" {
+		sess.refuse(br, refuse)
+		return nil
+	}
+	if a, ok := in.(interface{ Admitted() }); ok {
+		a.Admitted()
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			sess.cancelAll()
 			sess.calls.Wait()
 			return err
 		}
-		line, err := br.ReadBytes('\n')
-		if len(line) > maxLineBytes {
+		line, err := readLine(br, maxLineBytes)
+		if errors.Is(err, errLineTooLong) {
 			sess.reply(json.RawMessage("null"), nil, -32700, "message too large")
-			if err != nil {
-				break
-			}
-			continue
+			break
 		}
 		if t := strings.TrimSpace(string(line)); t != "" {
 			sess.handle(ctx, []byte(t))
@@ -104,10 +142,84 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer, code st
 	return nil
 }
 
+var errLineTooLong = errors.New("mcp: message too large")
+
+// readLine reads one line of at most max bytes. A longer line is
+// errLineTooLong, and no more than max bytes of it are kept in memory.
+func readLine(br *bufio.Reader, max int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(line)+len(chunk) > max {
+			return nil, errLineTooLong
+		}
+		line = append(line, chunk...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return line, err
+	}
+}
+
+const (
+	refusedOff       = "MCP is turned off: turn it on in credential-vault → Settings → Paired apps"
+	refusedNotPaired = "not paired: add a pairing for this app in credential-vault → Settings → Paired apps, then use the command it shows"
+)
+
+// admit decides whether a new connection is served. It returns "" or
+// the message the connection is refused with.
+func (s *Server) admit(ctx context.Context, code string, peer Peer) string {
+	if s.pairings == nil {
+		return "MCP is not configured"
+	}
+	if !s.pairings.Enabled() {
+		return refusedOff
+	}
+	// The code is looked up first, in constant time: a code that is right
+	// is served at once. Only a wrong one is slowed down, and by itself.
+	if code != "" {
+		if _, ok := s.pairings.Lookup(code); ok {
+			return ""
+		}
+	}
+	s.wrongCode(ctx, peer)
+	return refusedNotPaired
+}
+
+// refuse answers the first request of a connection that is not served
+// with why, and any more that arrived with it, then reads nothing more.
+// Notifications are skipped. At most preAuthLines lines are read.
+func (sess *session) refuse(br *bufio.Reader, why string) {
+	answered := false
+	for i := 0; i < preAuthLines; i++ {
+		if answered && br.Buffered() == 0 {
+			return
+		}
+		line, err := readLine(br, preAuthLineBytes)
+		if t := strings.TrimSpace(string(line)); t != "" {
+			var m rpcMsg
+			if json.Unmarshal([]byte(t), &m) != nil || m.JSONRPC != "2.0" {
+				sess.reply(json.RawMessage("null"), nil, -32700, "expected one JSON-RPC 2.0 message per line")
+				return
+			}
+			if len(m.ID) > 0 {
+				sess.reply(m.ID, nil, -32001, why)
+				answered = true
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 type session struct {
 	s    *Server
 	out  io.Writer
 	code string
+	peer Peer
+	// slots bounds the tool calls in progress.
+	slots chan struct{}
 
 	outMu    sync.Mutex
 	mu       sync.Mutex
@@ -178,8 +290,13 @@ func (sess *session) handle(ctx context.Context, line []byte) {
 			} `json:"clientInfo"`
 		}
 		_ = json.Unmarshal(m.Params, &ip)
-		ci := strings.TrimSpace(ip.ClientInfo.Name + " " + ip.ClientInfo.Version)
+		ci := cleanClientInfo(ip.ClientInfo.Name + " " + ip.ClientInfo.Version)
 		sess.s.pairings.Touch(pair.ID, ci)
+		connect := map[string]string{"client": ci}
+		if sess.peer.PID > 0 {
+			connect["pid"] = strconv.Itoa(sess.peer.PID)
+		}
+		sess.s.audit("", AuditConnect, pairFields(pair, connect))
 		sess.reply(m.ID, initializeResult(ip.ProtocolVersion), 0, "")
 	case "notifications/initialized", "notifications/cancelled":
 		if m.Method == "notifications/cancelled" {
@@ -208,6 +325,12 @@ func (sess *session) handle(ctx context.Context, line []byte) {
 			sess.reply(m.ID, nil, -32602, "bad tools/call parameters")
 			return
 		}
+		select {
+		case sess.slots <- struct{}{}:
+		default:
+			sess.reply(m.ID, nil, -32000, fmt.Sprintf("too many calls at once: wait for an answer first (at most %d)", maxCalls))
+			return
+		}
 		sess.s.pairings.Touch(pair.ID, "")
 		callCtx, cancel := context.WithCancel(ctx)
 		sess.mu.Lock()
@@ -219,6 +342,7 @@ func (sess *session) handle(ctx context.Context, line []byte) {
 		sess.calls.Add(1)
 		go func() {
 			defer sess.calls.Done()
+			defer func() { <-sess.slots }()
 			defer func() {
 				sess.mu.Lock()
 				delete(sess.inflight, string(m.ID))
@@ -226,6 +350,7 @@ func (sess *session) handle(ctx context.Context, line []byte) {
 				cancel()
 			}()
 			res, err := sess.s.callTool(callCtx, pair, cp.Name, cp.Arguments)
+			sess.s.auditCall(ctx, pair, cp.Name, cp.Arguments, res, err)
 			if err != nil {
 				sess.reply(m.ID, map[string]any{
 					"content": []any{map[string]any{"type": "text", "text": err.Error()}},
@@ -258,14 +383,14 @@ func (sess *session) authorize() (Pair, string) {
 		return Pair{}, "MCP is not configured"
 	}
 	if !sess.s.pairings.Enabled() {
-		return Pair{}, "MCP is turned off: turn it on in credential-vault → Settings → Paired apps"
+		return Pair{}, refusedOff
 	}
 	if sess.code == "" {
-		return Pair{}, "not paired: add a pairing for this app in credential-vault → Settings → Paired apps, then use the command it shows"
+		return Pair{}, refusedNotPaired
 	}
 	p, ok := sess.s.pairings.Lookup(sess.code)
 	if !ok {
-		return Pair{}, "not paired: add a pairing for this app in credential-vault → Settings → Paired apps, then use the command it shows"
+		return Pair{}, refusedNotPaired
 	}
 	return p, ""
 }
@@ -326,16 +451,13 @@ func (s *Server) callTool(ctx context.Context, pair Pair, name string, args map[
 		if _, err := s.findVault(ctx, vname, pair); err != nil {
 			return nil, err
 		}
-		limit := 20
+		limit := defaultActivity
 		if n, ok := asInt(args["limit"]); ok {
 			limit = n
 		}
-		entries, err := s.engine.Activity(ctx, vname, limit)
+		entries, err := s.activity(ctx, vname, limit, pair)
 		if err != nil {
 			return nil, fmt.Errorf("activity: %w", err)
-		}
-		if entries == nil {
-			entries = []ActivityEntry{}
 		}
 		return map[string]any{"vault": vname, "entries": entries}, nil
 
@@ -413,6 +535,10 @@ func (s *Server) callTool(ctx context.Context, pair Pair, name string, args map[
 		if v.State != "open" {
 			return map[string]any{"vault": vname, "result": "already-locked"}, nil
 		}
+		if ok, until := s.lockTurn(pair, vname); !ok {
+			return map[string]any{"vault": vname, "result": "paused", "until": until.UTC().Format(time.RFC3339),
+				"message": fmt.Sprintf("you locked %d vaults you did not open in the last %s, so this one was left open; you can lock again at the time in until. The user can lock it in credential-vault", lockLimit, humanDuration(lockWindow))}, nil
+		}
 		if err := s.engine.Lock(ctx, vname); err != nil {
 			return nil, fmt.Errorf("couldn't lock: %w", err)
 		}
@@ -450,6 +576,8 @@ func (s *Server) viewOf(v VaultInfo, showNames, full bool) VaultInfo {
 		}
 	}
 	now := s.clock.Now()
+	// The engine's slice is not written to: calls run side by side.
+	out.Accounts = append([]Account(nil), v.Accounts...)
 	for i := range out.Accounts {
 		if out.Accounts[i].LastSeenAgo == "" {
 			out.Accounts[i].LastSeenAgo = ago(now, out.Accounts[i].LastSeen)
@@ -489,6 +617,10 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 	if err != nil {
 		return unlockJSON{}, err
 	}
+	if clean == "" {
+		// The prompt always says why: an app cannot ask without words.
+		return unlockJSON{}, errors.New("say what you will do in reason, e.g. \"run kubectl get pods\"")
+	}
 
 	own := v.Window
 	if own <= 0 {
@@ -514,7 +646,19 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 		}
 	}
 
-	wctx, cancel := context.WithTimeout(ctx, s.wait)
+	gate, pausedUntil, done := s.beginPrompt(pair)
+	switch gate {
+	case "busy":
+		return unlockJSON{Vault: name, Result: gate, Message: busyMessage}, nil
+	case "paused":
+		return unlockJSON{Vault: name, Result: gate, Until: pausedUntil, Message: pausedMessage()}, nil
+	}
+	outcome := ""
+	defer func() { done(outcome) }()
+
+	// The wait is for the user's answer. Once the prompt is answered the
+	// vault starting is not cut short by it.
+	wctx, timedOut, cancel := s.approvalWait(ctx)
 	defer cancel()
 	// Before Touch ID the state key may not be in memory, so the pairing
 	// could only be read. The unlock checks it right after Touch ID,
@@ -532,28 +676,45 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 	result := res.Result
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrAlreadyOpen):
+			result = "already-open"
+		case errors.Is(err, ErrBusy):
+			return unlockJSON{Vault: name, Result: "busy", Message: "this vault is already being unlocked by the user or another app; nothing was asked. Call list_vaults in a moment to see whether it is open"}, nil
+		case errors.Is(err, ErrLocked):
+			return unlockJSON{Vault: name, Result: "locked", Message: "the vault locked before the user approved; call unlock_vault again to unlock it"}, nil
+		case errors.Is(err, ErrNoVault):
+			return unlockJSON{}, errNoVault(name, pair)
+		case errors.Is(err, ErrBadMethod):
+			return unlockJSON{}, errors.New("method is not one of the unlock methods whoami lists; nothing was asked")
+		case timedOut():
+			result = "timeout"
 		case errors.Is(err, ErrDenied):
 			result = "denied"
 		case errors.Is(err, ErrTimeout) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil):
 			result = "timeout"
 		case errors.Is(err, ErrCancelled) || errors.Is(err, context.Canceled):
 			result = "cancelled"
-		case errors.Is(err, ErrAlreadyOpen):
-			result = "already-open"
-		case errors.Is(err, ErrLocked):
-			return unlockJSON{Vault: name, Result: "locked", Message: "the vault locked before the user approved; call unlock_vault again to unlock it"}, nil
-		case errors.Is(err, ErrNoVault):
-			return unlockJSON{}, errNoVault(name, pair)
-		case open:
-			return unlockJSON{}, fmt.Errorf("the vault couldn't be extended: %w", err)
 		default:
-			return unlockJSON{}, fmt.Errorf("the vault couldn't open: %w", err)
+			// Anything else counts like an approval that was not given,
+			// and the app is not told the engine's words for it.
+			result = "failed"
 		}
 	}
+	if result == "" {
+		result = "unlocked"
+	}
+	outcome = result
 	switch result {
-	case "unlocked", "":
+	case "unlocked":
+		s.noteOpened(pair, name, res.Until)
 		return unlockJSON{Vault: name, Result: "unlocked", Until: res.Until, Message: "unlocked; it locks by itself at until"}, nil
+	case "failed":
+		if open {
+			return unlockJSON{Vault: name, Result: result, Message: "the vault couldn't be kept open longer; " + nothing + ". The user can see why in credential-vault"}, nil
+		}
+		return unlockJSON{Vault: name, Result: result, Message: "the vault couldn't open; " + nothing + ". The user can see why in credential-vault"}, nil
 	case "extended":
+		s.noteOpened(pair, name, res.Until)
 		msg := "extended; it locks by itself at until"
 		if asked > own {
 			msg += ". " + mostTime(own)
@@ -577,6 +738,53 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 	default:
 		return unlockJSON{Vault: name, Result: result, Until: res.Until, Message: result}, nil
 	}
+}
+
+// approvalWait returns a context for one approval. It ends s.wait from now
+// unless the engine reports the prompt answered first (ApprovalAnswered);
+// from then on only ctx ends it. timedOut reports whether the wait ran out.
+func (s *Server) approvalWait(ctx context.Context) (wctx context.Context, timedOut func() bool, stop func()) {
+	wctx, cancel := context.WithCancel(ctx)
+	var fired atomic.Bool
+	timer := time.AfterFunc(s.wait, func() {
+		fired.Store(true)
+		cancel()
+	})
+	wctx = withAnswered(wctx, func() { timer.Stop() })
+	return wctx, fired.Load, func() {
+		timer.Stop()
+		cancel()
+	}
+}
+
+// activity reads what pair may see of vault's activity. One read runs at
+// a time, and an answer is given again for activityReuse, so calls from
+// paired apps cannot keep the log being read over and over.
+func (s *Server) activity(ctx context.Context, vault string, limit int, pair Pair) ([]ActivityEntry, error) {
+	s.actMu.Lock()
+	defer s.actMu.Unlock()
+	key := pair.ID + "\x00" + vault + "\x00" + strconv.Itoa(limit)
+	now := s.clock.Now()
+	for k, c := range s.actCache {
+		if now.Sub(c.at) >= activityReuse || now.Before(c.at) {
+			delete(s.actCache, k)
+		}
+	}
+	if c, ok := s.actCache[key]; ok {
+		return c.entries, nil
+	}
+	entries, err := s.engine.Activity(ctx, vault, limit, Caller{ID: pair.ID, Name: pair.Name})
+	if err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		entries = []ActivityEntry{}
+	}
+	if s.actCache == nil {
+		s.actCache = map[string]activityAnswer{}
+	}
+	s.actCache[key] = activityAnswer{at: now, entries: entries}
+	return entries, nil
 }
 
 // alreadyOpen answers for a vault that is open: whether the time left
@@ -611,7 +819,10 @@ func mostTime(own time.Duration) string {
 // checkedReason is the app's words made safe to quote, or an error when
 // they read like prompt text or name another paired app.
 func (s *Server) checkedReason(pair Pair, why string) (string, error) {
-	clean := cleanReason(why)
+	clean, err := cleanReason(why)
+	if err != nil {
+		return "", err
+	}
 	var others []string
 	for _, n := range s.pairings.Names() {
 		if nameKey(n) != nameKey(pair.Name) {
@@ -647,19 +858,34 @@ func (s *Server) addRule(ctx context.Context, pair Pair, name, host, why string,
 	if v.State != "open" {
 		return ruleJSON{Vault: name, Host: host, Result: "locked", Message: "the vault is locked; use unlock_vault first"}, nil
 	}
+	gate, pausedUntil, done := s.beginPrompt(pair)
+	switch gate {
+	case "busy":
+		return ruleJSON{Vault: name, Host: host, Result: gate, Message: busyMessage}, nil
+	case "paused":
+		return ruleJSON{Vault: name, Host: host, Result: gate, Until: pausedUntil, Message: pausedMessage()}, nil
+	}
+	out := ruleJSON{Vault: name, Host: host}
+	defer func() { done(out.Result) }()
+
 	wctx, cancel := context.WithTimeout(ctx, s.wait)
 	defer cancel()
 	// An app unpaired while the prompt is up gets nothing.
 	wctx = statemac.WithGate(wctx, func() error { return s.pairings.Confirm(pair.ID) })
 	d := time.Duration(minutes) * time.Minute
-	res, err := s.engine.AddRule(wctx, name, RuleRequest{Host: host, For: d, App: pair.Name, Reason: clean})
-	out := ruleJSON{Vault: name, Host: host}
+	res, err := s.engine.AddRule(wctx, name, RuleRequest{Host: host, For: d, App: pair.Name, AppID: pair.ID, Reason: clean})
 	switch {
 	case err == nil:
 		out.Host, out.Until = res.Host, res.Until
-		out.Result, out.Message = "allowed", "allowed until the time in until, then its connections are closed"
-		if res.Until.IsZero() {
-			out.Result, out.Message = "already-allowed", "a rule already allows this host; nothing was changed"
+		switch {
+		case !res.Asked && res.Until.IsZero():
+			out.Result, out.Message = "already-allowed", "a rule already allows this host; nothing was asked and nothing was changed"
+		case !res.Asked:
+			// Covered by a rule that is already there: no approval was
+			// given for this request, so it does not count as one.
+			out.Result, out.Message = "already-allowed", "a rule already allows this host until the time in until; nothing was asked and nothing was changed"
+		default:
+			out.Result, out.Message = "allowed", "allowed until the time in until, then its connections are closed"
 		}
 	case errors.Is(err, ErrRuleBlocked):
 		out.Result, out.Message = "blocked", "the user blocked this host; only they can unblock it, on the vault's Rules tab"
@@ -685,7 +911,7 @@ func (s *Server) removeRule(ctx context.Context, pair Pair, name, host string) (
 		out.Result, out.Message = "locked", "the vault is locked, so nothing can use the rule; it still ends at its time"
 		return out, nil
 	}
-	switch err := s.engine.RemoveRule(ctx, name, host, pair.Name); {
+	switch err := s.engine.RemoveRule(ctx, name, host, Caller{ID: pair.ID, Name: pair.Name}); {
 	case err == nil:
 		out.Result, out.Message = "removed", "removed; connections that only this rule allowed are closed"
 	case errors.Is(err, ErrNoRule):

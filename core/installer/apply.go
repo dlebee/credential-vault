@@ -163,6 +163,13 @@ func (ins *Installer) commit(ctx context.Context, plan InstallPlan, lock resolve
 		if prev.Arch != ins.arch {
 			return fmt.Errorf("installer: %s is installed for %s, this installer is %s", plan.ID, prev.Arch, ins.arch)
 		}
+		// The approval said what the update adds to the installed copy.
+		// The record is checked by now (the approval put the state key
+		// in memory): if the copy the plan compared with is not the
+		// recorded one after all, what was approved was not the truth.
+		if body.installed != copyChanged && ins.checkInstalledCopy(plan.Vault, prev, !idx.unverified) == copyChanged {
+			return fmt.Errorf("installer: %s %s: the installed copy was changed on this computer; check for the update again: %w", plan.Vault, plan.ID, ErrConflict)
+		}
 	}
 
 	dest, err := ins.versionDir(plan.Vault, plan.ID, plan.Version)
@@ -187,7 +194,10 @@ func (ins *Installer) commit(ctx context.Context, plan InstallPlan, lock resolve
 
 	var oldManifest *manifest.Manifest
 	var oldVars map[string][]string
-	if body.replaces != "" {
+	// The installed manifest is read to put the old rules back if the new
+	// ones cannot be written. A copy that was changed on this computer is
+	// not used for that either.
+	if body.replaces != "" && body.installed != copyChanged {
 		oldDir, err := ins.versionDir(plan.Vault, plan.ID, body.replaces)
 		if err != nil {
 			return err
@@ -252,7 +262,7 @@ func (ins *Installer) commit(ctx context.Context, plan InstallPlan, lock resolve
 		return err
 	}
 
-	if err := ins.swapRules(plan.Vault, body.manifest, vars, oldManifest, oldVars); err != nil {
+	if err := ins.swapRules(plan.Vault, body.manifest, vars, oldManifest, oldVars, body.replaces != ""); err != nil {
 		ins.restoreIndex(plan.Vault, before)
 		undoFiles()
 		return err
@@ -324,9 +334,10 @@ func (ins *Installer) commit(ctx context.Context, plan InstallPlan, lock resolve
 // swapRules records the new manifest. A fresh install calls ApplyInstall.
 // An update removes the old plugin record and installs the new one, and
 // puts the old record back if the new install fails. rules has no call
-// that replaces a stored manifest.
-func (ins *Installer) swapRules(vault string, next *manifest.Manifest, vars map[string][]string, old *manifest.Manifest, oldVars map[string][]string) error {
-	if old == nil {
+// that replaces a stored manifest. old is nil when the installed copy is
+// not believed (it was changed on this computer): nothing is put back then.
+func (ins *Installer) swapRules(vault string, next *manifest.Manifest, vars map[string][]string, old *manifest.Manifest, oldVars map[string][]string, replace bool) error {
+	if !replace {
 		if err := ins.rules.ApplyInstall(vault, next, vars); err != nil {
 			return fmt.Errorf("installer: rules: %w", err)
 		}
@@ -336,6 +347,9 @@ func (ins *Installer) swapRules(vault string, next *manifest.Manifest, vars map[
 		return fmt.Errorf("installer: rules: %w", err)
 	}
 	if err := ins.rules.ApplyInstall(vault, next, vars); err != nil {
+		if old == nil {
+			return fmt.Errorf("installer: rules: %w", err)
+		}
 		if rerr := ins.rules.ApplyInstall(vault, old, oldVars); rerr != nil {
 			return fmt.Errorf("installer: rules: %w; restore: %v", err, rerr)
 		}

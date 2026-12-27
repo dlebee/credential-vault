@@ -65,9 +65,74 @@ type MethodRecord struct {
 	Key  keyRefDisk `json:"key"`
 	// Added is when the method was registered (empty for older records).
 	Added string `json:"added,omitempty"`
+	// MAC is made with the state key over what names the method's key
+	// (methodrecord.go). Nothing is sealed for a record without a valid
+	// one.
+	MAC string `json:"mac,omitempty"`
 }
 
 func (r MethodRecord) sealerRef() sealer.KeyRef { return r.Key.ref() }
+
+// errNoRecordedKey means a method that seals with a public key has none
+// recorded: its record was written before public keys were kept and the
+// installation's settings have not been confirmed since.
+var errNoRecordedKey = errors.New("vaults: this unlock method has no recorded public key, so nothing is sealed for it. Unlock a vault once to confirm this installation's unlock settings, then try again")
+
+// sealerWrap seals share to the public key in rec, never to whatever key
+// the sealer has stored under rec's id: that store is a folder any program
+// of the user can write, and sealing asks nobody.
+func sealerWrap(ctx context.Context, s sealer.Sealer, rec MethodRecord, share []byte) ([]byte, error) {
+	if rec.Key.PublicKey == "" {
+		return nil, errNoRecordedKey
+	}
+	return s.Wrap(ctx, rec.sealerRef(), share)
+}
+
+// sealerUnwrap opens sealed with rec's key. When the sealer can name the
+// public key the unwrap used, proved is told: it is how a record written
+// before public keys were kept gets its key from a use the person approved
+// and not from a file.
+func sealerUnwrap(ctx context.Context, s sealer.Sealer, rec MethodRecord, sealed []byte, reason string, proved func(keyID, publicKey string)) ([]byte, error) {
+	p, ok := s.(sealer.KeyProver)
+	if !ok {
+		return s.Unwrap(ctx, rec.sealerRef(), sealed, reason)
+	}
+	plain, pub, err := p.UnwrapKey(ctx, rec.sealerRef(), sealed, reason)
+	if err == nil && proved != nil && pub != "" {
+		proved(rec.Key.ID, pub)
+	}
+	return plain, err
+}
+
+// sealerUsable is Usable for a sealer key: a one-byte probe is sealed (and
+// discarded); only a deleted key or a fingerprint change makes that fail. A
+// record without a public key cannot seal, so its stored key is looked up
+// instead.
+func sealerUsable(ctx context.Context, s sealer.Sealer, rec MethodRecord) bool {
+	var err error
+	if rec.Key.PublicKey != "" {
+		_, err = s.Wrap(ctx, rec.sealerRef(), []byte{0})
+	} else if p, ok := s.(sealer.KeyProver); ok {
+		_, err = p.StoredPublicKey(ctx, rec.sealerRef())
+	}
+	return !errors.Is(err, sealer.ErrKeyInvalidated) && !errors.Is(err, sealer.ErrUnknownKey)
+}
+
+// sealerStoredKey is the public key the sealer has stored for rec.
+func sealerStoredKey(ctx context.Context, s sealer.Sealer, rec MethodRecord) (string, error) {
+	p, ok := s.(sealer.KeyProver)
+	if !ok {
+		return "", errors.New("vaults: this sealer cannot name a stored public key")
+	}
+	return p.StoredPublicKey(ctx, rec.sealerRef())
+}
+
+// keyed is the part of a Method whose records carry a public key.
+type keyed interface {
+	// storedKey returns the public key the method's store holds for rec,
+	// without a prompt. Nothing proves it.
+	storedKey(ctx context.Context, rec MethodRecord) (string, error)
+}
 
 // touchID adapts the existing sealer port: the Secure Enclave key wraps
 // with its public key and unwraps after a fresh Touch ID approval.
@@ -76,6 +141,8 @@ type touchID struct {
 	// check reports the sensor without a prompt; nil when this build has
 	// no checker (then adding is offered and the system says if it can't).
 	check biometric.Checker
+	// proved is told the public key each approved unwrap used.
+	proved func(keyID, publicKey string)
 }
 
 // Available says, without a prompt, whether a Touch ID key can be made and
@@ -107,7 +174,7 @@ func (t touchID) Enroll(ctx context.Context, id, _ string) (MethodRecord, error)
 	if err != nil {
 		return MethodRecord{}, fmt.Errorf("vaults: Touch ID: create key: %w", err)
 	}
-	return MethodRecord{ID: id, Kind: MethodTouchID, Key: keyRefDisk{ID: ref.ID, Label: ref.Label}}, nil
+	return MethodRecord{ID: id, Kind: MethodTouchID, Key: refDisk(ref)}, nil
 }
 
 func (touchID) Kind() string { return MethodTouchID }
@@ -116,18 +183,20 @@ func (touchID) Prompt() PromptOptions {
 }
 
 func (t touchID) Wrap(ctx context.Context, rec MethodRecord, share []byte) ([]byte, error) {
-	return t.s.Wrap(ctx, rec.sealerRef(), share)
+	return sealerWrap(ctx, t.s, rec, share)
 }
 
 func (t touchID) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte, reason string) ([]byte, error) {
-	return t.s.Unwrap(ctx, rec.sealerRef(), sealed, reason)
+	return sealerUnwrap(ctx, t.s, rec, sealed, reason, t.proved)
 }
 
-// Usable wraps a one-byte probe: only a deleted key or a fingerprint change
-// makes that fail. The probe ciphertext is discarded.
+// Usable: only a deleted key or a fingerprint change makes it false.
 func (t touchID) Usable(ctx context.Context, rec MethodRecord) bool {
-	_, err := t.s.Wrap(ctx, rec.sealerRef(), []byte{0})
-	return !errors.Is(err, sealer.ErrKeyInvalidated) && !errors.Is(err, sealer.ErrUnknownKey)
+	return sealerUsable(ctx, t.s, rec)
+}
+
+func (t touchID) storedKey(ctx context.Context, rec MethodRecord) (string, error) {
+	return sealerStoredKey(ctx, t.s, rec)
 }
 
 func (t touchID) Forget(ctx context.Context, rec MethodRecord) error {
@@ -142,7 +211,7 @@ func (t touchID) Forget(ctx context.Context, rec MethodRecord) error {
 
 // methods returns the built-in methods for this manager, by kind.
 func (m *Manager) methods() map[string]Method {
-	out := map[string]Method{MethodTouchID: touchID{s: m.sealer, check: m.touchCheck}}
+	out := map[string]Method{MethodTouchID: touchID{s: m.sealer, check: m.touchCheck, proved: m.noteProved}}
 	if m.passkey != nil {
 		out[MethodPasskey] = passkeyMethod{p: m.passkey, rp: m.passkeyRP}
 	}
@@ -150,7 +219,7 @@ func (m *Manager) methods() map[string]Method {
 		out[MethodFIDO2] = securityKey{tok: m.secKeys, ask: m.secKeyPIN}
 	}
 	if m.macPw != nil {
-		out[MethodMacPassword] = macPassword{s: m.sealer, keys: m.macPw}
+		out[MethodMacPassword] = macPassword{s: m.sealer, keys: m.macPw, proved: m.noteProved}
 	}
 	for k, v := range m.testMethods {
 		out[k] = v

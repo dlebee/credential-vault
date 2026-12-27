@@ -87,6 +87,19 @@ type InstallPlan struct {
 	// Replaces is the installed version this plan updates. Empty for a
 	// new install.
 	Replaces string
+	// NewHosts and NewTools count the network addresses and tools an
+	// update adds to what is installed. Zero for a new install.
+	NewHosts int
+	NewTools int
+	// NewHostNames are the addresses NewHosts counts, sorted, so the
+	// approval can name them.
+	NewHostNames []string
+	// InstalledChanged is true for an update when the installed
+	// cvplugin.yaml or tool lock is not the one that was installed (it was
+	// changed on this computer). Nothing in it is believed: NewHosts and
+	// NewTools then count everything the release asks for, and the
+	// approval says so.
+	InstalledChanged bool
 
 	body *planBody
 }
@@ -184,6 +197,9 @@ type planBody struct {
 	repoID    int64
 	tag       string
 	replaces  string
+	// installed is what an update's plan found when it compared the
+	// installed copy with its record.
+	installed installedCopy
 	applied   bool
 }
 
@@ -224,6 +240,9 @@ func (ins *Installer) plan(ctx context.Context, src Source, vault string, vars m
 	client := src.Client
 	folder := ""
 	if developer {
+		if err := ins.checkFolder(ctx, allowInstalled); err != nil {
+			return InstallPlan{}, err
+		}
 		client = src.Folder
 		abs, err := filepath.Abs(src.Folder.Dir)
 		if err != nil {
@@ -276,6 +295,9 @@ func (ins *Installer) plan(ctx context.Context, src Source, vault string, vars m
 	}
 	if err := ins.checkPublisher(m.ID, m.Repository); err != nil {
 		return InstallPlan{}, err
+	}
+	if want, ok := reservedRepo(m.ID); ok && developer && ins.releaseBuild() {
+		return InstallPlan{}, fmt.Errorf("installer: plugin id %s is reserved for releases of %s and cannot be installed from a folder: %w", m.ID, want, ErrPublisher)
 	}
 	if err := matchAssets(m, files); err != nil {
 		return InstallPlan{}, err

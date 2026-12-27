@@ -48,30 +48,93 @@ type trackTransport struct {
 // index is never older than that.
 const urlFresh = time.Hour
 
-func (e *Engine) urlNote(rawURL string) string {
-	dir := e.cacheDir()
-	if dir == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(rawURL))
-	return filepath.Join(dir, "url-"+hex.EncodeToString(sum[:]))
+// urlMemoMax is the most URLs remembered at once. A plan fetches a few
+// files per tool; past this the oldest is forgotten and fetched again.
+const urlMemoMax = 256
+
+// urlSeen is what one URL gave this run: the digest of its body and when.
+type urlSeen struct {
+	sum string
+	at  time.Time
 }
 
-// recent returns the cached body a URL gave within urlFresh, or nil.
+// urlMemo remembers, in memory only, which body each URL gave during this
+// run of the app. Nothing on disk says what a URL returns: a file there
+// could be written by any program of this user, and tool sources fetch a
+// binary and its checksum through the same client. The bodies themselves
+// stay in the download cache, where each is checked against its digest.
+type urlMemo struct {
+	mu   sync.Mutex
+	seen map[string]urlSeen
+}
+
+func (m *urlMemo) get(rawURL string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	got, ok := m.seen[rawURL]
+	if !ok {
+		return ""
+	}
+	if time.Since(got.at) > urlFresh {
+		delete(m.seen, rawURL)
+		return ""
+	}
+	return got.sum
+}
+
+func (m *urlMemo) put(rawURL, sum string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.seen == nil {
+		m.seen = map[string]urlSeen{}
+	}
+	now := time.Now()
+	if _, ok := m.seen[rawURL]; !ok && len(m.seen) >= urlMemoMax {
+		oldest, when := "", now
+		for u, got := range m.seen {
+			if now.Sub(got.at) > urlFresh {
+				delete(m.seen, u)
+				continue
+			}
+			if !got.at.After(when) {
+				oldest, when = u, got.at
+			}
+		}
+		if len(m.seen) >= urlMemoMax {
+			delete(m.seen, oldest)
+		}
+	}
+	m.seen[rawURL] = urlSeen{sum: sum, at: now}
+}
+
+// recent returns the cached body a URL gave this run within urlFresh, or
+// nil.
 func (e *Engine) recent(rawURL string) []byte {
-	note := e.urlNote(rawURL)
-	if note == "" {
+	sum := e.urls.get(rawURL)
+	if sum == "" {
 		return nil
 	}
-	st, err := os.Stat(note)
-	if err != nil || time.Since(st.ModTime()) > urlFresh {
-		return nil
-	}
-	sum, err := os.ReadFile(note)
-	if err != nil {
-		return nil
-	}
-	return e.cached(string(sum))
+	return e.cached(sum)
+}
+
+// dropURLNotes removes the url-* files earlier versions kept beside the
+// cached downloads. They are never read.
+func (e *Engine) dropURLNotes() {
+	e.urlNotesOnce.Do(func() {
+		dir := e.cacheDir()
+		if dir == "" {
+			return
+		}
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, ent := range ents {
+			if strings.HasPrefix(ent.Name(), "url-") {
+				_ = os.Remove(filepath.Join(dir, ent.Name()))
+			}
+		}
+	})
 }
 
 func (t *trackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -104,6 +167,7 @@ func (t *trackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		sum:   sha256.New(),
 	}
 	if dir := t.e.cacheDir(); dir != "" && os.MkdirAll(dir, 0o700) == nil {
+		t.e.dropURLNotes()
 		if f, err := os.CreateTemp(dir, "dl.part-*"); err == nil {
 			b.file = f
 		}
@@ -193,9 +257,7 @@ func (b *trackBody) finish() {
 			os.Remove(name)
 			return
 		}
-		if note := b.e.urlNote(b.url); note != "" {
-			_ = os.WriteFile(note, []byte(sum), 0o600)
-		}
+		b.e.urls.put(b.url, sum)
 	})
 }
 

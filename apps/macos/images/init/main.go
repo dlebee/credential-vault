@@ -80,7 +80,7 @@ func run() error {
 	_ = unix.Sethostname([]byte("vault"))
 	loopbackUp()
 	raiseFileLimit()
-	_ = os.Setenv("PATH", "/root/.cv/tools:/usr/sbin:/usr/bin:/sbin:/bin")
+	_ = os.Setenv("PATH", initPath)
 	_ = os.Setenv("HOME", "/root")
 
 	vault := vaultName()
@@ -91,6 +91,7 @@ func run() error {
 		DataDir: "/root/.cv/data",
 		// One home for the vault: daemons, tools and the shell share it.
 		Home: "/root",
+		Path: daemonPath,
 		// Daemons run in the same assembled root as the tools they call.
 		Root: agent.CurrentRoot,
 	})

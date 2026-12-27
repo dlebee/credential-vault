@@ -11,6 +11,7 @@ package sealer
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -23,9 +24,14 @@ import (
 
 // nativeOps is the Secure Enclave and keychain surface. Tests fake it.
 type nativeOps interface {
-	create(id, label string, policy Policy) error
-	wrap(id, label string, plaintext []byte) ([]byte, int32, string)
-	unwrap(ctx context.Context, id, label string, wrapped []byte, reason string) ([]byte, int32, string)
+	// create returns the new key's public key as the enclave gave it.
+	create(id, label string, policy Policy) ([]byte, error)
+	// wrap seals to pub, and only when the key file names that same key.
+	wrap(id, label string, pub, plaintext []byte) ([]byte, int32, string)
+	// unwrap also returns the public key of the key that opened the blob.
+	unwrap(ctx context.Context, id, label string, wrapped []byte, reason string) ([]byte, []byte, int32, string)
+	// public returns the public key in the key file. Nothing proves it.
+	public(id, label string) ([]byte, int32, string)
 	delete(id, label string) (int32, string)
 }
 
@@ -50,6 +56,7 @@ func New(approver biometric.Approver) port.Sealer {
 var (
 	_ port.Sealer       = (*Sealer)(nil)
 	_ port.PasswordKeys = (*Sealer)(nil)
+	_ port.KeyProver    = (*Sealer)(nil)
 )
 
 func newWith(approver biometric.Approver, native nativeOps) *Sealer {
@@ -135,14 +142,35 @@ func (s *Sealer) CreateKeyWithPolicy(ctx context.Context, label string, policy P
 	if err := ctx.Err(); err != nil {
 		return port.KeyRef{}, fmt.Errorf("sealer: %w", err)
 	}
-	if err := s.native.create(id, label, policy); err != nil {
+	pub, err := s.native.create(id, label, policy)
+	if err != nil {
 		return port.KeyRef{}, err
 	}
-	return port.KeyRef{ID: id, Label: label}, nil
+	if len(pub) != wrapPubLen {
+		return port.KeyRef{}, errors.New("sealer: create: bad public key")
+	}
+	// The public key comes from the enclave's answer, not from the key
+	// file: the file is the user's and another program can rewrite it.
+	return port.KeyRef{ID: id, Label: label, PublicKey: base64.StdEncoding.EncodeToString(pub)}, nil
+}
+
+// decodePub reads KeyRef.PublicKey. ok is false when it is not a P-256
+// point in the form this sealer writes.
+func decodePub(s string) ([]byte, bool) {
+	pub, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(pub) != wrapPubLen {
+		return nil, false
+	}
+	return pub, true
 }
 
 // Wrap implements core/ports/sealer.Sealer. Public-key ECDH + HKDF +
 // AES-GCM, no prompt.
+//
+// It seals to key.PublicKey, the key the caller recorded when the key was
+// made. The key file must name that same key: the file can be rewritten by
+// any program of the user, and sealing to whatever it names would hand the
+// secret to that program without a prompt.
 func (s *Sealer) Wrap(ctx context.Context, key port.KeyRef, plaintext []byte) ([]byte, error) {
 	if err := s.ready(ctx); err != nil {
 		return nil, err
@@ -150,12 +178,19 @@ func (s *Sealer) Wrap(ctx context.Context, key port.KeyRef, plaintext []byte) ([
 	if err := checkRef(key); err != nil {
 		return nil, err
 	}
+	if key.PublicKey == "" {
+		return nil, port.ErrNoPublicKey
+	}
+	pub, ok := decodePub(key.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("%w (not a public key)", port.ErrKeyMismatch)
+	}
 	plain := append([]byte(nil), plaintext...)
 	defer wipe(plain)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	blob, code, detail := s.native.wrap(key.ID, key.Label, plain)
+	blob, code, detail := s.native.wrap(key.ID, key.Label, pub, plain)
 	if err := mapNativeErr(ctx, "wrap", code, detail); err != nil {
 		wipe(blob)
 		return nil, err
@@ -166,31 +201,67 @@ func (s *Sealer) Wrap(ctx context.Context, key port.KeyRef, plaintext []byte) ([
 // Unwrap implements core/ports/sealer.Sealer. Loading the enclave key
 // shows Touch ID; the reason is the LAContext localizedReason.
 func (s *Sealer) Unwrap(ctx context.Context, key port.KeyRef, wrapped []byte, reason string) ([]byte, error) {
+	plain, _, err := s.UnwrapKey(ctx, key, wrapped, reason)
+	return plain, err
+}
+
+// UnwrapKey implements core/ports/sealer.KeyProver. The public key it
+// returns is the one this unwrap used. The blob opens only when the enclave
+// key's agreement with the blob's ephemeral key gives the secret the blob
+// was sealed with, and the public key is part of the key derivation, so a
+// blob that opened was sealed to exactly this public key by the holder of
+// exactly this enclave key.
+func (s *Sealer) UnwrapKey(ctx context.Context, key port.KeyRef, wrapped []byte, reason string) ([]byte, string, error) {
 	waiting.Notify()
 	if err := s.ready(ctx); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := checkRef(key); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := (biometric.Request{Vault: key.Label, Reason: reason}).Validate(); err != nil {
-		return nil, fmt.Errorf("sealer: unwrap: %w", err)
+		return nil, "", fmt.Errorf("sealer: unwrap: %w", err)
 	}
 	blob := append([]byte(nil), wrapped...)
 	defer wipe(blob)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	plain, code, detail := s.native.unwrap(ctx, key.ID, key.Label, blob, reason)
+	plain, pub, code, detail := s.native.unwrap(ctx, key.ID, key.Label, blob, reason)
 	if err := mapNativeErr(ctx, "unwrap", code, detail); err != nil {
 		wipe(plain)
-		return nil, err
+		return nil, "", err
 	}
 	if err := ctx.Err(); err != nil {
 		wipe(plain)
-		return nil, fmt.Errorf("sealer: unwrap: %w", err)
+		return nil, "", fmt.Errorf("sealer: unwrap: %w", err)
 	}
-	return plain, nil
+	if len(pub) != wrapPubLen {
+		wipe(plain)
+		return nil, "", errors.New("sealer: unwrap: bad public key")
+	}
+	return plain, base64.StdEncoding.EncodeToString(pub), nil
+}
+
+// StoredPublicKey implements core/ports/sealer.KeyProver: the public key
+// in the key file, as it is now. It does not prompt and proves nothing.
+func (s *Sealer) StoredPublicKey(ctx context.Context, key port.KeyRef) (string, error) {
+	if err := s.ready(ctx); err != nil {
+		return "", err
+	}
+	if err := checkRef(key); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pub, code, detail := s.native.public(key.ID, key.Label)
+	if err := mapNativeErr(ctx, "public key", code, detail); err != nil {
+		return "", err
+	}
+	if len(pub) != wrapPubLen {
+		return "", errors.New("sealer: public key: bad public key")
+	}
+	return base64.StdEncoding.EncodeToString(pub), nil
 }
 
 // Delete implements core/ports/sealer.Sealer. An invalidated key can still

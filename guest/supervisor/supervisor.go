@@ -67,6 +67,10 @@ type Config struct {
 	// logins in their usual folders (~/.config/gh, ~/.azure, ...). Empty
 	// uses <DataDir>/../home, created 0700 (tests).
 	Home string
+	// Path is PATH for every daemon. Empty uses the supervisor process's
+	// own PATH. The vault's init sets it, so that the tools folder comes
+	// first for daemons without being on init's own PATH.
+	Path string
 	// Root, when set, returns the directory each daemon is started in as
 	// its root (chroot, Linux only): the vault's assembled tool root, where
 	// the runtime layers (libc, python, certs) and the tools live. Without
@@ -127,6 +131,7 @@ type Supervisor struct {
 	dataDir    string
 	workDir    string
 	home       string
+	path       string
 	root       func() string
 	logLines   int
 	base       time.Duration
@@ -196,6 +201,9 @@ func New(cfg Config) (*Supervisor, error) {
 			return nil, errors.New("supervisor: work directory is not a directory")
 		}
 	}
+	if strings.ContainsAny(cfg.Path, "\x00\r\n") {
+		return nil, errors.New("supervisor: path must be one line")
+	}
 	if cfg.Proxy != "" && (strings.ContainsAny(cfg.Proxy, "\x00\r\n") || strings.TrimSpace(cfg.Proxy) == "") {
 		return nil, errors.New("supervisor: proxy must be one line")
 	}
@@ -245,6 +253,7 @@ func New(cfg Config) (*Supervisor, error) {
 		dir:        cfg.Dir,
 		dataDir:    dataDir,
 		home:       home,
+		path:       cfg.Path,
 		workDir:    cfg.WorkDir,
 		root:       cfg.Root,
 		logLines:   logs,
@@ -586,7 +595,7 @@ func (s *Supervisor) startOne(spec Daemon) error {
 		return fmt.Errorf("supervisor: %s/%s: proxy: %w", spec.Plugin, spec.Name, err)
 	}
 	proxyURL := "http://" + proxyLn.Addr().String()
-	env := buildEnv(s.vault, proxyURL, control, dataPath, s.home, channels)
+	env := buildEnv(s.vault, proxyURL, control, dataPath, s.home, s.path, channels)
 	var intLn net.Listener
 	s.setIntegration(spec.Plugin, spec.Integration)
 	if spec.Integration != nil && len(spec.Integration.Accepts) > 0 {

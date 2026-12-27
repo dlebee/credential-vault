@@ -193,6 +193,7 @@ func Start(root string, lay BundleLayout) (*App, error) {
 	vaultGh.setOpen(openVaults)
 	// The development-folder switch is authenticated with the state key.
 	settings.SetKeys(eng.StateKeys())
+	eng.SetFolderCheck(settings.CheckDeveloperFolder)
 	// Dev builds only: plugins just refreshed from the bundle carry their
 	// new manifests' rules (Kubernetes no longer listing the cloud hosts).
 	if appVersion == "dev" {

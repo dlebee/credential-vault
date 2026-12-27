@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -179,6 +180,7 @@ func cpio(r io.Reader, dst string, st *Stats) error {
 		ino, _ := hexn(h[6:14])
 		mode, _ := hexn(h[14:22])
 		nlink, _ := hexn(h[38:46])
+		mtime, _ := hexn(h[46:54])
 		size, _ := hexn(h[54:62])
 		namesize, _ := hexn(h[94:102])
 		nb := make([]byte, namesize)
@@ -256,6 +258,15 @@ func cpio(r io.Reader, dst string, st *Stats) error {
 				return err
 			}
 			os.Chmod(full, perm)
+			// A file keeps the time its package gives it. Compiled Python
+			// in a package is valid for its source's packaged time: with
+			// the time of the unpack instead, Python would write every
+			// compiled file again into the installed tree, which must
+			// stay as it was unpacked.
+			if mtime > 0 {
+				t := time.Unix(mtime, 0)
+				os.Chtimes(full, t, t)
+			}
 			st.Files++
 			st.Bytes += size
 			if p := links[ino]; p != nil && nlink > 1 {

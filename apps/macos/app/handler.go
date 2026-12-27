@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/appsock"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -64,7 +65,7 @@ func (h *Handler) MCP(ctx context.Context, token string, stream io.ReadWriteClos
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return h.MCPServer.Serve(ctx, stream, stream, token)
+	return h.MCPServer.ServePeer(ctx, stream, stream, token, mcp.Peer{PID: appsock.PeerPID(stream)})
 }
 
 // SSHAgentFor returns the git ssh-agent socket of an open vault that holds

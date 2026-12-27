@@ -4,8 +4,12 @@
 // and privateKeyUsage. dataRepresentation is an encrypted blob only
 // this Mac's enclave can use. Go stores that blob in a 0600 file.
 // Wrap is public-key ECDH + HKDF + AES-GCM in Go and does not prompt.
-// Unwrap loads the key with an LAContext whose localizedReason is the
-// caller's text, then ECDH.
+// Unwrap first asks the person through an LAContext (evaluatePolicy with
+// the caller's text), and only after that succeeds loads the key with the
+// same context and does ECDH. The handle is a file any process of the user
+// can replace, so the prompt never depends on the key's own access control:
+// a key made without one still asks. The key's access control is checked by
+// the Secure Enclave as before, with the context already approved.
 //
 // Return codes match codes.go:
 //   0 ok, 1 error, 2 unknown key, 3 not approved, 4 invalidated,
@@ -134,7 +138,14 @@ public func cv_sealer_create(
     }
 }
 
-// Return codes: 0 ok, 1 error, 3 not approved, 4 invalidated, 5 withdrawn.
+// Asked carries the answer of evaluatePolicy out of its reply block.
+private final class Asked: @unchecked Sendable {
+    var ok = false
+    var error: Error?
+}
+
+// Return codes: 0 ok, 1 error, 3 not approved, 4 invalidated, 5 withdrawn,
+// 7 no Touch ID.
 @_cdecl("cv_sealer_agree")
 public func cv_sealer_agree(
     _ handle: UnsafePointer<UInt8>, _ handleLen: Int,
@@ -150,11 +161,46 @@ public func cv_sealer_agree(
     // A key that allows the Mac password must show the "Use Password…"
     // button; a Touch ID only key keeps it hidden.
     if allowPassword == 0 { ctx.localizedFallbackTitle = "" }
+    // Zero: a touch that unlocked the Mac a moment ago never counts.
     ctx.touchIDAuthenticationAllowableReuseDuration = 0
     guard register(token, ctx) else {
         _ = finish(token)
         err.pointee = cstr("withdrawn")
         return 5
+    }
+    // Ask the person before the key is touched. A Touch ID key asks for a
+    // fingerprint only; a password key asks for the Mac password (the sheet
+    // may offer Touch ID first, and the key then still wants the password).
+    // The key below gets this same context, so its own access control is
+    // met by the approval just given and no second sheet shows for it.
+    let policy: LAPolicy = allowPassword == 0 ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
+    let asked = Asked()
+    let done = DispatchSemaphore(value: 0)
+    ctx.evaluatePolicy(policy, localizedReason: String(cString: reason)) { ok, e in
+        asked.ok = ok
+        asked.error = e
+        done.signal()
+    }
+    done.wait()
+    guard asked.ok else {
+        if finish(token) {
+            err.pointee = cstr("withdrawn")
+            return 5
+        }
+        let ns = asked.error as NSError?
+        if let ns = ns, ns.domain == LAErrorDomain,
+           ns.code == LAError.invalidContext.rawValue || ns.code == LAError.appCancel.rawValue {
+            err.pointee = cstr("withdrawn")
+            return 5
+        }
+        if noBiometry(asked.error) {
+            err.pointee = cstr(ns?.localizedDescription ?? "Touch ID not available")
+            return 7
+        }
+        // Cancel, "Use Password…" on a Touch ID key, a system cancel, a
+        // lockout and anything else: not approved.
+        err.pointee = cstr(ns?.localizedDescription ?? "not approved")
+        return 3
     }
     do {
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(

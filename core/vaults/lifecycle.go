@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/ports/sealer"
@@ -51,7 +52,10 @@ func (m *Manager) Create(ctx context.Context, name string, opt Options) (Created
 		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, name, "create", err)
+		return Created{}, fmt.Errorf("vaults: create %s: %w", name, err)
+	}
 
 	sealed, err := newSealedDisk(master, name)
 	if err != nil {
@@ -121,6 +125,13 @@ func newSealedDisk(master []byte, name string) ([]byte, error) {
 // Destroy removes one vault after a fresh approval. The shared sign-in key,
 // the master key, and the other vaults stay. reason is the Touch ID sentence.
 func (m *Manager) Destroy(ctx context.Context, name, reason string) error {
+	return m.DestroyAfter(ctx, name, reason, nil)
+}
+
+// DestroyAfter is Destroy with a hook: approved runs once the approval is
+// given and before anything is removed. The engine stops the vault's
+// machine there, so a refused approval leaves an open vault running.
+func (m *Manager) DestroyAfter(ctx context.Context, name, reason string, approved func()) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
@@ -141,21 +152,49 @@ func (m *Manager) Destroy(ctx context.Context, name, reason string) error {
 		m.noteApproval(name, name, "destroy", err)
 		return fmt.Errorf("vaults: destroy %s: %w", name, err)
 	}
+	// What can still say no is asked before the hook: once the hook ran,
+	// the vault's machine is stopped.
+	m.mu.Lock()
+	_, err := loadVault(m.root, name)
+	if err == nil {
+		_, err = m.logger(name)
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	}
+	if approved != nil {
+		approved()
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, err := loadVault(m.root, name); err != nil {
-		return fmt.Errorf("vaults: destroy %s: %w", name, err)
-	}
-	if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy"}); err != nil {
+	// A failure from here on leaves a vault that is not removed and whose
+	// machine is stopped: it is locked, and shown as locked.
+	fail := func(err error) error {
+		m.lockAfterStop(name)
 		return err
 	}
-	m.clearWindow(name)
-	if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
-		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	if _, err := loadVault(m.root, name); err != nil {
+		return fail(fmt.Errorf("vaults: destroy %s: %w", name, err))
 	}
+	if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy"}); err != nil {
+		return fail(err)
+	}
+	if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
+		return fail(fmt.Errorf("vaults: destroy %s: %w", name, err))
+	}
+	m.clearWindow(name)
 	m.emit(Event{Kind: EventDestroyed, Name: name})
 	return nil
+}
+
+// lockAfterStop closes name's window, if it has one, after a destroy that
+// stopped its machine and then failed. The caller holds m.mu.
+func (m *Manager) lockAfterStop(name string) {
+	if m.windows[name] != nil {
+		_ = m.finishLock(name, "destroy-failed")
+	}
 }
 
 // DestroyAll removes every vault, the master key, the recovery wrap, and
@@ -163,6 +202,12 @@ func (m *Manager) Destroy(ctx context.Context, name, reason string) error {
 // reason is the Touch ID sentence. The dialog's vault field is empty,
 // because the action is not for one vault.
 func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
+	return m.DestroyAllAfter(ctx, reason, nil)
+}
+
+// DestroyAllAfter is DestroyAll with a hook: approved runs once the
+// approval is given and before anything is removed.
+func (m *Manager) DestroyAllAfter(ctx context.Context, reason string, approved func()) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
@@ -190,21 +235,51 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 		m.noteApproval(installLog, "", "destroy-all", err)
 		return fmt.Errorf("vaults: destroy all: %w", err)
 	}
+	// What can still say no is asked before the hook: once the hook ran,
+	// every machine is stopped.
+	m.mu.Lock()
+	_, err = loadIdentity(m.root)
+	if err == nil {
+		_, err = listNames(m.root)
+	}
+	if err == nil {
+		_, err = m.logger(installLog)
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("vaults: destroy all: %w", err)
+	}
+	if approved != nil {
+		approved()
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A failure from here on leaves vaults that are not removed and whose
+	// machines are stopped: they are locked, and shown as locked.
+	fail := func(err error) error {
+		open := make([]string, 0, len(m.windows))
+		for name := range m.windows {
+			open = append(open, name)
+		}
+		sort.Strings(open)
+		for _, name := range open {
+			m.lockAfterStop(name)
+		}
+		return err
+	}
 	id, err = loadIdentity(m.root)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	names, err = listNames(m.root)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if id != nil && id.Sealer.ID != "" {
 		ref := sealer.KeyRef{ID: id.Sealer.ID, Label: id.Sealer.Label}
 		if err := m.sealer.Delete(ctx, ref); err != nil && !errors.Is(err, sealer.ErrUnknownKey) {
-			return fmt.Errorf("vaults: destroy all: delete sign-in key: %w", err)
+			return fail(fmt.Errorf("vaults: destroy all: delete sign-in key: %w", err))
 		}
 	}
 	if id != nil {
@@ -212,7 +287,7 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 		for _, r := range id.Methods {
 			if meth, ok := impl[r.Kind]; ok {
 				if err := meth.Forget(ctx, r); err != nil {
-					return fmt.Errorf("vaults: destroy all: delete %s key: %w", r.ID, err)
+					return fail(fmt.Errorf("vaults: destroy all: delete %s key: %w", r.ID, err))
 				}
 			}
 		}
@@ -222,19 +297,22 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 	for _, name := range names {
 		if err := m.audit(name, name, AuditDestroyed, map[string]string{"cause": "destroy-all"}); err != nil {
 			joined = errors.Join(joined, err)
+			m.lockAfterStop(name)
+			continue
+		}
+		if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
+			joined = errors.Join(joined, fmt.Errorf("vaults: destroy %s: %w", name, err))
+			m.lockAfterStop(name)
 			continue
 		}
 		m.clearWindow(name)
-		if err := os.RemoveAll(vaultDir(m.root, name)); err != nil {
-			joined = errors.Join(joined, fmt.Errorf("vaults: destroy %s: %w", name, err))
-			continue
-		}
 		m.emit(Event{Kind: EventDestroyed, Name: name})
 	}
 	if err := os.Remove(identityPath(m.root)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		joined = errors.Join(joined, fmt.Errorf("vaults: destroy all: identity: %w", err))
 	}
 	m.keys.Clear()
+	m.rulePin = nil
 	m.ruledSeen.Store(false) // a new setup may follow
 	if err := m.audit(installLog, "", AuditDestroyedAll, map[string]string{
 		"vaults": fmt.Sprintf("%d", len(names)),
@@ -282,6 +360,9 @@ func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts)
 	}
 	max := m.max
 	m.mu.Unlock()
+	if m.testConfigureRead != nil {
+		m.testConfigureRead()
+	}
 
 	if next.MemoryMB < MinMemoryMB || next.MemoryMB > MaxMemoryMB {
 		return fmt.Errorf("vaults: configure %s: memory %d MB is outside %d-%d: %w", name, next.MemoryMB, MinMemoryMB, MaxMemoryMB, ErrOptions)
@@ -307,16 +388,29 @@ func (m *Manager) Configure(ctx context.Context, name string, opt ConfigureOpts)
 	if err != nil {
 		return fmt.Errorf("vaults: configure %s: %w", name, err)
 	}
-	cur.MemoryMB = next.MemoryMB
-	cur.CPUs = next.CPUs
-	if cur.UnlockFor != next.UnlockFor {
+	if opt.MemoryMB != nil {
+		cur.MemoryMB = next.MemoryMB
+	}
+	if opt.CPUs != nil {
+		cur.CPUs = next.CPUs
+	}
+	// Only an approved window change touches a protected setting. Without
+	// one the window and both MACs stay as they are in the file, whatever
+	// it held when it was first read.
+	if windowChanged {
+		// The approval named the window only. The file is checked as it
+		// is now, so shells found switched on without their MAC are not
+		// carried along, and only the window is sealed. The approval put
+		// the state key in memory.
+		if err := m.verifyBeforeChange(cur); err != nil {
+			return fmt.Errorf("vaults: configure %s: %w", name, err)
+		}
 		cur.UnlockFor = next.UnlockFor
-		// The approval above put the state key in memory.
-		if err := m.sealVault(ctx, &cur, configureWindowReason(name, next.UnlockFor)); err != nil {
+		if err := m.sealWindow(ctx, &cur, configureWindowReason(name, next.UnlockFor)); err != nil {
 			return fmt.Errorf("vaults: configure %s: %w", name, err)
 		}
 	}
-	fields := vaultFields(next)
+	fields := vaultFields(Options{MemoryMB: cur.MemoryMB, CPUs: cur.CPUs, UnlockFor: cur.UnlockFor})
 	if opt.Label != nil && *opt.Label != cur.Label {
 		cur.Label = *opt.Label
 		fields["label"] = cur.Label

@@ -120,5 +120,5 @@ func (m *Manager) SetPreferredKey(ctx context.Context, id string) error {
 	}
 	next := *cur
 	next.PreferredKey = id
-	return m.writeIdentity(&next)
+	return m.writeDetails(&next)
 }

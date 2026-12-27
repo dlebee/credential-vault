@@ -48,7 +48,7 @@ func validName(s string) bool {
 	return true
 }
 
-func buildEnv(vault, proxy, control, dataDir, home string, channels map[string]string) []string {
+func buildEnv(vault, proxy, control, dataDir, home, path string, channels map[string]string) []string {
 	env := []string{
 		"CV_VAULT=" + vault,
 		"CV_CONTROL_SOCKET=" + control,
@@ -64,7 +64,10 @@ func buildEnv(vault, proxy, control, dataDir, home string, channels map[string]s
 	for _, name := range names {
 		env = append(env, channelVar(name)+"="+channels[name])
 	}
-	if path := os.Getenv("PATH"); path != "" && !strings.ContainsAny(path, "\x00\r\n") {
+	if path == "" {
+		path = os.Getenv("PATH")
+	}
+	if path != "" && !strings.ContainsAny(path, "\x00\r\n") {
 		env = append(env, "PATH="+path)
 	}
 	if ca := os.Getenv("SSL_CERT_FILE"); ca != "" && !strings.ContainsAny(ca, "\x00\r\n") {

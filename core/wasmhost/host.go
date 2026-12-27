@@ -528,11 +528,22 @@ func (p *Plugin) putVar(key string, val []byte) error {
 	if len(val) > p.limits.MaxInput {
 		return fmt.Errorf("wasmhost: var is %d bytes, over the %d byte limit", len(val), p.limits.MaxInput)
 	}
+	if len(key) > MaxVarKey {
+		return fmt.Errorf("wasmhost: var name is %d bytes, over the %d byte limit", len(key), MaxVarKey)
+	}
 	budget := int64(p.limits.MaxPages) * int64(PageSize)
 	p.varsMu.Lock()
 	defer p.varsMu.Unlock()
-	prev := p.vars[key]
+	// A value costs its name and its bytes: names alone must not grow
+	// without bound either.
+	prev, had := p.vars[key]
 	next := p.varBytes - int64(len(prev)) + int64(len(val))
+	if !had {
+		if len(p.vars) >= MaxVars {
+			return fmt.Errorf("wasmhost: the plugin keeps %d values, the limit", MaxVars)
+		}
+		next += int64(len(key))
+	}
 	if next > budget {
 		return fmt.Errorf("wasmhost: vars are %d bytes, over the %d byte limit", next, budget)
 	}
@@ -548,6 +559,6 @@ func (p *Plugin) deleteVar(key string) {
 	if !ok {
 		return
 	}
-	p.varBytes -= int64(len(prev))
+	p.varBytes -= int64(len(key)) + int64(len(prev))
 	delete(p.vars, key)
 }

@@ -41,6 +41,9 @@ type vaultView struct {
 	OpenUntil string `json:"openUntil,omitempty"`
 	// Shells is true when interactive shells are allowed in the vault.
 	Shells bool `json:"shells"`
+	// PortWarnings are the engine's sentences about local ports of the
+	// vault that another program holds.
+	PortWarnings []string `json:"portWarnings,omitempty"`
 }
 
 type createArgs struct {
@@ -56,15 +59,15 @@ type createResult struct {
 	Shown bool   `json:"shown"`
 }
 
+// vaultArgs name a vault. The words of an approval prompt are never an
+// argument: the bridge writes them from the arguments it has checked.
 type vaultArgs struct {
 	Vault    string `json:"vault"`
-	Reason   string `json:"reason"`
 	Duration string `json:"duration"`
 }
 
-type reasonArgs struct {
-	Reason string `json:"reason"`
-}
+// noArgs is for a command that takes none.
+type noArgs struct{}
 
 type pluginVaultArgs struct {
 	Vault string `json:"vault"`
@@ -107,13 +110,20 @@ type installArgs struct {
 	PlanID    string              `json:"planId"`
 	Optional  map[string]bool     `json:"optional"`
 	Variables map[string][]string `json:"variables"`
-	Reason    string              `json:"reason"`
 }
 
 type removeArgs struct {
 	Vault  string `json:"vault"`
 	Plugin string `json:"plugin"`
-	Reason string `json:"reason"`
+}
+
+// updateArgs is plugin.update's. PlanID is empty on the first call and,
+// when that call answered with new hosts or tools, the planId it gave on
+// the call that applies the update.
+type updateArgs struct {
+	Vault  string `json:"vault"`
+	Plugin string `json:"plugin"`
+	PlanID string `json:"planId"`
 }
 
 type viewArgs struct {
@@ -168,10 +178,16 @@ type configureArgs struct {
 	Label     *string `json:"label"`
 }
 
+// updateResult is plugin.update's answer. When the update adds hosts or
+// tools, the first call changes nothing: Updated is false and PlanID names
+// the release that was read, for the page to show what is new and send
+// back. Version is the release the answer is about.
 type updateResult struct {
 	Updated  bool     `json:"updated"`
 	NewHosts []string `json:"newHosts"`
 	NewTools []string `json:"newTools"`
+	PlanID   string   `json:"planId,omitempty"`
+	Version  string   `json:"version,omitempty"`
 }
 
 type mcpApp struct {

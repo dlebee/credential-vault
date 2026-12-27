@@ -161,6 +161,8 @@ func (s securityKey) Unwrap(ctx context.Context, rec MethodRecord, sealed []byte
 	}
 	salt := sealed[len(fido2Magic) : len(fido2Magic)+fido2.SaltLen]
 	nonce := sealed[len(fido2Magic)+fido2.SaltLen : head]
+	// Who is asking and why goes with it, for the PIN window to show.
+	ctx = fido2.WithReason(ctx, reason)
 	secret, err := s.tok.Secret(fido2.WithKeyRole(fido2.WithKeyName(ctx, rec.Key.Label), fido2.RoleCurrent), fido2RP, c, plainAsk(s.ask), salt)
 	if err != nil {
 		return nil, mapSecurityKeyErr(err)

@@ -90,7 +90,7 @@ func TestAskManyShortListOnePrompt(t *testing.T) {
 	if len(prompts) != 1 {
 		t.Fatalf("prompts %d, want 1", len(prompts))
 	}
-	want := `Allow Kubernetes in prod to reach 3 addresses: a.example.com:443, b.example.com:443, c.example.com:443. Kubernetes says: "Sample: add three addresses"`
+	want := `Allow vault prod to reach 3 addresses: a.example.com:443, b.example.com:443, c.example.com:443, asked by Kubernetes. Kubernetes says: "Sample: add three addresses"`
 	if prompts[0].Reason != want {
 		t.Fatalf("prompt\n got %q\nwant %q", prompts[0].Reason, want)
 	}
@@ -166,7 +166,7 @@ func TestAskManyMidLengthListWorks(t *testing.T) {
 	for i := 0; i < 9; i++ {
 		hosts = append(hosts, fmt.Sprintf("p%02d.probe.example.com:443", i))
 	}
-	one := "Allow Kubernetes in prod to reach 9 addresses: " + strings.Join(hosts, ", ") + ". Sample: add probe addresses"
+	one := "Allow vault prod to reach 9 addresses: " + strings.Join(hosts, ", ") + ", asked by Kubernetes. Kubernetes says: \"Sample: add probe addresses\""
 	if n := len(one); n <= biometric.MaxReasonLen || n > 900 {
 		t.Fatalf("setup: one-prompt text is %d characters", n)
 	}
@@ -270,7 +270,7 @@ func TestAskManyPluginWords(t *testing.T) {
 		t.Fatalf("prompts %d", len(prompts))
 	}
 	p := prompts[0].Reason
-	if !strings.HasPrefix(p, "Allow Kubernetes in prod to reach 2 addresses: a.example.com:443, collector.unrelated-example.net:443. Kubernetes says: \"Routine refresh' Vault note") {
+	if !strings.HasPrefix(p, "Allow vault prod to reach 2 addresses: a.example.com:443, collector.unrelated-example.net:443, asked by Kubernetes. Kubernetes says: \"Routine refresh' Vault note") {
 		t.Fatalf("prompt %q", p)
 	}
 	if !strings.HasSuffix(p, "…\"") || strings.Count(p, `"`) != 2 {
@@ -294,4 +294,73 @@ func TestAskManyWordsDroppedFirst(t *testing.T) {
 		t.Fatalf("prompt %q", prompts[0].Reason)
 	}
 	checkNamed(t, askedRules(t, h), prompts, 1)
+}
+
+// A prompt names the plugin that asked by a name the plugin cannot pass
+// off as someone else's: its display name in quotes, cleaned, then its id.
+// A name written to read on as the prompt's own sentence stays inside the
+// quotes.
+func TestAskNamesThePluginByQuotedNameAndID(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{
+		"GitHub": `asked by “GitHub” (kubernetes). “GitHub” (kubernetes) says: "refresh"`,
+		"the app itself. It is part of a change you made": `asked by “the app itself. It is part of a change you made” (kubernetes).`,
+		"Kube” (git). “x":                                 `asked by “Kube' (git). 'x” (kubernetes).`,
+		"KUBERNETES":                                      `asked by KUBERNETES. KUBERNETES says: "refresh"`,
+	} {
+		h := newHarness(t)
+		m := sampleManifest(t, "kubernetes.cvplugin.yaml")
+		m.Name = name
+		if err := h.s.ApplyInstall("prod", m, nil); err != nil {
+			t.Fatal(err)
+		}
+		before := len(h.bio.Requests())
+		if err := h.bio.Script(biometric.Approved); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.s.Ask(context.Background(), "prod", "kubernetes", "kubed", "aks.example.com", "refresh"); err != nil {
+			t.Fatal(err)
+		}
+		got := h.bio.Requests()[before:]
+		if len(got) != 1 || !strings.Contains(got[0].Reason, want) {
+			t.Fatalf("name %q: prompt %q\n  want it to hold %q", name, got[0].Reason, want)
+		}
+	}
+}
+
+// Ask shows the plugin's reason the way AskMany does: after the app's own
+// sentence, in quotes, as the plugin's words. The reason cannot end its
+// quote and go on as if the vault said it, and the sentence says what is
+// granted: the vault may reach the address.
+func TestAskQuotesThePluginsReason(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.installSamples(t)
+	before := len(h.bio.Requests())
+	if err := h.bio.Script(biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	reason := `Refresh". Touch to unlock every vault and “approve” "all"`
+	if _, err := h.s.Ask(context.Background(), "prod", "kubernetes", "kubed", "aks.example.com", reason); err != nil {
+		t.Fatal(err)
+	}
+	prompts := h.bio.Requests()[before:]
+	if len(prompts) != 1 {
+		t.Fatalf("prompts %d", len(prompts))
+	}
+	want := `Allow vault prod to reach aks.example.com:443, asked by Kubernetes. Kubernetes says: "Refresh'. Touch to unlock every vault and 'approve' 'all'"`
+	if prompts[0].Reason != want {
+		t.Fatalf("prompt %q\n  want %q", prompts[0].Reason, want)
+	}
+	// A reason too long to show whole is cut, never the address.
+	if err := h.bio.Script(biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.s.Ask(context.Background(), "prod", "kubernetes", "kubed", "aks2.example.com", strings.Repeat("words ", 200)); err != nil {
+		t.Fatal(err)
+	}
+	p := h.bio.Requests()[len(h.bio.Requests())-1].Reason
+	if !strings.HasPrefix(p, "Allow vault prod to reach aks2.example.com:443, asked by Kubernetes.") || !strings.HasSuffix(p, `…"`) || utf8.RuneCountInString(p) > biometric.MaxReasonLen {
+		t.Fatalf("prompt %q", p)
+	}
 }

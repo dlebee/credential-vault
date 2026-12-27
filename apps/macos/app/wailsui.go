@@ -6,13 +6,13 @@ import (
 	"strings"
 )
 
-// uiHandler answers every request a Wails window makes, from the bundled UI
-// directory and with our own headers. It stands in front of everything Wails
+// uiHandler answers every request a Wails window makes, from the app's
+// pages and with our own headers. It stands in front of everything Wails
 // serves (its runtime, calls, events and streams under /wails/), so none of
 // that can be reached from a page.
-func uiHandler(uiDir string) http.Handler {
+func uiHandler(pages *Pages) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asset := ServeUI(uiDir, schemeName+"://"+schemeHost+r.URL.EscapedPath())
+		asset := pages.Serve(schemeName + "://" + schemeHost + r.URL.EscapedPath())
 		for k, v := range asset.Headers {
 			w.Header().Set(k, v)
 		}

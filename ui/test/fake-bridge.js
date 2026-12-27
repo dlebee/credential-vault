@@ -429,7 +429,18 @@ export function createFakeBridge(overrides = {}) {
         if (args.now && state.checkError) throw new Error(state.checkError);
         return { update: !!state.newerRelease };
       case "plugin.update": {
+        // As the bridge: an update that adds hosts or tools changes nothing
+        // on the first call and answers with a planId; the second call,
+        // with that planId, applies it.
         const asks = state.updateAsks || { newHosts: [], newTools: [] };
+        const adds = (asks.newHosts || []).length + (asks.newTools || []).length > 0;
+        if (args.planId) {
+          if (args.planId !== state.updatePlan) throw new Error("unknown plan");
+          state.updatePlan = "";
+        } else if (adds) {
+          state.updatePlan = "plan-" + args.vault + "-" + args.plugin;
+          return { updated: false, newHosts: asks.newHosts || [], newTools: asks.newTools || [], planId: state.updatePlan, version: "9.9.9" };
+        }
         state.updated = (state.updated || []).concat(args.vault + "/" + args.plugin);
         for (const p of state.plugins[args.vault] || []) {
           if (p.ID === args.plugin) delete p.Notice;
@@ -476,7 +487,12 @@ export function createFakeBridge(overrides = {}) {
       case "activity.network":
         return state.activity;
       case "activity.audit":
-        return { entries: state.audit };
+        return state.logDamaged ? { entries: state.audit, damaged: state.logDamaged } : { entries: state.audit };
+      case "activity.restartLog":
+        if (!state.logDamaged) throw new Error("this log is not damaged");
+        state.logDamaged = "";
+        state.audit = [{ Time: new Date().toISOString(), Vault: args.vault, Plugin: "", Kind: "log.started-over", Fields: {} }];
+        return { restarted: true, setAside: "/set-aside" };
       case "settings.get":
         return state.settings;
       case "settings.general":

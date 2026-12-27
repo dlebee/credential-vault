@@ -821,6 +821,8 @@ type harness struct {
 	quiet   bool
 	sources *toolsrc.Resolver
 	app     string
+	// folderOK is Config.FolderAllowed. Nil leaves it unset.
+	folderOK func(context.Context) error
 }
 
 func newHarness(t *testing.T, quiet bool) *harness {
@@ -865,6 +867,8 @@ func (h *harness) openInstaller(t *testing.T) {
 		QuietUpdates: h.quiet,
 		Clock:        testClock,
 		AppVersion:   h.app,
+
+		FolderAllowed: h.folderOK,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1172,5 +1176,268 @@ func TestUpdateRefusesNewerMinApp(t *testing.T) {
 	}
 	if len(recs) != 1 || recs[0].Version != "0.1.0" {
 		t.Fatalf("installed = %+v", recs)
+	}
+}
+
+// installFolder installs Hello 0.1.0 from a new folder and returns the folder.
+func (h *harness) installFolder(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFolder(t, dir, helloFiles(t, "0.1.0", ""))
+	src := installer.Source{
+		Repo:   portreleases.Repo{Owner: "acme", Name: "cv-hello"},
+		Folder: &portreleases.LocalFolder{Dir: dir},
+	}
+	plan, err := h.ins.Plan(context.Background(), src, "prod", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bio.Script(biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ins.Apply(context.Background(), plan, installer.Choices{}, "Add Hello 0.1.0 to vault prod."); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestFolderUpdateAsksTheSwitch(t *testing.T) {
+	t.Parallel()
+	var off error
+	asked := 0
+	h := &harness{t: t, root: t.TempDir(), bio: fakebio.New(), app: "0.9.0"}
+	h.folderOK = func(context.Context) error { asked++; return off }
+	h.reopen(t, nil, false)
+	dir := h.installFolder(t)
+	if asked == 0 {
+		t.Fatal("a first install from a folder did not ask the switch")
+	}
+
+	// The folder changes after the switch is turned off.
+	writeFolder(t, dir, helloFiles(t, "0.2.0", "networkRules:\n  static:\n    - github.com:443\n"))
+	off = errors.New("the switch is off")
+	_, err := h.ins.Update(context.Background(), "prod", "hello")
+	if !errors.Is(err, installer.ErrFolderOff) || !errors.Is(err, off) {
+		t.Fatalf("update with the switch off = %v, want ErrFolderOff", err)
+	}
+	src := installer.Source{
+		Repo:   portreleases.Repo{Owner: "acme", Name: "cv-hello"},
+		Folder: &portreleases.LocalFolder{Dir: dir},
+	}
+	if _, err := h.ins.Plan(context.Background(), src, "dev", nil); !errors.Is(err, installer.ErrFolderOff) {
+		t.Fatalf("plan with the switch off = %v, want ErrFolderOff", err)
+	}
+	recs, err := h.ins.Installed("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Version != "0.1.0" {
+		t.Fatalf("installed = %+v", recs)
+	}
+
+	// On again, the same update is planned.
+	off = nil
+	up, err := h.ins.Update(context.Background(), "prod", "hello")
+	if err != nil || up.Plan.Version != "0.2.0" {
+		t.Fatalf("update with the switch on = %+v, %v", up.Plan.Version, err)
+	}
+}
+
+func TestFolderUpdateWithoutSwitch(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		app     string
+		refused bool
+	}{
+		{app: "0.9.0", refused: true},
+		{app: "dev"},
+		{app: ""},
+	} {
+		t.Run("app "+tt.app, func(t *testing.T) {
+			t.Parallel()
+			h := &harness{t: t, root: t.TempDir(), bio: fakebio.New(), app: tt.app}
+			h.reopen(t, nil, false)
+			dir := h.installFolder(t)
+			writeFolder(t, dir, helloFiles(t, "0.2.0", ""))
+			_, err := h.ins.Update(context.Background(), "prod", "hello")
+			if tt.refused != errors.Is(err, installer.ErrFolderOff) || (!tt.refused && err != nil) {
+				t.Fatalf("update = %v, refused want %v", err, tt.refused)
+			}
+		})
+	}
+}
+
+// officialFolder is a folder whose manifest says it is the catalog's Git.
+func officialFolder(t *testing.T, dir, version string) installer.Source {
+	t.Helper()
+	files := helloFiles(t, version, "")
+	text := strings.Replace(string(files["cvplugin.yaml"]), "id: hello", "id: git", 1)
+	text = strings.Replace(text, "repository: "+helloRepo, "repository: "+installer.OfficialRepository+"\npath: plugins/git", 1)
+	files["cvplugin.yaml"] = []byte(text)
+	writeFolder(t, dir, files)
+	return installer.Source{
+		Repo:   portreleases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/git"},
+		Folder: &portreleases.LocalFolder{Dir: dir},
+	}
+}
+
+func TestFolderCannotClaimCatalogID(t *testing.T) {
+	t.Parallel()
+	allow := func(context.Context) error { return nil }
+
+	release := &harness{t: t, root: t.TempDir(), bio: fakebio.New(), app: "0.9.0", folderOK: allow}
+	release.reopen(t, nil, false)
+	_, err := release.ins.Plan(context.Background(), officialFolder(t, t.TempDir(), "0.1.0"), "prod", nil)
+	if !errors.Is(err, installer.ErrPublisher) || !strings.Contains(err.Error(), "from a folder") {
+		t.Fatalf("plan in a release build = %v, want ErrPublisher", err)
+	}
+
+	// A development build may, and what it installed is not updated from
+	// the folder by a release build afterwards.
+	dev := &harness{t: t, root: t.TempDir(), bio: fakebio.New(), app: "dev", folderOK: allow}
+	dev.reopen(t, nil, false)
+	src := officialFolder(t, t.TempDir(), "0.1.0")
+	plan, err := dev.ins.Plan(context.Background(), src, "prod", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.bio.Script(biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.ins.Apply(context.Background(), plan, installer.Choices{}, "Add Git 0.1.0 to vault prod."); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := dev.ins.Installed("prod")
+	if err != nil || len(recs) != 1 || !recs[0].Developer {
+		t.Fatalf("installed = %+v, %v", recs, err)
+	}
+	if !dev.ins.Official(recs[0]) {
+		t.Fatal("a development build does not count its folder Git as official")
+	}
+
+	dev.app = "0.9.0"
+	dev.openInstaller(t)
+	if dev.ins.Official(recs[0]) {
+		t.Fatal("a release build counts a folder Git as official")
+	}
+	officialFolder(t, src.Folder.Dir, "0.2.0")
+	_, err = dev.ins.Update(context.Background(), "prod", "git")
+	if !errors.Is(err, installer.ErrPublisher) {
+		t.Fatalf("update in a release build = %v, want ErrPublisher", err)
+	}
+}
+
+func TestOfficial(t *testing.T) {
+	t.Parallel()
+	h := &harness{t: t, root: t.TempDir(), bio: fakebio.New(), app: "0.9.0"}
+	h.reopen(t, nil, false)
+	tests := []struct {
+		name string
+		rec  installer.Record
+		want bool
+	}{
+		{name: "catalog release", rec: installer.Record{ID: "git", Repository: installer.OfficialRepository}, want: true},
+		{name: "catalog id from a folder", rec: installer.Record{ID: "git", Repository: installer.OfficialRepository, Developer: true}},
+		{name: "catalog id, other repository", rec: installer.Record{ID: "git", Repository: helloRepo}},
+		{name: "other id, official repository", rec: installer.Record{ID: "hello", Repository: installer.OfficialRepository}},
+	}
+	for _, tt := range tests {
+		if got := h.ins.Official(tt.rec); got != tt.want {
+			t.Errorf("%s: official = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// An update is compared with the installed copy only when that copy is the
+// one that was installed. A cvplugin.yaml edited on disk to already list
+// the new release's addresses does not make them "not new": everything
+// counts as new, the plan says the copy was changed, and the update is
+// never applied without an approval.
+func TestUpdateDoesNotBelieveAChangedInstalledCopy(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, true)
+	const one = "networkRules:\n  static:\n    - github.com:443\n"
+	const two = "networkRules:\n  static:\n    - github.com:443\n    - api.github.com:443\n"
+	h.publishVersions(t, map[string]map[string][]byte{"v0.1.0": helloFiles(t, "0.1.0", one), "v0.2.0": helloFiles(t, "0.2.0", two)})
+	src := installer.Source{Repo: portreleases.Repo{Owner: "acme", Name: "cv-hello"}, Client: h.rel, Tag: "v0.1.0"}
+	plan, err := h.ins.Plan(context.Background(), src, "prod", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bio.Script(biometric.Approved, biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ins.Apply(context.Background(), plan, installer.Choices{}, "Add Hello 0.1.0 to vault prod."); err != nil {
+		t.Fatal(err)
+	}
+	// Another program gives the installed manifest the new release's
+	// addresses, so that the update would seem to add nothing.
+	installed := filepath.Join(h.root, "plugins", "prod", "hello", "0.1.0", "cvplugin.yaml")
+	if err := os.WriteFile(installed, helloFiles(t, "0.1.0", two)["cvplugin.yaml"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	up, err := h.ins.Update(context.Background(), "prod", "hello")
+	if err != nil {
+		t.Fatalf("a changed installed copy failed the update: %v", err)
+	}
+	if up.Applied || !up.NeedsApproval {
+		t.Fatalf("applied %v, needs approval %v: want an approval", up.Applied, up.NeedsApproval)
+	}
+	if !up.Plan.InstalledChanged {
+		t.Fatal("the plan does not say the installed copy was changed")
+	}
+	if up.Plan.NewHosts != 2 || len(up.Diff.NewHosts) != 2 {
+		t.Fatalf("new hosts = %d %v, want both of the release's", up.Plan.NewHosts, up.Diff.NewHosts)
+	}
+	if err := h.ins.Apply(context.Background(), up.Plan, installer.Choices{}, "Update Hello"); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := h.ins.Installed("prod")
+	if err != nil || len(recs) != 1 || recs[0].Version != "0.2.0" {
+		t.Fatalf("installed = %+v, %v", recs, err)
+	}
+}
+
+// An installed copy that is changed after the update was planned, and
+// before it is applied, stops the update: what the approval said it adds
+// was worked out from another file.
+func TestUpdateStopsWhenInstalledCopyChangesAfterPlan(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	const one = "networkRules:\n  static:\n    - github.com:443\n"
+	h.publishVersions(t, map[string]map[string][]byte{"v0.1.0": helloFiles(t, "0.1.0", one), "v0.2.0": helloFiles(t, "0.2.0", one)})
+	src := installer.Source{Repo: portreleases.Repo{Owner: "acme", Name: "cv-hello"}, Client: h.rel, Tag: "v0.1.0"}
+	plan, err := h.ins.Plan(context.Background(), src, "prod", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.bio.Script(biometric.Approved, biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ins.Apply(context.Background(), plan, installer.Choices{}, "Add Hello 0.1.0 to vault prod."); err != nil {
+		t.Fatal(err)
+	}
+	up, err := h.ins.Update(context.Background(), "prod", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up.Plan.InstalledChanged {
+		t.Fatal("an untouched installed copy was reported as changed")
+	}
+	installed := filepath.Join(h.root, "plugins", "prod", "hello", "0.1.0", "cvplugin.yaml")
+	raw, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installed, append(raw, []byte("\n# edited\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = h.ins.Apply(context.Background(), up.Plan, installer.Choices{}, "Update Hello")
+	if !errors.Is(err, installer.ErrConflict) {
+		t.Fatalf("apply after the installed copy changed: %v, want ErrConflict", err)
+	}
+	recs, err := h.ins.Installed("prod")
+	if err != nil || len(recs) != 1 || recs[0].Version != "0.1.0" {
+		t.Fatalf("installed = %+v, %v", recs, err)
 	}
 }

@@ -481,7 +481,7 @@ func TestEngineListCreateUnlock(t *testing.T) {
 	}
 
 	h.approve(1)
-	got = h.call("u1", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`)
+	got = h.call("u1", "vault.unlock", `{"vault":"prod"}`)
 	if got["ok"] != true {
 		t.Fatalf("unlock %v", got)
 	}
@@ -495,7 +495,7 @@ func TestEngineListCreateUnlock(t *testing.T) {
 	if err := h.bio.Script(biometric.Cancelled); err != nil {
 		t.Fatal(err)
 	}
-	got = h.call("u2", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`)
+	got = h.call("u2", "vault.unlock", `{"vault":"prod"}`)
 	if got["ok"] != false {
 		t.Fatalf("cancelled unlock succeeded: %v", got)
 	}
@@ -526,7 +526,7 @@ func TestEngineHelloViewEventBlockActivity(t *testing.T) {
 	}
 	planID := got["result"].(map[string]any)["planId"].(string)
 	h.approve(1)
-	got = h.call("i1", "plugin.install", fmt.Sprintf(`{"planId":%q,"reason":"Add Hello to vault prod."}`, planID))
+	got = h.call("i1", "plugin.install", fmt.Sprintf(`{"planId":%q}`, planID))
 	if got["ok"] != true {
 		t.Fatalf("install %v", got)
 	}

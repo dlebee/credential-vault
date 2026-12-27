@@ -14,8 +14,6 @@ const (
 	MaxIDBytes = 64
 	// MaxCmdBytes is the longest command name.
 	MaxCmdBytes = 64
-	// MaxReasonBytes is a byte cap before the biometric reason check.
-	MaxReasonBytes = 1200
 	// MaxFolderBytes is the longest development-folder path.
 	MaxFolderBytes = 1024
 	// MaxRepoPartBytes is the longest owner, repository, path, or tag.

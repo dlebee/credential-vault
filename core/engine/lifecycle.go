@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -37,6 +38,11 @@ type Vault struct {
 	OpenUntil time.Time     `json:"openUntil,omitempty"`
 	// Shells is true when interactive shells are allowed in the vault.
 	Shells bool `json:"shells"`
+	// PortWarnings says, one sentence each, which of the vault's local
+	// ports another program held when the app started: tools that use
+	// such a port are talking to that program, not to this vault. Empty
+	// when every port is the app's.
+	PortWarnings []string `json:"portWarnings,omitempty"`
 }
 
 // Created is the result of CreateVault. Setup shows the recovery code;
@@ -77,6 +83,8 @@ func (e *Engine) ListVaults() ([]Vault, error) {
 			State:     string(v.State),
 			OpenUntil: v.OpenUntil,
 			Shells:    v.Shells,
+
+			PortWarnings: e.portWarnings(v.Name),
 		}
 	}
 	return out, nil
@@ -236,18 +244,53 @@ func (e *Engine) CreateVault(ctx context.Context, name string, opt vaults.Option
 
 // Unlock opens the vault window, boots the VM, starts plugins, and serves egress.
 func (e *Engine) Unlock(ctx context.Context, vault, reason string, d time.Duration) error {
-	return e.unlock(ctx, vault, reason, d, nil)
+	return e.unlock(ctx, vault, reason, d, nil, nil, false)
 }
 
-// UnlockAfterApproval is Unlock. afterApproval runs when Touch ID returns
-// (approved, refused, or cancelled), before the VM starts. It also runs
-// if Unlock fails before Touch ID, so a caller that already showed a
-// pending banner can clear it. A nil afterApproval is Unlock.
+// ErrUnlockInProgress answers a paired app that asks to unlock a vault
+// whose unlock is already under way: it must not take that for its own.
+var ErrUnlockInProgress = errors.New("engine: an unlock of this vault is already under way")
+
+// ErrSuperseded answers a paired app whose unlock prompt was withdrawn
+// because the person pressed Unlock themself.
+var ErrSuperseded = errors.New("engine: the person is unlocking this vault themself")
+
+// unlockRun is one unlock under way. byApp says a paired app asked for it;
+// until approved, the person's own Unlock press withdraws it and takes
+// its place.
+type unlockRun struct {
+	byApp      bool
+	approved   bool
+	superseded bool
+	// ended is set when a lock, an expiry or a destroy ended this unlock
+	// after it was approved.
+	ended  bool
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// UnlockAfterApproval is the unlock a paired app asks for. afterApproval
+// runs when Touch ID returns (approved, refused, or cancelled), before the
+// VM starts. It also runs if the unlock fails before Touch ID, so a caller
+// that already showed a pending banner can clear it. While another unlock
+// of the vault is under way it returns ErrUnlockInProgress; if the person
+// presses Unlock before approving it, it returns ErrSuperseded.
 func (e *Engine) UnlockAfterApproval(ctx context.Context, vault, reason string, d time.Duration, afterApproval func()) error {
-	return e.unlock(ctx, vault, reason, d, afterApproval)
+	return e.unlock(ctx, vault, reason, d, nil, afterApproval, true)
 }
 
-func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Duration, afterApproval func()) error {
+// UnlockForApp is UnlockAfterApproval with one more signal. accepted runs
+// once, when this request has become the vault's unlock and is about to
+// ask the person: not when it is turned away because another unlock is
+// under way, not for a vault that is already open, and not after the
+// person took the request over. A caller shows its "an app asked" notice
+// from accepted, so the notice is never up for a prompt that is not this
+// request's own.
+func (e *Engine) UnlockForApp(ctx context.Context, vault, reason string, d time.Duration, accepted, afterApproval func()) error {
+	return e.unlock(ctx, vault, reason, d, accepted, afterApproval, true)
+}
+
+func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Duration, accepted, afterApproval func(), byApp bool) (err error) {
 	notify := func() {
 		if afterApproval != nil {
 			afterApproval()
@@ -261,26 +304,67 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	e.mu.Lock()
-	if e.closed {
+	var run *unlockRun
+	running := false
+	for run == nil {
+		e.mu.Lock()
+		if e.closed {
+			e.mu.Unlock()
+			notify()
+			return errors.New("engine: closed")
+		}
+		cur := e.starting[vault]
+		if cur == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			run = &unlockRun{byApp: byApp, cancel: cancel, done: make(chan struct{})}
+			e.starting[vault] = run
+			_, running = e.open[vault]
+			e.mu.Unlock()
+			break
+		}
+		if byApp {
+			// An app never takes another unlock for its own.
+			e.mu.Unlock()
+			notify()
+			return ErrUnlockInProgress
+		}
+		if !cur.byApp || cur.approved {
+			// A second press while the person's own unlock is still asking
+			// or an approved one is booting: the first one finishes the job.
+			e.mu.Unlock()
+			notify()
+			return nil
+		}
+		// An app's prompt is up and the person pressed Unlock: withdraw
+		// the app's prompt and ask in the person's own name.
+		cur.superseded = true
+		cur.cancel()
 		e.mu.Unlock()
-		notify()
-		return errors.New("engine: closed")
+		select {
+		case <-cur.done:
+		case <-ctx.Done():
+			notify()
+			return ctx.Err()
+		}
 	}
-	if e.starting[vault] {
-		// A second press while the first unlock is still asking Touch ID
-		// or booting: the first one finishes the job.
-		e.mu.Unlock()
-		notify()
-		return nil
-	}
-	_, running := e.open[vault]
-	e.starting[vault] = true
-	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
-		delete(e.starting, vault)
+		if e.starting[vault] == run {
+			delete(e.starting, vault)
+		}
+		superseded, ended := run.superseded, run.ended
 		e.mu.Unlock()
+		run.cancel()
+		close(run.done)
+		if err != nil && superseded {
+			err = ErrSuperseded
+		}
+		if err != nil && ended {
+			// The vault was locked on purpose while it was starting: the
+			// machine was stopped, and that is not a failed unlock.
+			err = nil
+		}
 	}()
 	if running {
 		// Unlocking an open vault is not an error: there is nothing to do.
@@ -293,12 +377,41 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.teardown(vault, true)
 	}
 
+	if accepted != nil {
+		// The run is this request's, unless the person took it over in
+		// the meantime.
+		e.mu.Lock()
+		mine := e.starting[vault] == run && !run.superseded
+		e.mu.Unlock()
+		if mine {
+			accepted()
+		}
+	}
 	key, err := e.vaults.UnlockPending(ctx, vault, reason, d)
+	if err == nil {
+		e.mu.Lock()
+		run.approved = true
+		e.mu.Unlock()
+	}
 	notify()
 	if err != nil {
 		return err
 	}
 	defer wipe(key)
+	// A lock that came between the approval and this point found nothing
+	// to end: nothing is started for a window that is closed again.
+	lockedMeanwhile := func() bool {
+		if e.vaultOpen(vault) {
+			return false
+		}
+		e.mu.Lock()
+		run.ended = true
+		e.mu.Unlock()
+		return true
+	}
+	if lockedMeanwhile() {
+		return errLockedWhileStarting
+	}
 	// The state key is in memory now: check the files that decide what
 	// this vault may do before anything starts.
 	if err := e.checkUnlockState(ctx, vault); err != nil {
@@ -309,6 +422,10 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	info, err := e.vaultInfo(vault)
 	if err != nil {
 		_ = e.vaults.AbortUnlock(vault, "check", err)
+		return err
+	}
+	if err := e.awaitClosed(ctx, vault); err != nil {
+		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
 	machine, err := e.hyper.Create(ctx, vm.Spec{
@@ -322,6 +439,9 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
 	}
+	// The machine has its own copy of the key, which it sends to the vault
+	// when it starts and then wipes. This one is no longer needed.
+	wipe(key)
 	ln, err := machine.Listen(vm.EgressPort)
 	if err != nil {
 		_ = e.vaults.AbortUnlock(vault, "vm", err)
@@ -336,18 +456,12 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 	stage := "boot"
 	fail := func(cause error) error {
 		_ = ln.Close()
-		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = machine.Stop(stopCtx)
-		cancel()
+		e.stopMachine(vault, machine)
 		_ = e.vaults.AbortUnlock(vault, stage, cause)
 		return cause
 	}
 
 	if err := e.waitAgent(ctx, machine); err != nil {
-		return fail(err)
-	}
-	stage = "disk"
-	if err := e.agentUnlock(ctx, machine, key); err != nil {
 		return fail(err)
 	}
 	// The disk is open: only now is the vault recorded as unlocked.
@@ -368,11 +482,29 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.channels.SetAuditor(vault, log)
 		_ = e.exports.SetAuditor(vault, log)
 	}
+	// A lock, an expiry or a destroy while the vault was starting ended
+	// this unlock (ctx) and found no session to stop: stop the machine
+	// here, before anything of the vault is opened to this computer.
+	if lockedMeanwhile() {
+		_ = router.Close()
+		return fail(errLockedWhileStarting)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = router.Close()
+		return fail(err)
+	}
 	if err := e.channels.SetMachine(vault, machine); err != nil {
 		_ = router.Close()
 		return fail(err)
 	}
 	e.channels.SetMaxPipes(vault, pipesForMemory(info.MemoryMB))
+	// Every port a lock or the app's start left bound stays closed to
+	// clients until its plugin has started from its checked files: a
+	// plugin that is refused or does not start is never served.
+	if err := e.channels.PauseVault(vault); err != nil {
+		_ = router.Close()
+		return fail(err)
+	}
 	if err := e.channels.SetLocked(vault, false); err != nil {
 		_ = router.Close()
 		return fail(err)
@@ -419,6 +551,10 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 			e.refusePlugin(vault, rec.ID, err)
 			continue
 		}
+		// A vault that locked meanwhile starts nothing more.
+		if ctx.Err() != nil || !e.isOpen(vault) {
+			break
+		}
 		// One plugin that cannot start must not keep the vault locked: it is
 		// recorded and skipped, and the others start.
 		if err := e.startPlugin(ctx, vault, rec); err != nil {
@@ -445,33 +581,85 @@ func (e *Engine) Extend(ctx context.Context, vault, reason string, d time.Durati
 	return e.vaults.Extend(ctx, vault, reason, d)
 }
 
-// Lock stops plugins, closes channels, stops the VM, and locks the vault.
+// Lock locks the vault, closes its channels, stops its VM and stops its
+// plugins, in that order.
 func (e *Engine) Lock(vault string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
+	// The window closes first: nothing below can keep the vault open.
+	lockErr := e.vaults.Lock(vault)
+	// An unlock that was approved and is still starting the vault has no
+	// session yet for teardown to stop: it is ended, and stops its own
+	// machine.
+	e.endUnlock(vault, false)
 	if err := e.teardown(vault, true); err != nil {
 		return err
 	}
-	return e.vaults.Lock(vault)
+	return lockErr
 }
 
-// Destroy locks and removes one vault.
+// errLockedWhileStarting ends an unlock whose vault was locked or destroyed
+// before it had started.
+var errLockedWhileStarting = errors.New("engine: the vault was locked while it was starting")
+
+// endUnlock cancels the unlock of vault that is under way, when it was
+// already approved and the vault's window is no longer open (or always,
+// with force: the vault is being destroyed). An unlock still at its prompt
+// is left alone. The unlock stops the machine it was starting and returns.
+//
+// The window is looked at because a locked event can arrive late, after
+// the person has unlocked the vault again: that newer unlock must go on.
+func (e *Engine) endUnlock(vault string, force bool) {
+	if !force && e.vaultOpen(vault) {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if run := e.starting[vault]; run != nil && run.approved {
+		run.ended = true
+		run.cancel()
+	}
+}
+
+// stopMachine stops a vault's machine and says so in the log when that
+// fails: a machine that did not stop may still hold the vault's open disk.
+func (e *Engine) stopMachine(vault string, machine vm.Machine) {
+	if machine == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := machine.Stop(ctx); err != nil {
+		e.appendLog(LogLine{Vault: vault, Level: "error", Message: "the vault's machine did not stop: " + err.Error()})
+	}
+}
+
+// Destroy removes one vault after an approval. The approval says "Destroy
+// vault <name>": the app words it, and reason is not shown. An open vault
+// keeps running until the approval is given; a refused one changes
+// nothing.
 func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
-	_ = e.teardown(vault, true)
+	_ = reason
 	var ms []*manifest.Manifest
-	if recs, err := e.installer.Installed(vault); err == nil {
-		for _, r := range recs {
-			_ = e.channels.Stop(vault, r.ID)
-			if m := e.installedManifest(vault, r.ID); m != nil {
-				ms = append(ms, m)
-			}
+	recs, _ := e.installer.Installed(vault)
+	for _, r := range recs {
+		if m := e.installedManifest(vault, r.ID); m != nil {
+			ms = append(ms, m)
 		}
 	}
-	if err := e.vaults.Destroy(ctx, vault, reason); err != nil {
+	stop := func() {
+		e.endUnlock(vault, true)
+		_ = e.teardown(vault, true)
+		for _, r := range recs {
+			_ = e.channels.Stop(vault, r.ID)
+			e.setPortWarnings(vault, r.ID, nil)
+		}
+	}
+	if err := e.vaults.DestroyAfter(ctx, vault, "Destroy vault "+vault, stop); err != nil {
 		return err
 	}
 	for _, m := range ms {
@@ -485,20 +673,26 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 	return nil
 }
 
-// DestroyAll locks and removes every vault.
+// DestroyAll removes every vault after an approval that says "Destroy all
+// vaults"; reason is not shown. Open vaults keep running until the
+// approval is given.
 func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
+	_ = reason
 	list, err := e.vaults.List()
 	if err != nil {
 		return err
 	}
-	for _, v := range list {
-		_ = e.teardown(v.Name, true)
-		e.stopChannels(v.Name)
+	stop := func() {
+		for _, v := range list {
+			e.endUnlock(v.Name, true)
+			_ = e.teardown(v.Name, true)
+			e.stopChannels(v.Name)
+		}
 	}
-	if err := e.vaults.DestroyAll(ctx, reason); err != nil {
+	if err := e.vaults.DestroyAllAfter(ctx, "Destroy all vaults", stop); err != nil {
 		return err
 	}
 	if v := e.wranglerVault(); v != "" {
@@ -651,6 +845,15 @@ func (e *Engine) pushInstalled(ctx context.Context, vault string, machine vm.Mac
 	if start == nil {
 		start = []map[string]any{}
 	}
+	// Everything the plugins need was asked about or installed. The vault
+	// now gets the whole list, clears what is not on it out of its tools
+	// and runtimes folders, and builds the root, before any daemon starts.
+	if err := e.agentExpect(ctx, vault, machine); err != nil {
+		return nil, err
+	}
+	// What the vault held before the app kept digests has been taken as
+	// found, this once.
+	e.markToolsAdopted(vault)
 	return refused, e.agentStart(ctx, machine, start)
 }
 
@@ -685,11 +888,11 @@ func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.M
 		}
 		daemonBodies[name] = body
 	}
-	if err := e.installRuntimes(ctx, machine, m); err != nil {
+	if err := e.installRuntimes(ctx, vault, machine, m); err != nil {
 		return nil, err
 	}
 	for _, tool := range lock.Tools {
-		if err := e.pushLockedTool(ctx, machine, rec.ID, m, tool); err != nil {
+		if err := e.pushLockedTool(ctx, vault, machine, rec.ID, m, tool); err != nil {
 			return nil, err
 		}
 	}
@@ -733,14 +936,37 @@ func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.M
 	return start, nil
 }
 
+// egressStreamsMax is how many outbound connections one vault may have
+// under way at once, counting the ones still giving their first line. A
+// vault's daemons are a few command-line tools; a busy kubectl holds
+// dozens. Past the cap a new connection is closed, so a vault cannot use
+// up the app's goroutines and sockets.
+const egressStreamsMax = 1024
+
 func (e *Engine) serveEgress(ctx context.Context, vault string, ln net.Listener) {
+	slots := make(chan struct{}, egressStreamsMax)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		go e.serveEgressConn(ctx, vault, c, true)
+		e.goEgress(ctx, vault, c, true, slots)
 	}
+}
+
+// goEgress serves conn in its own goroutine when the vault has a slot
+// free, and closes it otherwise.
+func (e *Engine) goEgress(ctx context.Context, vault string, conn net.Conn, top bool, slots chan struct{}) {
+	select {
+	case slots <- struct{}{}:
+	default:
+		_ = conn.Close()
+		return
+	}
+	go func() {
+		defer func() { <-slots }()
+		e.serveEgressConn(ctx, vault, conn, top, slots)
+	}()
 }
 
 // pipesForMemory is how many connections from the Mac one vault may hold
@@ -762,7 +988,7 @@ func pipesForMemory(mb int) int {
 // serveEgressConn serves one connection from the vault's egress proxy: an
 // identity line then the request, or (top level only) the vmux preface and
 // then one such stream per outbound connection.
-func (e *Engine) serveEgressConn(ctx context.Context, vault string, conn net.Conn, top bool) {
+func (e *Engine) serveEgressConn(ctx context.Context, vault string, conn net.Conn, top bool, slots chan struct{}) {
 	defer conn.Close()
 	plugin, daemon, rest, mux, err := readIdentity(conn)
 	if err != nil {
@@ -770,7 +996,15 @@ func (e *Engine) serveEgressConn(ctx context.Context, vault string, conn net.Con
 	}
 	if mux {
 		if top {
-			_ = vmux.Serve(rest, func(st net.Conn) { e.serveEgressConn(ctx, vault, st, false) })
+			_ = vmux.Serve(rest, func(st net.Conn) {
+				select {
+				case slots <- struct{}{}:
+					defer func() { <-slots }()
+					e.serveEgressConn(ctx, vault, st, false, slots)
+				default:
+					_ = st.Close()
+				}
+			})
 		}
 		return
 	}
@@ -798,79 +1032,112 @@ func (e *Engine) watchMachine(ctx context.Context, vault string, sess *session) 
 	_ = e.Lock(vault)
 }
 
+// teardown closes a running vault. What cuts access comes first and waits
+// on nothing a plugin does: the vault leaves the list of open ones, what
+// its plugins wait on ends (a person at a prompt, a daemon), its channels
+// and control connections lock, and its machine stops. Only then do its
+// plugins get PluginStopLimit to run stop, so what they export there (the
+// Kubernetes plugin marks its kubeconfig locked, and the shared file drops
+// its clusters) is still applied.
+//
+// A second call for the same vault returns once the first has finished.
 func (e *Engine) teardown(vault string, lockChannels bool) error {
 	e.closeShells(vault)
-	// Each plugin's stop runs while the vault is still listed as open, and
-	// what it exports there is applied before it closes: Kubernetes marks
-	// its kubeconfig locked so the shared file drops its clusters.
 	e.mu.Lock()
 	sess := e.open[vault]
+	before := e.closing[vault]
+	var done chan struct{}
 	var stopping map[string]*pluginRun
 	if sess != nil {
+		delete(e.open, vault)
 		stopping = make(map[string]*pluginRun, len(sess.plugins))
 		for id, p := range sess.plugins {
 			stopping[id] = p
 		}
-	}
-	e.mu.Unlock()
-	for id, p := range stopping {
-		if p.wasm == nil {
-			continue
+		done = make(chan struct{})
+		if e.closing == nil {
+			e.closing = map[string]chan struct{}{}
 		}
-		p.mu.Lock()
-		_, _ = p.wasm.Call(context.Background(), "stop", []byte(`{}`))
-		e.flushExports(vault, id, p)
-		p.stopped = true
-		p.mu.Unlock()
-	}
-	e.mu.Lock()
-	sess = e.open[vault]
-	if sess != nil {
-		delete(e.open, vault)
+		e.closing[vault] = done
 	}
 	e.mu.Unlock()
 	if sess == nil {
 		if lockChannels {
 			_ = e.channels.SetLocked(vault, true)
 		}
+		if before != nil {
+			<-before
+		}
 		return nil
 	}
-	for id, p := range sess.plugins {
-		if p.wasm != nil {
-			p.mu.Lock()
-			if !p.stopped {
-				_, _ = p.wasm.Call(context.Background(), "stop", []byte(`{}`))
-			}
-			_ = p.wasm.Close()
-			p.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		if e.closing[vault] == done {
+			delete(e.closing, vault)
 		}
-		// An http channel stays bound while locked, so its client gets
-		// "vault … is locked" (503) instead of a missing socket. Destroy
-		// and remove stop it.
-		if !hasHTTPChannel(p.manifest) {
-			_ = e.channels.Stop(vault, id)
-		}
-		_ = sess.control.Remove(id)
+		e.mu.Unlock()
+		close(done)
+	}()
+
+	for _, p := range stopping {
+		p.endAsks()
 	}
 	_ = e.channels.SetLocked(vault, true)
-	_ = e.channels.SetMachine(vault, nil)
 	sess.control.Lock()
-	_ = sess.control.Close()
-	if sess.cancel != nil {
-		sess.cancel()
-	}
 	if sess.ln != nil {
 		_ = sess.ln.Close()
 	}
-	if sess.machine != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = sess.machine.Stop(ctx)
-		cancel()
+	if sess.cancel != nil {
+		sess.cancel()
 	}
+	// Every channel stays bound while locked: an http one answers
+	// "vault … is locked" (503), any other closes the connection, and
+	// no other program can take a loopback port the person's tools
+	// still connect to. Destroy and remove stop them.
+	for id := range stopping {
+		_ = sess.control.Remove(id)
+	}
+	_ = e.channels.SetMachine(vault, nil)
+	_ = sess.control.Close()
+	e.stopMachine(vault, sess.machine)
+	if before != nil {
+		<-before
+	}
+
+	// The vault is closed. Its plugins share one deadline, each in its own
+	// goroutine, so one that hangs takes no time from the others.
+	ctx, cancel := context.WithTimeout(context.Background(), PluginStopLimit)
+	var wg sync.WaitGroup
+	for id, p := range stopping {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.endPlugin(ctx, vault, id, p, true)
+		}()
+	}
+	wg.Wait()
+	cancel()
 	if log, err := e.logFor(vault); err == nil {
 		_, _ = log.Append(audit.Entry{Vault: vault, Kind: "engine.locked"})
 	}
 	return nil
+}
+
+// awaitClosed waits until a teardown of vault that is under way has
+// finished, so the next unlock does not start beside the last machine.
+func (e *Engine) awaitClosed(ctx context.Context, vault string) error {
+	e.mu.Lock()
+	done := e.closing[vault]
+	e.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func wipe(b []byte) {
@@ -879,23 +1146,8 @@ func wipe(b []byte) {
 	}
 }
 
-// hasHTTPChannel reports whether a plugin declares a channel marked http.
-func hasHTTPChannel(m *manifest.Manifest) bool {
-	if m == nil {
-		return false
-	}
-	for _, d := range m.Daemons {
-		for _, ch := range d.Channels {
-			if ch.HTTP {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // stopChannels stops every installed plugin's channels for vault, the
-// http ones a lock keeps included.
+// ones a lock keeps bound.
 func (e *Engine) stopChannels(vault string) {
 	recs, err := e.installer.Installed(vault)
 	if err != nil {

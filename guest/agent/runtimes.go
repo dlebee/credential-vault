@@ -19,7 +19,7 @@ func (a *Agent) installRuntimePkg(part string, req adminRequest) error {
 	if a.runtimes == "" {
 		return &wire.ReplyError{Reason: "runtimes directory is not configured"}
 	}
-	if !validToolName(req.Name) || req.Version == "" || req.Package == "" {
+	if !validToolName(req.Name) || !validVersion(req.Version) || req.Package == "" {
 		return &wire.ReplyError{Reason: "invalid runtime"}
 	}
 	dir := filepath.Join(a.runtimes, req.Name, req.Version)
@@ -37,37 +37,47 @@ func (a *Agent) installRuntimePkg(part string, req adminRequest) error {
 	return nil
 }
 
-func (a *Agent) finishRuntime(req adminRequest) error {
+// finishRuntime closes a layer whose packages were pushed: it writes the
+// layer's description, records what was unpacked, and makes it current.
+func (a *Agent) finishRuntime(req adminRequest) (haveReply, error) {
 	if a.runtimes == "" {
-		return &wire.ReplyError{Reason: "runtimes directory is not configured"}
+		return haveReply{}, &wire.ReplyError{Reason: "runtimes directory is not configured"}
 	}
-	if !validToolName(req.Name) || req.Version == "" {
-		return &wire.ReplyError{Reason: "invalid runtime"}
+	if !validToolName(req.Name) || !validVersion(req.Version) {
+		return haveReply{}, &wire.ReplyError{Reason: "invalid runtime"}
 	}
+	a.toolMu.Lock()
+	defer a.toolMu.Unlock()
 	dir := filepath.Join(a.runtimes, req.Name, req.Version)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return haveReply{}, err
 	}
 	meta := runtimeMeta{Name: req.Name, Version: req.Version, Deps: req.Deps, Post: req.Post}
 	raw, _ := json.Marshal(meta)
 	if err := os.WriteFile(filepath.Join(dir, "runtime.json"), raw, 0o644); err != nil {
-		return err
+		return haveReply{}, err
 	}
 	for _, step := range req.Post {
 		if step == "ca-extract" {
 			if err := writeRuntimeCA(filepath.Join(dir, "root")); err != nil {
-				return err
+				return haveReply{}, err
 			}
 		}
+	}
+	rec := a.runtimeRecord(req.Name, req.Version)
+	delete(a.layers, rec.key)
+	reply, err := a.record(rec)
+	if err != nil {
+		return haveReply{}, err
 	}
 	cur := filepath.Join(a.runtimes, req.Name, "current")
 	tmp := cur + ".new"
 	_ = os.Remove(tmp)
 	if err := os.Symlink(req.Version, tmp); err != nil {
-		return err
+		return haveReply{}, err
 	}
 	if err := os.Rename(tmp, cur); err != nil {
-		return err
+		return haveReply{}, err
 	}
-	return a.rebuildRoot()
+	return reply, a.rebuildRoot()
 }

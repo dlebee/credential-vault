@@ -88,8 +88,10 @@ func (s *tinyCore) RemoveRule(string, string) error { return nil }
 func (s *tinyCore) Activity(string, time.Time) (egress.Snapshot, error) {
 	return egress.Snapshot{}, nil
 }
-func (s *tinyCore) Audit(string, audit.Filter) ([]audit.Entry, error) { return nil, nil }
-func (s *tinyCore) Events() <-chan engine.Event                       { return s.events }
+func (s *tinyCore) Audit(string, audit.Filter) ([]audit.Entry, error)  { return nil, nil }
+func (s *tinyCore) LogDamage(string) string                            { return "" }
+func (s *tinyCore) RestartLog(context.Context, string) (string, error) { return "", nil }
+func (s *tinyCore) Events() <-chan engine.Event                        { return s.events }
 
 var _ bridge.Core = (*tinyCore)(nil)
 

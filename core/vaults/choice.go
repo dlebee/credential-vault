@@ -112,7 +112,7 @@ func (m *Manager) SetPrimary(ctx context.Context, reason, id string) error {
 	}
 	next := *now
 	next.Primary = id
-	if err := m.writeIdentity(&next); err != nil {
+	if err := m.writeDetails(&next); err != nil {
 		return err
 	}
 	return m.audit(installLog, "", AuditPrimarySet, map[string]string{"id": id})

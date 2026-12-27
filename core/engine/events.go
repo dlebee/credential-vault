@@ -82,8 +82,14 @@ func (e *Engine) emit(ev Event) {
 	}
 }
 
+// watchVaults acts on vault events. Each vault's events are handled in
+// order, in a goroutine of their own, so closing one vault never holds up
+// another's.
 func (e *Engine) watchVaults(ctx context.Context) {
 	ch := e.vaults.Events()
+	// tails holds, per vault, a channel closed when its latest event has
+	// been handled.
+	tails := map[string]chan struct{}{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -92,23 +98,92 @@ func (e *Engine) watchVaults(ctx context.Context) {
 			if !ok {
 				return
 			}
-			switch ev.Kind {
-			case vaults.EventReminder:
-				e.emit(Event{Kind: EventReminder, Vault: ev.Name, Until: ev.Until, Time: ev.Time, State: "open"})
-			case vaults.EventLocked:
+			if ev.Kind == vaults.EventLocked || ev.Kind == vaults.EventDestroyed {
 				e.clearKeyTokens()
-				_ = e.teardown(ev.Name, false)
-				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "locked", Time: ev.Time, Until: ev.Until})
-			case vaults.EventUnlocked:
-				e.expireRules(ev.Name)
-				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "open", Time: ev.Time, Until: ev.Until})
-			case vaults.EventDestroyed:
-				e.clearKeyTokens()
-				_ = e.teardown(ev.Name, false)
-				e.stopChannels(ev.Name)
-				e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "destroyed", Time: ev.Time})
 			}
+			prev, done := tails[ev.Name], make(chan struct{})
+			tails[ev.Name] = done
+			go func() {
+				defer close(done)
+				if prev != nil {
+					<-prev
+				}
+				e.onVaultEvent(ev)
+			}()
 		}
+	}
+}
+
+func (e *Engine) onVaultEvent(ev vaults.Event) {
+	switch ev.Kind {
+	case vaults.EventReminder:
+		e.emit(Event{Kind: EventReminder, Vault: ev.Name, Until: ev.Until, Time: ev.Time, State: "open"})
+	case vaults.EventLocked:
+		e.endUnlock(ev.Name, false)
+		_ = e.teardown(ev.Name, false)
+		e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "locked", Time: ev.Time, Until: ev.Until})
+	case vaults.EventUnlocked:
+		e.expireRules(ev.Name)
+		e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "open", Time: ev.Time, Until: ev.Until})
+	case vaults.EventDestroyed:
+		e.endUnlock(ev.Name, false)
+		_ = e.teardown(ev.Name, false)
+		e.stopChannels(ev.Name)
+		e.emit(Event{Kind: EventVault, Vault: ev.Name, State: "destroyed", Time: ev.Time})
+	}
+}
+
+// reconcileEvery is the longest a vault's machine can outlive its window
+// when the event that says it locked was lost: the vault manager drops an
+// event when nobody has read the ones before it.
+const reconcileEvery = 30 * time.Second
+
+func (e *Engine) reconcileLoop(ctx context.Context) {
+	tick := time.NewTicker(reconcileEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			e.reconcile()
+		}
+	}
+}
+
+// reconcile closes every running vault whose window the vault manager no
+// longer reports open. An unlock that is under way is left alone.
+func (e *Engine) reconcile() {
+	e.mu.Lock()
+	var running []string
+	for name := range e.open {
+		if e.starting[name] == nil {
+			running = append(running, name)
+		}
+	}
+	e.mu.Unlock()
+	if len(running) == 0 {
+		return
+	}
+	list, err := e.vaults.List()
+	if err != nil {
+		return
+	}
+	open := map[string]bool{}
+	for _, v := range list {
+		if string(v.State) == "open" {
+			open[v.Name] = true
+		}
+	}
+	for _, name := range running {
+		if open[name] {
+			continue
+		}
+		e.clearKeyTokens()
+		go func() {
+			_ = e.teardown(name, true)
+			e.emit(Event{Kind: EventVault, Vault: name, State: "locked"})
+		}()
 	}
 }
 

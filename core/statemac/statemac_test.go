@@ -198,3 +198,54 @@ func TestApproverWithdrawnIsAnError(t *testing.T) {
 		t.Fatalf("declined: %q, %v", res, err)
 	}
 }
+
+// A key in memory is never replaced: files MACed by the first key keep
+// checking, and files MACed with the other key never do.
+func TestSetMasterKeepsTheFirstKey(t *testing.T) {
+	k := keyed(t)
+	fired := 0
+	k.OnKey(func() { fired++ })
+	mac, _ := k.Sum("rules/prod.json", []byte("x"))
+
+	other := []byte("another master key of 32 bytes!!")
+	if err := k.SetMaster(other); !errors.Is(err, ErrOtherKey) {
+		t.Fatalf("another master: %v", err)
+	}
+	if err := k.Check("rules/prod.json", []byte("x"), mac); err != nil {
+		t.Fatalf("the first key was replaced: %v", err)
+	}
+	forged := New()
+	_ = forged.SetMaster(other)
+	theirs, _ := forged.Sum("rules/prod.json", []byte("y"))
+	if err := k.Check("rules/prod.json", []byte("y"), theirs); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("a MAC made with the other key checked out: %v", err)
+	}
+	// The same master again is not an error and tells no watcher.
+	if err := k.SetMaster(master); err != nil || fired != 0 {
+		t.Fatalf("same master: %v, watchers ran %d times", err, fired)
+	}
+	// Clear makes room for a new installation's key.
+	k.Clear()
+	if err := k.SetMaster(other); err != nil || fired != 1 {
+		t.Fatalf("after Clear: %v, watchers ran %d times", err, fired)
+	}
+}
+
+func TestMatches(t *testing.T) {
+	k := New()
+	if ok, known := k.Matches(master); ok || known {
+		t.Fatalf("no key: ok=%v known=%v", ok, known)
+	}
+	if err := k.SetMaster(master); err != nil {
+		t.Fatal(err)
+	}
+	if ok, known := k.Matches(master); !ok || !known {
+		t.Fatalf("same master: ok=%v known=%v", ok, known)
+	}
+	if ok, known := k.Matches([]byte("another master key of 32 bytes!!")); ok || !known {
+		t.Fatalf("another master: ok=%v known=%v", ok, known)
+	}
+	if ok, known := k.Matches([]byte("short")); ok || known {
+		t.Fatalf("unusable master: ok=%v known=%v", ok, known)
+	}
+}

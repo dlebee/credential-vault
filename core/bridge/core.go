@@ -87,6 +87,12 @@ type Core interface {
 	Activity(vault string, since time.Time) (egress.Snapshot, error)
 	Processes(ctx context.Context, vault string) (engine.ProcessList, error)
 	Audit(vault string, filter audit.Filter) ([]audit.Entry, error)
+	// LogDamage says why vault's activity log takes no entries, or "".
+	LogDamage(vault string) string
+	// RestartLog sets a damaged activity log aside and starts a new one,
+	// after an approval the engine words. It returns where the old files
+	// are.
+	RestartLog(ctx context.Context, vault string) (string, error)
 
 	Events() <-chan engine.Event
 }

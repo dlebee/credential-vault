@@ -59,7 +59,7 @@ func (e *Engine) pluginNotice(vault string, rec installer.Record) string {
 }
 
 // hostGitConfig writes this vault's gitconfig from the plugin's data.
-func (e *Engine) hostGitConfig(vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
+func (e *Engine) hostGitConfig(vault, plugin string, m *manifest.Manifest, run *pluginRun, req protocol.Request) (json.RawMessage, error) {
 	if m == nil || m.ID != plugin || exportFormat(plugin) != formatGitConfig || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "method not found")
 	}
@@ -68,10 +68,6 @@ func (e *Engine) hostGitConfig(vault, plugin string, m *manifest.Manifest, req p
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "invalid gitConfig params")
-	}
-	run := e.plugin(vault, plugin)
-	if run == nil {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, "plugin is not running")
 	}
 	ch, ok := run.channels["git"]
 	if !ok {

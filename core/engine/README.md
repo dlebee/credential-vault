@@ -52,7 +52,7 @@ e.ApprovalDone("prod")
 
 `Unlock` asks vaults for the disk key (Touch ID), creates and starts the VM, waits until the guest agent answers, pushes installed tools and daemons, starts those daemons, then for each plugin opens channels, loads `plugin.wasm`, opens the control connection, and calls `start`. Egress is served on the VM proxy vsock port. The guest writes one identity line naming the daemon that owns the loopback proxy port before the CONNECT bytes. That label is accounting inside one vault, not a boundary between plugins.
 
-`UnlockAfterApproval` is the same unlock. `afterApproval` runs when Touch ID returns (approved, refused, or cancelled), before the VM starts. The MCP adapter emits `approval.pending` with the paired app name from the pairing record, then calls `UnlockAfterApproval` and emits `approval.done` from that callback, so the banner ends when the prompt ends rather than after VM boot.
+`UnlockAfterApproval` is the same unlock. `afterApproval` runs when Touch ID returns (approved, refused, or cancelled), before the VM starts. `UnlockForApp` is `UnlockAfterApproval` with one more callback, `accepted`, which runs once when the request has become the vault's unlock and is about to ask the person. The MCP adapter calls `UnlockForApp` and emits `approval.pending`, with the paired app name from the pairing record, only from `accepted`: a request the engine turns away (another unlock under way, a vault already open) shows no banner. It emits `approval.done` from `afterApproval`, so the banner ends when the prompt ends rather than after VM boot.
 
 `Lock` calls `stop` on every plugin, closes channels (they refuse while locked), stops the VM, and audits. Expiry and the reminder come from vaults events. `KeepOpen` passes through.
 

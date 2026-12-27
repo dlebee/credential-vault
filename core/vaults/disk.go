@@ -50,6 +50,9 @@ type identityDisk struct {
 	// StateMark is set once the installation MACs its state files (see
 	// core/statemac). Absent on an installation made before that.
 	StateMark string `json:"stateMark,omitempty"`
+	// RuleMAC is the rule record: a MAC, made with the state key, of what
+	// decides which methods open the master key (see rulerecord.go).
+	RuleMAC string `json:"ruleMac,omitempty"`
 
 	Methods []MethodRecord `json:"methods,omitempty"`
 	Rule    *ruleDisk      `json:"rule,omitempty"`
@@ -71,9 +74,21 @@ func (id *identityDisk) ruled() bool { return id != nil && id.Version == ruleVer
 type keyRefDisk struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	// PublicKey is the public key of a sealer key (Touch ID, Mac
+	// password), as the sealer returned it when the key was made. Sealing
+	// for the method goes to this key and no other. Empty for methods
+	// without one, and for records written before it was kept.
+	PublicKey string `json:"publicKey,omitempty"`
 }
 
-func (r keyRefDisk) ref() sealer.KeyRef { return sealer.KeyRef{ID: r.ID, Label: r.Label} }
+func (r keyRefDisk) ref() sealer.KeyRef {
+	return sealer.KeyRef{ID: r.ID, Label: r.Label, PublicKey: r.PublicKey}
+}
+
+// refDisk is the stored form of a key the sealer just made.
+func refDisk(ref sealer.KeyRef) keyRefDisk {
+	return keyRefDisk{ID: ref.ID, Label: ref.Label, PublicKey: ref.PublicKey}
+}
 
 // recoveryDisk is the master key wrapped by the recovery code.
 // Salt is the HKDF salt. Blob is the AES-GCM seal (CVK1).

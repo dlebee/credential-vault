@@ -994,7 +994,8 @@ func mintClient() tls.Certificate {
 
 func roundTrip(t *testing.T, c net.Conn, body string) {
 	t.Helper()
-	if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	// Generous: a loaded Windows runner has taken longer than two seconds.
+	if err := c.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.WriteString(c, body); err != nil {

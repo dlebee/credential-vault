@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -753,27 +754,33 @@ func TestCrashRecovery(t *testing.T) {
 		line    int
 		seq     uint64
 		records int
+		// repaired is what the log.repaired record written by a
+		// recovery says. It is the newest record after Open.
+		repaired map[string]string
 	}{
 		{
-			name:    "one record past head",
-			setup:   func(t *testing.T, dir string) { restoreHeadAfter(t, dir, 0, 2, 1) },
-			recover: true,
-			records: 3,
+			name:     "one record past head",
+			setup:    func(t *testing.T, dir string) { restoreHeadAfter(t, dir, 0, 2, 1) },
+			recover:  true,
+			records:  4,
+			repaired: map[string]string{"adopted": "1"},
 		},
 		{
-			name:    "one record in the next segment",
-			max:     1,
-			setup:   func(t *testing.T, dir string) { restoreHeadAfter(t, dir, 1, 1, 1) },
-			recover: true,
-			records: 2,
+			name:     "one record in the next segment",
+			max:      1,
+			setup:    func(t *testing.T, dir string) { restoreHeadAfter(t, dir, 1, 1, 1) },
+			recover:  true,
+			records:  3,
+			repaired: map[string]string{"adopted": "1"},
 		},
 		{
 			// One group-committed batch that crashed before the head was
 			// written: every whole, chained record is kept.
-			name:    "two records past head",
-			setup:   func(t *testing.T, dir string) { restoreHeadAfter(t, dir, 0, 2, 2) },
-			recover: true,
-			records: 4,
+			name:     "two records past head",
+			setup:    func(t *testing.T, dir string) { restoreHeadAfter(t, dir, 0, 2, 2) },
+			recover:  true,
+			records:  5,
+			repaired: map[string]string{"adopted": "2"},
 		},
 		{
 			name: "bad hash past head",
@@ -799,8 +806,9 @@ func TestCrashRecovery(t *testing.T) {
 				}
 				writeRaw(t, dir, "000001.jsonl", append(append([]byte{}, raw...), []byte(`{"torn`)...))
 			},
-			recover: true,
-			records: 2,
+			recover:  true,
+			records:  3,
+			repaired: map[string]string{"dropped_bytes": "6"},
 		},
 		{
 			name: "partial line is the next segment",
@@ -809,8 +817,9 @@ func TestCrashRecovery(t *testing.T) {
 				appendN(t, dir, 1, 1)
 				writeRaw(t, dir, "000002.jsonl", []byte(`{"torn`))
 			},
-			recover: true,
-			records: 1,
+			recover:  true,
+			records:  2,
+			repaired: map[string]string{"dropped_bytes": "6"},
 		},
 		{
 			name: "partial line after an extra record",
@@ -822,8 +831,9 @@ func TestCrashRecovery(t *testing.T) {
 				}
 				writeRaw(t, dir, "000001.jsonl", append(append([]byte{}, raw...), []byte(`{"torn`)...))
 			},
-			recover: true,
-			records: 3,
+			recover:  true,
+			records:  4,
+			repaired: map[string]string{"adopted": "1", "dropped_bytes": "6"},
 		},
 	}
 	for _, tt := range tests {
@@ -847,6 +857,9 @@ func TestCrashRecovery(t *testing.T) {
 				}
 				if len(got) != tt.records {
 					t.Fatalf("records %d, want %d", len(got), tt.records)
+				}
+				if got[0].Kind != KindRepaired || !maps.Equal(got[0].Fields, tt.repaired) {
+					t.Fatalf("newest record is %s %v, want %s %v", got[0].Kind, got[0].Fields, KindRepaired, tt.repaired)
 				}
 				if _, err := l.Append(Entry{Vault: "prod", Kind: "after"}); err != nil {
 					t.Fatal(err)

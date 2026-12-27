@@ -19,22 +19,40 @@ type fakeNative struct {
 
 type fakeKey struct {
 	label       string
+	pub         []byte
 	invalidated bool
 	deleted     bool
+}
+
+// fakePub is a distinct stand-in public key per key id.
+func fakePub(id string) []byte {
+	pub := make([]byte, wrapPubLen)
+	copy(pub, "pub:"+id)
+	return pub
 }
 
 func newFake() *fakeNative {
 	return &fakeNative{keys: map[string]fakeKey{}, plain: map[string][]byte{}}
 }
 
-func (f *fakeNative) create(id, label string, _ Policy) error {
+func (f *fakeNative) create(id, label string, _ Policy) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.keys[id] = fakeKey{label: label}
-	return nil
+	f.keys[id] = fakeKey{label: label, pub: fakePub(id)}
+	return fakePub(id), nil
 }
 
-func (f *fakeNative) wrap(id, label string, plaintext []byte) ([]byte, int32, string) {
+func (f *fakeNative) public(id, label string) ([]byte, int32, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k, ok := f.keys[id]
+	if !ok || k.deleted || k.label != label {
+		return nil, codeUnknownKey, "unknown key"
+	}
+	return k.pub, codeOK, ""
+}
+
+func (f *fakeNative) wrap(id, label string, pub, plaintext []byte) ([]byte, int32, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k, ok := f.keys[id]
@@ -43,30 +61,33 @@ func (f *fakeNative) wrap(id, label string, plaintext []byte) ([]byte, int32, st
 	}
 	if k.invalidated {
 		return nil, codeInvalidated, "invalidated"
+	}
+	if !bytes.Equal(pub, k.pub) {
+		return nil, codeKeyMismatch, "another key"
 	}
 	blob := append([]byte("WRAP:"), plaintext...)
 	f.plain[string(blob)] = append([]byte(nil), plaintext...)
 	return blob, codeOK, ""
 }
 
-func (f *fakeNative) unwrap(ctx context.Context, id, label string, wrapped []byte, reason string) ([]byte, int32, string) {
+func (f *fakeNative) unwrap(ctx context.Context, id, label string, wrapped []byte, reason string) ([]byte, []byte, int32, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k, ok := f.keys[id]
 	if !ok || k.deleted || k.label != label {
-		return nil, codeUnknownKey, "unknown key"
+		return nil, nil, codeUnknownKey, "unknown key"
 	}
 	if k.invalidated {
-		return nil, codeInvalidated, "invalidated"
+		return nil, nil, codeInvalidated, "invalidated"
 	}
 	if ctx.Err() != nil {
-		return nil, codeWithdrawn, "withdrawn"
+		return nil, nil, codeWithdrawn, "withdrawn"
 	}
 	plain, ok := f.plain[string(wrapped)]
 	if !ok {
-		return nil, codeError, "bad blob"
+		return nil, nil, codeError, "bad blob"
 	}
-	return append([]byte(nil), plain...), codeOK, ""
+	return append([]byte(nil), plain...), k.pub, codeOK, ""
 }
 
 func (f *fakeNative) delete(id, label string) (int32, string) {
@@ -135,7 +156,7 @@ func TestLabelMismatchIsUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrong := port.KeyRef{ID: ref.ID, Label: "other"}
+	wrong := port.KeyRef{ID: ref.ID, Label: "other", PublicKey: ref.PublicKey}
 	if _, err := s.Wrap(ctx, wrong, []byte{1}); !errors.Is(err, port.ErrUnknownKey) {
 		t.Fatalf("err %v", err)
 	}
@@ -201,5 +222,55 @@ func TestWipe(t *testing.T) {
 	wipe(b)
 	if !bytes.Equal(b, []byte{0, 0, 0}) {
 		t.Fatalf("%v", b)
+	}
+}
+
+// Wrap asks nobody, so it seals only to the public key the caller recorded
+// when the key was made: a reference without one seals nothing, and neither
+// does one whose key is no longer the stored key.
+func TestWrapNeedsTheRecordedPublicKey(t *testing.T) {
+	fake := newFake()
+	s := newWith(nopApprover{}, fake)
+	ctx := context.Background()
+	ref, err := s.CreateKey(ctx, "credential-vault")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pub, ok := decodePub(ref.PublicKey); !ok || !bytes.Equal(pub, fakePub(ref.ID)) {
+		t.Fatalf("CreateKey did not return the new key's public key: %q", ref.PublicKey)
+	}
+	bare := port.KeyRef{ID: ref.ID, Label: ref.Label}
+	if _, err := s.Wrap(ctx, bare, []byte{1}); !errors.Is(err, port.ErrNoPublicKey) {
+		t.Fatalf("wrap without a public key: %v", err)
+	}
+	// The stored key is swapped for another one.
+	fake.mu.Lock()
+	k := fake.keys[ref.ID]
+	k.pub = fakePub("someone-else")
+	fake.keys[ref.ID] = k
+	fake.mu.Unlock()
+	if _, err := s.Wrap(ctx, ref, []byte{1}); !errors.Is(err, port.ErrKeyMismatch) {
+		t.Fatalf("wrap to a swapped stored key: %v", err)
+	}
+	if got, err := s.StoredPublicKey(ctx, ref); err != nil || got == ref.PublicKey {
+		t.Fatalf("stored public key: %q %v", got, err)
+	}
+}
+
+// UnwrapKey names the public key the unwrap used.
+func TestUnwrapKeyReturnsThePublicKeyUsed(t *testing.T) {
+	s := newWith(nopApprover{}, newFake())
+	ctx := context.Background()
+	ref, err := s.CreateKey(ctx, "credential-vault")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := s.Wrap(ctx, ref, []byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, pub, err := s.UnwrapKey(ctx, ref, blob, "unlock prod")
+	if err != nil || string(plain) != "secret" || pub != ref.PublicKey {
+		t.Fatalf("UnwrapKey: %q %q %v", plain, pub, err)
 	}
 }

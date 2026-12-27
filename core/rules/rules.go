@@ -126,8 +126,15 @@ type Rule struct {
 	// plugin lists it too. App is the paired app that asked, if one did.
 	Manual bool   `json:"manual,omitempty"`
 	App    string `json:"app,omitempty"`
+	// AppID is the id of the pairing that asked. Empty for a rule from
+	// before ids were kept, which only has the name.
+	AppID string `json:"appID,omitempty"`
 	// ExpiresAt is when the host stops being allowed. Zero means no end.
 	ExpiresAt time.Time `json:"expiresAt,omitzero"`
+	// Asked is set only on the rule Add returns: true when the person was
+	// shown an approval and gave it, false when the host was already
+	// allowed and nothing was asked.
+	Asked bool `json:"-"`
 }
 
 // Decision is the answer to an egress check.
@@ -387,7 +394,8 @@ func (s *Store) ApplyInstall(vault string, m *manifest.Manifest, vars map[string
 // not prompt. A host the plugin may already reach returns that rule and
 // does not prompt. host is a concrete name or name:port; a missing port
 // means 443. Wildcards and IP addresses are refused. reason is the
-// plugin's explanation and is included in the Touch ID sentence.
+// plugin's explanation: the approval shows it after the app's own
+// sentence, in quotes, as the plugin's words.
 //
 // On approval the host is stored as an asked rule. A cancelled, timed-out,
 // or unavailable prompt returns ErrNotApproved and writes nothing.
@@ -451,10 +459,13 @@ func (s *Store) Ask(ctx context.Context, vault, plugin, daemon, host, reason str
 	if d.Rule != nil && d.Rule.Blocked {
 		return Rule{}, fmt.Errorf("rules: ask %s: %w", canon, ErrBlocked)
 	}
-	why := fmt.Sprintf("Allow %s in %s to reach %s. %s", p.title(), vault, canon, reason)
-	if err := checkReason(why); err != nil {
+	// The same text as AskMany for one address: the app's sentence, then
+	// the plugin's reason in quotes as its own words.
+	prompts, err := askPrompts(p.asker(plugin), vault, []string{canon}, nil, reason)
+	if err != nil {
 		return Rule{}, err
 	}
+	why := prompts[0].text
 	h.unlock()
 	if err := s.approve(ctx, vault, why); err != nil {
 		return Rule{}, err
@@ -587,7 +598,7 @@ func (s *Store) Unblock(ctx context.Context, vault, host string) error {
 	if !st.Rules[idx].Blocked {
 		return fmt.Errorf("rules: unblock %s: %w", canon, ErrNotBlocked)
 	}
-	why := fmt.Sprintf("Unblock %s in %s", canon, vault)
+	why := fmt.Sprintf("Let vault %s reach %s again (unblock)", vault, canon)
 	if err := checkReason(why); err != nil {
 		return err
 	}
@@ -737,7 +748,7 @@ func (s *Store) prepareVariable(vault, plugin, name string, values []string) (va
 	// The copy is discarded. The timestamp is only stored on rules the
 	// real apply creates after approval.
 	diff := cp.applyStatic(plugin, classed, time.Unix(0, 0).UTC())
-	reason := variableReason(p.title(), name, vault, diff.added, diff.removedText)
+	reason := variableReason(p.asker(plugin), name, vault, diff.added, diff.removedText)
 	return variablePlan{
 		state:   st,
 		vars:    vars,
@@ -849,9 +860,11 @@ func (s *Store) DropAsked(vault, plugin string, hosts []string) ([]string, error
 // decisions with Allow false. The most specific matching rule wins: an
 // exact name beats a wildcard, and a longer wildcard beats a shorter one.
 // A blocked rule denies the connection even when a less specific rule
-// would allow it. Rules are per plugin. Every daemon the plugin declares
-// shares that plugin's rules; the daemon argument checks the label the
-// egress proxy presents.
+// would allow it. Rules belong to the vault: a rule any plugin brought
+// lets every daemon in the vault connect. plugin and daemon are the names
+// the connection gave for itself from inside the vault; they are checked
+// to be an installed plugin and one of its daemons, and decide nothing
+// else.
 func (s *Store) Allowed(vault, plugin, daemon, host string, port int) (Decision, error) {
 	if err := s.ready(); err != nil {
 		return Decision{}, err
@@ -927,18 +940,18 @@ func checkReason(reason string) error {
 
 func variableReason(pluginName, varName, vault string, added, removed []string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Change %s variable %s in %s.", pluginName, varName, vault)
+	fmt.Fprintf(&b, "Change %s variable %s in vault %s.", pluginName, varName, vault)
 	if len(added) == 0 && len(removed) == 0 {
 		b.WriteString(" Network rules stay the same.")
 		return b.String()
 	}
 	if len(added) > 0 {
-		b.WriteString(" Add ")
+		b.WriteString(" The vault may then reach ")
 		b.WriteString(joinHosts(added))
 		b.WriteString(".")
 	}
 	if len(removed) > 0 {
-		b.WriteString(" Remove ")
+		fmt.Fprintf(&b, " %s no longer needs ", pluginName)
 		b.WriteString(joinHosts(removed))
 		b.WriteString(".")
 	}
@@ -1183,7 +1196,7 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 	// the app's own review window, then one Touch ID names its count and
 	// fingerprint. Without that window, the list is asked in parts that
 	// each name their addresses.
-	title := st.Plugins[plugin].title()
+	title := st.Plugins[plugin].asker(plugin)
 	listed := func(hs []string) string { return listedBy(st, hs, viaOf) }
 	var prompts []askPrompt
 	fingerprint := ""
@@ -1287,11 +1300,7 @@ func listedBy(st *fileState, hosts []string, viaOf map[string]string) string {
 	}
 	var names []string
 	for _, id := range strings.Split(ids, ", ") {
-		name := st.Plugins[id].title()
-		if name == "" {
-			name = id
-		}
-		names = append(names, name)
+		names = append(names, st.Plugins[id].asker(id))
 	}
 	return " (listed by " + strings.Join(names, ", ") + ")"
 }

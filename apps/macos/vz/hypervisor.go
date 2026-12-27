@@ -39,6 +39,7 @@ func (h *Hypervisor) Create(ctx context.Context, spec vm.Spec) (vm.Machine, erro
 	if _, err := kernelCmdline(spec.Vault); err != nil {
 		return nil, err
 	}
+	// The machine's copy lives until Start has sent it, or failed.
 	spec.DiskKey = bytes.Clone(spec.DiskKey)
 	return newMachine(h.cfg, spec), nil
 }

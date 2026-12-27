@@ -1,10 +1,13 @@
 package mcp
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/dlebee/credential-vault/core/promptwords"
 )
 
 const (
@@ -78,31 +81,18 @@ func enableReason() string {
 	return "turn MCP on"
 }
 
-// cleanReason makes a client's words safe to show inside quotes.
-func cleanReason(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r == '“' || r == '”' || r == '"' || r == '„' || r == '‟' || r == '«' || r == '»' || r == '＂':
-			b.WriteRune('\'')
-		case unicode.Is(unicode.Cc, r), unicode.Is(unicode.Cf, r), unicode.Is(unicode.Co, r), unicode.Is(unicode.Cs, r),
-			unicode.Is(unicode.Zl, r), unicode.Is(unicode.Zp, r), r == unicode.ReplacementChar:
-			b.WriteRune(' ')
-		default:
-			b.WriteRune(r)
-		}
+// errReasonLetters refuses a reason with letters the prompt could not show
+// plainly.
+var errReasonLetters = errors.New("the reason can only use plain letters (a-z), digits and common punctuation: say what you will do, e.g. \"run kubectl get pods\"")
+
+// cleanReason makes a client's words safe to show inside quotes (see
+// promptwords.Clean). Words in another script are refused, not changed.
+func cleanReason(s string) (string, error) {
+	out, err := promptwords.Clean(s, reasonMaxRune)
+	if err != nil {
+		return "", errReasonLetters
 	}
-	out := strings.Join(strings.Fields(b.String()), " ")
-	out = strings.TrimLeft(out, ".,;:'- ")
-	out = strings.TrimRight(out, ". ")
-	if rs := []rune(out); len(rs) > reasonMaxRune {
-		cut := string(rs[:reasonMaxRune-1])
-		if i := strings.LastIndexByte(cut, ' '); i > reasonMaxRune/2 {
-			cut = cut[:i]
-		}
-		out = strings.TrimRight(cut, ".,;: ") + "…"
-	}
-	return out
+	return out, nil
 }
 
 var reservedNames = []string{"you", "credential-vault", "the credential-vault app", "macos", "system", "apple", "touch id", "administrator"}
@@ -128,17 +118,35 @@ func cleanAppName(s string) (string, error) {
 
 func nameKey(n string) string { return strings.ToLower(strings.Join(strings.Fields(n), " ")) }
 
-// reasonProblem refuses a reason that reads like prompt text.
+// cleanClientInfo is what an app calls itself, made safe to show and to
+// record. Letters cleanReason refuses are left out.
+func cleanClientInfo(s string) string {
+	out, err := cleanReason(s)
+	if err != nil {
+		plain := strings.Map(func(r rune) rune {
+			if r >= ' ' && r < 0x7f {
+				return r
+			}
+			return ' '
+		}, s)
+		out, _ = cleanReason(plain)
+	}
+	return out
+}
+
+// errReasonNames answers a reason that names another paired app. It does
+// not say which name, so the answer cannot be used to find out what is paired.
+const errReasonNames = "the reason can't name an app: say what you will do, e.g. \"run kubectl get pods\""
+
+// reasonProblem refuses a reason that reads like prompt text. Letter
+// case, accents, punctuation and spacing do not hide a phrase.
 func reasonProblem(clean string, others []string) string {
-	low := strings.ToLower(clean)
-	for _, bad := range []string{"is trying to", "touch id", "credential-vault", "allow this", "asked:"} {
-		if strings.Contains(low, bad) {
-			return fmt.Sprintf("the reason can't contain %q: say what you will do, e.g. \"run kubectl get pods\"", bad)
-		}
+	if bad := promptwords.PromptPhrase(clean); bad != "" {
+		return fmt.Sprintf("the reason can't contain %q: say what you will do, e.g. \"run kubectl get pods\"", bad)
 	}
 	for _, n := range others {
-		if n != "" && strings.Contains(low, nameKey(n)) {
-			return fmt.Sprintf("the reason can't name another paired app (%q)", n)
+		if n != "" && promptwords.Has(clean, n) {
+			return errReasonNames
 		}
 	}
 	return ""

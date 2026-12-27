@@ -13,7 +13,7 @@ func TestUIHandlerServesOnlyTheUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := uiHandler(abs)
+	h := uiHandler(&Pages{dir: abs})
 	get := func(method, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(method, path, nil))

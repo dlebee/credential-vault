@@ -18,7 +18,7 @@ data, and messages larger than 1 MiB are refused.
 UI → app:
 
 ```json
-{"id": "1", "cmd": "vault.unlock", "args": {"vault": "prod", "reason": "unlock prod"}}
+{"id": "1", "cmd": "vault.unlock", "args": {"vault": "prod"}}
 ```
 
 App → UI, answer:
@@ -43,21 +43,21 @@ App → UI, push:
 | `vault.list` | `ListVaults` | `{}` |
 | `setup.start` | `Setup` | `{}` (the recovery code is shown and checked in native sheets) |
 | `vault.create` | `CreateVault` | `name`, optional `memoryMB`, `cpus`, `unlockFor` |
-| `vault.unlock` | `Unlock` | `vault`, optional `reason`, `duration` |
+| `vault.unlock` | `Unlock` | `vault`, optional `duration`. The prompt says "Unlock vault prod", and "for 30 minutes" when a duration is given |
 | `vault.keepOpen` | `KeepOpen` | `vault`, optional `duration` (default `15m`) |
 | `vault.lock` | `Lock` | `vault` |
-| `vault.destroy` | `Destroy` | `vault`, optional `reason` |
-| `vault.destroyAll` | `DestroyAll` | optional `reason` |
+| `vault.destroy` | `Destroy` | `vault` |
+| `vault.destroyAll` | `DestroyAll` | none |
 | `vault.recover` | `Recover` | `{method, paced?}`: the new unlock method, which replaces every current one (the code is typed in a native prompt; steps arrive as `unlock.step`, with `approve` for the code); result `{recovered: true, vaults: n}` |
-| `vault.newRecoveryCode` | `NewRecoveryCode` | optional `reason` (show and check in native sheets) |
+| `vault.newRecoveryCode` | `NewRecoveryCode` | none (show and check in native sheets) |
 | `vault.configure` | `Configure` | `vault`, optional `unlockFor` (`1m`/`4m`/`15m`/`1h`/`8h`), `memoryMB`, `cpus` |
 | `plugin.catalog` | built-in official list | `{}` |
 | `plugin.installed` | `Installed` | `vault` |
 | `plugin.plan` | `Plan` | `vault`, `owner`, `repo`, optional `path`, `tag`, `folder`, `variables` |
-| `plugin.install` | `Install` | `planId`, optional `optional`, `variables`, `reason` |
-| `plugin.remove` | `Remove` | `vault`, `plugin`, optional `reason` |
+| `plugin.install` | `Install` | `planId`, optional `optional`, `variables`. The prompt quotes the plugin's display name, gives its id, and says where it comes from when that is not the official repository |
+| `plugin.remove` | `Remove` | `vault`, `plugin` |
 | `plugin.checkUpdate` | `NewestVersion` | `vault`, `plugin`, `now` (optional); result `{update}`: whether a newer release is out. Read at most as often as `settings.catalog.checkUpdates`, or at once with `now`; `true` with `never` and for a folder install, where nothing can be compared |
-| `plugin.update` | `Update` then `Install` when the update needs approval | `vault`, `plugin`; result `{updated, newHosts, newTools}` |
+| `plugin.update` | `Update` then `Install` when the update needs approval | `vault`, `plugin`, optional `planId`; result `{updated, newHosts, newTools, planId, version}`. An update that adds hosts or tools takes two calls: the first changes nothing and answers `updated: false` with what is new and a `planId`; the second, with that `planId`, applies the release that was shown. Its prompt says how much is new: "Update git in vault prod: 2 new addresses, 1 new tool" |
 | `plugin.view` | `PluginView` | `vault`, `plugin` |
 | `plugin.event` | `PluginEvent` | `vault`, `plugin`, `event` (`cv.plugin.v1` ui params) |
 | `rules.list` | `Rules` | `vault` |
@@ -162,6 +162,10 @@ A wrong recovery code is shown as
   `{id, cmd, args}` as this brief asked, not JSON-RPC.
 - Args are decoded with unknown fields refused. Names follow the vault
   and plugin slug rules. Errors returned to the UI are short sentences.
+- The words of an approval prompt are never an argument. The bridge
+  writes them from the arguments it has checked, so the page cannot make
+  a prompt say something else; a `reason` argument is refused like any
+  unknown field.
 - The engine has no settings store. General, buddy, and catalog
   developer-folder live here. MCP state is read from `core/mcp`, not
   from the settings file. `settings.paired` is gone. `lockOnQuit` is
@@ -169,7 +173,7 @@ A wrong recovery code is shown as
   has those fields loads; unknown fields are ignored.
 - `settings.general` and `settings.buddy` re-apply `maxUnlock` and
   `remindBefore` through `SetUnlockLimits`.
-- `plugin.update` asks Touch ID when the update asks for anything new.
+- `plugin.update` asks Touch ID when the update asks for anything new, and only after the page was told what is new.
   A plugin that is already current returns `{updated: false}`.
 - Hello is not in the catalog.
 - The seven catalog ids (`kubernetes`, `azure-cli`, `github-cli`, `git`, `digitalocean`, `linode`, `wrangler`) belong to `OfficialRepository` (`github.com/dlebee/credential-vault`). The installer refuses those ids from any other repository, including a development folder whose manifest names a different repository.

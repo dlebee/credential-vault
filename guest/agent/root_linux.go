@@ -20,6 +20,7 @@ var (
 	rootPath string
 )
 
+// rebuildRoot builds the root tools and daemons run in. toolMu is held.
 func (a *Agent) rebuildRoot() error {
 	if a.runtimes == "" {
 		return nil
@@ -88,28 +89,29 @@ type rtInfo struct {
 	Deps       []string
 }
 
+// runtimeLayers is the root folders of the layers the root is built from,
+// top first: only layers that were checked since the agent started
+// (checkedLayers), never whatever the runtimes folder holds. toolMu is
+// held.
 func (a *Agent) runtimeLayers() []string {
 	if a.runtimes == "" {
 		return nil
 	}
-	ents, err := os.ReadDir(a.runtimes)
-	if err != nil {
-		return nil
-	}
 	rts := map[string]rtInfo{}
-	for _, e := range ents {
-		ver, err := os.Readlink(filepath.Join(a.runtimes, e.Name(), "current"))
-		if err != nil {
+	for _, l := range a.checkedLayers() {
+		info := rtInfo{Name: l.Name, Path: filepath.Join(a.runtimes, l.Name, l.Version, "root")}
+		// The path goes into the overlay's option string, where a colon
+		// or a comma would start another folder or another option.
+		if strings.ContainsAny(info.Path, ":,") {
 			continue
 		}
-		info := rtInfo{Name: e.Name(), Path: filepath.Join(a.runtimes, e.Name(), ver, "root")}
-		if raw, err := os.ReadFile(filepath.Join(a.runtimes, e.Name(), ver, "runtime.json")); err == nil {
+		if raw, err := os.ReadFile(filepath.Join(a.runtimes, l.Name, l.Version, "runtime.json")); err == nil {
 			var meta runtimeMeta
 			if json.Unmarshal(raw, &meta) == nil {
 				info.Deps = meta.Deps
 			}
 		}
-		rts[e.Name()] = info
+		rts[l.Name] = info
 	}
 	var layers []string
 	for _, r := range layerOrder(rts) {

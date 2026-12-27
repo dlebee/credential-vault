@@ -162,10 +162,13 @@ the setting unsaved in System Settings. That error is never fatal.
 - Scheme serving is pure Go so path, traversal, MIME, CSP, and symlink
   tests do not need a window.
 - `core/engine` does not implement `mcp.Engine`. `MCPEngine` is the
-  adapter, same shape as `itest/mcpengine.go`. While an MCP unlock
-  waits on Touch ID, `MCPEngine` emits `approval.pending` with the
-  vault, the paired app name from the pairing record, and the reason,
-  then `approval.done` when Touch ID returns, before the VM starts.
+  adapter, same shape as `itest/mcpengine.go`. `MCPEngine` emits
+  `approval.pending` with the vault, the paired app name from the
+  pairing record, and the reason only once the engine has taken the
+  request as the vault's unlock (`UnlockForApp`'s `accepted`), never
+  before calling the engine, so a request that is turned away shows
+  no banner. It emits `approval.done` when Touch ID returns, before
+  the VM starts.
   The app name is never parsed from the reason. An already-open vault
   does not emit those events, unless the app asks to extend it.
 - The git ssh socket path follows `core/channels`: unix sockets live at

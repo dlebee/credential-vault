@@ -67,13 +67,33 @@ type flakySealer struct {
 	// unwrapErr, when set, is what every Unwrap returns: sealer.ErrNoBiometry
 	// is a Mac without (usable) Touch ID, sealer.ErrEnclave an enclave fault.
 	unwrapErr error
+	// onUnwrap, when set, runs after each approved Unwrap: what happens
+	// while a prompt is up.
+	onUnwrap func()
 }
 
 func (f *flakySealer) Unwrap(ctx context.Context, key sealer.KeyRef, wrapped []byte, reason string) ([]byte, error) {
 	if f.unwrapErr != nil {
 		return nil, f.unwrapErr
 	}
-	return f.Enclave.Unwrap(ctx, key, wrapped, reason)
+	out, err := f.Enclave.Unwrap(ctx, key, wrapped, reason)
+	if err == nil && f.onUnwrap != nil {
+		f.onUnwrap()
+	}
+	return out, err
+}
+
+// UnwrapKey is what the methods call when the sealer has it: the same
+// switches apply.
+func (f *flakySealer) UnwrapKey(ctx context.Context, key sealer.KeyRef, wrapped []byte, reason string) ([]byte, string, error) {
+	if f.unwrapErr != nil {
+		return nil, "", f.unwrapErr
+	}
+	out, pub, err := f.Enclave.UnwrapKey(ctx, key, wrapped, reason)
+	if err == nil && f.onUnwrap != nil {
+		f.onUnwrap()
+	}
+	return out, pub, err
 }
 
 func (f *flakySealer) CreateKey(ctx context.Context, label string) (sealer.KeyRef, error) {
@@ -198,7 +218,7 @@ func (r *rig) setupV1() {
 		r.t.Fatal(err)
 	}
 	mark, _ := r.m.keys.AdoptedMark()
-	id := &identityDisk{Version: fileVersion, Created: r.m.now(), Sealer: keyRefDisk{ID: ref.ID, Label: ref.Label},
+	id := &identityDisk{Version: fileVersion, Created: r.m.now(), Sealer: keyRefDisk{ID: ref.ID, Label: ref.Label}, // no public key: the earlier format kept none
 		Master: wrapped, Recovery: rec, StateMark: mark}
 	if err := storeIdentity(r.root, id); err != nil {
 		r.t.Fatal(err)
@@ -264,7 +284,15 @@ func (r *rig) addKey(id string) {
 	r.t.Helper()
 	r.keys.add(id)
 	cur := r.identity()
-	cur.Methods = append(cur.Methods, MethodRecord{ID: id, Kind: "testkey", Key: keyRefDisk{ID: id, Label: id}})
+	rec := MethodRecord{ID: id, Kind: "testkey", Key: keyRefDisk{ID: id, Label: id}}
+	// As enrolment does: the record carries its MAC when the state key is
+	// in memory.
+	if r.m.keys.HasKey() {
+		if err := r.m.vouch(&rec); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	cur.Methods = append(cur.Methods, rec)
 	if err := storeIdentity(r.root, cur); err != nil {
 		r.t.Fatal(err)
 	}
@@ -428,30 +456,6 @@ func TestAdoptFailedWriteKeepsVersion1(t *testing.T) {
 	}
 }
 
-func TestRestoreTouchIDOnlyBringsBackVersion1(t *testing.T) {
-	r := newRig(t)
-	r.setupV1()
-	r.create("dev")
-	dev := r.mustUnlock("dev")
-	if err := r.m.AdoptUnlockRule(ctxb); err != nil {
-		t.Fatal(err)
-	}
-	r.create("later") // made after the move
-	later := r.mustUnlock("later")
-	if err := r.m.RestoreTouchIDOnly(); err != nil {
-		t.Fatal(err)
-	}
-	if r.identity().ruled() {
-		t.Fatal("still on the rule format")
-	}
-	if !bytes.Equal(r.mustUnlock("dev"), dev) || !bytes.Equal(r.mustUnlock("later"), later) {
-		t.Fatal("a vault does not open after going back")
-	}
-	if _, err := os.Stat(filepath.Join(r.root, backupName)); !os.IsNotExist(err) {
-		t.Fatal("the copy was not removed")
-	}
-}
-
 func TestStrongerRuleDropsTheKeptCopy(t *testing.T) {
 	r := newRig(t)
 	r.setupV1()
@@ -466,9 +470,6 @@ func TestStrongerRuleDropsTheKeptCopy(t *testing.T) {
 	// The copy would open every vault with Touch ID alone.
 	if _, err := os.Stat(filepath.Join(r.root, backupName)); !os.IsNotExist(err) {
 		t.Fatal("a copy that bypasses the stronger rule was kept")
-	}
-	if err := r.m.RestoreTouchIDOnly(); !errors.Is(err, ErrNoBackup) {
-		t.Fatalf("restore: %v", err)
 	}
 }
 

@@ -22,8 +22,23 @@ ephemeral P-256 ECDH, HKDF-SHA256, AES-256-GCM (the same construction
 as `src/core/seal`). The blob is `cvseal1\n` plus the ephemeral public
 key, nonce, and ciphertext. The key label is the GCM additional data.
 
-`Unwrap` loads the enclave key with an `LAContext` whose
-`localizedReason` is the caller's reason, then ECDH. A new fingerprint
+`CreateKey` returns the new key's public key in the `KeyRef`, from the
+enclave's answer and not from the key file read back. `Wrap` seals to
+the public key in the `KeyRef` it is given and to no other: the key
+file can be rewritten by any process of the user, and sealing asks
+nobody, so a file that names another public key is refused
+(`ErrKeyMismatch`) and a `KeyRef` without one seals nothing
+(`ErrNoPublicKey`). `UnwrapKey` is `Unwrap` that also returns the public
+key the unwrap used (a blob opens only with the enclave key whose
+public key it was sealed to), for references made before they carried
+one; `StoredPublicKey` reads the key file and proves nothing.
+
+`Unwrap` first asks the person: `LAContext.evaluatePolicy` with the
+caller's reason (Touch ID only for a Touch ID key, the Mac password
+sheet for a password key) must succeed. Only then is the enclave key
+loaded, with that same context, for ECDH. The key file can be replaced
+by any process of the user, so the prompt does not depend on the access
+control of the key in it: a key made without one still asks. A new fingerprint
 invalidates the key (lab e07, CryptoTokenKit -3). That maps to
 `sealer.ErrKeyInvalidated`. `Delete` still removes the file.
 
@@ -88,9 +103,14 @@ write into the live `~/.cv`.
   file blob.
 - Wrap is ECDH + HKDF + AES-GCM in Go, matching `src/core/seal`.
   Swift only creates the key and performs Touch ID ECDH.
-- Unwrap does not call `approver.Approve` first. Loading the key is
-  the Touch ID prompt, so the person sees one dialog. `New` still
-  takes the biometric approver so the app can pass `biometric.New()`.
+- Unwrap does not call `approver.Approve` first. The native call asks
+  once with its own `LAContext` and hands that context to the key, so
+  the key's access control is met by the same approval and the person
+  sees one dialog (`TestManualOneSheetPerUnwrap`). A password key on a
+  Mac with Touch ID is the exception to check by hand: the first sheet
+  may accept a fingerprint, and the key then still asks for the
+  password. `New` still takes the biometric approver so the app can
+  pass `biometric.New()`.
 - Context cancel invalidates the `LAContext`, same as biometric.
 
 ## Open issues

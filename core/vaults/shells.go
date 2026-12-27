@@ -38,12 +38,18 @@ func (m *Manager) SetShells(ctx context.Context, name string, allow bool) error 
 	if err != nil {
 		return fmt.Errorf("vaults: shells %s: %w", name, err)
 	}
-	cur.Shells = allow
 	if allow {
-		// The approval above put the state key in memory.
-		if err := m.sealVault(ctx, &cur, "Allow shells in vault "+name); err != nil {
+		// The approval named shells only. The file is checked as it is
+		// now, so a window found changed without its MAC is not carried
+		// along, and only the switch is sealed. The approval put the
+		// state key in memory.
+		if err := m.verifyBeforeChange(cur); err != nil {
 			return fmt.Errorf("vaults: shells %s: %w", name, err)
 		}
+	}
+	cur.Shells = allow
+	if err := m.sealShells(ctx, &cur, "Allow shells in vault "+name); err != nil {
+		return fmt.Errorf("vaults: shells %s: %w", name, err)
 	}
 	if err := storeVault(m.root, cur); err != nil {
 		return fmt.Errorf("vaults: shells %s: %w", name, err)
@@ -69,7 +75,7 @@ func (m *Manager) ShellsAllowed(name string) (bool, error) {
 		return false, nil
 	}
 	// Shells being on decides access: it counts only with a valid MAC.
-	if err := m.keys.Verify(v.Name, vaultFile(v.Name)+" (shells)", shellsLabel(v.Name), shellsData(v), v.ShellsMAC); err != nil {
+	if err := m.verifyShells(v); err != nil {
 		return false, err
 	}
 	return true, nil

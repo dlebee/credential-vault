@@ -165,14 +165,22 @@ func TestAddLongerAsksAndShorterDoesNot(t *testing.T) {
 	before := len(h.bio.Requests())
 	h.answer(t, biometric.Approved, biometric.Approved, biometric.Approved)
 	first := add(30 * time.Minute)
-	if same := add(10 * time.Minute); !same.ExpiresAt.Equal(first.ExpiresAt) {
-		t.Fatal("a shorter request changed the end")
+	if !first.Asked {
+		t.Fatal("an approved rule does not say it was asked")
 	}
-	if longer := add(time.Hour); !longer.ExpiresAt.After(first.ExpiresAt) {
+	// The answer for a host that is already allowed says nothing was
+	// asked: a caller must not take it for an approval.
+	if same := add(10 * time.Minute); !same.ExpiresAt.Equal(first.ExpiresAt) || same.Asked {
+		t.Fatalf("a shorter request changed the end or says it was asked: %+v", same)
+	}
+	if longer := add(time.Hour); !longer.ExpiresAt.After(first.ExpiresAt) || !longer.Asked {
 		t.Fatal("not extended")
 	}
-	if forever := add(0); !forever.ExpiresAt.IsZero() {
+	if forever := add(0); !forever.ExpiresAt.IsZero() || !forever.Asked {
 		t.Fatal("still ends")
+	}
+	if again := add(time.Hour); again.Asked {
+		t.Fatal("a rule without an end was asked for again")
 	}
 	if n := len(h.bio.Requests()) - before; n != 3 {
 		t.Fatalf("%d prompts, want 3", n)
@@ -306,5 +314,57 @@ func TestRemoveAskedOnlyOwnRules(t *testing.T) {
 	}
 	if err := h.s.RemoveAsked("prod", "claude.example.com", "Claude"); !errors.Is(err, rules.ErrNoRule) {
 		t.Errorf("removed twice: %v", err)
+	}
+}
+
+// A rule belongs to the pairing that asked for it, by the pairing's id. A
+// later pairing that took the same name is another app: it cannot remove
+// the rule. A rule recorded with a name only is still matched by name.
+func TestRemoveAskedIsByPairingID(t *testing.T) {
+	h := newHarness(t)
+	h.installSamples(t)
+	h.answer(t, biometric.Approved, biometric.Approved)
+	ctx := context.Background()
+	for _, req := range []rules.AddRequest{
+		{Host: "new.example.com", For: time.Hour, App: "Claude", AppID: "pair-1"},
+		{Host: "old.example.com", For: time.Hour, App: "Claude"},
+	} {
+		if _, err := h.s.Add(ctx, "prod", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := findRule(t, h.list(t, "prod"), "new.example.com:443"); r.App != "Claude" || r.AppID != "pair-1" {
+		t.Fatalf("rule %+v", r)
+	}
+	// The same name under another pairing id, and the name itself, do not
+	// own the rule that has an id.
+	for _, who := range []string{"pair-2", "Claude"} {
+		if err := h.s.RemoveAsked("prod", "new.example.com", who); !errors.Is(err, rules.ErrNoRule) {
+			t.Fatalf("%s removed a rule of pair-1: %v", who, err)
+		}
+	}
+	// The record without an id is matched by its name, not by an id.
+	if err := h.s.RemoveAsked("prod", "old.example.com", "pair-1"); !errors.Is(err, rules.ErrNoRule) {
+		t.Fatalf("an id removed a rule recorded by name: %v", err)
+	}
+	if err := h.s.RemoveAsked("prod", "old.example.com", "Claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.RemoveAsked("prod", "new.example.com", "pair-1"); err != nil {
+		t.Fatal(err)
+	}
+	got := h.kinds(t, rules.EventDelete)
+	if len(got) != 2 {
+		t.Fatalf("%d delete entries", len(got))
+	}
+	byHost := map[string]audit.Entry{}
+	for _, e := range got {
+		byHost[e.Fields["host"]] = e
+	}
+	if e := byHost["new.example.com:443"]; e.Fields["app"] != "Claude" || e.Fields["pair"] != "pair-1" {
+		t.Fatalf("delete entry %+v", e.Fields)
+	}
+	if e := byHost["old.example.com:443"]; e.Fields["app"] != "Claude" || e.Fields["pair"] != "" {
+		t.Fatalf("delete entry %+v", e.Fields)
 	}
 }

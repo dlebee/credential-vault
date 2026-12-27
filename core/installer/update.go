@@ -57,7 +57,8 @@ type Update struct {
 	// NeedsApproval is true when the caller must call Apply.
 	// An update that asks for something new always needs approval.
 	// An update that asks for nothing new needs approval unless
-	// QuietUpdates is set.
+	// QuietUpdates is set. An update of a plugin whose installed copy was
+	// changed always needs approval.
 	NeedsApproval bool
 	// Applied is true when the update was written without a prompt.
 	Applied bool
@@ -124,7 +125,10 @@ func (ins *Installer) Update(ctx context.Context, vault, id string) (Update, err
 		return Update{}, err
 	}
 
-	oldManifest, oldLock, rec, err := ins.loadInstalled(vault, id)
+	// The installed manifest and lock decide what counts as new in the
+	// approval. A copy that was changed on this computer is not believed:
+	// everything the release asks for then counts as new.
+	oldManifest, oldLock, rec, installed, err := ins.loadInstalledForUpdate(vault, id)
 	if err != nil {
 		return Update{}, err
 	}
@@ -167,12 +171,14 @@ func (ins *Installer) Update(ctx context.Context, vault, id string) (Update, err
 	plan.Tools = plannedTools(lock)
 	plan.Replaces = rec.Version
 	plan.body.replaces = rec.Version
+	plan.InstalledChanged = installed == copyChanged
+	plan.body.installed = installed
 
 	diff, removed, err := diffRelease(oldManifest, plan.body.manifest, oldLock, lock, rec.Variables, vault, id)
 	if err != nil {
 		return Update{}, err
 	}
-	if cmp == 0 && !diff.Asks() && !removed && len(diff.ChangedTools) == 0 {
+	if cmp == 0 && !diff.Asks() && !removed && len(diff.ChangedTools) == 0 && installed != copyChanged {
 		delta, err := resolver.Diff(oldLock, lock)
 		if err != nil {
 			return Update{}, fmt.Errorf("installer: tools: %w", err)
@@ -191,8 +197,10 @@ func (ins *Installer) Update(ctx context.Context, vault, id string) (Update, err
 		return Update{}, fmt.Errorf("installer: %s %s: %w", vault, id, ErrConflict)
 	}
 
+	plan.NewHosts, plan.NewTools = len(diff.NewHosts), len(diff.NewTools)
+	plan.NewHostNames = append([]string(nil), diff.NewHosts...)
 	up := Update{Plan: plan, Diff: diff}
-	if diff.Asks() || !ins.quiet {
+	if diff.Asks() || !ins.quiet || installed == copyChanged {
 		up.NeedsApproval = true
 		return up, nil
 	}
@@ -221,17 +229,23 @@ func (ins *Installer) sourceFor(rec storedPlugin) (Source, error) {
 // channel, or turns dynamic off. Those changes are not "new", but they
 // mean the same version is not ErrCurrent.
 func diffRelease(oldM, newM *manifest.Manifest, oldLock, newLock resolver.Lock, vars map[string][]string, vault, id string) (UpdateDiff, bool, error) {
-	oldHosts, err := oldM.ExpandStaticRules(vars)
-	if err != nil {
-		return UpdateDiff{}, false, fmt.Errorf("installer: installed rules: %w", err)
+	// A nil oldM is an installed copy that is not believed: the new
+	// release is compared with nothing.
+	var oldHosts, oldExports []string
+	var err error
+	if oldM == nil {
+		oldM = &manifest.Manifest{}
+	} else {
+		if oldHosts, err = oldM.ExpandStaticRules(vars); err != nil {
+			return UpdateDiff{}, false, fmt.Errorf("installer: installed rules: %w", err)
+		}
+		if oldExports, err = oldM.ExpandExports(vault, id, vars); err != nil {
+			return UpdateDiff{}, false, fmt.Errorf("installer: installed exports: %w", err)
+		}
 	}
 	newHosts, err := newM.ExpandStaticRules(vars)
 	if err != nil {
 		return UpdateDiff{}, false, fmt.Errorf("installer: rules: %w", err)
-	}
-	oldExports, err := oldM.ExpandExports(vault, id, vars)
-	if err != nil {
-		return UpdateDiff{}, false, fmt.Errorf("installer: installed exports: %w", err)
 	}
 	newExports, err := newM.ExpandExports(vault, id, vars)
 	if err != nil {

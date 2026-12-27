@@ -504,9 +504,9 @@ func TestInstallNamesChosenOptionalTools(t *testing.T) {
 		args, want string
 		tool       bool
 	}{
-		{`"optional":{"kubelogin":true}`, "Add Azure CLI to vault prod with kubelogin", true},
-		{`"optional":{"kubelogin":false}`, "Add Azure CLI to vault prod", false},
-		{`"variables":null`, "Add Azure CLI to vault prod", false},
+		{`"optional":{"kubelogin":true}`, "Add “Azure CLI” (azure-cli) to vault prod with kubelogin", true},
+		{`"optional":{"kubelogin":false}`, "Add “Azure CLI” (azure-cli) to vault prod", false},
+		{`"variables":null`, "Add “Azure CLI” (azure-cli) to vault prod", false},
 	} {
 		n := fmt.Sprint(len(c.args))
 		got := callWait(t, mem, "p"+n, "plugin.plan", `{"vault":"prod","owner":"acme","repo":"azure"}`, 2*time.Second)

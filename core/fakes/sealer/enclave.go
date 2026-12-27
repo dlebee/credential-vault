@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -50,6 +51,7 @@ func New(approver port.Approver) *Enclave {
 var (
 	_ port.Sealer       = (*Enclave)(nil)
 	_ port.PasswordKeys = (*Enclave)(nil)
+	_ port.KeyProver    = (*Enclave)(nil)
 )
 
 // CreateKey implements port.Sealer. label is stored on the reference and
@@ -120,7 +122,30 @@ func (e *Enclave) create(ctx context.Context, label string, password bool) (port
 		}
 	}
 	e.keys[id] = &record{label: label, gen: e.gen, priv: priv, password: password}
-	return port.KeyRef{ID: id, Label: label}, nil
+	return port.KeyRef{ID: id, Label: label, PublicKey: encodePub(priv)}, nil
+}
+
+func encodePub(priv *ecdh.PrivateKey) string {
+	return base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes())
+}
+
+// StoredPublicKey implements port.KeyProver.
+func (e *Enclave) StoredPublicKey(ctx context.Context, key port.KeyRef) (string, error) {
+	if err := e.ready(ctx); err != nil {
+		return "", err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rec, err := e.usable(key)
+	if err != nil {
+		return "", err
+	}
+	return encodePub(rec.priv), nil
+}
+
+// UnwrapKey implements port.KeyProver.
+func (e *Enclave) UnwrapKey(ctx context.Context, key port.KeyRef, wrapped []byte, reason string) ([]byte, string, error) {
+	return e.unwrap(ctx, key, wrapped, reason)
 }
 
 // Wrap implements port.Sealer. It seals with the public key and does not
@@ -135,6 +160,14 @@ func (e *Enclave) Wrap(ctx context.Context, key port.KeyRef, plaintext []byte) (
 	if err != nil {
 		e.mu.Unlock()
 		return nil, err
+	}
+	if key.PublicKey == "" {
+		e.mu.Unlock()
+		return nil, port.ErrNoPublicKey
+	}
+	if key.PublicKey != encodePub(rec.priv) {
+		e.mu.Unlock()
+		return nil, port.ErrKeyMismatch
 	}
 	pubBytes := bytes.Clone(rec.priv.PublicKey().Bytes())
 	gen := rec.gen
@@ -164,11 +197,17 @@ func (e *Enclave) Wrap(ctx context.Context, key port.KeyRef, plaintext []byte) (
 // Unwrap implements port.Sealer. A structurally valid blob is opened only
 // after a fresh Approved result. Malformed blobs are refused before the prompt.
 func (e *Enclave) Unwrap(ctx context.Context, key port.KeyRef, wrapped []byte, reason string) ([]byte, error) {
+	plain, _, err := e.unwrap(ctx, key, wrapped, reason)
+	return plain, err
+}
+
+func (e *Enclave) unwrap(ctx context.Context, key port.KeyRef, wrapped []byte, reason string) ([]byte, string, error) {
+	fail := func(err error) ([]byte, string, error) { return nil, "", err }
 	if err := e.ready(ctx); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if e.approver == nil {
-		return nil, errors.New("sealer: no biometric approver")
+		return fail(errors.New("sealer: no biometric approver"))
 	}
 	wrapped = bytes.Clone(wrapped)
 
@@ -176,45 +215,45 @@ func (e *Enclave) Unwrap(ctx context.Context, key port.KeyRef, wrapped []byte, r
 	rec, err := e.usable(key)
 	if err != nil {
 		e.mu.Unlock()
-		return nil, err
+		return fail(err)
 	}
 	label := rec.label
 	noBio, noPass := e.noBio, e.noPass
 	e.mu.Unlock()
 	if rec.password && noPass {
-		return nil, port.ErrNoPassword
+		return fail(port.ErrNoPassword)
 	}
 	if !rec.password && noBio {
-		return nil, port.ErrNoBiometry
+		return fail(port.ErrNoBiometry)
 	}
 
 	eph, nonce, ct, err := parse(wrapped)
 	if err != nil {
-		return nil, fmt.Errorf("sealer: unwrap: %w", err)
+		return fail(fmt.Errorf("sealer: unwrap: %w", err))
 	}
 
 	res, err := e.approver.Approve(ctx, port.Request{Vault: label, Reason: reason})
 	if err != nil {
-		return nil, fmt.Errorf("sealer: biometric approval: %w", err)
+		return fail(fmt.Errorf("sealer: biometric approval: %w", err))
 	}
 	if res.Decision != port.Approved {
-		return nil, notApproved(res.Decision)
+		return fail(notApproved(res.Decision))
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("sealer: %w", err)
+		return fail(fmt.Errorf("sealer: %w", err))
 	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	rec, err = e.usable(key)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	plain, err := open(rec.priv, eph, nonce, ct, aadFor(key.ID, label))
 	if err != nil {
-		return nil, fmt.Errorf("sealer: unwrap: %w", err)
+		return fail(fmt.Errorf("sealer: unwrap: %w", err))
 	}
-	return plain, nil
+	return plain, encodePub(rec.priv), nil
 }
 
 // Delete implements port.Sealer. An invalidated key can still be deleted.

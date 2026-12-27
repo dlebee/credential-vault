@@ -96,13 +96,15 @@ func (e *Engine) OpenShell(ctx context.Context, vault string, cols, rows int, si
 		rows = 24
 	}
 	// bash, coreutils and the CA bundle; a no-op when already there.
-	if err := e.installRuntimes(ctx, sess.machine, &manifest.Manifest{Runtimes: []string{"shell", "certs"}}); err != nil {
+	if err := e.installRuntimes(ctx, vault, sess.machine, shellRuntimes); err != nil {
 		return nil, fmt.Errorf("engine: shell runtime: %w", err)
 	}
 	conn, err := e.dialAgent(ctx, sess.machine)
 	if err != nil {
 		return nil, err
 	}
+	// The agent's answer has a time limit; the shell that follows has none.
+	_ = conn.SetDeadline(time.Now().Add(agentQuick))
 	if err := writeJSONLine(conn, map[string]any{"op": "shell", "cols": cols, "rows": rows}); err != nil {
 		conn.Close()
 		return nil, err
@@ -112,6 +114,7 @@ func (e *Engine) OpenShell(ctx context.Context, vault string, cols, rows int, si
 		conn.Close()
 		return nil, fmt.Errorf("engine: shell %s: %w", vault, err)
 	}
+	_ = conn.SetDeadline(time.Time{})
 
 	e.mu.Lock()
 	e.shellSeq++
@@ -242,3 +245,7 @@ func (e *Engine) shellAudit(vault, kind, id string) {
 		_, _ = log.Append(audit.Entry{Vault: vault, Kind: kind, Fields: map[string]string{"shell": id}})
 	}
 }
+
+// shellRuntimes is what an interactive shell needs in the vault: bash,
+// coreutils and the CA bundle.
+var shellRuntimes = &manifest.Manifest{Runtimes: []string{"shell", "certs"}}

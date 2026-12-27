@@ -166,6 +166,10 @@ type harness struct {
 	enc       *sealfake.Enclave
 	daemon    func(plugin, daemonName, installed string) (string, error)
 	opts      []func(*engine.Config)
+	// guestDirs is, by vault, the folder its running fake guest keeps its
+	// tools in (tools under it).
+	guestMu   sync.Mutex
+	guestDirs map[string]string
 }
 
 var (
@@ -268,7 +272,7 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	secretOut := filepath.Join(root, "hello-secret-out")
 	t.Setenv("CV_HELLO_TEST_SECRET_OUT", secretOut)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, noopd: noopdBin, caFile: caFile, secretOut: secretOut, box: &loginboxfake.Box{}}
+	h := &harness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, noopd: noopdBin, caFile: caFile, secretOut: secretOut, box: &loginboxfake.Box{}, guestDirs: map[string]string{}}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
@@ -331,6 +335,9 @@ func (h *harness) guest(g vmfake.GuestEnv) {
 		return
 	}
 	defer os.RemoveAll(dir)
+	h.guestMu.Lock()
+	h.guestDirs[g.Vault()] = dir
+	h.guestMu.Unlock()
 	sup, err := supervisor.New(supervisor.Config{
 		Vault:      g.Vault(),
 		Dir:        filepath.Join(dir, "run"),
@@ -808,7 +815,7 @@ func TestAuditTrail(t *testing.T) {
 		"vault.unlocked",
 		"plugin.install",
 		"rules.install",
-		"plugin.pinged",
+		"plugin.event.pinged",
 		"channel.open",
 		"egress.allowed",
 		"rules.block",
@@ -1180,7 +1187,11 @@ func TestFailedDiskOpenIsNotAnUnlock(t *testing.T) {
 	if _, err := h.eng.CreateVault(context.Background(), "prod", vaults.Options{}); err != nil {
 		t.Fatal(err)
 	}
-	h.disk.set(errors.New("luks open /dev/vda: exit status 1: No usable keyslot is available."))
+	// The machine hands the key to the vault as it starts: a disk that
+	// does not open fails the start.
+	if err := h.hyper.FailStart(errors.New("luks open /dev/vda: exit status 1: No usable keyslot is available.")); err != nil {
+		t.Fatal(err)
+	}
 	h.approve(1)
 	err := h.eng.Unlock(context.Background(), "prod", "unlock prod", 0)
 	if err == nil || !strings.Contains(err.Error(), "No usable keyslot") {

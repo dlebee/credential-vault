@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/bridge"
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/mcp"
@@ -185,7 +186,9 @@ func TestScenarioMCP(t *testing.T) {
 	}
 	if first := act.Entries[0]; first.Event != "vault.unlocked" {
 		t.Fatalf("activity is not newest first: %s", text)
-	} else if why := first.Detail["reason"]; !strings.Contains(why, "Cursor") || !strings.Contains(why, "run kubectl get pods") {
+	} else if first.Detail["asked_by"] != "Cursor" || first.Detail["reason"] != "run kubectl get pods" {
+		// The app that asked reads its own words back; who asked is
+		// there for every app.
 		t.Fatalf("unlock entry does not say who asked and why: %s", text)
 	}
 	seen = append(seen, text)
@@ -200,9 +203,49 @@ func TestScenarioMCP(t *testing.T) {
 		}
 	}
 
+	// Only the allow-listed kinds and fields come back: nothing a plugin,
+	// a command or the app's own bookkeeping recorded.
+	if err := h.Engine.AuditNote("prod", "plugin.event.deploy", map[string]string{"message": "PLUGIN-TEXT"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Engine.AuditNote("prod", "integration.call", map[string]string{"command": "PLUGIN-TEXT"}); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr, _ = cli.call("get_vault_activity", map[string]any{"vault": "prod", "limit": 50})
+	if isErr || strings.Contains(text, "PLUGIN-TEXT") || strings.Contains(text, "plugin.event") ||
+		strings.Contains(text, "integration.call") || strings.Contains(text, "mcp.call") {
+		t.Fatalf("get_vault_activity returned an entry outside the allow-list: %s", text)
+	}
+
 	text, isErr, _ = cli.call("lock_vault", map[string]any{"vault": "prod"})
 	if isErr {
 		t.Fatalf("lock_vault: %s", text)
+	}
+
+	// The audit log says which app connected and what it called, lock
+	// included, with the pairing's id and name.
+	calls := map[string]string{}
+	for _, e := range h.Audit("prod") {
+		if e.Kind != mcp.AuditCall {
+			continue
+		}
+		if e.Fields["pair"] != paired.Pair.ID || e.Fields["app"] != "Cursor" {
+			t.Fatalf("mcp.call without the pairing: %+v", e)
+		}
+		for k, v := range e.Fields {
+			if strings.Contains(v, "kubectl") {
+				t.Fatalf("mcp.call holds the app's reason in %s: %+v", k, e)
+			}
+		}
+		calls[e.Fields["tool"]] = e.Fields["result"]
+	}
+	if calls["unlock_vault"] != "unlocked" || calls["lock_vault"] != "locked" || calls["get_vault_activity"] != "ok" {
+		t.Fatalf("mcp.call entries %v", calls)
+	}
+	connects, err := h.Engine.Audit("_install", audit.Filter{Kind: mcp.AuditConnect})
+	if err != nil || len(connects) != 1 || connects[0].Fields["pair"] != paired.Pair.ID ||
+		connects[0].Fields["app"] != "Cursor" || connects[0].Fields["client"] != "itest 1" {
+		t.Fatalf("mcp.connect %+v %v", connects, err)
 	}
 
 	if err := pairs.SetEnabled(context.Background(), false); err != nil {
@@ -597,7 +640,7 @@ func TestScenarioBridge(t *testing.T) {
 		t.Fatalf("create %v", got)
 	}
 	h.Approve(1)
-	got = bridgeCall(t, mem, "u1", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`)
+	got = bridgeCall(t, mem, "u1", "vault.unlock", `{"vault":"prod"}`)
 	if got["ok"] != true {
 		t.Fatalf("unlock yes %v", got)
 	}
@@ -608,20 +651,20 @@ func TestScenarioBridge(t *testing.T) {
 	if err := h.Bio.Script(biometric.Cancelled); err != nil {
 		t.Fatal(err)
 	}
-	got = bridgeCall(t, mem, "u2", "vault.unlock", `{"vault":"prod","reason":"unlock prod after no"}`)
+	got = bridgeCall(t, mem, "u2", "vault.unlock", `{"vault":"prod"}`)
 	if got["ok"] == true {
 		t.Fatal("cancelled unlock succeeded through the bridge")
 	}
 	if err := h.Bio.Script(biometric.TimedOut); err != nil {
 		t.Fatal(err)
 	}
-	got = bridgeCall(t, mem, "u3", "vault.unlock", `{"vault":"prod","reason":"unlock prod after timeout"}`)
+	got = bridgeCall(t, mem, "u3", "vault.unlock", `{"vault":"prod"}`)
 	if got["ok"] == true {
 		t.Fatal("timed out unlock succeeded through the bridge")
 	}
 
 	h.Approve(1)
-	got = bridgeCall(t, mem, "u4", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`)
+	got = bridgeCall(t, mem, "u4", "vault.unlock", `{"vault":"prod"}`)
 	if got["ok"] != true {
 		t.Fatalf("unlock again %v", got)
 	}
@@ -636,7 +679,7 @@ func TestScenarioBridge(t *testing.T) {
 	}
 	planID := got["result"].(map[string]any)["planId"]
 	h.Approve(1)
-	inst, _ := json.Marshal(map[string]any{"planId": planID, "reason": "Add Hello to vault prod."})
+	inst, _ := json.Marshal(map[string]any{"planId": planID})
 	got = bridgeCall(t, mem, "i1", "plugin.install", string(inst))
 	if got["ok"] != true {
 		t.Fatalf("install %v", got)
@@ -662,7 +705,7 @@ func TestScenarioBridge(t *testing.T) {
 	}
 
 	h.Approve(1)
-	got = bridgeCall(t, mem, "r1", "plugin.remove", `{"vault":"prod","plugin":"hello","reason":"Remove Hello from vault prod."}`)
+	got = bridgeCall(t, mem, "r1", "plugin.remove", `{"vault":"prod","plugin":"hello"}`)
 	if got["ok"] != true {
 		t.Fatalf("remove %v", got)
 	}
@@ -733,7 +776,7 @@ func TestScenarioBridgeParity(t *testing.T) {
 	}
 
 	h.Sealer.SimulateEnrollmentChange()
-	got = bridgeCall(t, mem, "u1", "vault.unlock", `{"vault":"prod","reason":"unlock prod"}`)
+	got = bridgeCall(t, mem, "u1", "vault.unlock", `{"vault":"prod"}`)
 	if got["ok"] != false {
 		t.Fatalf("unlock after fingerprint change: %v", got)
 	}
@@ -778,18 +821,40 @@ func TestScenarioBridgeParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	rewriteRelease(t, folder)
-	h.Approve(1)
+	// The update adds a host, so the first call only says so: nothing is
+	// asked and nothing changes until the second call.
+	asked := len(h.Bio.Requests())
 	got = bridgeCall(t, mem, "up1", "plugin.update", `{"vault":"prod","plugin":"hello"}`)
 	if got["ok"] != true {
 		t.Fatalf("plugin.update %v", got)
 	}
 	up := got["result"].(map[string]any)
-	if up["updated"] != true {
-		t.Fatalf("update result %v", up)
-	}
 	hosts := up["newHosts"].([]any)
-	if len(hosts) != 1 || hosts[0] != "example.com:443" {
-		t.Fatalf("newHosts %v", hosts)
+	planID, _ := up["planId"].(string)
+	if up["updated"] != false || planID == "" || len(hosts) != 1 || hosts[0] != "example.com:443" {
+		t.Fatalf("first answer %v", up)
+	}
+	if len(h.Bio.Requests()) != asked {
+		t.Fatal("the update asked for approval before its new host was shown")
+	}
+	if recs, err := h.Engine.Installed("prod"); err != nil || len(recs) != 1 || recs[0].Version != "0.1.0" {
+		t.Fatalf("installed after the first call: %+v %v", recs, err)
+	}
+	h.Approve(1)
+	got = bridgeCall(t, mem, "up2", "plugin.update", `{"vault":"prod","plugin":"hello","planId":"`+planID+`"}`)
+	if got["ok"] != true || got["result"].(map[string]any)["updated"] != true {
+		t.Fatalf("second call %v", got)
+	}
+	reqs := h.Bio.Requests()
+	if want := "Update Hello in vault prod from 0.1.0 to 0.1.1: new address example.com:443"; len(reqs) != asked+1 || reqs[len(reqs)-1].Reason != want {
+		t.Fatalf("approval text %q, want %q", reqs[len(reqs)-1].Reason, want)
+	}
+	if recs, err := h.Engine.Installed("prod"); err != nil || len(recs) != 1 || recs[0].Version != "0.1.1" {
+		t.Fatalf("installed after the second call: %+v %v", recs, err)
+	}
+	// The plan is spent: it cannot be applied again.
+	if got = bridgeCall(t, mem, "up3", "plugin.update", `{"vault":"prod","plugin":"hello","planId":"`+planID+`"}`); got["ok"] != false {
+		t.Fatalf("a spent plan was applied: %v", got)
 	}
 }
 

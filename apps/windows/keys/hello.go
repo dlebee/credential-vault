@@ -34,6 +34,7 @@ type HelloKeys struct {
 
 var (
 	_ sealer.Sealer      = (*HelloKeys)(nil)
+	_ sealer.KeyProver   = (*HelloKeys)(nil)
 	_ biometric.Approver = (*HelloKeys)(nil)
 	_ biometric.Checker  = (*HelloKeys)(nil)
 )
@@ -108,8 +109,12 @@ func (h *HelloKeys) CreateKey(ctx context.Context, label string) (sealer.KeyRef,
 	if err := h.st.save(rec); err != nil {
 		return sealer.KeyRef{}, err
 	}
-	return sealer.KeyRef{ID: "hello:v1:" + base64.RawURLEncoding.EncodeToString(id), Label: label}, nil
+	// The public key in the reference is the one just worked out, not the
+	// stored record read back.
+	return sealer.KeyRef{ID: "hello:v1:" + base64.RawURLEncoding.EncodeToString(id), Label: label, PublicKey: encodeSeal(rec.Seal)}, nil
 }
+
+func encodeSeal(pub []byte) string { return base64.StdEncoding.EncodeToString(pub) }
 
 func (h *HelloKeys) find(key sealer.KeyRef) (record, error) {
 	b64, ok := strings.CutPrefix(key.ID, "hello:v1:")
@@ -156,11 +161,20 @@ func private(rec record, secret []byte) (hpke.PrivateKey, error) {
 	return hpke.DHKEM(ecdh.X25519()).DeriveKeyPair(seed)
 }
 
-// Wrap implements sealer.Sealer. No prompt.
+// Wrap implements sealer.Sealer. No prompt. It seals only to the public key
+// the caller recorded for the key; the stored record must still name it. The
+// records are in a folder only the service can write, so this is a second
+// check, not the only one.
 func (h *HelloKeys) Wrap(_ context.Context, key sealer.KeyRef, plaintext []byte) ([]byte, error) {
 	rec, err := h.find(key)
 	if err != nil {
 		return nil, err
+	}
+	if key.PublicKey == "" {
+		return nil, sealer.ErrNoPublicKey
+	}
+	if key.PublicKey != encodeSeal(rec.Seal) {
+		return nil, sealer.ErrKeyMismatch
 	}
 	pub, err := hpke.DHKEM(ecdh.X25519()).NewPublicKey(rec.Seal)
 	if err != nil {
@@ -171,22 +185,38 @@ func (h *HelloKeys) Wrap(_ context.Context, key sealer.KeyRef, plaintext []byte)
 
 // Unwrap implements sealer.Sealer.
 func (h *HelloKeys) Unwrap(ctx context.Context, key sealer.KeyRef, wrapped []byte, reason string) ([]byte, error) {
+	out, _, err := h.UnwrapKey(ctx, key, wrapped, reason)
+	return out, err
+}
+
+// UnwrapKey implements sealer.KeyProver: the public key returned belongs to
+// the private key that just opened the blob.
+func (h *HelloKeys) UnwrapKey(ctx context.Context, key sealer.KeyRef, wrapped []byte, reason string) ([]byte, string, error) {
 	waiting.Notify()
 	rec, err := h.find(key)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	priv, err := h.private(ctx, rec, reason)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	out, err := hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(helloInfo+"\x00"+key.Label), wrapped)
 	if err != nil {
-		return nil, fmt.Errorf("%w: what was sealed does not open", sealer.ErrEnclave)
+		return nil, "", fmt.Errorf("%w: what was sealed does not open", sealer.ErrEnclave)
 	}
-	return out, nil
+	return out, encodeSeal(priv.PublicKey().Bytes()), nil
+}
+
+// StoredPublicKey implements sealer.KeyProver from the stored record.
+func (h *HelloKeys) StoredPublicKey(_ context.Context, key sealer.KeyRef) (string, error) {
+	rec, err := h.find(key)
+	if err != nil {
+		return "", err
+	}
+	return encodeSeal(rec.Seal), nil
 }
 
 // Delete implements sealer.Sealer. Windows keeps the credential in its own

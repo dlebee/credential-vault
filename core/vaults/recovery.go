@@ -285,8 +285,19 @@ func (m *Manager) Recover(ctx context.Context, code, method string) error {
 	}
 	next.Methods[0].Added = m.now().UTC().Format(time.RFC3339)
 	next.PreferredKey = ""
-	// Before taking m.mu: keepMaster reads identity.json under it.
-	m.keepMaster(master)
+	// Before taking m.mu: keepMaster reads identity.json under it. The
+	// code is the proof and the rule is replaced, so its record is not
+	// checked; the key must still be the one in use.
+	if err := m.keepMaster(master, nil); err != nil {
+		m.noteApproval(installLog, "", "recover", err)
+		rollback()
+		return fmt.Errorf("vaults: recover: %w", err)
+	}
+	// The new method's record was made here, a moment ago.
+	if err := m.vouch(&next.Methods[0]); err != nil {
+		rollback()
+		return fmt.Errorf("vaults: recover: %w", err)
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -392,7 +403,10 @@ func (m *Manager) NewRecoveryCode(ctx context.Context, reason string, show func(
 		return fmt.Errorf("vaults: new recovery code: %w", err)
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, "", "new-recovery-code", err)
+		return fmt.Errorf("vaults: new recovery code: %w", err)
+	}
 
 	code, rec, err := sealRecovery(m.now(), master)
 	if err != nil {

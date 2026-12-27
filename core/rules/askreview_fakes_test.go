@@ -70,7 +70,7 @@ func TestAskManyReviewThenOneTouchID(t *testing.T) {
 	if len(prompts) != 1 {
 		t.Fatalf("Touch ID prompts %d", len(prompts))
 	}
-	want := fmt.Sprintf("Allow Kubernetes in prod to reach the %d addresses you just reviewed (list %s).", len(hosts), r.Fingerprint)
+	want := fmt.Sprintf("Allow vault prod to reach the %d addresses you just reviewed (list %s), asked by Kubernetes.", len(hosts), r.Fingerprint)
 	if prompts[0].Reason != want {
 		t.Fatalf("Touch ID text %q, want %q", prompts[0].Reason, want)
 	}

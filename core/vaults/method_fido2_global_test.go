@@ -559,6 +559,17 @@ func TestKeyWithAPINHasNoSeparateConfirmation(t *testing.T) {
 			if len(reasons) == 0 || !strings.Contains(reasons[0], "dev") {
 				t.Fatalf("the PIN window did not carry who asks and why: %q", reasons)
 			}
+			// The same at an unlock, which has no confirmation at all.
+			reasons = nil
+			why := "unlock vault “dev” because Claude Desktop asked: “run kubectl get pods”"
+			key, err := m.Unlock(ctxb, "dev", why, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wipe(key)
+			if len(reasons) != 1 || reasons[0] != why {
+				t.Fatalf("the PIN window at an unlock did not say who asks and why: %q", reasons)
+			}
 		} else if shown == 0 {
 			t.Fatal("a key with no PIN showed no confirmation at all")
 		}

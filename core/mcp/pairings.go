@@ -615,7 +615,7 @@ func (p *Pairings) Touch(id, clientInfo string) {
 	}
 	changed := false
 	now := p.clock.Now().UTC().Truncate(time.Second)
-	info := cleanReason(strings.TrimSpace(clientInfo))
+	info := cleanClientInfo(clientInfo)
 	for i := range ps {
 		if ps[i].ID != id {
 			continue

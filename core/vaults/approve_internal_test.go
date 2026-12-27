@@ -62,11 +62,34 @@ func approve(t *testing.T, m *Manager, vault, reason string) biometric.Result {
 func TestApproveBeforeTheRuleFormatUsesTouchID(t *testing.T) {
 	r := newRig(t)
 	r.setupV1()
+	r.m = r.open() // a newly started app: no state key in memory yet
 	if got := approve(t, r.m, "", "Pair Claude"); got != biometric.Approved {
 		t.Fatalf("legacy approval: %s", got)
 	}
 	if r.touch.count() != 0 {
 		t.Fatal("the legacy approval asked the enclave instead of the Touch ID approver")
+	}
+}
+
+// Once the state key is in memory, an installation in the format before
+// rules is checked like any other: the approval opens the master key with
+// the reason shown, and the key must be the one in use. The plain Touch ID
+// approver (bioOK here, which says yes to anything) is not what answers.
+func TestApproveBeforeTheRuleFormatIsCheckedOnceTheKeyIsInMemory(t *testing.T) {
+	r := newRig(t)
+	r.setupV1()
+	r.create("dev")
+	r.mustUnlock("dev")
+	p := r.touch.count()
+	if got := approve(t, r.m, "dev", "Pair Claude"); got != biometric.Approved {
+		t.Fatalf("approval: %s", got)
+	}
+	if r.touch.count() != p+1 || r.touch.lastReason() != "Pair Claude" {
+		t.Fatal("the approval did not open the master key with its reason")
+	}
+	r.touch.set(false)
+	if got := approve(t, r.m, "dev", "Pair Claude"); got != biometric.Cancelled {
+		t.Fatalf("declined approval: %s (the plain Touch ID approver answered?)", got)
 	}
 }
 

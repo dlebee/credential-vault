@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/ports/fido2"
@@ -42,8 +43,14 @@ func pinFromPrompt(a prompt.PINAsker) fido2.PINFunc {
 			}
 		}
 		if asked != "" {
-			// Who is asking and why, in the PIN window itself.
+			// Who is asking and why, in the PIN window itself. With no
+			// room for both lines, that is the one to keep.
+			c, n := utf8.DecodeRuneInString(asked)
+			asked = string(unicode.ToUpper(c)) + asked[n:]
 			reason = asked + " — " + reason
+			if utf8.RuneCountInString(reason) > prompt.MaxFieldLen {
+				reason = asked
+			}
 		}
 		b, err := a.AskPIN(ctx, prompt.PINRequest{Reason: reason, Retries: max(retries, 0)})
 		defer wipeBytes(b)

@@ -71,6 +71,17 @@ type Agent struct {
 	mu       sync.Mutex
 	unlocked bool
 	toolMu   sync.Mutex
+	// checked is, by tool or runtime layer, the manifest digest whose
+	// files were read and found unchanged since this agent started.
+	// wheels is, by tool, the wheel files pushed for the install that is
+	// under way; layers is the runtime layers being installed. All three
+	// are guarded by toolMu.
+	checked map[string]string
+	wheels  map[string]map[string]bool
+	layers  map[string]bool
+	// listed is set once the host has sent its whole list (expect) and
+	// the root was built from it. toolMu guards it.
+	listed bool
 
 	proxyMu sync.Mutex
 	proxies map[string]*proxyServe
@@ -128,6 +139,9 @@ func New(cfg Config) (*Agent, error) {
 		disk:     cfg.Unlocker,
 		dialHost: cfg.DialHost,
 		proxies:  map[string]*proxyServe{},
+		checked:  map[string]string{},
+		wheels:   map[string]map[string]bool{},
+		layers:   map[string]bool{},
 	}
 	if cfg.Supervisor != nil {
 		cfg.Supervisor.SetIntegrationHook(ag.toControlOut)

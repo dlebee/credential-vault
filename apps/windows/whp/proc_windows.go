@@ -224,7 +224,10 @@ func (c *procConn) RemoteAddr() net.Addr               { return addr{} }
 
 // readLine reads one JSON line without taking bytes after it.
 func readLine(r io.Reader, v any) error {
-	var line []byte
+	// A line may carry the disk key: it is read into one buffer that never
+	// grows, and the buffer is wiped once the line has been decoded.
+	line := make([]byte, 0, 1<<16+1)
+	defer func() { clear(line[:cap(line)]) }()
 	var b [1]byte
 	for {
 		if _, err := io.ReadFull(r, b[:]); err != nil {
@@ -242,7 +245,11 @@ func readLine(r io.Reader, v any) error {
 func writeLine(w io.Writer, v any) error {
 	b, err := json.Marshal(v)
 	if err == nil {
-		_, err = w.Write(append(b, '\n'))
+		// A line may carry the disk key: wipe the buffer that was written,
+		// which is another one when the newline did not fit in the first.
+		line := append(b, '\n')
+		_, err = w.Write(line)
+		clear(line)
 	}
 	clear(b)
 	return err
@@ -419,7 +426,7 @@ func NewApart(cfg Config, command ...string) (*Apart, error) {
 
 // Create implements vm.Hypervisor. No process is started before Start.
 func (a *Apart) Create(ctx context.Context, spec vm.Spec) (vm.Machine, error) {
-	if _, err := New(a.cfg).Create(ctx, spec); err != nil { // the same checks
+	if err := checkSpec(ctx, spec); err != nil { // before the key is copied
 		return nil, err
 	}
 	spec.DiskKey = bytes.Clone(spec.DiskKey)
@@ -575,6 +582,8 @@ func (m *apartMachine) Start(ctx context.Context) error {
 	if err == nil {
 		err = m.life.markRunning()
 	}
+	// The VM host has the key, or the start failed: no copy stays here.
+	clear(m.spec.DiskKey)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("whp: start: %w", ctx.Err())
@@ -591,7 +600,6 @@ func (m *apartMachine) Start(ctx context.Context) error {
 		m.life.failStart()
 		return err
 	}
-	clear(m.spec.DiskKey)
 	go func() {
 		<-c.gone
 		if !m.life.stopping() { // it ended by itself

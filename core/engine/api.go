@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -124,7 +125,7 @@ func (e *Engine) pluginStarting(vault, plugin string) bool {
 func (e *Engine) isStarting(vault string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.starting[vault]
+	return e.starting[vault] != nil
 }
 
 func (e *Engine) isInstalled(vault, plugin string) bool {
@@ -141,13 +142,19 @@ func (e *Engine) isInstalled(vault, plugin string) bool {
 }
 
 // Approve asks Touch ID for an action that is not a vault unlock, such as
-// turning on the development folder. vault may be empty.
+// turning on the development folder. vault may be empty. reason is the
+// sentence shown, so it must be the app's own words: never text from a
+// page, a plugin or another program. A sentence for a vault that does not
+// name the vault gets its name put in front.
 func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if vault != "" && !namesVault(reason, vault) {
+		reason = "Vault " + vault + ": " + reason
 	}
 	req := biometric.Request{Vault: vault, Reason: reason}
 	if err := req.Validate(); err != nil {
@@ -161,6 +168,34 @@ func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 		return errors.New("engine: not approved")
 	}
 	return nil
+}
+
+// namesVault reports whether reason says "vault <name>" (or "Vault
+// <name>") with exactly this vault's name: "vault prod2" does not name
+// vault "prod".
+func namesVault(reason, vault string) bool {
+	for _, want := range []string{"vault " + vault, "Vault " + vault} {
+		for from := 0; from < len(reason); {
+			i := strings.Index(reason[from:], want)
+			if i < 0 {
+				break
+			}
+			start := from + i
+			end := start + len(want)
+			before := start == 0 || !nameByte(reason[start-1])
+			after := end == len(reason) || !nameByte(reason[end])
+			if before && after {
+				return true
+			}
+			from = start + 1
+		}
+	}
+	return false
+}
+
+// nameByte reports whether c can be part of a word or a vault name.
+func nameByte(c byte) bool {
+	return c == '-' || c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
 }
 
 // Rules lists the vault's network rules.
@@ -223,12 +258,14 @@ func (e *Engine) RemoveRule(vault, host string) error {
 	return e.egress.Recheck(vault)
 }
 
-// RemoveAskedRule is RemoveRule for a paired app: only a rule app asked for.
-func (e *Engine) RemoveAskedRule(vault, host, app string) error {
+// RemoveAskedRule is RemoveRule for a paired app: only a rule that app
+// asked for. who is the app's pairing id; for a rule recorded before ids
+// were kept it may be the app's name (see rules.Store.RemoveAsked).
+func (e *Engine) RemoveAskedRule(vault, host, who string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
-	if err := e.rules.RemoveAsked(vault, host, app); err != nil {
+	if err := e.rules.RemoveAsked(vault, host, who); err != nil {
 		return err
 	}
 	e.bump(vault)
@@ -301,6 +338,110 @@ func (e *Engine) Audit(vault string, filter audit.Filter) ([]audit.Entry, error)
 		return nil, err
 	}
 	return log.Query(filter, 0)
+}
+
+// AuditTail returns the newest entries of vault's audit log, newest first,
+// at most limit of them. It reads only the newest part of the log, so its
+// cost does not grow with the log's age: it is what a paired app's
+// activity question is answered from.
+func (e *Engine) AuditTail(vault string, limit int) ([]audit.Entry, error) {
+	if e == nil {
+		return nil, errors.New("engine: nil engine")
+	}
+	log, err := e.logFor(vault)
+	if err != nil {
+		return nil, err
+	}
+	return log.Tail(limit)
+}
+
+// installLogName is the name of the installation's own activity log.
+const installLogName = "_install"
+
+// LogDamage says why vault's activity log (the installation's own when
+// vault is "") takes no entries, or "" when it does. A damaged log is put
+// right with RestartLog.
+func (e *Engine) LogDamage(vault string) string {
+	if e == nil {
+		return ""
+	}
+	if vault == "" {
+		vault = installLogName
+	}
+	log, err := e.logFor(vault)
+	if err != nil {
+		return ""
+	}
+	if err := log.Healthy(); err != nil && errors.Is(err, audit.ErrDamaged) {
+		return err.Error()
+	}
+	return ""
+}
+
+// restartLogText is the approval sentence of RestartLog.
+func restartLogText(vault string) string {
+	which := "the activity log of vault " + vault
+	if vault == "" {
+		which = "Credential Vault's own activity log"
+	}
+	return "Set aside " + which + " and start a new one? The old one was changed outside the app or is damaged."
+}
+
+// RestartLog is the way out for an activity log that takes no entries:
+// after the person's approval, the log's files are moved into a folder
+// beside it (nothing is deleted) and a new log is started, whose first
+// entry says so. vault "" is the installation's own log. It returns the
+// folder the old files are in. A log with nothing wrong is left alone
+// (audit.ErrNotDamaged) and nothing is asked.
+func (e *Engine) RestartLog(ctx context.Context, vault string) (string, error) {
+	if e == nil {
+		return "", errors.New("engine: nil engine")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	name := vault
+	if name == "" {
+		name = installLogName
+	} else if _, err := e.vaultInfo(vault); err != nil {
+		return "", err
+	}
+	log, err := e.logFor(name)
+	if err != nil {
+		return "", err
+	}
+	if log.Healthy() == nil {
+		// Damage the app has not met yet is found by a full read.
+		if _, err := log.Inspect(); err == nil {
+			return "", audit.ErrNotDamaged
+		}
+	}
+	res, err := e.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: restartLogText(vault)})
+	switch {
+	case err == nil && res == biometric.Approved:
+	case err != nil && vault == "" && errors.Is(err, audit.ErrDamaged):
+		// The approval was given: what failed is writing it down, in the
+		// very log that is being set aside.
+	case err != nil:
+		return "", err
+	default:
+		return "", errors.New("engine: not approved")
+	}
+	archive, err := log.StartOver()
+	if err != nil {
+		return "", err
+	}
+	e.appendLog(LogLine{Vault: vault, Level: "warn", Message: "the activity log was set aside and a new one started; the old files are in " + archive})
+	return archive, nil
+}
+
+// AuditNote appends an entry to vault's audit log, or to the
+// installation's log when vault is "".
+func (e *Engine) AuditNote(vault, kind string, fields map[string]string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	return e.vaults.Audit(vault, kind, fields)
 }
 
 func (e *Engine) plugin(vault, plugin string) *pluginRun {

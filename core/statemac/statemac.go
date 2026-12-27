@@ -65,6 +65,9 @@ var (
 	ErrMissing = errors.New("statemac: the file has no integrity check")
 	// ErrMismatch means a file's MAC does not match its contents.
 	ErrMismatch = errors.New("statemac: the file's integrity check does not match")
+	// ErrOtherKey means a master key was offered that does not give the
+	// state key already in memory. The key in memory is kept.
+	ErrOtherKey = errors.New("statemac: the master key does not match the state key in use")
 	// ErrNoInstallation is returned by an unlocker when there is no
 	// master key yet (setup has not run). Nothing can be MACed then.
 	ErrNoInstallation = errors.New("statemac: there is no installation yet")
@@ -150,23 +153,53 @@ func DeriveKey(master []byte) ([]byte, error) {
 
 // SetMaster derives the state key from master and keeps it. Watchers
 // registered with OnKey run after the key is set, outside the lock.
+//
+// A key in memory is never replaced: the same master again changes
+// nothing, and a master that gives another key returns ErrOtherKey. The
+// first approval since the app started decides the key; only Clear (all
+// vaults destroyed) makes room for another.
 func (k *Keyring) SetMaster(master []byte) error {
 	key, err := DeriveKey(master)
 	if err != nil {
 		return err
 	}
 	k.mu.Lock()
-	changed := !hmac.Equal(k.key, key)
-	wipe(k.key)
+	if k.key != nil {
+		same := hmac.Equal(k.key, key)
+		k.mu.Unlock()
+		wipe(key)
+		if !same {
+			return ErrOtherKey
+		}
+		return nil
+	}
 	k.key = key
 	watchers := append([]func(){}, k.watchers...)
 	k.mu.Unlock()
-	if changed {
-		for _, w := range watchers {
-			w()
-		}
+	for _, w := range watchers {
+		w()
 	}
 	return nil
+}
+
+// Matches reports whether master gives the state key in memory. known is
+// false when no key is in memory yet (or master is unusable): there is
+// nothing to compare with, and ok is false.
+func (k *Keyring) Matches(master []byte) (ok bool, known bool) {
+	if k == nil {
+		return false, false
+	}
+	key, err := DeriveKey(master)
+	if err != nil {
+		return false, false
+	}
+	defer wipe(key)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.key == nil {
+		return false, false
+	}
+	return hmac.Equal(k.key, key), true
 }
 
 // Clear forgets the key and the adopted mark (all vaults destroyed).

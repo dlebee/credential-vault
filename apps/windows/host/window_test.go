@@ -4,6 +4,7 @@ package host_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -216,9 +217,17 @@ func TestWindow(t *testing.T) {
 	if err := whp.Available(); err != nil {
 		t.Skip(err)
 	}
-	_ = images(t)
+	// A production build boots only the images it was linked with.
+	var pins []string
+	for _, name := range []string{"vmlinuz", "vmlinux", "initramfs.cpio"} {
+		b, err := os.ReadFile(filepath.Join(images(t), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pins = append(pins, fmt.Sprintf("%s:%x", name, sha256.Sum256(b)))
+	}
 	exe := filepath.Join(t.TempDir(), "window.exe")
-	if out, err := exec.Command("go", "build", "-tags", "fakes production", "-o", exe, "../cmd/credential-vault").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "fakes production", "-ldflags", "-X github.com/dlebee/credential-vault/apps/bootsum.pinned="+strings.Join(pins, ","), "-o", exe, "../cmd/credential-vault").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Run("key", func(t *testing.T) { t.Parallel(); throughTheWindow(t, exe, "") })

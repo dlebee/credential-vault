@@ -28,6 +28,14 @@ const (
 
 	// DefaultMaxOutput is the largest plugin result or host reply accepted.
 	DefaultMaxOutput = protocol.MaxMessageBytes
+
+	// MaxVarKey is the longest name, in bytes, of a value a plugin keeps
+	// between calls. Names are short words; plugins use a few dozen.
+	MaxVarKey = 256
+
+	// MaxVars is the most values a plugin keeps between calls. Their names
+	// and bytes together also stay under the plugin's memory limit.
+	MaxVars = 1024
 )
 
 // HostHandler answers one call the plugin makes through cv.

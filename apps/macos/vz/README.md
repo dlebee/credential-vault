@@ -28,6 +28,21 @@ err = m.Start(ctx)
 `Start` boots the VM, waits until the guest agent answers `status` on vsock
 1031, then sends `{"op":"unlock","key":"<standard base64>"}` — the disk-unlock
 op `guest/agent` expects. The key is not written on the kernel command line.
+The machine's copy of the key and the line it was sent in are wiped as soon
+as the delivery returns, whether or not the guest took it. `"new":true` is
+added from the start that makes the disk until an unlock has finished (a
+`disk.img.new` file beside the disk remembers it): only then does the guest
+format a disk. The first unlock leaves `disk.img.used` instead: from then on
+a missing or empty disk fails the start and is never made again.
+
+A build linked with its images' digests (`apps/bootsum`; `make app` does
+it) boots no other kernel or initramfs, and a packaged build (the
+`production` tag) with no digests refuses to boot. The two files are copied
+(copy-on-write) into a new private folder as read-only files, hashed
+through an open descriptor, and looked at again once the guest answers and
+before the key is sent (`staged_darwin.go`). A build without digests and
+without the tag (`go build`, `go test`, the vmtest) boots `Config.Images`
+as it is.
 
 `Stop` calls `RequestStop` and dials guest vsock 1032 so `/init` can
 power off, waits `vm.StopGrace` or until the context ends, then forces

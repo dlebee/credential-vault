@@ -28,6 +28,8 @@ type AddRequest struct {
 	// when the person added the rule in the app. An app's rule always has
 	// a time limit and names one exact host.
 	App string
+	// AppID is that pairing's id. It is what says whose rule it is.
+	AppID string
 	// Reason is the app's own words, already cleaned. They are shown in
 	// quotes as the app's. Only used with App.
 	Reason string
@@ -37,7 +39,7 @@ type AddRequest struct {
 //
 // The approval names the vault, the host and the time limit. A host that
 // is already allowed for at least as long returns the rule that allows it
-// and does not prompt. A host that a blocked rule covers is ErrBlocked and
+// and does not prompt; the returned rule's Asked says which happened. A host that a blocked rule covers is ErrBlocked and
 // does not prompt. Adding a host again with a later end replaces the end.
 func (s *Store) Add(ctx context.Context, vault string, req AddRequest) (Rule, error) {
 	if err := s.ready(); err != nil {
@@ -85,6 +87,9 @@ func (s *Store) Add(ctx context.Context, vault string, req AddRequest) (Rule, er
 	}
 	h.lock()
 	if r, done, err := s.covered(vault, canon, req.For); err != nil || done {
+		// Allowed by someone else while the prompt was up: the person
+		// still answered this one.
+		r.Asked = err == nil
 		return r, err
 	}
 	st, err := s.load(vault)
@@ -95,7 +100,7 @@ func (s *Store) Add(ctx context.Context, vault string, req AddRequest) (Rule, er
 	if err != nil {
 		return Rule{}, err
 	}
-	src := source{Kind: Manual, How: s.howName() + ", " + formatWhen(now), App: req.App, Reason: req.Reason}
+	src := source{Kind: Manual, How: s.howName() + ", " + formatWhen(now), App: req.App, AppID: req.AppID, Reason: req.Reason}
 	fields := map[string]string{"host": canon}
 	if req.For > 0 {
 		src.ExpiresAt = now.Add(req.For).Round(0).UTC()
@@ -104,6 +109,9 @@ func (s *Store) Add(ctx context.Context, vault string, req AddRequest) (Rule, er
 	if req.App != "" {
 		fields["app"] = req.App
 		fields["reason"] = req.Reason
+		if req.AppID != "" {
+			fields["pair"] = req.AppID
+		}
 	}
 	st.setManual(canon, src, now)
 	if err := s.commit(vault, st, audit.Entry{Vault: vault, Kind: EventAdd, Fields: fields}); err != nil {
@@ -113,7 +121,9 @@ func (s *Store) Add(ctx context.Context, vault string, req AddRequest) (Rule, er
 	if idx < 0 {
 		return Rule{}, fmt.Errorf("rules: add %s: rule was not stored", canon)
 	}
-	return st.view(st.Rules[idx]), nil
+	out := st.view(st.Rules[idx])
+	out.Asked = true
+	return out, nil
 }
 
 // covered reports the rule that already allows canon for at least d from
@@ -158,13 +168,27 @@ func (s *Store) covered(vault, canon string, d time.Duration) (Rule, bool, error
 // blocked rule is ErrBlocked, so a block never goes away without approval.
 func (s *Store) Remove(vault, host string) error { return s.remove(vault, host, "") }
 
-// RemoveAsked deletes a manual rule only when app asked for it. Any other
+// RemoveAsked deletes a manual rule only when the paired app who asked for
+// it. who is the app's pairing id. A rule recorded before ids were kept
+// has only the app's name, and for those who may be that name. Any other
 // rule, the person's own included, is ErrNoRule.
-func (s *Store) RemoveAsked(vault, host, app string) error {
-	if app == "" {
+func (s *Store) RemoveAsked(vault, host, who string) error {
+	if who == "" {
 		return errors.New("rules: remove: no app")
 	}
-	return s.remove(vault, host, app)
+	return s.remove(vault, host, who)
+}
+
+// askedBy reports whether src is the manual claim who asked for: by
+// pairing id when the claim has one, else by the name it was recorded with.
+func askedBy(src source, who string) bool {
+	if src.Kind != Manual || who == "" {
+		return false
+	}
+	if src.AppID != "" {
+		return src.AppID == who
+	}
+	return src.App == who
 }
 
 func (s *Store) remove(vault, host, app string) error {
@@ -195,20 +219,35 @@ func (s *Store) remove(vault, host, app string) error {
 	if i < 0 {
 		return fmt.Errorf("rules: remove %s: %w", canon, ErrNoRule)
 	}
-	if app != "" && !slices.ContainsFunc(st.Rules[i].Sources, func(src source) bool { return src.Kind == Manual && src.App == app }) {
+	if app != "" && !slices.ContainsFunc(st.Rules[i].Sources, func(src source) bool { return askedBy(src, app) }) {
 		return fmt.Errorf("rules: remove %s: %w", canon, ErrNoRule)
 	}
 	if st.Rules[i].Blocked {
 		return fmt.Errorf("rules: remove %s: %w", canon, ErrBlocked)
 	}
-	kept := slices.DeleteFunc(slices.Clone(st.Rules[i].Sources), func(src source) bool { return src.Kind == Manual })
+	var removed []source
+	kept := slices.DeleteFunc(slices.Clone(st.Rules[i].Sources), func(src source) bool {
+		if src.Kind == Manual {
+			removed = append(removed, src)
+		}
+		return src.Kind == Manual
+	})
 	if len(kept) == len(st.Rules[i].Sources) {
 		return fmt.Errorf("rules: remove %s: %w", canon, ErrNotManual)
 	}
 	st.Rules[i].Sources = kept
 	fields := map[string]string{"host": canon}
 	if app != "" {
-		fields["app"] = app
+		// The name the rule was asked under, and the pairing id when the
+		// record has one.
+		for _, src := range removed {
+			if src.App != "" {
+				fields["app"] = src.App
+			}
+			if src.AppID != "" {
+				fields["pair"] = src.AppID
+			}
+		}
 	}
 	return s.commit(vault, st, audit.Entry{Vault: vault, Kind: EventDelete, Fields: fields})
 }
@@ -291,8 +330,10 @@ func addText(vault, canon string, req AddRequest) string {
 		return text
 	}
 	text += ". " + req.App + " asked"
-	if req.Reason != "" {
-		text += ": “" + req.Reason + "”"
+	// The app's words stay inside their quotes: a quote mark in them
+	// would end the quote early and pass the rest off as the vault's.
+	if words := quotedWords(req.Reason); words != "" {
+		text += ": “" + words + "”"
 	}
 	return text
 }

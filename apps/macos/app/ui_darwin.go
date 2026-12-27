@@ -6,7 +6,22 @@ package main
 #cgo CFLAGS: -fobjc-arc -mmacosx-version-min=13.3
 #cgo LDFLAGS: -framework Cocoa -framework WebKit -framework ServiceManagement
 #include <stdlib.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include "webview_darwin.h"
+
+// cv_stop_notice shows one alert with an OK button and returns when it is
+// closed, or after five minutes. It needs no running app: it is for a start that is refused
+// before any window exists.
+static void cv_stop_notice(const char *title, const char *text) {
+	CFStringRef t = CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8);
+	CFStringRef m = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+	if (t != NULL && m != NULL) {
+		CFOptionFlags answer = 0;
+		CFUserNotificationDisplayAlert(300, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL, t, m, NULL, NULL, NULL, &answer);
+	}
+	if (t != NULL) CFRelease(t);
+	if (m != NULL) CFRelease(m);
+}
 */
 import "C"
 
@@ -58,6 +73,15 @@ func (noTransport) JSClient() []byte                                           {
 func (noTransport) Stop() error                                                { return nil }
 func (noTransport) DispatchWailsEvent(*application.CustomEvent)                {}
 
+// stopNotice tells the user why the app will not start, in a window of
+// its own: an app started from the Finder has no terminal to print to.
+func stopNotice(title, text string) {
+	ct, cm := C.CString(title), C.CString(text)
+	defer C.free(unsafe.Pointer(ct))
+	defer C.free(unsafe.Pointer(cm))
+	C.cv_stop_notice(ct, cm)
+}
+
 // installGuards adds our web view rules to Wails' windows.
 func installGuards() error {
 	if msg := C.cv_install_guards(); msg != nil {
@@ -67,12 +91,12 @@ func installGuards() error {
 }
 
 // runWails runs the app until it quits.
-func runWails(uiDir string, app *App) error {
+func runWails(ui *Pages, app *App) error {
 	clearWailsEnv()
 	if err := installGuards(); err != nil {
 		return fmt.Errorf("web view rules: %w", err)
 	}
-	pages := uiHandler(uiDir)
+	pages := uiHandler(ui)
 	w := application.New(application.Options{
 		Name: "Credential Vault",
 		Assets: application.AssetOptions{

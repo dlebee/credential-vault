@@ -76,7 +76,10 @@ func (m *Manager) AddSecurityKey(ctx context.Context, label string) error {
 		return err
 	}
 	defer wipe(master)
-	m.keepMaster(master)
+	if err := m.keepMaster(master, &saved); err != nil {
+		m.noteApproval(installLog, "", "unlock-rule", err)
+		return fmt.Errorf("vaults: security key: %w", err)
+	}
 
 	// Plug in the new key: it may already be there. Only a screen with a
 	// Continue button waits; otherwise registering says if there is no new key.
@@ -89,6 +92,9 @@ func (m *Manager) AddSecurityKey(ctx context.Context, label string) error {
 		rec, err = e.Enroll(ctx, id, label)
 		return err
 	}); err != nil {
+		return err
+	}
+	if err := m.vouch(&rec); err != nil {
 		return err
 	}
 	var sealed []byte

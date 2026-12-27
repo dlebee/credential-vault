@@ -326,7 +326,7 @@ func TestBlockUnblock(t *testing.T) {
 				t.Fatalf("restored how = %q", got.How)
 			}
 			reqs := h.bio.Requests()
-			if len(reqs) != 1 || reqs[0].Vault != "prod" || !stringsContains(reqs[0].Reason, "Unblock github.com:443 in prod") {
+			if len(reqs) != 1 || reqs[0].Vault != "prod" || !stringsContains(reqs[0].Reason, "Let vault prod reach github.com:443 again (unblock)") {
 				t.Fatalf("prompt = %+v", reqs)
 			}
 			if tt.wantBlocked && countKind(t, h.log, rules.EventUnblock) != 0 {
@@ -400,7 +400,7 @@ func TestSetVariable(t *testing.T) {
 		if len(reqs) != 1 {
 			t.Fatalf("prompts = %+v", reqs)
 		}
-		for _, text := range []string{"github.example.com:443", "github.com:443 (stays in the vault)", "*.visualstudio.com:443"} {
+		for _, text := range []string{"Change Git variable hosts in vault prod.", "The vault may then reach github.example.com:443", "Git no longer needs ", "github.com:443 (stays in the vault)", "*.visualstudio.com:443"} {
 			if !stringsContains(reqs[0].Reason, text) {
 				t.Fatalf("reason %q missing %q", reqs[0].Reason, text)
 			}
@@ -1269,7 +1269,7 @@ func TestAskManyVia(t *testing.T) {
 		t.Fatalf("ask = %v %v", added, err)
 	}
 	reqs := h.bio.Requests()
-	if got := reqs[len(reqs)-1].Reason; !strings.Contains(got, "(listed by Azure CLI)") {
+	if got := reqs[len(reqs)-1].Reason; !strings.Contains(got, "(listed by “Azure CLI” (azure-cli))") {
 		t.Fatalf("prompt %q does not name the listing plugin", got)
 	}
 	list := h.list(t, "prod")
