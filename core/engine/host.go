@@ -540,6 +540,10 @@ func (e *Engine) hostAsk(ctx context.Context, vault, plugin string, req protocol
 }
 
 func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manifest.Manifest, run *pluginRun, req protocol.Request) (json.RawMessage, error) {
+	// A secret is handed over only when that can be recorded.
+	if err := e.logHealthy(vault); err != nil {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, "this vault's activity log cannot be written: quit and reopen Credential Vault")
+	}
 	var params struct {
 		Daemon  string `json:"daemon"`
 		Channel string `json:"channel"`
@@ -784,4 +788,13 @@ func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req prot
 // word, says where it came from.
 func (e *Engine) officialRun(run *pluginRun) bool {
 	return run != nil && e.installer.Official(run.record)
+}
+
+// logHealthy reports whether vault's activity log can take entries.
+func (e *Engine) logHealthy(vault string) error {
+	log, err := e.logFor(vault)
+	if err != nil {
+		return err
+	}
+	return log.Healthy()
 }
