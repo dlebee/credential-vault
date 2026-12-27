@@ -11,6 +11,7 @@ license: Apache-2.0
 
 runtimes:
   - libc
+  - shell                      # kubelogin asks az for its token through /bin/sh
   - python
   - certs
 

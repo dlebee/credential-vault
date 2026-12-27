@@ -141,6 +141,11 @@ func (d *daemon) apiHandler() http.Handler {
 			added := newEchoTokens(tok)
 			r = r.WithContext(context.WithValue(r.Context(), addedToken{}, added))
 			w = echoWriter{w, added}
+		} else if ours && hold == "" {
+			// The switch is on and the vault has nothing to compare with: a
+			// new terminal would be sent here with the same settings.
+			apiError(w, http.StatusUnauthorized, "vault "+d.vault+" no longer has what this terminal signs in with. In its Wrangler tab, switch \"Use this sign-in for wrangler in Terminal\" off and on again, then open a new terminal")
+			return
 		} else if ours {
 			apiError(w, http.StatusUnauthorized, "this terminal has an old address for the vault. Open a new one")
 			return

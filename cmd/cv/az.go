@@ -47,6 +47,7 @@ const (
 type azRun struct {
 	path string
 	env  []string
+	note string // a line for the person before az starts, or ""
 }
 
 func runAZ(argv []string, stderr io.Writer) int {
@@ -54,6 +55,9 @@ func runAZ(argv []string, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, "credential-vault:", err)
 		return 1
+	}
+	if run.note != "" {
+		fmt.Fprintln(stderr, "credential-vault:", run.note)
 	}
 	code, err := execAZ(run, argv[1:])
 	if err != nil {
@@ -93,10 +97,15 @@ func planAZ(argv0 string, args, environ []string) (azRun, error) {
 	if verb := azSignInVerb(args); verb != "" {
 		return azRun{}, fmt.Errorf("az %s: vault %s keeps this sign-in. Change it from its Azure CLI tab. For your own az login, lock the vault first", verb, vault)
 	}
+	bicep := env.get(azBicepFromPath)
 	if err := azPrepare(root, vault, env, args); err != nil {
 		return azRun{}, err
 	}
-	return azRun{path: own, env: env.list()}, nil
+	run := azRun{path: own, env: env.list()}
+	if env.get(azBicepFromPath) != bicep && azWantsBicep(args) && !azHasBicep(filepath.SplitList(env.get("PATH"))) {
+		run.note = fmt.Sprintf("vault %s: its az has no Bicep, and none is on PATH. Add one with: az bicep install", vault)
+	}
+	return run, nil
 }
 
 var errNoAZ = errors.New("az is not installed on " + device.This + ". Install it with: " + azInstall)
@@ -280,9 +289,12 @@ func azPrepare(root, vault string, env *azEnviron, args []string) error {
 	}
 	env.set("REQUESTS_CA_BUNDLE", ca)
 	env.set("SSL_CERT_FILE", ca)
-	azNoFetching(env, args, dir, config)
+	azNoFetching(env, args, dir, mine, config)
 	return nil
 }
+
+// azBicepFromPath is az's setting bicep.use_binary_from_path as a variable.
+const azBicepFromPath = "AZURE_BICEP_USE_BINARY_FROM_PATH"
 
 // azNoFetching keeps az from downloading a program and running it without
 // being asked: behind the vault every download comes through the vault's
@@ -291,16 +303,17 @@ func azPrepare(root, vault string, env *azEnviron, args []string) error {
 //
 // Environment variables are used because az puts them before its config
 // file. A value of the person's own stays when it is at least as careful.
-func azNoFetching(env *azEnviron, args []string, dir string, config []byte) {
+// dir is az's folder for the vault and mine the person's own, or "".
+func azNoFetching(env *azEnviron, args []string, dir, mine string, config []byte) {
 	// A command of an extension that is not installed: az may ask before it
 	// installs one, and never installs one unasked. Without a terminal az's
 	// own default is to install without asking.
 	const dynamic = "AZURE_EXTENSION_USE_DYNAMIC_INSTALL"
-	mine := env.get(dynamic)
-	if mine == "" {
-		mine = azConfigValue(config, "extension", "use_dynamic_install")
+	own := env.get(dynamic)
+	if own == "" {
+		own = azConfigValue(config, "extension", "use_dynamic_install")
 	}
-	switch strings.ToLower(mine) {
+	switch strings.ToLower(own) {
 	case "no":
 		env.set(dynamic, "no")
 	default:
@@ -309,17 +322,87 @@ func azNoFetching(env *azEnviron, args []string, dir string, config []byte) {
 
 	// Bicep: az downloads it at the first .bicep file when its folder has
 	// none. With this set az uses the bicep on PATH, or says how to install
-	// one. It is left alone once the person installed Bicep through az, and
-	// while they do, because az would then pass its own copy over.
-	bicep := "bicep"
-	if runtime.GOOS == "windows" {
-		bicep = "bicep.exe"
-	}
+	// one. It is left alone once the person installed Bicep through az
+	// behind the vault, and while they do, because az would then pass its
+	// own copy over.
 	asked := len(args) > 1 && args[0] == "bicep" && (args[1] == "install" || args[1] == "upgrade")
-	if fi, err := os.Stat(filepath.Join(dir, "bin", bicep)); asked || (err == nil && fi.Mode().IsRegular()) {
+	if asked || azHasBicep([]string{filepath.Join(dir, "bin")}) {
 		return
 	}
-	env.set("AZURE_BICEP_USE_BINARY_FROM_PATH", "true")
+	own = env.get(azBicepFromPath)
+	if own == "" {
+		own = azConfigValue(config, "bicep", "use_binary_from_path")
+	}
+	own = strings.ToLower(own)
+	if own == "1" || own == "yes" || own == "true" || own == "on" {
+		// The person's az uses the bicep on PATH already, and so does this
+		// one: the setting is in the environment or in the config it gets.
+		return
+	}
+	env.set(azBicepFromPath, "true")
+
+	// A Bicep the person installed through their own az is in their az
+	// folder, which the vault's az does not look in. Its folder goes on
+	// PATH, so az finds that copy and has nothing to download. It goes
+	// first where their own az would take that copy, and last where it
+	// would take the one on PATH: with the setting left to az on a build
+	// server.
+	if mine == "" || !azHasBicep([]string{filepath.Join(mine, "bin")}) {
+		return
+	}
+	path := filepath.SplitList(env.get("PATH"))
+	_, github := env.lookup("GITHUB_ACTIONS")
+	_, pipelines := env.lookup("TF_BUILD")
+	if (own == "" || own == "if_found_in_ci") && (github || pipelines) {
+		path = append(path, filepath.Join(mine, "bin"))
+	} else {
+		path = append([]string{filepath.Join(mine, "bin")}, path...)
+	}
+	env.set("PATH", strings.Join(path, string(filepath.ListSeparator)))
+}
+
+// azHasBicep reports whether one of dirs holds a bicep program: a file that
+// can run.
+func azHasBicep(dirs []string) bool {
+	names := []string{"bicep"}
+	if runtime.GOOS == "windows" {
+		names = []string{"bicep.exe", "bicep.cmd", "bicep.bat"}
+	}
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		for _, name := range names {
+			fi, err := os.Stat(filepath.Join(dir, name))
+			if err == nil && fi.Mode().IsRegular() && (runtime.GOOS == "windows" || fi.Mode()&0o111 != 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// azWantsBicep reports whether args is a command that has az run Bicep on a
+// file: a deployment, a stack, a template spec or az bicep with a .bicep or
+// .bicepparam file.
+func azWantsBicep(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "deployment", "stack", "ts", "bicep":
+	default:
+		return false
+	}
+	file := false
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			return false
+		}
+		a = strings.ToLower(a)
+		file = file || strings.HasSuffix(a, ".bicep") || strings.HasSuffix(a, ".bicepparam")
+	}
+	return file
 }
 
 // azConfigValue is the value of key in section of an az config file, or "".
@@ -620,12 +703,18 @@ func azEnv(environ []string) *azEnviron { return &azEnviron{kv: append([]string(
 func (e *azEnviron) list() []string { return e.kv }
 
 func (e *azEnviron) get(k string) string {
+	v, _ := e.lookup(k)
+	return v
+}
+
+// lookup is get, and whether k is set at all.
+func (e *azEnviron) lookup(k string) (string, bool) {
 	for _, s := range e.kv {
 		if name, v, ok := strings.Cut(s, "="); ok && sameEnv(name, k) {
-			return v
+			return v, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 func (e *azEnviron) unset(k string) {

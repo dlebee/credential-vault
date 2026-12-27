@@ -21,7 +21,7 @@ The module is `github.com/dlebee/credential-vault/plugins/azure-cli` with a repl
 - `author` is `credential-vault`.
 - Daemon assets include both `cli-linux-arm64` and `cli-linux-amd64`.
 - `az` uses `from: azl3:azure-cli`, `kind: rpm`, and a launcher (`python3.12 -sm azure.cli` with `PYTHONPATH`). `kubelogin` uses `from: github:Azure/kubelogin`, asset `kubelogin-linux-{arch}.zip`, checksum `kubelogin-linux-{arch}.zip.sha256`, and member `bin/linux_{arch}/kubelogin`.
-- `runtimes: [libc, python, certs]`. Checks: `["az","version","-o","none"]` and `["kubelogin","--version"]`.
+- `runtimes: [libc, shell, python, certs]`. `shell` is there for kubelogin: its `azurecli` sign-in, the one the Kubernetes plugin uses for AKS, starts `az account get-access-token` through `/bin/sh`, and only the shell runtime puts one in the vault. Checks: `["az","version","-o","none"]` and `["kubelogin","--version"]`.
 - No secret channel: this plugin never asks the user to type a token. Device-code sign-in happens in `az` inside the vault.
 
 ## What it does
@@ -71,7 +71,7 @@ The wrapper checks these files before az sees them (`cmd/cv/az.go`), and refuses
 
 Behind the vault every download of az comes through the vault's proxy under the vault's certificate, so the wrapper keeps az from installing programs unasked:
 
-- `AZURE_BICEP_USE_BINARY_FROM_PATH=true` while the vault's az folder has no Bicep: az uses the `bicep` on your PATH instead of downloading one at the first `.bicep` file, or says how to install it. `az bicep install` and `az bicep upgrade` run as you typed them and install into `<root>/az-mac/<vault>/bin`; after that the variable is no longer set and az uses that copy.
+- `AZURE_BICEP_USE_BINARY_FROM_PATH=true` while the vault's az folder has no Bicep: az uses a `bicep` on its PATH instead of downloading one at the first `.bicep` file. A Bicep you installed with your own az (`bin/bicep` in your `AZURE_CONFIG_DIR` or `~/.azure`, a file that can run) is found: that `bin` folder is put on az's PATH, first, as your own az uses that copy before any other. Two cases follow your own az too: with `use_binary_from_path` set to true (environment or `[bicep]` in your config) PATH is left as it is, and with the setting left to az on a build server (`GITHUB_ACTIONS` or `TF_BUILD`) the folder goes last. Where no Bicep is found, a command with a `.bicep` or `.bicepparam` file (`az deployment`, `az stack`, `az ts`, `az bicep`) gets one line before az starts, saying to run `az bicep install`. `az bicep install` and `az bicep upgrade` run as you typed them and install into `<root>/az-mac/<vault>/bin`; after that the variable is no longer set and az uses that copy with your own setting.
 - `AZURE_EXTENSION_USE_DYNAMIC_INSTALL=yes_prompt`: a command of an extension you do not have asks before installing it, and without a terminal fails instead of installing. Your own `no` (environment or `[extension]` in your config) is kept; `yes_without_prompt` is not.
 - Self-upgrade and telemetry are off in the folder's config, as before.
 

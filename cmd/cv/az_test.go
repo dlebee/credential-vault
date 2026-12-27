@@ -201,3 +201,43 @@ func TestAZFolderKeepsAZsChanges(t *testing.T) {
 		t.Errorf("the vault's change was missed: %q", raw)
 	}
 }
+
+// A Bicep in the person's own az folder is the one az runs behind the
+// vault. Where there is none, the person is told how to add one, and only
+// for a command that needs it.
+func TestAZRunsThePersonsOwnBicep(t *testing.T) {
+	m := newAZMac(t, vaultState("dev", "open"))
+	m.export(t, "dev", nil)
+	m.ownAZ(t, "#!/bin/sh\necho \"from PATH: $AZURE_BICEP_USE_BINARY_FROM_PATH\"\nbicep --version\n")
+	const hint = "Add one with: az bicep install"
+	deploy := []string{"deployment", "group", "create", "-g", "rg", "-f", "main.bicep"}
+
+	out, _ := m.az(t, nil, deploy...)
+	if !strings.Contains(out, "credential-vault: vault dev: its az has no Bicep") || !strings.Contains(out, hint) {
+		t.Errorf("no Bicep anywhere: %s", out)
+	}
+	if out, _ := m.az(t, nil, "group", "list"); strings.Contains(out, hint) {
+		t.Errorf("a command without a .bicep file: %s", out)
+	}
+	if out, _ := m.az(t, []string{"AZURE_BICEP_USE_BINARY_FROM_PATH=true"}, deploy...); strings.Contains(out, hint) {
+		t.Errorf("the person's own setting: %s", out)
+	}
+
+	bin := filepath.Join(m.home, ".azure", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "bicep"), []byte("#!/bin/sh\necho \"my own bicep $*\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.home, ".azure", "config"), []byte("[bicep]\nuse_binary_from_path = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = m.az(t, nil, deploy...)
+	if !strings.Contains(out, "from PATH: true") || !strings.Contains(out, "my own bicep --version") || strings.Contains(out, hint) {
+		t.Errorf("own Bicep: %s", out)
+	}
+	if _, err := os.Lstat(filepath.Join(m.root, "az-mac", "dev", "bin")); err == nil {
+		t.Error("the vault's az folder got a bin folder")
+	}
+}

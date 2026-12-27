@@ -476,15 +476,21 @@ func TestPlaceholderFollowsTheSwitch(t *testing.T) {
 	expect("the new one", d, second, 200, "lab@example.com")
 	expect("the first one, switched on again", d, first, 401, old)
 
+	// The switch is on and the vault has no placeholder left: a new terminal
+	// would not help, so the answer says what does.
+	const again = "off and on again"
 	control(d, "signOut", `{}`)
-	expect("signed out", d, second, 401, old)
+	expect("signed out", d, second, 401, again)
 	cf.set(func() { cf.n = 0 })
 	signIn(t, d, cf)
 	control(d, "macSwitch", `{"on":true}`)
-	expect("a copy after a new sign-in", d, second, 401, old)
+	expect("a copy after a new sign-in", d, second, 401, again)
 	d = unlocked()
 	control(d, "macSwitch", `{"on":true}`)
-	expect("a copy after a new sign-in and an unlock", d, second, 401, old)
+	expect("a copy after a new sign-in and an unlock", d, second, 401, again)
+	third := control(d, "macSetup", `{}`)
+	expect("switched off and on again", d, third, 200, "lab@example.com")
+	expect("a copy, once there is a new one", d, second, 401, old)
 }
 
 // A vault that had the switch on before the vault's daemon knew of it keeps

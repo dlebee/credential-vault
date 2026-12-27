@@ -325,3 +325,130 @@ func TestAZDoesNotFetchUnasked(t *testing.T) {
 		}
 	}
 }
+
+// A Bicep the person installed through their own az is in their az folder.
+// Behind the vault az still finds it: nothing is downloaded and nothing has
+// to be installed a second time.
+func TestAZFindsThePersonsOwnBicep(t *testing.T) {
+	const bicep = "AZURE_BICEP_USE_BINARY_FROM_PATH"
+	bicepFile := "bicep"
+	if runtime.GOOS == "windows" {
+		bicepFile = "bicep.exe"
+	}
+	build := []string{"bicep", "build", "--file", "main.bicep"}
+	other := t.TempDir() // a folder that was on PATH already
+	sep := string(filepath.ListSeparator)
+	for name, c := range map[string]struct {
+		environ, args []string
+		config        string
+		mode          os.FileMode // of the person's bicep; 0 for none
+		folder        bool        // a folder is where their bicep would be
+		elsewhere     bool        // AZURE_CONFIG_DIR names their az folder
+		installed     bool        // the vault's az folder has a Bicep too
+		wantBicep     string
+		wantPath      string // first, last or "" for unchanged
+		wantConfig    string // in the config az gets
+	}{
+		"own copy":                      {mode: 0o755, wantBicep: "true", wantPath: "first"},
+		"own copy, config as az writes": {mode: 0o755, config: "[bicep]\nuse_binary_from_path = false\n", wantBicep: "true", wantPath: "first"},
+		"own copy, own false":           {mode: 0o755, environ: []string{bicep + "=False"}, wantBicep: "true", wantPath: "first"},
+		"own copy, own nonsense":        {mode: 0o755, environ: []string{bicep + "=maybe"}, wantBicep: "true", wantPath: "first"},
+		"own copy, another az folder":   {mode: 0o755, elsewhere: true, wantBicep: "true", wantPath: "first"},
+		"own copy, own true":            {mode: 0o755, environ: []string{bicep + "=True"}, wantBicep: "True"},
+		"own copy, config true":         {mode: 0o755, config: "[bicep]\nuse_binary_from_path = yes\n", wantBicep: "", wantConfig: "use_binary_from_path = yes"},
+		"own copy on a build server":    {mode: 0o755, environ: []string{"TF_BUILD=True"}, wantBicep: "true", wantPath: "last"},
+		"own copy, build server, false": {mode: 0o755, environ: []string{"GITHUB_ACTIONS=true"}, config: "[bicep]\nuse_binary_from_path = false\n", wantBicep: "true", wantPath: "first"},
+		"own copy and the vault's":      {mode: 0o755, installed: true, wantBicep: ""},
+		"own copy, az bicep upgrade":    {mode: 0o755, args: []string{"bicep", "upgrade"}, wantBicep: ""},
+		"no own copy":                   {wantBicep: "true"},
+		"a folder of that name":         {folder: true, wantBicep: "true"},
+		"own copy that cannot run":      {mode: 0o644, wantBicep: "true"},
+	} {
+		if c.mode == 0o644 && runtime.GOOS == "windows" {
+			continue
+		}
+		root, home := t.TempDir(), t.TempDir()
+		azTestExport(t, root, "dev", nil)
+		mine := filepath.Join(home, ".azure")
+		environ := append([]string{azHomeEnv + "=" + home, "PATH=" + other}, c.environ...)
+		if c.elsewhere {
+			mine = filepath.Join(home, "elsewhere")
+			environ = append(environ, "AZURE_CONFIG_DIR="+mine)
+		}
+		env := azEnv(environ)
+		if err := os.MkdirAll(filepath.Join(mine, "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if c.config != "" {
+			if err := os.WriteFile(filepath.Join(mine, "config"), []byte(c.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var err error
+		switch {
+		case c.folder:
+			err = os.Mkdir(filepath.Join(mine, "bin", bicepFile), 0o755)
+		case c.mode != 0:
+			err = os.WriteFile(filepath.Join(mine, "bin", bicepFile), []byte("bicep"), c.mode)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		vaults := azFolder(root, home, "dev")
+		if c.installed {
+			if err := os.MkdirAll(filepath.Join(vaults, "bin"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(vaults, "bin", bicepFile), []byte("bicep"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := c.args
+		if args == nil {
+			args = build
+		}
+		if err := azPrepare(root, "dev", env, args); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := env.get("AZURE_CONFIG_DIR"); got != vaults {
+			t.Errorf("%s: az's folder is %q", name, got)
+		}
+		if got := env.get(bicep); got != c.wantBicep {
+			t.Errorf("%s: %s=%q, want %q", name, bicep, got, c.wantBicep)
+		}
+		if raw, _ := os.ReadFile(filepath.Join(vaults, "config")); !strings.Contains(string(raw), c.wantConfig) {
+			t.Errorf("%s: az's config is %q", name, raw)
+		}
+		want := map[string]string{
+			"":      other,
+			"first": filepath.Join(mine, "bin") + sep + other,
+			"last":  other + sep + filepath.Join(mine, "bin"),
+		}[c.wantPath]
+		if got := env.get("PATH"); got != want {
+			t.Errorf("%s: PATH=%q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestAZWantsBicep(t *testing.T) {
+	for args, want := range map[string]bool{
+		"deployment group create -g rg -f main.bicep":        true,
+		"deployment sub what-if -l westeurope -f Main.BICEP": true,
+		"deployment group create -g rg -p main.bicepparam":   true,
+		"deployment group create --template-file=main.bicep": true,
+		"stack group create -n s -g rg -f main.bicep":        true,
+		"ts create -n spec -g rg -v 1 -f main.bicep":         true,
+		"bicep build --file main.bicep":                      true,
+		"bicep build --file main.bicep --help":               false,
+		"deployment group create -g rg -f main.json":         false,
+		"deployment group list -g rg":                        false,
+		"storage blob upload -f main.bicep -c c -n main":     false,
+		"bicep version": false,
+		"":              false,
+	} {
+		if got := azWantsBicep(strings.Fields(args)); got != want {
+			t.Errorf("az %s: %v", args, got)
+		}
+	}
+}
