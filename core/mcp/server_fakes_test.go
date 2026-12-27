@@ -30,6 +30,34 @@ type fakeEngine struct {
 	ruleAsks []RuleRequest
 	ruleErr  error
 	removals []string
+	audits   []auditCall
+	// listGate, when set, holds ListVaults until it is closed.
+	listGate chan struct{}
+}
+
+type auditCall struct {
+	Vault  string
+	Kind   string
+	Fields map[string]string
+}
+
+func (f *fakeEngine) Audit(vault, kind string, fields map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.audits = append(f.audits, auditCall{Vault: vault, Kind: kind, Fields: fields})
+}
+
+// audited returns the recorded entries of one kind.
+func (f *fakeEngine) audited(kind string) []auditCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []auditCall
+	for _, a := range f.audits {
+		if a.Kind == kind {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func (f *fakeEngine) RemoveRule(_ context.Context, vault, host, app string) error {
@@ -81,8 +109,8 @@ func newFakeEngine(a biometric.Approver) *fakeEngine {
 		},
 		activity: map[string][]ActivityEntry{
 			"prod": {{
-				Time: now, Event: "vault.locked", Actor: "you", Result: "ok",
-				Detail: map[string]string{"reason": "window ended"},
+				Time: now, Event: "vault.locked",
+				Detail: map[string]string{"cause": "window"},
 			}},
 		},
 	}
@@ -91,6 +119,12 @@ func newFakeEngine(a biometric.Approver) *fakeEngine {
 func (f *fakeEngine) Approver() biometric.Approver { return f.approver }
 
 func (f *fakeEngine) ListVaults(context.Context) ([]VaultInfo, error) {
+	f.mu.Lock()
+	gate := f.listGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]VaultInfo, 0, len(f.vaults))
@@ -220,6 +254,8 @@ func startSession(t *testing.T, srv *Server, code string) *stdioClient {
 	done := make(chan error, 1)
 	go func() {
 		done <- srv.Serve(ctx, inR, outW, code)
+		// As a transport does when Serve returns: both ways are closed.
+		_ = inR.Close()
 		_ = outW.Close()
 	}()
 	t.Cleanup(func() {
@@ -424,9 +460,9 @@ func TestWrongOrMissingCodeRefused(t *testing.T) {
 		if !strings.Contains(msg, "not paired") {
 			t.Errorf("code %q: %q", code, msg)
 		}
-		out = c.rpc("tools/list", nil)
-		if out["error"] == nil {
-			t.Errorf("code %q: tools/list served", code)
+		// One answer, then the session is over: nothing more is read.
+		if _, err := c.br.ReadBytes('\n'); !errors.Is(err, io.EOF) {
+			t.Errorf("code %q: the refused session went on: %v", code, err)
 		}
 	}
 }

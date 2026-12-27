@@ -57,8 +57,14 @@ type Engine interface {
 	// Any other rule is ErrNoRule. No approval.
 	RemoveRule(ctx context.Context, vault, host, app string) error
 	// Activity returns a filtered summary for the vault, newest first.
-	// limit is 1 to 50. Entries must not contain commands, output or secrets.
+	// limit is 1 to 50. Implementations pass what they read from the audit
+	// log through FilterActivity and return nothing else.
 	Activity(ctx context.Context, vault string, limit int) ([]ActivityEntry, error)
+	// Audit records one entry in vault's audit log, or in the
+	// installation's log when vault is "". The server calls it for
+	// connections, tool calls, refusals and pauses. A failure to record is
+	// the implementation's to handle: it must not fail the call.
+	Audit(vault, kind string, fields map[string]string)
 	// Approver is Touch ID for pairing and for turning MCP back on.
 	Approver() biometric.Approver
 }
@@ -140,12 +146,12 @@ type UnlockResult struct {
 	Until time.Time
 }
 
-// ActivityEntry is one allow-listed audit line.
+// ActivityEntry is one allow-listed audit line. FilterActivity makes them.
 type ActivityEntry struct {
-	Time   time.Time         `json:"time"`
-	Event  string            `json:"event"`
-	Actor  string            `json:"actor,omitempty"`
-	Result string            `json:"result,omitempty"`
+	Time  time.Time `json:"time"`
+	Event string    `json:"event"`
+	// Plugin is the plugin id the entry is about, for the kinds that have one.
+	Plugin string            `json:"plugin,omitempty"`
 	Detail map[string]string `json:"detail,omitempty"`
 }
 

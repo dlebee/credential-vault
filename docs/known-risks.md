@@ -46,7 +46,7 @@ What credential-vault does **not** fully defend against today. Each entry says w
 ## R7: A paired app's token is usable by any same-user process
 
 - **What:** the MCP token sits in `~/.cv/mcp/<app>.token` (0600). Any process running as you can read it, connect to `~/.cv/run/mcp.sock` and ask to unlock *as that app*, so the prompt would say "because Claude asked". Pairings aren't yet bound to the client's code signature (Claude.app's team ID, or the Claude Code binary), so the engine can't tell the real client from a copy of its token.
-- **Narrowed by:** every unlock still needs your touch, and the prompt quotes the reason. The app shows its own "Claude is trying to unlock…" line. Only one prompt shows at a time, and three no's in a row pause the app. The audit records the client's own `clientInfo` and the peer pid. Revoke is instant.
+- **Narrowed by:** every unlock still needs your touch, and the prompt quotes the reason. The app shows its own "Claude is trying to unlock…" line. Each paired app has one prompt at a time, and three no's in a row pause it for 10 minutes. The audit records each connection with the client's own `clientInfo` and the peer pid, and each call. Revoke is instant.
 - **Future work:** at pairing, record the code signature of the launcher's parent process and refuse sessions from another parent (lab needed: Claude Code can run under node or wrappers).
 
 ## R8: Data files are authenticated only from the first Touch ID on

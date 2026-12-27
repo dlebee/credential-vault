@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/engine"
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
@@ -163,6 +165,52 @@ func TestMCPEngineList(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].Name != "prod" {
 		t.Fatalf("%+v", list)
+	}
+}
+
+// What a paired app reads of a vault's audit log goes through the
+// allow-list, and what the server records about the app is written to the
+// vault's log or, with no vault, the installation's.
+func TestMCPEngineActivityAndAudit(t *testing.T) {
+	eng, bio, _ := fakeEngine(t)
+	if err := bio.Script(biometric.Approved, biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.CreateVault(context.Background(), "prod", vaults.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMCPEngine(eng, bio)
+	const secret = "SECRET-TEXT"
+	m.Audit("prod", "plugin.event.deploy", map[string]string{"message": secret})
+	m.Audit("prod", "integration.call", map[string]string{"command": secret})
+	m.Audit("prod", mcp.AuditCall, map[string]string{"pair": "p1", "app": "Test App", "tool": "lock_vault", "result": "locked"})
+	m.Audit("", mcp.AuditConnect, map[string]string{"pair": "p1", "app": "Test App", "pid": "42"})
+
+	got, err := m.Activity(context.Background(), "prod", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Event != "vault.created" {
+		t.Fatalf("activity %+v", got)
+	}
+	for _, e := range got {
+		for k, v := range e.Detail {
+			if strings.Contains(v, secret) {
+				t.Fatalf("%s holds %q", k, v)
+			}
+		}
+	}
+
+	inVault, err := eng.Audit("prod", audit.Filter{Kind: mcp.AuditCall})
+	if err != nil || len(inVault) != 1 || inVault[0].Fields["tool"] != "lock_vault" || inVault[0].Fields["app"] != "Test App" {
+		t.Fatalf("vault log %+v %v", inVault, err)
+	}
+	install, err := eng.Audit("_install", audit.Filter{Kind: mcp.AuditConnect})
+	if err != nil || len(install) != 1 || install[0].Fields["pid"] != "42" {
+		t.Fatalf("installation log %+v %v", install, err)
 	}
 }
 

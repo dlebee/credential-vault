@@ -36,7 +36,11 @@ func obj(props map[string]any, req ...string) map[string]any {
 	return map[string]any{"type": "object", "properties": props, "required": req, "additionalProperties": false}
 }
 
-var pVault = map[string]any{"type": "string", "description": "Vault name from list_vaults.", "pattern": `^[a-z0-9][a-z0-9-]{0,31}$`}
+const vaultNamePattern = `^[a-z0-9][a-z0-9-]{0,31}$`
+
+var vaultNameRE = regexp.MustCompile(vaultNamePattern)
+
+var pVault = map[string]any{"type": "string", "description": "Vault name from list_vaults.", "pattern": vaultNamePattern}
 
 // Tools is the tool list. The previous server's tools come first, in the
 // same order and with the same input schemas.
@@ -59,6 +63,7 @@ var Tools = []Tool{
 	{Name: "unlock_vault",
 		Desc: "Ask the user to unlock a vault. The approval prompt shows: credential-vault is trying to unlock vault “<vault>” for <N> minutes because <your paired name> asked: “<reason>”. " +
 			"Waits up to 60 seconds for the approval. Returns result unlocked (with until), extended, already-open, denied, timeout, cancelled, busy or paused. " +
+			"The reason takes plain Latin letters, digits and punctuation only. busy means another approval you asked for is still waiting; paused means your last three requests were not approved, and nothing is asked for 10 minutes. " +
 			"A vault that is already open answers already-open without a prompt: timeLeft, and with minutes, coversRequest says whether that is enough. Its time is never extended unless you call again with extend true, which asks the user. " +
 			"The vault opens for the user's tools on " + device.This + " (kubectl, git) until its window ends. Never returns credentials.",
 		Schema: obj(map[string]any{"vault": pVault,
@@ -73,7 +78,7 @@ var Tools = []Tool{
 	{Name: "add_temporary_rule",
 		Desc: "Ask the user to let an open vault reach one more internet host for a limited time, for example when a command failed because the vault has no network rule for it. " +
 			"The approval prompt names the vault, the host, the time and your reason. Every plugin in the vault can reach the host until the rule ends, then its connections are closed. TLS hosts only, no IP addresses or wildcards. " +
-			"Waits up to 60 seconds for the approval. Returns result allowed (with until), already-allowed, locked, blocked, denied, timeout or cancelled. Ask for the shortest time that does the job, and call remove_temporary_rule when you are done.",
+			"Waits up to 60 seconds for the approval. Returns result allowed (with until), already-allowed, locked, blocked, denied, timeout, cancelled, busy or paused. Ask for the shortest time that does the job, and call remove_temporary_rule when you are done.",
 		Schema: obj(map[string]any{"vault": pVault,
 			"host":    map[string]any{"type": "string", "maxLength": 260, "description": "The exact host name, e.g. \"myvault.vault.azure.net\". Add \":port\" for a port other than 443."},
 			"minutes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1440, "description": "How long the rule lasts, counted from the approval."},

@@ -310,6 +310,15 @@ func (e *Engine) Audit(vault string, filter audit.Filter) ([]audit.Entry, error)
 	return log.Query(filter, 0)
 }
 
+// AuditNote appends an entry to vault's audit log, or to the
+// installation's log when vault is "".
+func (e *Engine) AuditNote(vault, kind string, fields map[string]string) error {
+	if e == nil {
+		return errors.New("engine: nil engine")
+	}
+	return e.vaults.Audit(vault, kind, fields)
+}
+
 func (e *Engine) plugin(vault, plugin string) *pluginRun {
 	e.mu.Lock()
 	defer e.mu.Unlock()

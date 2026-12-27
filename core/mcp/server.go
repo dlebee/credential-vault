@@ -9,6 +9,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/unlockchoice"
 	"github.com/dlebee/credential-vault/core/statemac"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,15 @@ type Server struct {
 	pairings *Pairings
 	clock    Clock
 	wait     time.Duration
+	// sleep waits for a pairing code's turn to be checked. Tests replace it.
+	sleep func(ctx context.Context, d time.Duration)
+
+	limMu         sync.Mutex
+	limits        map[string]*pairLimit
+	repeats       map[string]*callRepeat
+	wrongCodes    int
+	lastWrongCode time.Time
+	nextCode      time.Time
 }
 
 // ServerConfig tunes a Server. Zero values use defaults.
@@ -53,14 +63,21 @@ func NewServerConfig(engine Engine, pairings *Pairings, cfg ServerConfig) *Serve
 	if wait <= 0 {
 		wait = defaultUnlockWait
 	}
-	return &Server{engine: engine, pairings: pairings, clock: clock, wait: wait}
+	return &Server{engine: engine, pairings: pairings, clock: clock, wait: wait, sleep: sleepCtx}
 }
 
-// Serve reads JSON-RPC 2.0 messages from in, one per line, and writes
-// replies to out. code is the pairing code from --token-file. A missing
-// or unknown code, or MCP turned off, refuses every request with a clear
-// message. Serve returns when in ends or ctx is done.
+// Serve is ServePeer for a transport that knows nothing about the other end.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer, code string) error {
+	return s.ServePeer(ctx, in, out, code, Peer{})
+}
+
+// ServePeer reads JSON-RPC 2.0 messages from in, one per line, and writes
+// replies to out. code is the pairing code from --token-file. A missing
+// or unknown code, or MCP turned off, is refused before anything is
+// served: the first request is answered with a clear message and ServePeer
+// returns, so the caller closes the connection. A message over the size
+// limit ends the session. ServePeer returns when in ends or ctx is done.
+func (s *Server) ServePeer(ctx context.Context, in io.Reader, out io.Writer, code string, peer Peer) error {
 	if s == nil {
 		return errors.New("mcp: nil server")
 	}
@@ -71,21 +88,22 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer, code st
 		ctx = context.Background()
 	}
 
-	sess := &session{s: s, out: out, code: code}
+	sess := &session{s: s, out: out, code: code, peer: peer, slots: make(chan struct{}, maxCalls)}
 	br := bufio.NewReaderSize(in, 64<<10)
+	if refuse := s.admit(ctx, code, peer); refuse != "" {
+		sess.refuse(br, refuse)
+		return nil
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			sess.cancelAll()
 			sess.calls.Wait()
 			return err
 		}
-		line, err := br.ReadBytes('\n')
-		if len(line) > maxLineBytes {
+		line, err := readLine(br, maxLineBytes)
+		if errors.Is(err, errLineTooLong) {
 			sess.reply(json.RawMessage("null"), nil, -32700, "message too large")
-			if err != nil {
-				break
-			}
-			continue
+			break
 		}
 		if t := strings.TrimSpace(string(line)); t != "" {
 			sess.handle(ctx, []byte(t))
@@ -104,10 +122,86 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer, code st
 	return nil
 }
 
+var errLineTooLong = errors.New("mcp: message too large")
+
+// readLine reads one line of at most max bytes. A longer line is
+// errLineTooLong, and no more than max bytes of it are kept in memory.
+func readLine(br *bufio.Reader, max int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(line)+len(chunk) > max {
+			return nil, errLineTooLong
+		}
+		line = append(line, chunk...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return line, err
+	}
+}
+
+const (
+	refusedOff       = "MCP is turned off: turn it on in credential-vault → Settings → Paired apps"
+	refusedNotPaired = "not paired: add a pairing for this app in credential-vault → Settings → Paired apps, then use the command it shows"
+	refusedTooMany   = "too many wrong pairing codes: wait a minute, then try again"
+)
+
+// admit decides whether a new connection is served. It returns "" or
+// the message the connection is refused with.
+func (s *Server) admit(ctx context.Context, code string, peer Peer) string {
+	if s.pairings == nil {
+		return "MCP is not configured"
+	}
+	if !s.pairings.Enabled() {
+		return refusedOff
+	}
+	if !s.codeTurn(ctx) {
+		return refusedTooMany
+	}
+	if code != "" {
+		if _, ok := s.pairings.Lookup(code); ok {
+			return ""
+		}
+	}
+	s.wrongCode(peer)
+	return refusedNotPaired
+}
+
+// refuse answers the first request of a connection that is not served
+// with why, and any more that arrived with it, then reads nothing more.
+// Notifications are skipped. At most preAuthLines lines are read.
+func (sess *session) refuse(br *bufio.Reader, why string) {
+	answered := false
+	for i := 0; i < preAuthLines; i++ {
+		if answered && br.Buffered() == 0 {
+			return
+		}
+		line, err := readLine(br, preAuthLineBytes)
+		if t := strings.TrimSpace(string(line)); t != "" {
+			var m rpcMsg
+			if json.Unmarshal([]byte(t), &m) != nil || m.JSONRPC != "2.0" {
+				sess.reply(json.RawMessage("null"), nil, -32700, "expected one JSON-RPC 2.0 message per line")
+				return
+			}
+			if len(m.ID) > 0 {
+				sess.reply(m.ID, nil, -32001, why)
+				answered = true
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 type session struct {
 	s    *Server
 	out  io.Writer
 	code string
+	peer Peer
+	// slots bounds the tool calls in progress.
+	slots chan struct{}
 
 	outMu    sync.Mutex
 	mu       sync.Mutex
@@ -178,8 +272,13 @@ func (sess *session) handle(ctx context.Context, line []byte) {
 			} `json:"clientInfo"`
 		}
 		_ = json.Unmarshal(m.Params, &ip)
-		ci := strings.TrimSpace(ip.ClientInfo.Name + " " + ip.ClientInfo.Version)
+		ci := cleanClientInfo(ip.ClientInfo.Name + " " + ip.ClientInfo.Version)
 		sess.s.pairings.Touch(pair.ID, ci)
+		connect := map[string]string{"client": ci}
+		if sess.peer.PID > 0 {
+			connect["pid"] = strconv.Itoa(sess.peer.PID)
+		}
+		sess.s.audit("", AuditConnect, pairFields(pair, connect))
 		sess.reply(m.ID, initializeResult(ip.ProtocolVersion), 0, "")
 	case "notifications/initialized", "notifications/cancelled":
 		if m.Method == "notifications/cancelled" {
@@ -208,6 +307,12 @@ func (sess *session) handle(ctx context.Context, line []byte) {
 			sess.reply(m.ID, nil, -32602, "bad tools/call parameters")
 			return
 		}
+		select {
+		case sess.slots <- struct{}{}:
+		default:
+			sess.reply(m.ID, nil, -32000, fmt.Sprintf("too many calls at once: wait for an answer first (at most %d)", maxCalls))
+			return
+		}
 		sess.s.pairings.Touch(pair.ID, "")
 		callCtx, cancel := context.WithCancel(ctx)
 		sess.mu.Lock()
@@ -219,6 +324,7 @@ func (sess *session) handle(ctx context.Context, line []byte) {
 		sess.calls.Add(1)
 		go func() {
 			defer sess.calls.Done()
+			defer func() { <-sess.slots }()
 			defer func() {
 				sess.mu.Lock()
 				delete(sess.inflight, string(m.ID))
@@ -226,6 +332,7 @@ func (sess *session) handle(ctx context.Context, line []byte) {
 				cancel()
 			}()
 			res, err := sess.s.callTool(callCtx, pair, cp.Name, cp.Arguments)
+			sess.s.auditCall(ctx, pair, cp.Name, cp.Arguments, res, err)
 			if err != nil {
 				sess.reply(m.ID, map[string]any{
 					"content": []any{map[string]any{"type": "text", "text": err.Error()}},
@@ -258,14 +365,14 @@ func (sess *session) authorize() (Pair, string) {
 		return Pair{}, "MCP is not configured"
 	}
 	if !sess.s.pairings.Enabled() {
-		return Pair{}, "MCP is turned off: turn it on in credential-vault → Settings → Paired apps"
+		return Pair{}, refusedOff
 	}
 	if sess.code == "" {
-		return Pair{}, "not paired: add a pairing for this app in credential-vault → Settings → Paired apps, then use the command it shows"
+		return Pair{}, refusedNotPaired
 	}
 	p, ok := sess.s.pairings.Lookup(sess.code)
 	if !ok {
-		return Pair{}, "not paired: add a pairing for this app in credential-vault → Settings → Paired apps, then use the command it shows"
+		return Pair{}, refusedNotPaired
 	}
 	return p, ""
 }
@@ -326,7 +433,7 @@ func (s *Server) callTool(ctx context.Context, pair Pair, name string, args map[
 		if _, err := s.findVault(ctx, vname, pair); err != nil {
 			return nil, err
 		}
-		limit := 20
+		limit := defaultActivity
 		if n, ok := asInt(args["limit"]); ok {
 			limit = n
 		}
@@ -450,6 +557,8 @@ func (s *Server) viewOf(v VaultInfo, showNames, full bool) VaultInfo {
 		}
 	}
 	now := s.clock.Now()
+	// The engine's slice is not written to: calls run side by side.
+	out.Accounts = append([]Account(nil), v.Accounts...)
 	for i := range out.Accounts {
 		if out.Accounts[i].LastSeenAgo == "" {
 			out.Accounts[i].LastSeenAgo = ago(now, out.Accounts[i].LastSeen)
@@ -514,6 +623,16 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 		}
 	}
 
+	gate, pausedUntil, done := s.beginPrompt(pair)
+	switch gate {
+	case "busy":
+		return unlockJSON{Vault: name, Result: gate, Message: busyMessage}, nil
+	case "paused":
+		return unlockJSON{Vault: name, Result: gate, Until: pausedUntil, Message: pausedMessage()}, nil
+	}
+	outcome := ""
+	defer func() { done(outcome) }()
+
 	wctx, cancel := context.WithTimeout(ctx, s.wait)
 	defer cancel()
 	// Before Touch ID the state key may not be in memory, so the pairing
@@ -550,8 +669,12 @@ func (s *Server) unlock(ctx context.Context, pair Pair, name, why string, minute
 			return unlockJSON{}, fmt.Errorf("the vault couldn't open: %w", err)
 		}
 	}
+	if result == "" {
+		result = "unlocked"
+	}
+	outcome = result
 	switch result {
-	case "unlocked", "":
+	case "unlocked":
 		return unlockJSON{Vault: name, Result: "unlocked", Until: res.Until, Message: "unlocked; it locks by itself at until"}, nil
 	case "extended":
 		msg := "extended; it locks by itself at until"
@@ -611,7 +734,10 @@ func mostTime(own time.Duration) string {
 // checkedReason is the app's words made safe to quote, or an error when
 // they read like prompt text or name another paired app.
 func (s *Server) checkedReason(pair Pair, why string) (string, error) {
-	clean := cleanReason(why)
+	clean, err := cleanReason(why)
+	if err != nil {
+		return "", err
+	}
 	var others []string
 	for _, n := range s.pairings.Names() {
 		if nameKey(n) != nameKey(pair.Name) {
@@ -647,13 +773,22 @@ func (s *Server) addRule(ctx context.Context, pair Pair, name, host, why string,
 	if v.State != "open" {
 		return ruleJSON{Vault: name, Host: host, Result: "locked", Message: "the vault is locked; use unlock_vault first"}, nil
 	}
+	gate, pausedUntil, done := s.beginPrompt(pair)
+	switch gate {
+	case "busy":
+		return ruleJSON{Vault: name, Host: host, Result: gate, Message: busyMessage}, nil
+	case "paused":
+		return ruleJSON{Vault: name, Host: host, Result: gate, Until: pausedUntil, Message: pausedMessage()}, nil
+	}
+	out := ruleJSON{Vault: name, Host: host}
+	defer func() { done(out.Result) }()
+
 	wctx, cancel := context.WithTimeout(ctx, s.wait)
 	defer cancel()
 	// An app unpaired while the prompt is up gets nothing.
 	wctx = statemac.WithGate(wctx, func() error { return s.pairings.Confirm(pair.ID) })
 	d := time.Duration(minutes) * time.Minute
 	res, err := s.engine.AddRule(wctx, name, RuleRequest{Host: host, For: d, App: pair.Name, Reason: clean})
-	out := ruleJSON{Vault: name, Host: host}
 	switch {
 	case err == nil:
 		out.Host, out.Until = res.Host, res.Until

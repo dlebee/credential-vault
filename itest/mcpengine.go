@@ -184,30 +184,21 @@ func (m *MCPEngine) Lock(_ context.Context, vault string) error {
 	return nil
 }
 
-// Activity implements mcp.Engine.
+// Activity implements mcp.Engine. What a paired app may see of the audit
+// log is decided in one place, mcp.FilterActivity.
 func (m *MCPEngine) Activity(_ context.Context, vault string, limit int) ([]mcp.ActivityEntry, error) {
+	// Audit returns newest first, which is what the tool promises.
 	entries, err := m.eng.Audit(vault, audit.Filter{})
 	if err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 20
-	}
-	out := make([]mcp.ActivityEntry, 0, limit)
-	// Audit returns newest first, which is what the tool promises.
-	for _, e := range entries {
-		if len(out) >= limit {
-			break
-		}
-		out = append(out, mcp.ActivityEntry{
-			Time:   e.Time,
-			Event:  e.Kind,
-			Actor:  e.Plugin,
-			Result: "ok",
-			Detail: e.Fields,
-		})
-	}
-	return out, nil
+	return mcp.FilterActivity(entries, limit), nil
+}
+
+// Audit implements mcp.Engine. An entry that cannot be written does not
+// fail the call it is about.
+func (m *MCPEngine) Audit(vault, kind string, fields map[string]string) {
+	_ = m.eng.AuditNote(vault, kind, fields)
 }
 
 func (m *MCPEngine) info(v engine.Vault) mcp.VaultInfo {

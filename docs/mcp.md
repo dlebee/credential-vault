@@ -49,10 +49,10 @@ Every MCP request is authenticated, over either transport. Until the engine acce
 |---|---|---|
 | `list_vaults` | none | For each vault: name, `open`/`locked`, `openUntil`, `minutesLeft`, `windowMinutes`, memory, CPUs, plugins, network rule count, git hosts, Kubernetes contexts, the stand-in kubeconfig **path**, `accounts` (identity card), `canUnlock`, `canLock` |
 | `describe_vault` | `vault` | The same for one vault, plus its network rules (host, why, from which plugin) and git setup (SSH, HTTPS, global or folders, hosts with preset, push switch and Azure DevOps orgs) |
-| `get_vault_activity` | `vault`, `limit` 1-50 (default 20) | Recent audit entries for the vault, filtered by an allow-list: unlocks (who asked, via, reason, window, until), locks, create and settings changes, plugin events, identity changes, refused network connections. Never commands, output, errors, repo paths or byte counts |
+| `get_vault_activity` | `vault`, `limit` 1-50 (default 20) | Recent audit entries for the vault, newest first, filtered by an allow-list ([below](#what-get_vault_activity-returns)). Never commands, output, errors, repo paths or byte counts, and nothing a plugin wrote about itself |
 | `whoami` | none | The pairing's name, scope, `canUnlock`, `canLock`, `pairedAt`, and `promptSays`, the exact template of the unlock prompt |
 | `unlock_vault` | `vault`, `reason` (≤ 300 characters), `minutes` (optional, 1-1440, can only shorten), `extend` (optional, default false) | `{"vault","result","until","message","kubeconfig"}` where `result` is `unlocked`, `extended`, `already-open`, `denied`, `timeout`, `cancelled`, `busy` or `paused` |
-| `add_temporary_rule` | `vault`, `host` (a name, or name:port), `minutes` (1-1440), `reason` (≤ 300 characters) | `{"vault","host","result","until","message"}` where `result` is `allowed`, `already-allowed`, `locked`, `blocked`, `denied`, `timeout` or `cancelled`. Asks for approval; the rule ends by itself and its connections are closed |
+| `add_temporary_rule` | `vault`, `host` (a name, or name:port), `minutes` (1-1440), `reason` (≤ 300 characters) | `{"vault","host","result","until","message"}` where `result` is `allowed`, `already-allowed`, `locked`, `blocked`, `denied`, `timeout`, `cancelled`, `busy` or `paused`. Asks for approval; the rule ends by itself and its connections are closed |
 | `remove_temporary_rule` | `vault`, `host` | `{"vault","host","result","message"}` where `result` is `removed`, `no-rule` or `locked`. Only rules the same pairing name asked for. No approval |
 | `lock_vault` | `vault` | `{"vault","result":"locked"}` or `already-locked`. No Touch ID |
 
@@ -60,6 +60,27 @@ Every MCP request is authenticated, over either transport. Until the engine acce
 - A vault that doesn't exist and one outside the pairing's scope get the same answer (`no vault "x" for Claude`). Every pairing sees every vault today; per-vault scoping is in the record (`vaults`) but not in the app yet.
 - Read tools carry `readOnlyHint: true`. `unlock_vault`, `lock_vault`, `add_temporary_rule` and `remove_temporary_rule` carry `readOnlyHint: false, destructiveHint: false, idempotentHint: true`.
 - **Not exposed:** running commands, shells, reading credentials or kubeconfig contents, sign-ins, any setting (window, size, permanent rules, git, plugins), create, destroy, recover, reset.
+
+### What get_vault_activity returns
+
+Each entry is `{"time", "event", "plugin", "detail"}`. Only the kinds in this table are returned, and of each only the fields listed; every other kind and field is left out. The list is in one place, `activityKinds` in `core/mcp/activity.go`, and every engine adapter returns what `mcp.FilterActivity` gives it.
+
+| `event` | `plugin` | `detail` fields |
+|---|---|---|
+| `vault.created`, `vault.configured` | | `memoryMB`, `cpus`, `for` (the unlock window) |
+| `vault.unlocked`, `vault.kept-open` | | `for`, `reason` (the approval text: for an app's request it names the app and quotes its cleaned reason) |
+| `vault.window-shortened` | | `for` |
+| `vault.locked` | | `cause` |
+| `vault.unlock-failed` | | `stage` |
+| `vault.shells` | | `allow` |
+| `vault.recovered`, `vault.stopped`, `engine.locked` | | none |
+| `plugin.install`, `plugin.update`, `plugin.remove` | the plugin id | `version` |
+| `rules.add` | | `host`, `until` |
+| `rules.delete`, `rules.expire`, `rules.block`, `rules.unblock` | | `host` |
+| `rules.ask` | the plugin id | `host` |
+| `egress.refused` | the plugin id | `dst_host`, `dst_port` |
+
+Not returned: what a plugin records about itself (`plugin.event.*` and every other `plugin.*` kind), commands and their results (`integration.call`), allowed connections, channels, exports, secrets asked for, shells, files linked on the Mac, the app's own record of MCP calls (`mcp.*`), refused or trusted files (`state.*`), a rule's reason or the plugin daemon that asked for it, labels, error text, and any kind added later until it is put in the list.
 
 ### The identity card ("Signs in as")
 
@@ -84,11 +105,25 @@ macOS supplies "credential-vault is trying to" and the second line. The app can'
 
 Wording: "because Claude asked" is accurate. The vault opens for every tool on the Mac (the stand-in kubeconfig, git), not only for Claude. The words live in `src/cmd/cv/mcpwords.go` (`mcpUnlockReason`, `mcpAskingLine`, `pairReason`).
 
-**The reason is cleaned** before it's shown or audited: control, format (bidi, zero-width), private-use and surrogate characters and line breaks become spaces; double quotes of any kind become `'`, so it can't close ours; whitespace is collapsed; leading punctuation and a trailing period are trimmed; it is cut to 100 characters at a word, ending with "…". It is **refused before any prompt** if it contains `is trying to`, `Touch ID`, `credential-vault`, `allow this` or `asked:`, or names another paired client.
+**The reason is cleaned** before it's shown or audited (`cleanReason` in `core/mcp/words.go`):
+
+- Every character is put in one form first (Unicode NFKC), so a full-width or other compatibility letter is the plain letter.
+- What shows as nothing is left out: combining and enclosing marks that did not join a letter, format characters (bidi, zero-width, variation selectors, tags) and filler characters. Control, private-use and surrogate characters, line breaks and every kind of space become one space.
+- Every kind of quotation mark becomes `'`: the Unicode opening and closing quotes, single and double, low quotes, primes, backticks, corner brackets and the modifier letters that look like them. Two or more in a row become one, so two apostrophes can't read as a double quote and nothing can close ours.
+- Letters must be plain Latin letters, with or without accents, and digits 0-9. **A reason with a letter or digit from any other script is refused**, not changed: a look-alike could spell prompt text. Dashes become `-`; other symbols become a space.
+- Whitespace is collapsed; leading punctuation and a trailing period are trimmed; it is cut to 100 characters at a word, ending with "…".
+
+It is then **refused before any prompt** if it contains `is trying to`, `Touch ID`, `credential-vault`, `allow this` or `asked:`, or names another paired app. The check ignores case, accents, punctuation and spacing, so `TouchID`, `touch-id` and `T o u c h I D` are the same phrase.
 
 **Waiting:** the tool waits up to **60 s** (`unlockWait` in `mcp.go`) for a touch. Then the prompt is withdrawn (`LAContext.invalidate()`, through `cv_enclave_cancel`), and the result is `timeout`. If the client sends `notifications/cancelled` or disconnects, the prompt is withdrawn and the result is `cancelled`. If the client sent a `progressToken`, the server sends `notifications/progress` every 10 s while it waits.
 
-**Limits:** one MCP prompt at a time (`busy`). Three `denied` or `timeout` results in a row pause that client's unlock requests for 10 minutes (`paused`, no prompt, audited as `mcp.paused`). An open vault answers `already-open` with no prompt.
+**Limits** (`core/mcp/limits.go`), for each pairing on its own:
+
+- One approval prompt at a time. While one of a pairing's requests (`unlock_vault`, with or without `extend`, or `add_temporary_rule`) waits for the person, its next one answers `busy` and shows nothing, on the same connection or another. Another pairing's request is not held up.
+- Three `denied`, `timeout` or `cancelled` results in a row pause the pairing's requests for 10 minutes: they answer `paused` with `until`, show no prompt, and the pause is audited as `mcp.paused`. An approval starts the count again. A prompt the app withdrew counts like a no, so an app can't show prompts without end by cancelling each one. Reading, `lock_vault` and `remove_temporary_rule` still work while paused. The pause is kept in memory: restarting the app ends it.
+- At most 8 tool calls in progress on one connection; one more is answered with an error.
+- One message is at most 1 MiB. A longer one ends the connection.
+- An open vault answers `already-open` with no prompt.
 
 **A vault that is already open:** the answer has `timeLeft` and, when `minutes` was given, `coversRequest`: whether the time left is enough for them. Nothing is extended. If it is not enough, the app may call again with `extend: true`, which always asks for approval ("keep vault “dev” open for 5 minutes from now because Claude asked: …"). The time counts from the approval, never shortens what is left, and is at most the vault's own window. Declined or unanswered, the vault keeps the time it had. If the vault locked before the answer, the result is `locked`. When the time left already covers the request, `extend` asks nothing.
 
@@ -99,18 +134,18 @@ Wording: "because Claude asked" is accurate. The vault opens for every tool on t
 
 ## Audit
 
-Every call is in the hash-chained `~/.cv/audit.log`, actor `agent:<paired name>`:
+The server records what paired apps do in the hash-chained audit log, with the pairing's id (`pair`) and name (`app`) on every entry. An entry about a vault that exists is in that vault's log; every other one is in the installation's log.
 
-| Event | When | Detail |
+| Event | When | Fields |
 |---|---|---|
-| `mcp.pair` (actor `you`) | pairing; `denied` without a touch | client, pair id, key fingerprint, what it may do |
-| `mcp.revoke` (actor `you`) | Revoke | client, pair id |
-| `mcp.connect` | `initialize` | pair id, the client's own `clientInfo`, peer pid |
-| `mcp.call` | each read tool, and refused unlock/lock calls | tool, vault; `refused` with the reason. Repeats of the same read by the same client within 60 s are merged: the next entry carries `repeats` |
-| `mcp.refused` (actor `unknown`) | unknown token | peer pid |
-| `vault.unlock` | every unlock ask | `asked by`, `pair`, `via: mcp`, `reason` (cleaned), `window`, `until`; result `ok`, `denied`, `withdrawn` (timeout or cancel) or `error` (refused before a prompt) |
-| `vault.lock` | `lock_vault` | `locked by Claude (MCP); vault powered off` |
-| `mcp.paused` | the third failure in a row | until |
+| `mcp.connect` | `initialize` | `pair`, `app`, `client` (the app's own `clientInfo`, cleaned like a reason), `pid` (the process on the other end of the app socket, which is the launcher the app started) |
+| `mcp.call` | every tool call | `pair`, `app`, `tool`, `result`: the tool's own result (`unlocked`, `denied`, `busy`, `locked`, …), `ok` for a read, or `refused` when the call was an error. `vault` when the name is not a vault that exists. No other argument is recorded: an app's reason is only in the engine's own unlock and rule entries, cleaned. The same read by the same pairing with the same result within 60 s is not recorded again: the next entry carries `repeats` |
+| `mcp.refused` | a connection with a pairing code nobody has | `pid` |
+| `mcp.paused` | the third request in a row that was not approved | `pair`, `app`, `until` |
+| `vault.unlocked`, `vault.kept-open` | an approved unlock or extension | `for`, `reason`: the approval text, which names the app and quotes its cleaned reason |
+| `approval.refused` | an unlock or extension the person declined or left unanswered | `action`, `result` |
+| `rules.add`, `rules.delete` | a temporary rule added or removed | `host`, `until`, `app`, `reason` (cleaned) |
+| `vault.locked` | `lock_vault` | `cause`. The `mcp.call` entry beside it, with `tool: lock_vault`, says which app locked it |
 
 ## Threats
 
@@ -118,12 +153,12 @@ Every call is in the hash-chained `~/.cv/audit.log`, actor `agent:<paired name>`
 |---|---|---|---|
 | T1 | A paired app unlocks without you | Every unlock is a fresh Touch ID on the vault's key (reuse 0) | none: this is the one rule |
 | T2 | Paired app B shows up as "Claude" in the prompt | The name comes from the pairing the code maps to; there's no name argument; `clientInfo` is never used; names are unique ASCII; a reason can't contain prompt phrases or another client's name | Whoever holds Claude's code **is** Claude (T3) |
-| T3 | Same-user malware reads Claude's token file and asks as Claude | You still have to touch. The app's line, the audit, `lastClientInfo` and the peer pid show it. Three denials pause the client, and only one prompt shows at a time | Binding a pairing to the client's code signature: future work ([known-risks R7](known-risks.md)) |
+| T3 | Same-user malware reads Claude's token file and asks as Claude | You still have to touch. The app's line, the audit, `lastClientInfo` and the peer pid show it. Three denials pause the pairing, and it has only one prompt at a time | Binding a pairing to the client's code signature: future work ([known-risks R7](known-risks.md)) |
 | T4 | Malware edits `pairs.json` or `settings.json` to add itself or turn MCP on | Each pairing and "MCP on" carries a MAC made with a key only Touch ID unwraps; a record without a matching MAC is refused and audited. Only token hashes are stored | Before the first Touch ID after the app starts the MAC can't be checked yet: the forged pairing can read and ask, and the unlock is refused right after the touch, before the vault starts. A saved older copy can be restored ([known-risks R8](known-risks.md)) |
 | T5 | The reason misleads you (bidi, newlines, fake quotes, "Touch ID to allow this") | Cleaning and refusal above; the reason is quoted as the app's words, 100 characters max | A persuasive but false reason. "The user taps on purpose" is out of scope |
-| T6 | Prompt fatigue | One prompt at a time; three no's → 10 min pause | |
-| T7 | Data leaks through read tools | Allow-listed fields; no commands, output, tokens or kubeconfig contents; out of scope looks like absent | Account names are personal data, readable by any paired app ([known-risks R9](known-risks.md)) |
+| T6 | Prompt fatigue | One prompt at a time for each pairing; three no's in a row → 10 min pause | Several pairings can each show a prompt, one after the other |
+| T7 | Data leaks through read tools | Allow-listed kinds and fields, in one place for every adapter; no commands, output, tokens or kubeconfig contents; out of scope looks like absent | Account names are personal data, readable by any paired app ([known-risks R9](known-risks.md)) |
 | T8 | An unlock opens the vault for everything on the Mac | The prompt says "unlock … because Claude asked", not "let Claude use"; windows are short | The stand-in model ([threat model](threat-model.md)) |
 | T9 | `lock_vault` as a nuisance | Audited; Revoke | |
 | T10 | The code leaks | It's never returned by a tool, so it doesn't reach a model's transcript. It's in the app's config (`~/.claude.json`) and the shell history of the add command | Whoever has it can list vaults and ask; every unlock still needs your touch. Unpair takes it back |
-| T11 | Guessing tokens on the socket | 256-bit tokens; after 20 wrong ones, one try per 3 s | |
+| T11 | Guessing tokens on the socket | 256-bit tokens. A connection with a wrong code gets one answer and is closed, after at most 64 KiB is read from it, and is audited as `mcp.refused`. After 20 wrong codes, one code is checked every 3 s, right or wrong, until 10 minutes pass without a wrong one; a connection that would wait more than 30 s is refused unchecked. The app socket serves at most 128 connections at once and closes an MCP connection that sends nothing for 15 minutes (the launcher connects again on the next request) | While codes are being guessed, a real app's first request can wait up to 30 s |

@@ -1,10 +1,14 @@
 package mcp
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -78,21 +82,101 @@ func enableReason() string {
 	return "turn MCP on"
 }
 
-// cleanReason makes a client's words safe to show inside quotes.
-func cleanReason(s string) string {
+// errReasonLetters refuses a reason with letters the prompt could not show
+// plainly. A look-alike letter from another script could spell prompt text
+// the phrase check would miss.
+var errReasonLetters = errors.New("the reason can only use plain letters (a-z), digits and common punctuation: say what you will do, e.g. \"run kubectl get pods\"")
+
+// quoteLike are characters that read as a quotation mark and are not in
+// the Unicode initial- or final-quote categories.
+var quoteLike = map[rune]bool{
+	'"': true, '`': true, '\u00b4': true, '\u02b9': true, '\u02ba': true, '\u02bb': true, '\u02bc': true,
+	'\u02bd': true, '\u02c8': true, '\u02ca': true, '\u02cb': true, '\u02dd': true, '\u02ee': true,
+	'\u02f4': true, '\u02f5': true, '\u02f6': true, '\u05f3': true, '\u05f4': true, '\u201a': true,
+	'\u201e': true, '\u2032': true, '\u2033': true, '\u2034': true, '\u2035': true, '\u2036': true,
+	'\u2037': true, '\u2057': true, '\u275b': true, '\u275c': true, '\u275d': true, '\u275e': true,
+	'\u275f': true, '\u2760': true, '\u276e': true, '\u276f': true, '\u2e42': true, '\u3003': true,
+	'\u300c': true, '\u300d': true, '\u300e': true, '\u300f': true, '\u301d': true, '\u301e': true,
+	'\u301f': true, '\ua78b': true, '\ua78c': true, '\ufe41': true, '\ufe42': true, '\ufe43': true,
+	'\ufe44': true, '\uff02': true, '\uff07': true, '\uff40': true, '\uff62': true, '\uff63': true,
+}
+
+// fillers are code points that show as nothing but are not marks or
+// format characters.
+var fillers = map[rune]bool{'\u115f': true, '\u1160': true, '\u2800': true, '\u3164': true, '\uffa0': true}
+
+// plainLatin are Latin letters with no decomposition that still read as
+// themselves, and what the phrase check reads them as.
+var plainLatin = map[rune]string{
+	'ß': "ss", 'ẞ': "ss", 'æ': "ae", 'Æ': "ae", 'œ': "oe", 'Œ': "oe", 'ø': "o", 'Ø': "o",
+	'đ': "d", 'Đ': "d", 'ð': "d", 'Ð': "d", 'ł': "l", 'Ł': "l", 'þ': "th", 'Þ': "th", 'ħ': "h", 'Ħ': "h",
+}
+
+// asciiOf is what the phrase check reads a letter or digit as: itself in
+// lower case for a-z and 0-9, the base letter of an accented Latin letter,
+// and "" for anything else.
+func asciiOf(r rune) string {
+	if r < utf8.RuneSelf {
+		if r >= 'A' && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			return string(r)
+		}
+		return ""
+	}
+	if s, ok := plainLatin[r]; ok {
+		return s
+	}
+	if !unicode.Is(unicode.Latin, r) {
+		return ""
+	}
 	var b strings.Builder
-	for _, r := range s {
+	for _, d := range norm.NFKD.String(string(r)) {
 		switch {
-		case r == '“' || r == '”' || r == '"' || r == '„' || r == '‟' || r == '«' || r == '»' || r == '＂':
-			b.WriteRune('\'')
-		case unicode.Is(unicode.Cc, r), unicode.Is(unicode.Cf, r), unicode.Is(unicode.Co, r), unicode.Is(unicode.Cs, r),
-			unicode.Is(unicode.Zl, r), unicode.Is(unicode.Zp, r), r == unicode.ReplacementChar:
-			b.WriteRune(' ')
+		case unicode.In(d, unicode.Mn, unicode.Me, unicode.Mc):
+		case d < utf8.RuneSelf && asciiOf(d) != "":
+			b.WriteString(asciiOf(d))
 		default:
+			return ""
+		}
+	}
+	return b.String()
+}
+
+// cleanReason makes a client's words safe to show inside quotes: one
+// form for each character, nothing invisible, every kind of quotation
+// mark a plain apostrophe, and only plain Latin letters. Words in another
+// script are refused, not changed.
+func cleanReason(s string) (string, error) {
+	var b strings.Builder
+	for _, r := range norm.NFKC.String(s) {
+		switch {
+		case quoteLike[r], unicode.In(r, unicode.Pi, unicode.Pf):
+			b.WriteRune('\'')
+		case fillers[r], unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc, unicode.Cf):
+			// Shows as nothing: left out.
+		case unicode.In(r, unicode.Cc, unicode.Co, unicode.Cs, unicode.Z), r == unicode.ReplacementChar:
+			b.WriteRune(' ')
+		case unicode.IsLetter(r), unicode.IsNumber(r):
+			if asciiOf(r) == "" {
+				return "", errReasonLetters
+			}
 			b.WriteRune(r)
+		case unicode.Is(unicode.Pd, r):
+			b.WriteRune('-')
+		case r > ' ' && r < 0x7f:
+			b.WriteRune(r)
+		default:
+			// Other symbols and punctuation.
+			b.WriteRune(' ')
 		}
 	}
 	out := strings.Join(strings.Fields(b.String()), " ")
+	// Two apostrophes side by side read as one double quote.
+	for strings.Contains(out, "''") {
+		out = strings.ReplaceAll(out, "''", "'")
+	}
 	out = strings.TrimLeft(out, ".,;:'- ")
 	out = strings.TrimRight(out, ". ")
 	if rs := []rune(out); len(rs) > reasonMaxRune {
@@ -102,7 +186,7 @@ func cleanReason(s string) string {
 		}
 		out = strings.TrimRight(cut, ".,;: ") + "…"
 	}
-	return out
+	return out, nil
 }
 
 var reservedNames = []string{"you", "credential-vault", "the credential-vault app", "macos", "system", "apple", "touch id", "administrator"}
@@ -128,16 +212,63 @@ func cleanAppName(s string) (string, error) {
 
 func nameKey(n string) string { return strings.ToLower(strings.Join(strings.Fields(n), " ")) }
 
-// reasonProblem refuses a reason that reads like prompt text.
+// cleanClientInfo is what an app calls itself, made safe to show and to
+// record. Letters cleanReason refuses are left out.
+func cleanClientInfo(s string) string {
+	out, err := cleanReason(s)
+	if err != nil {
+		plain := strings.Map(func(r rune) rune {
+			if r >= ' ' && r < 0x7f {
+				return r
+			}
+			return ' '
+		}, s)
+		out, _ = cleanReason(plain)
+	}
+	return out
+}
+
+// reasonForms are a cleaned reason as the phrase check reads it: spaced
+// is lower-case a-z, 0-9 and ':' with single spaces, accents removed;
+// squeezed is the same with only the letters and digits.
+func reasonForms(clean string) (spaced, squeezed string) {
+	var sp, sq strings.Builder
+	for _, r := range clean {
+		a := asciiOf(r)
+		switch {
+		case a != "":
+			sp.WriteString(a)
+			sq.WriteString(a)
+		case r == ':':
+			sp.WriteString(" : ")
+		default:
+			sp.WriteByte(' ')
+		}
+	}
+	return strings.Join(strings.Fields(sp.String()), " "), sq.String()
+}
+
+// reasonProblem refuses a reason that reads like prompt text. Letter
+// case, accents, punctuation and spacing do not hide a phrase.
 func reasonProblem(clean string, others []string) string {
-	low := strings.ToLower(clean)
-	for _, bad := range []string{"is trying to", "touch id", "credential-vault", "allow this", "asked:"} {
-		if strings.Contains(low, bad) {
+	spaced, squeezed := reasonForms(clean)
+	has := func(phrase string) bool {
+		sp, sq := reasonForms(phrase)
+		if sp == "" {
+			return false
+		}
+		return strings.Contains(spaced, sp) || (len(sq) >= 3 && strings.Contains(squeezed, sq))
+	}
+	for _, bad := range []string{"is trying to", "touch id", "credential-vault", "allow this"} {
+		if has(bad) {
 			return fmt.Sprintf("the reason can't contain %q: say what you will do, e.g. \"run kubectl get pods\"", bad)
 		}
 	}
+	if strings.Contains(spaced, "asked :") {
+		return fmt.Sprintf("the reason can't contain %q: say what you will do, e.g. \"run kubectl get pods\"", "asked:")
+	}
 	for _, n := range others {
-		if n != "" && strings.Contains(low, nameKey(n)) {
+		if n != "" && has(n) {
 			return fmt.Sprintf("the reason can't name another paired app (%q)", n)
 		}
 	}
