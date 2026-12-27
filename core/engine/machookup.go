@@ -33,7 +33,8 @@ import (
 // put back unchanged when the switch goes off.
 //
 // azure-cli: <root>/bin/az becomes a link to the app's helper, and a
-// marked block in ~/.zshrc puts <root>/bin first on PATH (azhookup.go). On
+// marked block in ~/.zshrc puts <root>/bin first on PATH (azhookup.go).
+// That it is on is the app's own record, not the block (azrecord.go). On
 // Windows it is a program first on the system PATH (azhookup_windows.go).
 //
 // wrangler: two environment settings send wrangler to one vault's channel
@@ -100,12 +101,9 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		return e.kubeMacHookup(vault, plugin, home, p.Op, req)
 	}
 	if m.ID == "azure-cli" {
-		if p.Op == "on" && e.azHookupFor(home).state() == "off" {
-			if err := e.approveHookup(ctx, vault, plugin, m, "az", azHookupFile); err != nil {
-				return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
-			}
-		}
-		return e.azMacHookup(ctx, vault, plugin, home, p.Op, req)
+		return e.azMacHookup(ctx, vault, plugin, home, p.Op, req, func() error {
+			return e.approveHookup(ctx, vault, plugin, m, "az", azHookupFile)
+		})
 	}
 	if m.ID == "wrangler" {
 		return e.wranglerMacHookup(ctx, vault, plugin, home, p, req, func() error {

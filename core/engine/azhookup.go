@@ -24,6 +24,10 @@ import (
 // Off: the link and the block are removed, and ~/.zshrc is again exactly
 // what it was. If the app is deleted, the link leads nowhere and the shell
 // goes on to the next az.
+//
+// Whether the switch is on is the app's own record (azrecord.go), never
+// the block: any program can write a block. A block of ours without the
+// record is a leftover and is taken out.
 
 // azHookupFile is what the switch edits, as the approval names it.
 const azHookupFile = "~/.zshrc"
@@ -58,7 +62,8 @@ func (a azHookup) block() rcBlock {
 		line: "export PATH=" + a.pathDir() + `:"$PATH"`}
 }
 
-// state is on when our block is in the person's file, else off.
+// state is on when our block is in the person's file, else off. It says
+// what Terminal will find, not that the switch is on.
 func (a azHookup) state() string { return a.block().state() }
 
 func (a azHookup) on() error {
@@ -108,26 +113,72 @@ func (a azHookup) relink() error {
 	return os.Rename(tmp, a.link)
 }
 
-func (e *Engine) azMacHookup(_ context.Context, vault, plugin, home, op string, req protocol.Request) (json.RawMessage, error) {
+// azMacHookup answers the switch. approve asks the person; it is called
+// before the switch goes from off to on, and at no other time.
+func (e *Engine) azMacHookup(_ context.Context, vault, plugin, home, op string, req protocol.Request, approve func() error) (json.RawMessage, error) {
 	a := e.azHookupFor(home)
+	fail := func(err error) (json.RawMessage, error) {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	azMu.Lock()
+	defer azMu.Unlock()
 	switch op {
 	case "get":
-		if a.state() == "on" {
-			_ = a.relink() // the app may have moved
+		switch e.azRecordState(vault) {
+		case azRecordOn:
+			_ = a.relink()      // the app may have moved
+			_ = a.block().add() // or the block was taken out by hand
+		case azRecordNone:
+			e.azLeftoverOff(vault, plugin, a)
 		}
-	case "on", "off":
-		do := a.on
-		if op == "off" {
-			do = a.off
+	case "on":
+		if e.azRecordState(vault) != azRecordOn {
+			// The prompt is not held under the lock: another vault's tab
+			// may read the switch meanwhile.
+			azMu.Unlock()
+			err := approve()
+			azMu.Lock()
+			if err != nil {
+				return fail(err)
+			}
 		}
-		if err := do(); err != nil {
-			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		if err := a.on(); err != nil {
+			return fail(err)
+		}
+		if e.azRecordState(vault) != azRecordOn {
+			if err := e.writeAZRecord(); err != nil {
+				_ = a.off()
+				return fail(fmt.Errorf("az in Terminal was not switched on: %w", err))
+			}
 		}
 		e.auditHookup(vault, plugin, op, a.profile)
+	case "off":
+		// The record goes first: the switch is off even when the block
+		// cannot be taken out.
+		if err := e.removeAZRecord(); err != nil {
+			return fail(err)
+		}
+		e.auditHookup(vault, plugin, op, a.profile)
+		if err := a.off(); err != nil {
+			return fail(err)
+		}
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "op must be get, on or off")
 	}
-	return marshalResp(req.ID, map[string]any{"state": a.state(), "file": tildePath(a.profile, home)}, 0, "")
+	state := "off"
+	if e.azRecordState(vault) == azRecordOn {
+		state = "on"
+	}
+	return marshalResp(req.ID, map[string]any{"state": state, "file": tildePath(a.profile, home)}, 0, "")
+}
+
+// azLeftoverOff takes out a block of ours that no record stands behind:
+// one left by a version that kept no record, or written by another
+// program. The caller holds azMu.
+func (e *Engine) azLeftoverOff(vault, plugin string, a azHookup) {
+	if a.state() == "on" && a.off() == nil {
+		e.auditHookup(vault, plugin, "off", a.profile)
+	}
 }
 
 // azHookupOffIfLast turns the hookup off when Azure CLI leaves its last
@@ -141,7 +192,12 @@ func (e *Engine) azHookupOffIfLast(vault string) {
 		return
 	}
 	a := e.azHookupFor(home)
-	if a.state() == "on" && a.off() == nil {
+	azMu.Lock()
+	defer azMu.Unlock()
+	if e.azRecordState(vault) == azRecordNone && a.state() == "off" {
+		return
+	}
+	if e.removeAZRecord() == nil && a.off() == nil {
 		e.auditHookup(vault, "azure-cli", "off", a.profile)
 	}
 }

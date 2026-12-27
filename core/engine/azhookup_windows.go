@@ -49,7 +49,9 @@ func (a azHookup) off() error {
 	return nil
 }
 
-func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string, req protocol.Request) (json.RawMessage, error) {
+// azMacHookup answers the switch. approve asks the person; it is called
+// before the switch goes from off to on, and at no other time.
+func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string, req protocol.Request, approve func() error) (json.RawMessage, error) {
 	a := e.azHookupFor(home)
 	fail := func(err error) (json.RawMessage, error) {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
@@ -59,6 +61,9 @@ func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string
 	case "on":
 		if a.state() == "on" {
 			break
+		}
+		if err := approve(); err != nil {
+			return fail(err)
 		}
 		if e.helper == "" || e.azPath == nil {
 			return fail(errors.New("this build of the app has no command-line helper"))
