@@ -21,6 +21,9 @@ That target:
    one `ARCH=arm64` (Apple silicon) or `ARCH=amd64` (Intel) names.
    The app is linked with the SHA-256 of the kernel and initramfs it is
    bundled with (`image-pins.sh`, `apps/bootsum`) and boots no others.
+   It is also linked with one SHA-256 over every file of `ui/dist`
+   (`page-pin.sh`): at start it reads its pages once, checks them and
+   serves only what it checked.
 5. Assembles `out/Credential Vault.app`:
    - `Contents/MacOS/CredentialVault` — the app
    - `Contents/MacOS/cv` — the helper the Claude Desktop extension runs
@@ -36,7 +39,9 @@ That target:
 8. `check-imagepins.sh`: the app binary carries the digests of the
    kernel and initramfs in `Contents/Resources/images`. Without them the
    app would refuse to start a vault.
-9. `check-entitlements.sh`: `codesign -d --entitlements -` on each
+9. `check-pagepin.sh`: the app binary carries the digest of
+   `Contents/Resources/ui`. Without it the app would refuse to start.
+10. `check-entitlements.sh`: `codesign -d --entitlements -` on each
    binary and the bundle. Fails if `keychain-access-groups` is present.
    This check does not run the binaries.
 
