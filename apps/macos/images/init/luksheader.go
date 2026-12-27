@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
+	"strings"
 )
 
 // The LUKS2 header is not authenticated: whoever can write the disk image
@@ -32,7 +34,58 @@ const (
 	luksBinSize    = 4096
 	luksMaxDataOff = 64 << 20
 	vaultCipher    = "aes-xts-plain64"
+	// maxKeyArea bounds the keyslot's stored key, which init reads into
+	// memory. A vault's is 258048 bytes (a 512-bit key in 4000 stripes),
+	// or half that for a 256-bit key.
+	maxKeyArea = 1 << 20
+	// maxArgonKiB bounds the memory an argon2 key stretch may ask for,
+	// whatever the vault's size. See argonLimitKiB for the other bound.
+	maxArgonKiB = 1 << 20
 )
+
+// guestMemKiB reports the vault's memory in KiB, or 0 when it cannot be
+// read. A variable for the tests.
+var guestMemKiB = func() uint64 {
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	return memTotalKiB(raw)
+}
+
+// memTotalKiB reads the MemTotal line of /proc/meminfo.
+func memTotalKiB(meminfo []byte) uint64 {
+	for _, line := range strings.Split(string(meminfo), "\n") {
+		rest, ok := strings.CutPrefix(line, "MemTotal:")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(rest)
+		if len(f) == 0 {
+			return 0
+		}
+		n, err := strconv.ParseUint(f[0], 10, 64)
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	return 0
+}
+
+// argonLimitKiB is the most memory a header's argon2 key stretch may
+// name in a vault with memKiB of memory: three quarters of it, and never
+// more than maxArgonKiB. The stretch runs in cryptsetup, which the
+// kernel ends when the memory runs out; the bound keeps a header from
+// taking the vault down with it. The earlier app let cryptsetup choose,
+// which is at most half the memory of the vault that formatted the disk
+// and at most 1 GiB, so a disk it made opens in a vault of the same size.
+func argonLimitKiB(memKiB uint64) uint64 {
+	if memKiB == 0 {
+		return maxArgonKiB
+	}
+	return min(memKiB/4*3, maxArgonKiB)
+}
 
 var (
 	luksMagic1 = []byte{'L', 'U', 'K', 'S', 0xba, 0xbe}
@@ -298,7 +351,10 @@ func checkMeta(area []byte, hdrSize uint64) (luksLayout, error) {
 	if lay.dataOffset%4096 != 0 || lay.dataOffset > luksMaxDataOff {
 		return lay, fmt.Errorf("segment offset %d", lay.dataOffset)
 	}
-	if lay.areaOffset < 2*hdrSize || lay.areaSize == 0 || lay.areaSize > luksMaxDataOff || lay.areaOffset+lay.areaSize > lay.dataOffset {
+	if lay.areaSize > maxKeyArea {
+		return lay, fmt.Errorf("keyslot area of %d bytes is larger than a vault's", lay.areaSize)
+	}
+	if lay.areaOffset < 2*hdrSize || lay.areaSize == 0 || lay.areaOffset > luksMaxDataOff || lay.areaOffset+lay.areaSize > lay.dataOffset {
 		return lay, errors.New("keyslot area is outside the header")
 	}
 
@@ -382,7 +438,7 @@ func checkKDF(kdf map[string]any) error {
 		if n, err := integer(kdf["time"]); err != nil || n == 0 || n > 64 {
 			return errors.New("keyslot kdf time")
 		}
-		if n, err := integer(kdf["memory"]); err != nil || n == 0 || n > 1<<20 {
+		if n, err := integer(kdf["memory"]); err != nil || n == 0 || n > argonLimitKiB(guestMemKiB()) {
 			return errors.New("keyslot kdf memory")
 		}
 		if n, err := integer(kdf["cpus"]); err != nil || n == 0 || n > 64 {

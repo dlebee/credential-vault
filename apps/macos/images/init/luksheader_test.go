@@ -98,6 +98,7 @@ func TestCheckMetaRefusesWhatAVaultDoesNotWrite(t *testing.T) {
 		{"digest of nothing", `"keyslots":["0"],"segments":["0"]`, `"keyslots":[],"segments":["0"]`, "digest does not join"},
 		{"an unknown part", `"tokens":{}`, `"tokens":{},"extra":{}`, `unexpected field "extra"`},
 		{"an unknown keyslot field", `"kdf":{"type":"pbkdf2"`, `"mode":"x","kdf":{"type":"pbkdf2"`, `unexpected field "mode"`},
+		{"a stored key far larger than a vault's", `"offset":"32768","size":"258048"`, `"offset":"32768","size":"16744448"`, "larger than a vault's"},
 		{"a key stretch that eats the memory", `"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,`, `"kdf":{"type":"argon2id","time":4,"memory":8388608,"cpus":4,`, "kdf memory"},
 		// Two readers must not each believe a different value.
 		{"a field given twice", `"iv_tweak":"0","encryption":"aes-xts-plain64"`, `"iv_tweak":"0","encryption":"cipher_null-ecb","encryption":"aes-xts-plain64"`, "given twice"},
@@ -294,5 +295,60 @@ func TestHasExt4(t *testing.T) {
 	}
 	if hasExt4(bytes.NewReader(img[:1000])) {
 		t.Fatal("short device has a filesystem")
+	}
+}
+
+// A header may not name more memory for its key stretch than the vault
+// can give, and never more than a vault's own stored key to read.
+func TestHeaderCannotAskForTheVaultsMemory(t *testing.T) {
+	defer func(f func() uint64) { guestMemKiB = f }(guestMemKiB)
+	argon := func(kib string) string {
+		return strings.Replace(vaultMeta, `"kdf":{"type":"pbkdf2","hash":"sha256","iterations":1000,`, `"kdf":{"type":"argon2id","time":4,"memory":`+kib+`,"cpus":4,`, 1)
+	}
+	for _, tc := range []struct {
+		name   string
+		memKiB uint64
+		ask    string
+		ok     bool
+	}{
+		// What the earlier app's format chose in a vault of the default
+		// size, opened in one: at most half its memory.
+		{"an earlier disk in a default vault", 2 * 1024 * 1024, "1048576", true},
+		{"an earlier disk made in a small vault", 500 * 1024, "250000", true},
+		{"more than a small vault has", 500 * 1024, "1048576", false},
+		{"nearly all of a small vault", 500 * 1024, "480000", false},
+		{"more than any vault may use", 32 * 1024 * 1024, "1048577", false},
+		{"memory unknown", 0, "1048576", true},
+		{"memory unknown, too much", 0, "1048577", false},
+	} {
+		guestMemKiB = func() uint64 { return tc.memKiB }
+		_, err := checkMeta([]byte(argon(tc.ask)), hdr16k)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "kdf memory") {
+			t.Errorf("%s: refused for another reason: %v", tc.name, err)
+		}
+	}
+
+	// The stored key of a vault's own format, with either key size, and
+	// the largest one read.
+	guestMemKiB = func() uint64 { return 0 }
+	for size, ok := range map[string]bool{"258048": true, "131072": true, "1048576": true, "1052672": false} {
+		meta := strings.Replace(vaultMeta, `"offset":"32768","size":"258048"`, `"offset":"32768","size":"`+size+`"`, 1)
+		if _, err := checkMeta([]byte(meta), hdr16k); (err == nil) != ok {
+			t.Errorf("stored key of %s bytes: %v", size, err)
+		}
+	}
+}
+
+func TestMemTotal(t *testing.T) {
+	if got := memTotalKiB([]byte("MemFree:  12 kB\nMemTotal:        2014436 kB\nMemAvailable: 1 kB\n")); got != 2014436 {
+		t.Fatal(got)
+	}
+	for _, bad := range []string{"", "MemTotal:\n", "MemTotal: lots kB\n", "Other: 5 kB\n"} {
+		if got := memTotalKiB([]byte(bad)); got != 0 {
+			t.Errorf("%q: %d", bad, got)
+		}
 	}
 }
