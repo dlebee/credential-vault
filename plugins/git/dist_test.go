@@ -26,7 +26,7 @@ func TestSourceManifestParses(t *testing.T) {
 		t.Fatalf("manifest %+v", m)
 	}
 	// Git sends gitConfig, which apps before 0.9.0 do not have.
-	if m.Version != "0.2.0" || m.MinApp != "0.9.0" {
+	if m.Version != "0.2.1" || m.MinApp != "0.9.0" {
 		t.Fatalf("version %q minApp %q", m.Version, m.MinApp)
 	}
 }

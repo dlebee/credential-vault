@@ -30,6 +30,14 @@ Token sources:
 
 The proxy requires `X-CV-Token` (the local channel token written into the export). It drops incoming `Authorization` and `Cookie`, adds the host token only for a matching host, maps upstream 401 to 403, and refuses receive-pack unless that host allows push.
 
+Git LFS: a host's answer to `info/lfs/objects/batch` names the follow-up requests, and some hosts (Gitea, Forgejo, GitLab) put a credential in each one, sometimes the very `Authorization` the proxy sent. The proxy reads every batch answer (up to 8 MiB) before it goes to the Mac:
+
+- A link to the same git host is rewritten to the address the request came in on (`http://127.0.0.1:<port>/<host>/...`), and its `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped. git-lfs then sends the download, upload or verify through the vault, which adds the token itself. The paths accepted for these are `info/lfs/objects/<oid>`, `info/lfs/objects/<oid>/<size>`, `info/lfs/verify`, and GitLab's `gitlab-lfs/objects/<oid>` and `gitlab-lfs/objects/<oid>/<size>`. A `PUT` to an object path is an upload and needs the host's push switch.
+- A link to any other host (a presigned storage link, as GitHub uses) keeps its href and headers. Only an `Authorization` that holds the vault's token is removed, there and anywhere else in the answer.
+- The answer is refused with a 502 and a "vault: the Git LFS answer from <host> ..." message when it is over the limit, is not a JSON object (for a 2xx status), uses a content encoding the proxy cannot read, or still holds the vault's token after the rewrite. An answer with nothing to remove goes on byte for byte, and so do the host's error answers.
+
+Every other response is streamed without being read.
+
 ## Hosts
 
 Git declares no hosts and adds none for you (`networkRules: static: [], dynamic: true`). Sources are added on demand, like Kubernetes clusters:
@@ -159,7 +167,7 @@ go test -race -count=1 ./...
 go test -race -count=1 -tags fakes ./...
 ```
 
-Daemon tests use unix sockets in `t.TempDir()` and stand-in `git` / `az` binaries. GitHub smart-HTTP tests (`-tags fakes`) talk to `core/fakes/internet` through `HTTPS_PROXY`. The wasm test builds `plugin.wasm` and runs it through `core/wasmhost`: without a helper the export has no `gpgsign`; with a helper it sets `gpgsign` and `gpg.ssh.program`. Both wasm signing exports are parsed with real `git config --file --list`. `render_test.go` renders a helper path that contains a space, parse it with git, and run `git commit -S` through the testdata stand-in helper (skipped clearly if git or ssh-keygen is missing). The dist test checks SHA256SUMS and that no file contains `/Users/` or the home directory. The engine scenario (`-tags fakes`) installs `dist/` on fakes, builds the daemons with `-tags fakes`, and drives unlock, view, paste token, fetch through the proxy, signing, a plain commit, and lock. With no helper the export has no `gpgsign` and a plain commit works while `SSH_AUTH_SOCK` is not the vault. With the testdata stand-in helper, `git config --file` reports `gpg.ssh.program` as the helper path and `git commit -S` signs through the exported config (skipped clearly if `ssh-keygen` is missing). Pasted-token delivery is checked with the daemon's `hasPaste` flag and a successful authenticated fetch, not a secret sink.
+Daemon tests use unix sockets in `t.TempDir()` and stand-in `git` / `az` binaries. GitHub smart-HTTP tests (`-tags fakes`) talk to `core/fakes/internet` through `HTTPS_PROXY`. The wasm test builds `plugin.wasm` and runs it through `core/wasmhost`: without a helper the export has no `gpgsign`; with a helper it sets `gpgsign` and `gpg.ssh.program`. Both wasm signing exports are parsed with real `git config --file --list`. `render_test.go` renders a helper path that contains a space, parse it with git, and run `git commit -S` through the testdata stand-in helper (skipped clearly if git or ssh-keygen is missing). The dist test checks SHA256SUMS and that no file contains `/Users/` or the home directory. The engine scenario (`-tags fakes`) installs `dist/` on fakes, builds the daemons with `-tags fakes`, and drives unlock, view, paste token, fetch through the proxy, signing, a plain commit, and lock. With no helper the export has no `gpgsign` and a plain commit works while `SSH_AUTH_SOCK` is not the vault. With the testdata stand-in helper, `git config --file` reports `gpg.ssh.program` as the helper path and `git commit -S` signs through the exported config (skipped clearly if `ssh-keygen` is missing). Pasted-token delivery is checked with the daemon's `hasPaste` flag and a successful authenticated fetch, not a secret sink. `proxy/lfs_test.go` checks Git LFS batch answers against stand-in hosts that answer as Gitea, GitLab and GitHub do, and runs real `git lfs` (download, upload, verify) through the proxy with only the local token (skipped clearly if git-lfs is missing).
 
 ## Decisions
 
@@ -180,7 +188,6 @@ Daemon tests use unix sockets in `t.TempDir()` and stand-in `git` / `az` binarie
 - Wildcard `insteadOf` rules are not written; git has no glob form. See **Wildcard hosts**.
 - Setup cannot edit the user's `~/.gitconfig`.
 - `/init` puts `/root/.cv/tools` on `PATH`. The supervisor copies that `PATH`.
-- LFS href rewriting from lab e13 is not implemented.
 - e17 NOTES.md was not present at the named lab path.
 - `core/fakes/internet` does not host GitLab, Bitbucket, or Azure DevOps, so daemon tests cover a non-matching host as a vault 403 rather than an upstream request with no token.
 

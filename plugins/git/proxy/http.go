@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-var gitPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/(info/refs|git-upload-pack|git-receive-pack|info/lfs/objects/batch|info/lfs/objects/[0-9a-f]{64}|info/lfs/locks(?:/[A-Za-z0-9/_-]*)?)$`)
+var gitPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/(info/refs|git-upload-pack|git-receive-pack|info/lfs/objects/batch|info/lfs/objects/[0-9a-f]{64}(?:/[0-9]+)?|gitlab-lfs/objects/[0-9a-f]{64}(?:/[0-9]+)?|info/lfs/verify|info/lfs/locks(?:/[A-Za-z0-9/_-]*)?)$`)
 var pathHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 
 type decision struct {
@@ -57,6 +57,20 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 		return
 	}
 	kind := d.Kind
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))
+	if bearer {
+		auth = "Bearer " + token
+	}
+	// A batch answer names the follow-up requests. Those to the git host
+	// are sent back to the address this request came in on.
+	var batch *lfsBatch
+	if kind == lfsBatchKind {
+		if !channelHostRE.MatchString(r.Host) {
+			text(w, http.StatusBadRequest, "vault: bad Host header")
+			return
+		}
+		batch = newLFSBatch(r.Host, d.Host, user, token, auth)
+	}
 	tr := http.DefaultTransport
 	if cfg.client != nil && cfg.client.Transport != nil {
 		tr = cfg.client.Transport
@@ -72,12 +86,8 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 			for _, k := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Cv-Token", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"} {
 				pr.Out.Header.Del(k)
 			}
-			if bearer {
-				pr.Out.Header.Set("Authorization", "Bearer "+token)
-			} else {
-				pr.Out.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(user+":"+token)))
-			}
-			if kind == "info/lfs/objects/batch" {
+			pr.Out.Header.Set("Authorization", auth)
+			if kind == lfsBatchKind {
 				pr.Out.Header.Del("Accept-Encoding")
 			}
 		},
@@ -94,6 +104,10 @@ func serveGit(w http.ResponseWriter, r *http.Request, cfg *config) {
 				resp.ContentLength = int64(len(msg))
 				resp.Header.Set("Content-Length", strconv.Itoa(len(msg)))
 				resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
+				return nil
+			}
+			if batch != nil {
+				batch.filter(resp)
 			}
 			return nil
 		},
@@ -136,8 +150,10 @@ func decide(method, path, service string, hosts []Host) decision {
 		d.Code, d.Reason = http.StatusMethodNotAllowed, "vault: method not allowed"
 		return d
 	}
-	d.Push = service == "git-receive-pack" || d.Kind == "git-receive-pack" ||
-		(strings.HasPrefix(d.Kind, "info/lfs/objects/") && d.Kind != "info/lfs/objects/batch" && method == http.MethodPut)
+	// An LFS object is uploaded with PUT, on the LFS path or on the path
+	// GitLab names in its batch answers.
+	lfsObject := d.Kind != lfsBatchKind && (strings.HasPrefix(d.Kind, "info/lfs/objects/") || strings.HasPrefix(d.Kind, "gitlab-lfs/objects/"))
+	d.Push = service == "git-receive-pack" || d.Kind == "git-receive-pack" || (lfsObject && method == http.MethodPut)
 	if d.Push && h.Push != pushAllow {
 		d.Code, d.Reason = http.StatusForbidden, "vault: pushing to "+d.Host+" is turned off in this vault"
 	}

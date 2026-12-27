@@ -31,7 +31,7 @@ Nothing may **use** a vault's credentials without a fresh Touch ID. That covers 
 - The git token stays in the vault. Git on the Mac holds a **local** access token that works only on `127.0.0.1`, only for git smart-HTTP and LFS paths, only for the vault's hosts, and only while the vault is unlocked. Any process running as you can read it from the git config and use it in that window, the same model as the Kubernetes stand-in; it can't reach the REST API, and every repo touched is audited. Keep pushing off for hosts you only read from.
 - Nothing on the git path answers 401, so git never asks the Keychain or a credential helper for the local URL.
 - The global scope relies on `active.gitconfig` being emptied on lock; a crash leaves it full, which fails fast ("couldn't connect") until the engine starts again and empties it.
-- Not yet tested: real github.com LFS uploads (per-action `Authorization` grants would reach git-lfs on the Mac), GUI git clients that ignore `extraHeader` or `insteadOf`.
+- Not yet tested: real github.com LFS uploads (per-action grants for a storage host reach git-lfs on the Mac; a credential for the git host itself does not), GUI git clients that ignore `extraHeader` or `insteadOf`.
 
 ## AI apps over MCP
 
