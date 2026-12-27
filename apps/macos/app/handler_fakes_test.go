@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -189,7 +190,7 @@ func TestMCPEngineActivityAndAudit(t *testing.T) {
 	m.Audit("prod", mcp.AuditCall, map[string]string{"pair": "p1", "app": "Test App", "tool": "lock_vault", "result": "locked"})
 	m.Audit("", mcp.AuditConnect, map[string]string{"pair": "p1", "app": "Test App", "pid": "42"})
 
-	got, err := m.Activity(context.Background(), "prod", 50)
+	got, err := m.Activity(context.Background(), "prod", 50, mcp.Caller{ID: "p1", Name: "Test App"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +254,87 @@ func TestMCPEngineUnlockApprovalEvents(t *testing.T) {
 	case <-errc:
 	case <-time.After(5 * time.Second):
 		t.Fatal("unlock did not return")
+	}
+}
+
+// While an unlock of the vault is under way that is not this app's (the
+// person's own here), an app's request is turned away as busy and shows no
+// banner: it neither puts its words on the page beside a prompt that is
+// not its own nor takes a banner down.
+func TestMCPEngineNoBannerForAnUnlockTurnedAway(t *testing.T) {
+	eng, bio, _ := fakeEngine(t)
+	if err := bio.Script(biometric.Approved, biometric.Approved, biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.CreateVault(context.Background(), "prod", vaults.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	up := make(chan struct{}, 1)
+	bio.SetOnPrompt(func(biometric.Request) {
+		select {
+		case up <- struct{}{}:
+		default:
+		}
+	})
+	if err := bio.SetDelay(700 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	ownCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	own := make(chan error, 1)
+	go func() { own <- eng.Unlock(ownCtx, "prod", "Unlock vault prod", 0) }()
+	<-up
+
+	m := NewMCPEngine(eng, bio)
+	for i := 0; i < 3; i++ {
+		if _, err := m.Unlock(context.Background(), "prod", "Other App", "unlock vault “prod” because Other App asked: “x”", 0); !errors.Is(err, mcp.ErrBusy) {
+			t.Fatalf("unlock while another is under way: %v", err)
+		}
+	}
+	deadline := time.After(300 * time.Millisecond)
+	for waiting := true; waiting; {
+		select {
+		case ev := <-eng.Events():
+			if ev.Kind == engine.EventApprovalPending || ev.Kind == engine.EventApprovalDone {
+				t.Fatalf("a request that was turned away changed the banner: %+v", ev)
+			}
+		case <-deadline:
+			waiting = false
+		}
+	}
+	stop()
+	select {
+	case <-own:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the person's unlock did not return")
+	}
+}
+
+// An approval that was not given is a refusal whatever words the error
+// has, and an unlock method outside the rule is told apart from it.
+func TestMCPEngineUnlockRefusalIsByErrorKind(t *testing.T) {
+	eng, bio, _ := fakeEngine(t)
+	if err := bio.Script(biometric.Approved, biometric.Approved, biometric.Cancelled, biometric.TimedOut); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.CreateVault(context.Background(), "prod", vaults.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMCPEngine(eng, bio)
+	ctx := context.Background()
+	for _, want := range []error{mcp.ErrDenied, mcp.ErrTimeout} {
+		if _, err := m.Unlock(ctx, "prod", "Test App", "unlock vault “prod” because Test App asked: “x”", 0); !errors.Is(err, want) {
+			t.Fatalf("unlock: %v, want %v", err, want)
+		}
+	}
+	if _, err := m.Unlock(ctx, "nope", "Test App", "unlock vault “nope” because Test App asked: “x”", 0); !errors.Is(err, mcp.ErrNoVault) {
+		t.Fatalf("no vault: %v", err)
 	}
 }
 

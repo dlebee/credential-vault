@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
+	"github.com/dlebee/credential-vault/core/mcpadapt"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/core/vaults"
@@ -19,11 +19,13 @@ import (
 type MCPEngine struct {
 	eng      *engine.Engine
 	approver biometric.Approver
+	// banner is the page's "an app asked" banner, one approval a vault.
+	banner *mcpadapt.Banner
 }
 
 // NewMCPEngine wraps eng for the MCP server.
 func NewMCPEngine(eng *engine.Engine, approver biometric.Approver) *MCPEngine {
-	return &MCPEngine{eng: eng, approver: approver}
+	return &MCPEngine{eng: eng, approver: approver, banner: &mcpadapt.Banner{Pending: eng.ApprovalPending, Done: eng.ApprovalDone}}
 }
 
 // Approver implements mcp.Engine.
@@ -65,6 +67,11 @@ func (m *MCPEngine) DescribeVault(_ context.Context, name string) (mcp.VaultInfo
 
 // Unlock implements mcp.Engine. app is the paired name from the pairing
 // record. The reason text is never parsed for the app name.
+//
+// The banner is shown once the approval has been waiting a moment, which
+// an unlock the engine turns away at once never does, and it is taken down
+// by this request only. The server's wait for an answer ends when the
+// prompt does: the vault starting is not part of it.
 func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, window time.Duration) (mcp.UnlockResult, error) {
 	already := false
 	if list, err := m.eng.ListVaults(); err == nil {
@@ -79,28 +86,18 @@ func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, windo
 		// are told it was already open.
 		return mcp.UnlockResult{Result: "already-open"}, mcp.ErrAlreadyOpen
 	}
-	m.eng.ApprovalPending(vault, app, reason)
+	end, ok := m.banner.Begin(vault, app, reason)
+	if !ok {
+		// Another app's approval for this vault is up.
+		return mcp.UnlockResult{}, mcp.ErrBusy
+	}
+	defer end()
 	err := m.eng.UnlockAfterApproval(ctx, vault, reason, window, func() {
-		m.eng.ApprovalDone(vault)
+		end()
+		mcp.ApprovalAnswered(ctx)
 	})
 	if err != nil {
-		msg := err.Error()
-		switch {
-		case errors.Is(err, engine.ErrUnlockInProgress) || errors.Is(err, engine.ErrSuperseded):
-			return mcp.UnlockResult{}, mcp.ErrBusy
-		case strings.Contains(msg, "already open"):
-			return mcp.UnlockResult{Result: "already-open"}, mcp.ErrAlreadyOpen
-		case strings.Contains(msg, "no such vault") || strings.Contains(msg, "not found"):
-			return mcp.UnlockResult{}, mcp.ErrNoVault
-		case strings.Contains(strings.ToLower(msg), "timed out") || strings.Contains(strings.ToLower(msg), "timeout"):
-			return mcp.UnlockResult{}, mcp.ErrTimeout
-		case strings.Contains(strings.ToLower(msg), "cancel"):
-			return mcp.UnlockResult{}, mcp.ErrDenied
-		case strings.Contains(strings.ToLower(msg), "not approved") || strings.Contains(strings.ToLower(msg), "denied"):
-			return mcp.UnlockResult{}, mcp.ErrDenied
-		default:
-			return mcp.UnlockResult{}, err
-		}
+		return mcp.UnlockResult{}, mcpadapt.UnlockError(err)
 	}
 	list, _ := m.eng.ListVaults()
 	until := time.Time{}
@@ -115,21 +112,14 @@ func (m *MCPEngine) Unlock(ctx context.Context, vault, app, reason string, windo
 // Extend implements mcp.Engine: more time for an open vault, after an
 // approval. The banner shows while the prompt is up, as for an unlock.
 func (m *MCPEngine) Extend(ctx context.Context, vault, app, reason string, window time.Duration) (mcp.UnlockResult, error) {
-	m.eng.ApprovalPending(vault, app, reason)
+	end, ok := m.banner.Begin(vault, app, reason)
+	if !ok {
+		return mcp.UnlockResult{}, mcp.ErrBusy
+	}
 	err := m.eng.Extend(ctx, vault, reason, window)
-	m.eng.ApprovalDone(vault)
-	switch {
-	case err == nil:
-	case errors.Is(err, vaults.ErrLocked):
-		return mcp.UnlockResult{}, mcp.ErrLocked
-	case errors.Is(err, vaults.ErrNotFound):
-		return mcp.UnlockResult{}, mcp.ErrNoVault
-	case errors.Is(err, vaults.ErrNotApproved) && strings.Contains(err.Error(), string(biometric.TimedOut)):
-		return mcp.UnlockResult{}, mcp.ErrTimeout
-	case errors.Is(err, vaults.ErrNotApproved):
-		return mcp.UnlockResult{}, mcp.ErrDenied
-	default:
-		return mcp.UnlockResult{}, err
+	end()
+	if err != nil {
+		return mcp.UnlockResult{}, mcpadapt.ExtendError(err)
 	}
 	res := mcp.UnlockResult{Result: "extended"}
 	list, err := m.eng.ListVaults()
@@ -147,34 +137,24 @@ func (m *MCPEngine) Extend(ctx context.Context, vault, app, reason string, windo
 // AddRule implements mcp.Engine. The rule store writes the prompt from the
 // request, so the app's words are always shown as the app's.
 func (m *MCPEngine) AddRule(ctx context.Context, vault string, req mcp.RuleRequest) (mcp.RuleResult, error) {
-	r, err := m.eng.AddRule(ctx, vault, rules.AddRequest{Host: req.Host, For: req.For, App: req.App, Reason: req.Reason})
-	switch {
-	case err == nil:
-		return mcp.RuleResult{Host: r.Host, Until: r.ExpiresAt}, nil
-	case errors.Is(err, rules.ErrBlocked):
-		return mcp.RuleResult{}, mcp.ErrRuleBlocked
-	case errors.Is(err, rules.ErrNotApproved) && strings.Contains(err.Error(), string(biometric.TimedOut)):
-		return mcp.RuleResult{}, mcp.ErrTimeout
-	case errors.Is(err, rules.ErrNotApproved):
-		return mcp.RuleResult{}, mcp.ErrDenied
-	default:
-		return mcp.RuleResult{}, err
+	r, err := m.eng.AddRule(ctx, vault, rules.AddRequest{Host: req.Host, For: req.For, App: req.App, AppID: req.AppID, Reason: req.Reason})
+	if err != nil {
+		return mcp.RuleResult{}, mcpadapt.RuleError(err)
 	}
+	// Asked says whether the person approved this request, or the host
+	// was already allowed and nothing was asked.
+	return mcp.RuleResult{Host: r.Host, Until: r.ExpiresAt, Asked: r.Asked}, nil
 }
 
-// RemoveRule implements mcp.Engine.
-func (m *MCPEngine) RemoveRule(_ context.Context, vault, host, app string) error {
-	err := m.eng.RemoveAskedRule(vault, host, app)
-	if errors.Is(err, rules.ErrNoRule) || errors.Is(err, rules.ErrBlocked) {
-		return mcp.ErrNoRule
-	}
-	return err
+// RemoveRule implements mcp.Engine: only a rule this pairing asked for.
+func (m *MCPEngine) RemoveRule(_ context.Context, vault, host string, by mcp.Caller) error {
+	return mcpadapt.RemoveRule(m.eng.RemoveAskedRule, vault, host, by)
 }
 
 // Lock implements mcp.Engine.
 func (m *MCPEngine) Lock(_ context.Context, vault string) error {
 	if err := m.eng.Lock(vault); err != nil {
-		if strings.Contains(err.Error(), "no such") {
+		if errors.Is(err, vaults.ErrNotFound) {
 			return mcp.ErrNoVault
 		}
 		return err
@@ -183,14 +163,15 @@ func (m *MCPEngine) Lock(_ context.Context, vault string) error {
 }
 
 // Activity implements mcp.Engine. What a paired app may see of the audit
-// log is decided in one place, mcp.FilterActivity.
-func (m *MCPEngine) Activity(_ context.Context, vault string, limit int) ([]mcp.ActivityEntry, error) {
+// log is decided in one place, mcp.FilterActivity, for the pairing that
+// asks.
+func (m *MCPEngine) Activity(_ context.Context, vault string, limit int, caller mcp.Caller) ([]mcp.ActivityEntry, error) {
 	// Audit returns newest first, which is what the tool promises.
 	entries, err := m.eng.Audit(vault, audit.Filter{})
 	if err != nil {
 		return nil, err
 	}
-	return mcp.FilterActivity(entries, limit), nil
+	return mcp.FilterActivity(entries, limit, caller), nil
 }
 
 // Audit implements mcp.Engine. An entry that cannot be written does not
