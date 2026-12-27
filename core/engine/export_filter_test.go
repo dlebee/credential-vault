@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -27,7 +28,7 @@ func kubeFilterLab(t *testing.T) (e *Engine, m *manifest.Manifest, cert func(vau
 	cert = func(vault, file string) string {
 		return filepath.ToSlash(filepath.Join(root, "channels", vault, "kubernetes", "api", file))
 	}
-	return &Engine{root: root}, m, cert
+	return &Engine{root: root, clock: vaults.WallClock}, m, cert
 }
 
 // kubeExport is a vault's kubeconfig as the Kubernetes plugin writes it,

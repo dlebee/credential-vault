@@ -114,34 +114,41 @@ func kubeEntries(root map[string]any, list, inner string, item []string, each fu
 	return nil
 }
 
+// filterKubeconfig checks a kubeconfig before it is written: a vault's own
+// file, or the shared one, which lists every vault's clusters.
 func (e *Engine) filterKubeconfig(vault, plugin string, m *manifest.Manifest, name string, body []byte) error {
+	if isSharedExport(m, name) {
+		vault = ""
+	}
+	_, err := e.checkKubeconfig(vault, plugin, body)
+	return err
+}
+
+// checkKubeconfig checks a kubeconfig and returns what is in it. With a
+// vault it is that vault's own file: it names only that vault's channel and
+// certificates, and calls everything <vault>/<name>.
+func (e *Engine) checkKubeconfig(vault, plugin string, body []byte) (map[string]any, error) {
 	var doc any
 	if err := yaml.Unmarshal(body, &doc); err != nil {
-		return fmt.Errorf("kubeconfig is not valid YAML: %w", err)
+		return nil, fmt.Errorf("kubeconfig is not valid YAML: %w", err)
 	}
 	root, ok := doc.(map[string]any)
 	if !ok {
 		converted, err := asMap(doc, "kubeconfig")
 		if err != nil {
-			return fmt.Errorf("kubeconfig is not a mapping")
+			return nil, fmt.Errorf("kubeconfig is not a mapping")
 		}
 		root = converted
 	}
 	if err := refuseCommandTree(root, "kubeconfig"); err != nil {
-		return err
+		return nil, err
 	}
 	if err := onlyKeys(root, "kubeconfig", kubeTopKeys); err != nil {
-		return err
+		return nil, err
 	}
-	ports, err := e.pluginTCPPorts(plugin)
+	ports, err := e.pluginTCPPorts(plugin, vault)
 	if err != nil {
-		return err
-	}
-	// A vault's own file names only that vault's certificates. The shared
-	// file lists every vault's clusters.
-	certVault := ""
-	if isVaultExport(m, vault, name) {
-		certVault = vault
+		return nil, err
 	}
 	err = kubeEntries(root, "clusters", "cluster", kubeClusterItem, func(i int, where string, cluster map[string]any) error {
 		if err := refuseCommandKeys(cluster, where); err != nil {
@@ -154,21 +161,21 @@ func (e *Engine) filterKubeconfig(vault, plugin string, m *manifest.Manifest, na
 		if err := checkClusterServer(server, ports); err != nil {
 			return fmt.Errorf("clusters[%d]: %w", i, err)
 		}
-		if err := e.checkCertPath(cluster, "certificate-authority", plugin, certVault, channels.CAFile); err != nil {
+		if err := e.checkCertPath(cluster, "certificate-authority", plugin, vault, channels.CAFile); err != nil {
 			return fmt.Errorf("clusters[%d]: %w", i, err)
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	err = kubeEntries(root, "contexts", "context", kubeContextItem, func(_ int, where string, context map[string]any) error {
 		return onlyKeys(context, where, kubeContextKeys)
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return kubeEntries(root, "users", "user", kubeUserItem, func(i int, where string, user map[string]any) error {
+	err = kubeEntries(root, "users", "user", kubeUserItem, func(i int, where string, user map[string]any) error {
 		if _, ok := user["exec"]; ok {
 			return fmt.Errorf("users[%d].user.exec is refused", i)
 		}
@@ -182,26 +189,25 @@ func (e *Engine) filterKubeconfig(vault, plugin string, m *manifest.Manifest, na
 			return err
 		}
 		for key, file := range map[string]string{"client-certificate": channels.CertFile, "client-key": channels.KeyFile} {
-			if err := e.checkCertPath(user, key, plugin, certVault, file); err != nil {
+			if err := e.checkCertPath(user, key, plugin, vault, file); err != nil {
 				return fmt.Errorf("users[%d]: %w", i, err)
 			}
 		}
 		return nil
 	})
+	if err == nil && vault != "" {
+		err = checkKubeNames(root, vault)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return root, nil
 }
 
-// isVaultExport reports whether name is one of the manifest's per-vault
-// exports, filled in for vault.
-func isVaultExport(m *manifest.Manifest, vault, name string) bool {
-	if m == nil || vault == "" {
-		return false
-	}
-	for _, export := range m.Exports {
-		if strings.Contains(export, "{{vault}}") && strings.ReplaceAll(export, "{{vault}}", vault) == name {
-			return true
-		}
-	}
-	return false
+// isSharedExport reports whether name is one of the manifest's shared
+// exports. Every other name is some vault's own file.
+func isSharedExport(m *manifest.Manifest, name string) bool {
+	return m == nil || slices.Contains(m.Exports, name)
 }
 
 func refuseCommandKeys(m map[string]any, where string) error {
@@ -302,10 +308,10 @@ func (e *Engine) checkCertPath(m map[string]any, key, plugin, vault, file string
 	return nil
 }
 
-// pluginTCPPorts collects every TCP port this plugin currently holds.
-// Shared kube/config lists every vault's clusters, so the scan covers
-// every vault under the data root, not only the vault that exported.
-func (e *Engine) pluginTCPPorts(plugin string) (map[string]struct{}, error) {
+// pluginTCPPorts collects the TCP ports this plugin currently holds in
+// vault, or in every vault when vault is "": the shared kube/config lists
+// every vault's clusters.
+func (e *Engine) pluginTCPPorts(plugin, vault string) (map[string]struct{}, error) {
 	ports := map[string]struct{}{}
 	base := filepath.Join(e.root, "channels")
 	vaults, err := os.ReadDir(base)
@@ -316,7 +322,7 @@ func (e *Engine) pluginTCPPorts(plugin string) (map[string]struct{}, error) {
 		return nil, fmt.Errorf("channel ports: %w", err)
 	}
 	for _, v := range vaults {
-		if !v.IsDir() {
+		if !v.IsDir() || (vault != "" && v.Name() != vault) {
 			continue
 		}
 		pluginDir := filepath.Join(base, v.Name(), plugin)

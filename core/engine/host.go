@@ -275,6 +275,12 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, run *plu
 	merge := exports.MergerFunc(func(name string, files map[string][]byte) ([]byte, error) {
 		return e.holdShared(plugin, name, files)
 	})
+	pluginMerges := hasSharedExport(m)
+	if exportFormat(plugin) == formatKubeconfig {
+		// The shared kubeconfig is the app's own: it is written now, and
+		// plugin.wasm is not asked.
+		merge, pluginMerges = e.kubeMerger(vault, plugin), false
+	}
 	put := func(body []byte) error { return e.exports.Put(m, vault, params.Name, body, vaults, merge) }
 	if e.officialAZ(m, run) {
 		err = e.azExport(vault, run, params.Name, body, put)
@@ -284,7 +290,7 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, run *plu
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
-	if hasSharedExport(m) {
+	if pluginMerges {
 		// The running plugin itself, not a lookup by vault: stop exports
 		// after the vault has left the list of open ones.
 		run.pending = append(run.pending, pendingExport{name: params.Name, body: append([]byte(nil), body...)})
@@ -314,10 +320,7 @@ func (e *Engine) holdShared(plugin, name string, files map[string][]byte) ([]byt
 	// Shared merge cannot run while plugin.wasm is inside this host call.
 	// Write a placeholder that already passes the format filter. The real
 	// merge runs after plugin.wasm returns and is filtered again.
-	switch exportFormat(plugin) {
-	case formatKubeconfig:
-		return []byte("apiVersion: v1\nkind: Config\n"), nil
-	case formatGitConfig:
+	if exportFormat(plugin) == formatGitConfig {
 		return renderSharedGit(files)
 	}
 	var out []byte
@@ -493,9 +496,14 @@ func (e *Engine) pluginMergeLocked(ctx context.Context, run *pluginRun, name str
 	if run == nil || run.wasm == nil {
 		return nil, errors.New("plugin is not running")
 	}
-	if run.manifest != nil && exportFormat(run.manifest.ID) == formatGitConfig {
-		// Git's shared include is the app's own: plugin.wasm is not asked.
-		return renderSharedGit(files)
+	if run.manifest != nil {
+		// These shared files are the app's own: plugin.wasm is not asked.
+		switch exportFormat(run.manifest.ID) {
+		case formatGitConfig:
+			return renderSharedGit(files)
+		case formatKubeconfig:
+			return e.renderSharedKube(run.manifest.ID, files), nil
+		}
 	}
 	enc := map[string]string{}
 	for v, b := range files {

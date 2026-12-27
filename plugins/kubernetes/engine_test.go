@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -66,14 +67,40 @@ type nopUnlock struct{}
 
 func (nopUnlock) Unlock(context.Context, []byte) error { return nil }
 
+// pluginMerge is what plugin.wasm's merge makes of the vaults' files.
+func pluginMerge(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	p := loadPlugin(t, buildPluginWasm(t), newFakeHost().handle)
+	enc := map[string]string{}
+	for vault, body := range files {
+		enc[vault] = base64.StdEncoding.EncodeToString(body)
+	}
+	params, err := json.Marshal(protocol.MergeParams{Files: enc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := p.Call(context.Background(), protocol.MethodMerge, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res protocol.MergeResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatal(err)
+	}
+	body, err := protocol.DecodeContent(res.ContentBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
 func TestEngineKubernetesFlow(t *testing.T) {
 	requireWasip1(t)
 	root := moduleRoot(t)
 	dist := t.TempDir()
 	runMakeDist(t, root, dist)
-	// Install the real dist, including the shared kube/config export. Core
-	// now merges after plugin.wasm returns, so this scenario can check that
-	// exports/kubernetes/kube/config lists every vault's contexts.
+	// Install the real dist, including the shared kube/config export, which
+	// lists every vault's contexts.
 
 	kubed := filepath.Join(t.TempDir(), "kubed")
 	build := exec.Command("go", "build", "-trimpath", "-o", kubed, "./kubed")
@@ -393,6 +420,11 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	}
 	if !strings.Contains(string(shared), "prod/aks-prod") || !strings.Contains(string(shared), "dev/") {
 		t.Fatalf("shared export %s", shared)
+	}
+	// The app writes the shared file itself. It is the file the plugin's own
+	// merge, which earlier versions of the app call, makes of the same two.
+	if merged := pluginMerge(t, map[string][]byte{"prod": prodAgain, "dev": devExport}); string(merged) != string(shared) {
+		t.Fatalf("the app wrote\n%s\nthe plugin's merge makes\n%s", shared, merged)
 	}
 
 	// The shared kubeconfig lists a vault only while it is unlocked and its
