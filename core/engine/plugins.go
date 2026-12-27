@@ -91,6 +91,9 @@ func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choice
 			if _, err := e.pushPluginFiles(ctx, plan.Vault, sess.machine, rec); err != nil {
 				return err
 			}
+			if err := e.agentExpect(ctx, plan.Vault, sess.machine); err != nil {
+				return err
+			}
 			start, err := e.daemonSpecs(plan.Vault, rec)
 			if err != nil {
 				return err

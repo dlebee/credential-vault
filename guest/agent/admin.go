@@ -857,6 +857,13 @@ func (a *Agent) have(req adminRequest) (haveReply, error) {
 		if err != nil {
 			return haveReply{}, missing
 		}
+		// Once the host's list has come, the root is built: a layer found
+		// after that (a shell's, asked for when the shell opens) joins it.
+		if a.listed {
+			if err := a.rebuildRoot(); err != nil {
+				return haveReply{}, err
+			}
+		}
 		return reply, nil
 	}
 	return haveReply{}, missing

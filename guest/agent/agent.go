@@ -79,6 +79,9 @@ type Agent struct {
 	checked map[string]string
 	wheels  map[string]map[string]bool
 	layers  map[string]bool
+	// listed is set once the host has sent its whole list (expect) and
+	// the root was built from it. toolMu guards it.
+	listed bool
 
 	proxyMu sync.Mutex
 	proxies map[string]*proxyServe

@@ -816,6 +816,15 @@ func (e *Engine) pushInstalled(ctx context.Context, vault string, machine vm.Mac
 	if start == nil {
 		start = []map[string]any{}
 	}
+	// Everything the plugins need was asked about or installed. The vault
+	// now gets the whole list, clears what is not on it out of its tools
+	// and runtimes folders, and builds the root, before any daemon starts.
+	if err := e.agentExpect(ctx, vault, machine); err != nil {
+		return nil, err
+	}
+	// What the vault held before the app kept digests has been taken as
+	// found, this once.
+	e.markToolsAdopted(vault)
 	return refused, e.agentStart(ctx, machine, start)
 }
 

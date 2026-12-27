@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -114,5 +116,59 @@ func TestRuntimeReadyEndsWithItsUnlock(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("a vault that does not answer held the request after the unlock ended")
+	}
+}
+
+// countingMachine answers every "have" with ok and a digest, and counts
+// how often it was asked.
+type countingMachine struct {
+	silentMachine
+	asked atomic.Int32
+}
+
+func (m *countingMachine) Dial(context.Context, uint32) (net.Conn, error) {
+	host, guest := net.Pipe()
+	go func() {
+		defer guest.Close()
+		if _, err := bufio.NewReader(guest).ReadString('\n'); err != nil {
+			return
+		}
+		m.asked.Add(1)
+		_, _ = guest.Write([]byte("ok\n{\"manifest\":\"" + strings.Repeat("ab", 32) + "\"}\n"))
+	}()
+	return host, nil
+}
+
+// What a vault holds under the name of a tool or layer the app never saw
+// installed is taken as found only once per vault, for vaults from before
+// the app kept digests. After that the vault is not even asked: the tool
+// is installed again.
+func TestVaultIsNotAskedAboutWhatTheAppNeverInstalled(t *testing.T) {
+	e := &Engine{root: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(e.root, "vaults", "prod"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := &countingMachine{}
+	ctx := context.Background()
+	sum := strings.Repeat("cd", 32)
+
+	// A vault from before the record: its answer is taken and kept.
+	if !e.agentHas(ctx, "prod", m, "runtime", "python", "3.12.16-2", "", nil) || m.asked.Load() != 1 {
+		t.Fatalf("before the record: asked %d times", m.asked.Load())
+	}
+	e.markToolsAdopted("prod")
+	// What was kept is asked about again, with its digest.
+	if !e.agentHas(ctx, "prod", m, "runtime", "python", "3.12.16-2", "", nil) || m.asked.Load() != 2 {
+		t.Fatalf("a kept layer: asked %d times", m.asked.Load())
+	}
+	// A version and a tool the app has no digest for: not asked, not found.
+	if e.agentHas(ctx, "prod", m, "runtime", "python", "3.13.0-1", "", nil) {
+		t.Fatal("a layer the app never installed was taken as found")
+	}
+	if e.agentHas(ctx, "prod", m, "tool", "kubectl", "", sum, nil) {
+		t.Fatal("a tool the app never installed was taken as found")
+	}
+	if n := m.asked.Load(); n != 2 {
+		t.Fatalf("the vault was asked about what the app never installed (%d requests)", n)
 	}
 }

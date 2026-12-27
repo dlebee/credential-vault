@@ -101,6 +101,7 @@ func (a *Agent) expect(req adminRequest) (expectReply, error) {
 	if err != nil {
 		return reply, err
 	}
+	a.listed = true
 	return reply, a.rebuildRoot()
 }
 

@@ -32,6 +32,12 @@ import (
 // comparing, the app never reads the vault's files, and an agent that
 // lies is believed.
 //
+// The vault's own answer is taken without a digest only once per vault:
+// for what was installed before the app kept this record. The record says
+// when that has happened (adopted). After it, a tool or layer the app has
+// no digest for is never asked about: it is installed again, so a tree
+// that a daemon put where the next version will go is not taken as found.
+//
 // The record carries a MAC made with the state key, like the other files
 // that decide what a vault does. A record that is missing, has no MAC or
 // does not match it is set aside: the vault's own answer is taken once
@@ -57,7 +63,18 @@ var toolRecordMu sync.Mutex
 // bare map.
 type toolRecords struct {
 	Tools map[string]string `json:"tools"`
-	MAC   string            `json:"mac,omitempty"`
+	// Adopted is set once the vault's own answers for what it held
+	// before this record were taken.
+	Adopted bool   `json:"adopted,omitempty"`
+	MAC     string `json:"mac,omitempty"`
+}
+
+// macBody is what the record's MAC covers.
+func (r toolRecords) macBody() ([]byte, error) {
+	return json.Marshal(struct {
+		Tools   map[string]string `json:"tools"`
+		Adopted bool              `json:"adopted"`
+	}{r.Tools, r.Adopted})
 }
 
 func (e *Engine) toolRecordPath(vault string) string {
@@ -76,43 +93,98 @@ func toolRecordKey(kind, name, version, sum string, env []string) string {
 }
 
 func (e *Engine) toolRecord(vault, key string) string {
+	digest, _ := e.toolRecordOf(vault, key)
+	return digest
+}
+
+// toolRecordOf returns the digest kept for key and whether the vault's
+// answers from before the record were already taken once.
+func (e *Engine) toolRecordOf(vault, key string) (digest string, adopted bool) {
 	if e.root == "" || vault == "" {
-		return ""
+		return "", false
 	}
 	toolRecordMu.Lock()
 	defer toolRecordMu.Unlock()
-	return e.readToolRecords(vault)[key]
+	file := e.readToolRecords(vault)
+	return file.Tools[key], file.Adopted
 }
 
 // readToolRecords returns the record, or an empty one when the file is
-// missing, unreadable, or not vouched for by its MAC. It never returns
+// missing, unreadable, or not vouched for by its MAC. Its map is never
 // nil. The caller holds toolRecordMu.
-func (e *Engine) readToolRecords(vault string) map[string]string {
+func (e *Engine) readToolRecords(vault string) toolRecords {
+	empty := toolRecords{Tools: map[string]string{}}
 	raw, err := os.ReadFile(e.toolRecordPath(vault))
 	if err != nil || len(raw) > 1<<20 {
-		return map[string]string{}
+		return empty
 	}
 	var file toolRecords
 	if json.Unmarshal(raw, &file) != nil || file.Tools == nil {
 		// Not the shape with a MAC (an earlier bare map, null, anything
 		// else): nothing in it is vouched for.
-		file = toolRecords{}
-	}
-	if file.Tools == nil {
-		file.Tools = map[string]string{}
+		file = toolRecords{Tools: map[string]string{}}
 	}
 	if e.keys == nil {
-		return file.Tools
+		return file
 	}
-	body, err := json.Marshal(file.Tools)
+	body, err := file.macBody()
 	if err != nil {
-		return map[string]string{}
+		return empty
 	}
 	if err := e.keys.Check(toolRecordLabel(vault), body, file.MAC); err != nil {
 		e.noteToolRecordReset(vault, err)
-		return map[string]string{}
+		return empty
 	}
-	return file.Tools
+	return file
+}
+
+// writeToolRecords saves the record with a new MAC. The caller holds
+// toolRecordMu.
+func (e *Engine) writeToolRecords(vault string, file toolRecords) {
+	file.MAC = ""
+	if e.keys != nil {
+		body, err := file.macBody()
+		if err != nil {
+			return
+		}
+		// Tools are installed in an open vault, so the state key is in
+		// memory. Without it nothing is written: a record that could not
+		// be read just now is not replaced by a shorter one.
+		mac, err := e.keys.Sum(toolRecordLabel(vault), body)
+		if err != nil {
+			return
+		}
+		file.MAC = mac
+	}
+	raw, err := json.Marshal(file)
+	if err != nil {
+		return
+	}
+	path := e.toolRecordPath(vault)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// markToolsAdopted records that the vault's answers for what it held
+// before the record were taken: from now on only what the record has a
+// digest for is asked about.
+func (e *Engine) markToolsAdopted(vault string) {
+	if e.root == "" || vault == "" {
+		return
+	}
+	toolRecordMu.Lock()
+	defer toolRecordMu.Unlock()
+	file := e.readToolRecords(vault)
+	if file.Adopted {
+		return
+	}
+	file.Adopted = true
+	e.writeToolRecords(vault, file)
 }
 
 // noteToolRecordReset records, once per vault and run of the app, that the
@@ -148,38 +220,12 @@ func (e *Engine) keepToolRecord(vault, key, digest string) {
 	}
 	toolRecordMu.Lock()
 	defer toolRecordMu.Unlock()
-	all := e.readToolRecords(vault)
-	if all[key] == digest {
+	file := e.readToolRecords(vault)
+	if file.Tools[key] == digest {
 		return
 	}
-	all[key] = digest
-	file := toolRecords{Tools: all}
-	if e.keys != nil {
-		body, err := json.Marshal(all)
-		if err != nil {
-			return
-		}
-		// Tools are installed in an open vault, so the state key is in
-		// memory. Without it nothing is written: a record that could not
-		// be read just now is not replaced by a shorter one.
-		mac, err := e.keys.Sum(toolRecordLabel(vault), body)
-		if err != nil {
-			return
-		}
-		file.MAC = mac
-	}
-	raw, err := json.Marshal(file)
-	if err != nil {
-		return
-	}
-	path := e.toolRecordPath(vault)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-	}
+	file.Tools[key] = digest
+	e.writeToolRecords(vault, file)
 }
 
 // installDigest reads the line a vault may add after "ok": the digest of
