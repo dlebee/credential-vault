@@ -159,11 +159,14 @@ func (e *Engine) keepToolRecord(vault, key, digest string) {
 		if err != nil {
 			return
 		}
-		// Without the state key in memory the record is written without a
-		// MAC, and is set aside when it is next read with the key.
-		if mac, err := e.keys.Sum(toolRecordLabel(vault), body); err == nil {
-			file.MAC = mac
+		// Tools are installed in an open vault, so the state key is in
+		// memory. Without it nothing is written: a record that could not
+		// be read just now is not replaced by a shorter one.
+		mac, err := e.keys.Sum(toolRecordLabel(vault), body)
+		if err != nil {
+			return
 		}
+		file.MAC = mac
 	}
 	raw, err := json.Marshal(file)
 	if err != nil {
