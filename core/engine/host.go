@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,8 +26,14 @@ import (
 	"github.com/dlebee/credential-vault/spec/wire"
 )
 
-func (e *Engine) hostHandler(vault, plugin string, m *manifest.Manifest) func(context.Context, json.RawMessage) (json.RawMessage, error) {
+// hostHandler answers what plugin.wasm asks of the app. While it answers,
+// the plugin's own time limit stands still, and whatever it waits on ends
+// when the vault locks.
+func (e *Engine) hostHandler(vault, plugin string, m *manifest.Manifest, run *pluginRun) func(context.Context, json.RawMessage) (json.RawMessage, error) {
 	return func(ctx context.Context, req json.RawMessage) (json.RawMessage, error) {
+		defer waitOnApp(ctx)()
+		ctx, done := run.askContext(ctx)
+		defer done()
 		msg, err := protocol.Decode(req)
 		if err != nil {
 			return nil, err
@@ -37,20 +44,20 @@ func (e *Engine) hostHandler(vault, plugin string, m *manifest.Manifest) func(co
 			if err != nil {
 				return nil, err
 			}
-			return nil, e.handleNote(vault, plugin, note)
+			return nil, e.handleNote(vault, plugin, run, note)
 		case protocol.KindRequest:
 			got, err := msg.Request()
 			if err != nil {
 				return nil, err
 			}
-			return e.handleReq(ctx, vault, plugin, m, got)
+			return e.handleReq(ctx, vault, plugin, m, run, got)
 		default:
 			return nil, errors.New("engine: host message is not a request or notification")
 		}
 	}
 }
 
-func (e *Engine) handleNote(vault, plugin string, note protocol.Notification) error {
+func (e *Engine) handleNote(vault, plugin string, run *pluginRun, note protocol.Notification) error {
 	switch note.Method {
 	case protocol.MethodAudit:
 		params, err := note.DecodeAudit()
@@ -61,11 +68,19 @@ func (e *Engine) handleNote(vault, plugin string, note protocol.Notification) er
 		if err != nil {
 			return err
 		}
+		ok, dropped := run.eventGate.take(time.Now())
+		if dropped > 0 {
+			_, _ = log.Append(audit.Entry{Vault: vault, Plugin: plugin, Kind: pluginEventKind + "dropped",
+				Fields: map[string]string{"count": strconv.Itoa(dropped)}})
+		}
+		if !ok {
+			return nil
+		}
 		_, err = log.Append(audit.Entry{
 			Vault:  vault,
 			Plugin: plugin,
-			Kind:   "plugin." + params.Event,
-			Fields: params.Fields,
+			Kind:   pluginEventKind + eventName(params.Event),
+			Fields: eventFields(params.Event, params.Fields),
 		})
 		return err
 	case protocol.MethodLog:
@@ -80,14 +95,14 @@ func (e *Engine) handleNote(vault, plugin string, note protocol.Notification) er
 	}
 }
 
-func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
+func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifest.Manifest, run *pluginRun, req protocol.Request) (json.RawMessage, error) {
 	switch req.Method {
 	case protocol.MethodDaemon:
 		return e.hostDaemon(ctx, vault, plugin, req)
 	case protocol.MethodExport:
-		return e.hostExport(vault, plugin, m, req)
+		return e.hostExport(vault, plugin, m, run, req)
 	case protocol.MethodGitConfig:
-		return e.hostGitConfig(vault, plugin, m, req)
+		return e.hostGitConfig(vault, plugin, m, run, req)
 	case protocol.MethodAskHost:
 		return e.hostAsk(ctx, vault, plugin, req)
 	case "askHosts":
@@ -101,7 +116,7 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 	case protocol.MethodStore:
 		return e.hostStore(vault, plugin, req)
 	case "askSecret":
-		return e.hostSecret(ctx, vault, plugin, m, req)
+		return e.hostSecret(ctx, vault, plugin, m, run, req)
 	case "macHookup":
 		return e.hostMacHookup(ctx, vault, plugin, m, req)
 	case "loginBox":
@@ -111,6 +126,83 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "method not found")
 	}
+}
+
+// pluginEventKind starts the kind of every audit entry a plugin writes.
+// The app writes none under it, so a plugin cannot write an entry that
+// reads as the app's own (plugin.install, plugin.remove, ...).
+const pluginEventKind = "plugin.event."
+
+const (
+	// eventNameMax is the longest name kept from a plugin's event.
+	eventNameMax = 48
+	// eventFieldsMax is the most bytes of fields, names and values, one
+	// plugin entry keeps.
+	eventFieldsMax = 4 << 10
+)
+
+// eventName turns a plugin's event text ("signed in", "removed clusters")
+// into the last part of an audit kind: lower-case letters, digits and
+// dashes, at most eventNameMax bytes. "dropped" is the app's own word here.
+func eventName(event string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(event) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			dash = false
+			b.WriteRune(r)
+		default:
+			dash = true
+		}
+		if b.Len() >= eventNameMax {
+			break
+		}
+	}
+	name := b.String()
+	if len(name) > eventNameMax {
+		name = name[:eventNameMax]
+	}
+	if name == "" || name == "dropped" {
+		return "note"
+	}
+	return name
+}
+
+// eventFields is what a plugin's entry keeps: its fields, by name, until
+// eventFieldsMax bytes are used, and the plugin's own event text when the
+// kind could not hold it as written.
+func eventFields(event string, fields map[string]string) map[string]string {
+	out := map[string]string{}
+	used := 0
+	if eventName(event) != event {
+		if len(event) > 256 {
+			event = strings.ToValidUTF8(event[:256], "")
+		}
+		out["event"] = event
+		used = len("event") + len(event)
+	}
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if _, taken := out[name]; taken {
+			continue
+		}
+		size := len(name) + len(fields[name])
+		if used+size > eventFieldsMax {
+			out["cut"] = "true"
+			break
+		}
+		out[name] = fields[name]
+		used += size
+	}
+	return out
 }
 
 // SecretPromptLimit is how long a token prompt stays open. A var so tests
@@ -144,7 +236,7 @@ func (e *Engine) hostDaemon(ctx context.Context, vault, plugin string, req proto
 	return json.Marshal(out)
 }
 
-func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
+func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, run *pluginRun, req protocol.Request) (json.RawMessage, error) {
 	params, err := req.DecodeExport()
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
@@ -158,9 +250,7 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, req prot
 		// written by plugin.wasm is never judged or moved into place. A
 		// Git that still sends text predates gitConfig: say to update it.
 		// Old Git shows this message as its tab's status.
-		if run := e.plugin(vault, plugin); run != nil {
-			run.rawGitExport.Store(true)
-		}
+		run.rawGitExport.Store(true)
 		err := errors.New(gitUpdateMessage + " (git config text from a plugin is refused: the app writes Git's config from gitConfig data)")
 		e.auditExportRefuse(vault, plugin, params.Name, len(body), err)
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, gitUpdateMessage)
@@ -183,9 +273,9 @@ func (e *Engine) hostExport(vault, plugin string, m *manifest.Manifest, req prot
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	if hasSharedExport(m) {
-		if run := e.plugin(vault, plugin); run != nil {
-			run.pending = append(run.pending, pendingExport{name: params.Name, body: append([]byte(nil), body...)})
-		}
+		// The running plugin itself, not a lookup by vault: stop exports
+		// after the vault has left the list of open ones.
+		run.pending = append(run.pending, pendingExport{name: params.Name, body: append([]byte(nil), body...)})
 	}
 	return marshalResp(req.ID, map[string]any{}, 0, "")
 }
@@ -225,7 +315,7 @@ func (e *Engine) holdShared(plugin, name string, files map[string][]byte) ([]byt
 	return out, nil
 }
 
-func (e *Engine) mergeExport(vault, plugin string, run *pluginRun, exp pendingExport) error {
+func (e *Engine) mergeExport(ctx context.Context, vault, plugin string, run *pluginRun, exp pendingExport) error {
 	if run == nil || run.manifest == nil {
 		return errors.New("plugin is not running")
 	}
@@ -238,7 +328,7 @@ func (e *Engine) mergeExport(vault, plugin string, run *pluginRun, exp pendingEx
 		return err
 	}
 	merge := exports.MergerFunc(func(name string, files map[string][]byte) ([]byte, error) {
-		out, err := e.pluginMergeLocked(run, name, files)
+		out, err := e.pluginMergeLocked(ctx, run, name, files)
 		if err != nil {
 			return nil, err
 		}
@@ -380,13 +470,14 @@ func (e *Engine) agentDropTool(ctx context.Context, m vm.Machine, name string) e
 		return err
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentWork)()
 	if err := writeJSONLine(c, map[string]any{"op": "drop-tool", "name": name}); err != nil {
 		return err
 	}
 	return wire.ReadReply(c)
 }
 
-func (e *Engine) pluginMergeLocked(run *pluginRun, name string, files map[string][]byte) ([]byte, error) {
+func (e *Engine) pluginMergeLocked(ctx context.Context, run *pluginRun, name string, files map[string][]byte) ([]byte, error) {
 	if run == nil || run.wasm == nil {
 		return nil, errors.New("plugin is not running")
 	}
@@ -402,7 +493,7 @@ func (e *Engine) pluginMergeLocked(run *pluginRun, name string, files map[string
 	if err != nil {
 		return nil, err
 	}
-	raw, err := run.wasm.Call(context.Background(), protocol.MethodMerge, params)
+	raw, err := e.wasmCall(ctx, run, protocol.MethodMerge, params)
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +533,7 @@ func (e *Engine) hostAsk(ctx context.Context, vault, plugin string, req protocol
 	return marshalResp(req.ID, map[string]any{}, 0, "")
 }
 
-func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
+func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manifest.Manifest, run *pluginRun, req protocol.Request) (json.RawMessage, error) {
 	var params struct {
 		Daemon  string `json:"daemon"`
 		Channel string `json:"channel"`
@@ -478,14 +569,18 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 		if !e.offerBox(params.URL, name) {
 			return marshalResp(req.ID, map[string]string{"result": "unavailable"}, 0, "")
 		}
-		if err := e.startBoxSecret(vault, plugin, name, params.URL, params.Daemon, params.Channel, params.Label); err != nil {
+		if err := e.startBoxSecret(run.asks, vault, plugin, name, params.URL, params.Daemon, params.Channel, params.Label); err != nil {
 			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 		}
 		return marshalResp(req.ID, map[string]string{"result": "opened"}, 0, "")
 	}
+	// The prompt names the plugin by its display name, which its author
+	// chose, with its id beside it when the two differ: a plugin cannot
+	// ask for a token under another plugin's name. The reason and the
+	// label are the plugin's own words, and the prompt shows them as such.
 	value, err := e.prompt.AskSecret(askCtx, prompt.Request{
 		Vault:  vault,
-		Plugin: name,
+		Plugin: pluginLabel(m.Name, plugin),
 		Reason: params.Reason,
 		Label:  params.Label,
 	})
@@ -558,6 +653,7 @@ func writeSecret(ctx context.Context, machine vm.Machine, plugin, daemon, channe
 		return err
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentQuick)()
 	if err := wire.WriteOpen(c, wire.Open{Plugin: plugin, Daemon: daemon, Channel: channel}); err != nil {
 		return err
 	}
@@ -572,7 +668,7 @@ func writeSecret(ctx context.Context, machine vm.Machine, plugin, daemon, channe
 	if _, err := c.Write(value); err != nil {
 		return err
 	}
-	ack, err := bufio.NewReader(c).ReadString('\n')
+	ack, err := bufio.NewReader(io.LimitReader(c, guestAckMax)).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -311,6 +312,10 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.vaults.AbortUnlock(vault, "check", err)
 		return err
 	}
+	if err := e.awaitClosed(ctx, vault); err != nil {
+		_ = e.vaults.AbortUnlock(vault, "vm", err)
+		return err
+	}
 	machine, err := e.hyper.Create(ctx, vm.Spec{
 		Vault:    vault,
 		MemoryMB: info.MemoryMB,
@@ -445,33 +450,43 @@ func (e *Engine) Extend(ctx context.Context, vault, reason string, d time.Durati
 	return e.vaults.Extend(ctx, vault, reason, d)
 }
 
-// Lock stops plugins, closes channels, stops the VM, and locks the vault.
+// Lock locks the vault, closes its channels, stops its VM and stops its
+// plugins, in that order.
 func (e *Engine) Lock(vault string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
+	// The window closes first: nothing below can keep the vault open.
+	lockErr := e.vaults.Lock(vault)
 	if err := e.teardown(vault, true); err != nil {
 		return err
 	}
-	return e.vaults.Lock(vault)
+	return lockErr
 }
 
-// Destroy locks and removes one vault.
+// Destroy removes one vault after an approval. The approval says "Destroy
+// vault <name>": the app words it, and reason is not shown. An open vault
+// keeps running until the approval is given; a refused one changes
+// nothing.
 func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
-	_ = e.teardown(vault, true)
+	_ = reason
 	var ms []*manifest.Manifest
-	if recs, err := e.installer.Installed(vault); err == nil {
-		for _, r := range recs {
-			_ = e.channels.Stop(vault, r.ID)
-			if m := e.installedManifest(vault, r.ID); m != nil {
-				ms = append(ms, m)
-			}
+	recs, _ := e.installer.Installed(vault)
+	for _, r := range recs {
+		if m := e.installedManifest(vault, r.ID); m != nil {
+			ms = append(ms, m)
 		}
 	}
-	if err := e.vaults.Destroy(ctx, vault, reason); err != nil {
+	stop := func() {
+		_ = e.teardown(vault, true)
+		for _, r := range recs {
+			_ = e.channels.Stop(vault, r.ID)
+		}
+	}
+	if err := e.vaults.DestroyAfter(ctx, vault, "Destroy vault "+vault, stop); err != nil {
 		return err
 	}
 	for _, m := range ms {
@@ -485,20 +500,25 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 	return nil
 }
 
-// DestroyAll locks and removes every vault.
+// DestroyAll removes every vault after an approval that says "Destroy all
+// vaults"; reason is not shown. Open vaults keep running until the
+// approval is given.
 func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
+	_ = reason
 	list, err := e.vaults.List()
 	if err != nil {
 		return err
 	}
-	for _, v := range list {
-		_ = e.teardown(v.Name, true)
-		e.stopChannels(v.Name)
+	stop := func() {
+		for _, v := range list {
+			_ = e.teardown(v.Name, true)
+			e.stopChannels(v.Name)
+		}
 	}
-	if err := e.vaults.DestroyAll(ctx, reason); err != nil {
+	if err := e.vaults.DestroyAllAfter(ctx, "Destroy all vaults", stop); err != nil {
 		return err
 	}
 	if v := e.wranglerVault(); v != "" {
@@ -733,14 +753,37 @@ func (e *Engine) pushPluginFiles(ctx context.Context, vault string, machine vm.M
 	return start, nil
 }
 
+// egressStreamsMax is how many outbound connections one vault may have
+// under way at once, counting the ones still giving their first line. A
+// vault's daemons are a few command-line tools; a busy kubectl holds
+// dozens. Past the cap a new connection is closed, so a vault cannot use
+// up the app's goroutines and sockets.
+const egressStreamsMax = 1024
+
 func (e *Engine) serveEgress(ctx context.Context, vault string, ln net.Listener) {
+	slots := make(chan struct{}, egressStreamsMax)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		go e.serveEgressConn(ctx, vault, c, true)
+		e.goEgress(ctx, vault, c, true, slots)
 	}
+}
+
+// goEgress serves conn in its own goroutine when the vault has a slot
+// free, and closes it otherwise.
+func (e *Engine) goEgress(ctx context.Context, vault string, conn net.Conn, top bool, slots chan struct{}) {
+	select {
+	case slots <- struct{}{}:
+	default:
+		_ = conn.Close()
+		return
+	}
+	go func() {
+		defer func() { <-slots }()
+		e.serveEgressConn(ctx, vault, conn, top, slots)
+	}()
 }
 
 // pipesForMemory is how many connections from the Mac one vault may hold
@@ -762,7 +805,7 @@ func pipesForMemory(mb int) int {
 // serveEgressConn serves one connection from the vault's egress proxy: an
 // identity line then the request, or (top level only) the vmux preface and
 // then one such stream per outbound connection.
-func (e *Engine) serveEgressConn(ctx context.Context, vault string, conn net.Conn, top bool) {
+func (e *Engine) serveEgressConn(ctx context.Context, vault string, conn net.Conn, top bool, slots chan struct{}) {
 	defer conn.Close()
 	plugin, daemon, rest, mux, err := readIdentity(conn)
 	if err != nil {
@@ -770,7 +813,15 @@ func (e *Engine) serveEgressConn(ctx context.Context, vault string, conn net.Con
 	}
 	if mux {
 		if top {
-			_ = vmux.Serve(rest, func(st net.Conn) { e.serveEgressConn(ctx, vault, st, false) })
+			_ = vmux.Serve(rest, func(st net.Conn) {
+				select {
+				case slots <- struct{}{}:
+					defer func() { <-slots }()
+					e.serveEgressConn(ctx, vault, st, false, slots)
+				default:
+					_ = st.Close()
+				}
+			})
 		}
 		return
 	}
@@ -798,77 +849,116 @@ func (e *Engine) watchMachine(ctx context.Context, vault string, sess *session) 
 	_ = e.Lock(vault)
 }
 
+// teardown closes a running vault. What cuts access comes first and waits
+// on nothing a plugin does: the vault leaves the list of open ones, what
+// its plugins wait on ends (a person at a prompt, a daemon), its channels
+// and control connections lock, and its machine stops. Only then do its
+// plugins get PluginStopLimit to run stop, so what they export there (the
+// Kubernetes plugin marks its kubeconfig locked, and the shared file drops
+// its clusters) is still applied.
+//
+// A second call for the same vault returns once the first has finished.
 func (e *Engine) teardown(vault string, lockChannels bool) error {
 	e.closeShells(vault)
-	// Each plugin's stop runs while the vault is still listed as open, and
-	// what it exports there is applied before it closes: Kubernetes marks
-	// its kubeconfig locked so the shared file drops its clusters.
 	e.mu.Lock()
 	sess := e.open[vault]
+	before := e.closing[vault]
+	var done chan struct{}
 	var stopping map[string]*pluginRun
 	if sess != nil {
+		delete(e.open, vault)
 		stopping = make(map[string]*pluginRun, len(sess.plugins))
 		for id, p := range sess.plugins {
 			stopping[id] = p
 		}
-	}
-	e.mu.Unlock()
-	for id, p := range stopping {
-		if p.wasm == nil {
-			continue
+		done = make(chan struct{})
+		if e.closing == nil {
+			e.closing = map[string]chan struct{}{}
 		}
-		p.mu.Lock()
-		_, _ = p.wasm.Call(context.Background(), "stop", []byte(`{}`))
-		e.flushExports(vault, id, p)
-		p.stopped = true
-		p.mu.Unlock()
-	}
-	e.mu.Lock()
-	sess = e.open[vault]
-	if sess != nil {
-		delete(e.open, vault)
+		e.closing[vault] = done
 	}
 	e.mu.Unlock()
 	if sess == nil {
 		if lockChannels {
 			_ = e.channels.SetLocked(vault, true)
 		}
+		if before != nil {
+			<-before
+		}
 		return nil
 	}
-	for id, p := range sess.plugins {
-		if p.wasm != nil {
-			p.mu.Lock()
-			if !p.stopped {
-				_, _ = p.wasm.Call(context.Background(), "stop", []byte(`{}`))
-			}
-			_ = p.wasm.Close()
-			p.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		if e.closing[vault] == done {
+			delete(e.closing, vault)
 		}
-		// Every channel stays bound while locked: an http one answers
-		// "vault … is locked" (503), any other closes the connection, and
-		// no other program can take a loopback port the person's tools
-		// still connect to. Destroy and remove stop them.
-		_ = sess.control.Remove(id)
+		e.mu.Unlock()
+		close(done)
+	}()
+
+	for _, p := range stopping {
+		p.endAsks()
 	}
 	_ = e.channels.SetLocked(vault, true)
-	_ = e.channels.SetMachine(vault, nil)
 	sess.control.Lock()
-	_ = sess.control.Close()
-	if sess.cancel != nil {
-		sess.cancel()
-	}
 	if sess.ln != nil {
 		_ = sess.ln.Close()
 	}
+	if sess.cancel != nil {
+		sess.cancel()
+	}
+	// Every channel stays bound while locked: an http one answers
+	// "vault … is locked" (503), any other closes the connection, and
+	// no other program can take a loopback port the person's tools
+	// still connect to. Destroy and remove stop them.
+	for id := range stopping {
+		_ = sess.control.Remove(id)
+	}
+	_ = e.channels.SetMachine(vault, nil)
+	_ = sess.control.Close()
 	if sess.machine != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = sess.machine.Stop(ctx)
 		cancel()
 	}
+	if before != nil {
+		<-before
+	}
+
+	// The vault is closed. Its plugins share one deadline, each in its own
+	// goroutine, so one that hangs takes no time from the others.
+	ctx, cancel := context.WithTimeout(context.Background(), PluginStopLimit)
+	var wg sync.WaitGroup
+	for id, p := range stopping {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.endPlugin(ctx, vault, id, p, true)
+		}()
+	}
+	wg.Wait()
+	cancel()
 	if log, err := e.logFor(vault); err == nil {
 		_, _ = log.Append(audit.Entry{Vault: vault, Kind: "engine.locked"})
 	}
 	return nil
+}
+
+// awaitClosed waits until a teardown of vault that is under way has
+// finished, so the next unlock does not start beside the last machine.
+func (e *Engine) awaitClosed(ctx context.Context, vault string) error {
+	e.mu.Lock()
+	done := e.closing[vault]
+	e.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func wipe(b []byte) {

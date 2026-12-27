@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -141,13 +142,19 @@ func (e *Engine) isInstalled(vault, plugin string) bool {
 }
 
 // Approve asks Touch ID for an action that is not a vault unlock, such as
-// turning on the development folder. vault may be empty.
+// turning on the development folder. vault may be empty. reason is the
+// sentence shown, so it must be the app's own words: never text from a
+// page, a plugin or another program. A sentence for a vault that does not
+// name the vault gets its name put in front.
 func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if vault != "" && !strings.Contains(reason, "vault "+vault) {
+		reason = "Vault " + vault + ": " + reason
 	}
 	req := biometric.Request{Vault: vault, Reason: reason}
 	if err := req.Validate(); err != nil {

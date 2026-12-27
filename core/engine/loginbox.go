@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/ports/loginbox"
@@ -31,9 +32,10 @@ func (e *Engine) offerBox(url, name string) bool {
 
 // startBoxSecret opens the box and returns at once; the rest runs in the
 // background, since making a token can outlast a plugin event. It does the
-// slow-to-fail part (the vault's key) before returning.
-func (e *Engine) startBoxSecret(vault, plugin, name, url, daemon, channel, label string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), BoxTokenLimit+time.Minute)
+// slow-to-fail part (the vault's key) before returning. The box closes
+// when asks ends: the vault locked, or the plugin was stopped.
+func (e *Engine) startBoxSecret(asks context.Context, vault, plugin, name, url, daemon, channel, label string) error {
+	ctx, cancel := context.WithTimeout(asks, BoxTokenLimit+time.Minute)
 	opened := make(chan error, 1)
 	go func() {
 		defer cancel()
@@ -128,6 +130,7 @@ func (e *Engine) agentSealKey(ctx context.Context, m vm.Machine, plugin, daemon,
 		return "", err
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentQuick)()
 	if err := writeJSONLine(c, map[string]any{"op": "seal-key", "plugin": plugin, "daemon": daemon, "channel": channel, "label": label}); err != nil {
 		return "", err
 	}
@@ -138,7 +141,7 @@ func (e *Engine) agentSealKey(ctx context.Context, m vm.Machine, plugin, daemon,
 	var out struct {
 		Key string `json:"key"`
 	}
-	if err := json.NewDecoder(br).Decode(&out); err != nil || out.Key == "" {
+	if err := json.NewDecoder(io.LimitReader(br, guestReplyMax)).Decode(&out); err != nil || out.Key == "" {
 		return "", errors.New("no key from the vault")
 	}
 	return out.Key, nil
@@ -153,6 +156,7 @@ func (e *Engine) agentUnseal(ctx context.Context, m vm.Machine, key string, msg 
 		return err
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentQuick)()
 	if err := writeJSONLine(c, map[string]any{"op": "unseal", "key": key, "sealed": string(msg)}); err != nil {
 		return err
 	}
@@ -167,6 +171,7 @@ func (e *Engine) agentSealDrop(m vm.Machine, key string) {
 		return
 	}
 	defer c.Close()
+	defer bound(ctx, c, agentQuick)()
 	if writeJSONLine(c, map[string]any{"op": "seal-drop", "key": key}) == nil {
 		_ = wire.ReadReply(c)
 	}

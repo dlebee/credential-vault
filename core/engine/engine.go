@@ -191,7 +191,12 @@ type Engine struct {
 	logs     []LogLine
 	closed   bool
 	cancel   context.CancelFunc
-	gen      map[string]uint64
+	// stopWatch ends the reading of vault events alone.
+	stopWatch context.CancelFunc
+	// closing holds, per vault, a channel that is closed when the teardown
+	// under way has finished.
+	closing map[string]chan struct{}
+	gen     map[string]uint64
 	// ruleTimers holds, per vault, the next look at rules that end.
 	ruleTimers map[string]vaults.Timer
 	// refresh lists vaults whose rules are refreshed from their checked
@@ -218,10 +223,26 @@ type session struct {
 }
 
 type pluginRun struct {
-	mu       sync.Mutex
-	wasm     *wasmhost.Plugin
-	manifest *manifest.Manifest
-	record   installer.Record
+	// mu is held by whoever is calling plugin.wasm.
+	mu callLock
+	// asks ends what the plugin waits on through the app: a person at a
+	// prompt, an approval, a daemon's answer. It ends first when the vault
+	// locks, so a call that is under way can return.
+	asks    context.Context
+	endAsks context.CancelFunc
+	// ctx ends every call into plugin.wasm, running or waiting.
+	ctx  context.Context
+	kill context.CancelFunc
+	// noteSlots bounds the daemon notes being handled at once.
+	noteSlots chan struct{}
+	noteDrops atomic.Int64
+	// eventGate and callGate bound the audit entries the plugin and its
+	// daemons can cause.
+	eventGate auditGate
+	callGate  auditGate
+	wasm      *wasmhost.Plugin
+	manifest  *manifest.Manifest
+	record    installer.Record
 	// channels are the channel addresses the app gave this plugin at start.
 	channels map[string]protocol.Channel
 	pending  []pendingExport
@@ -303,6 +324,7 @@ func New(cfg Config) (*Engine, error) {
 		clock:        clock,
 		sources:      cfg.Sources,
 		open:         map[string]*session{},
+		closing:      map[string]chan struct{}{},
 		starting:     map[string]bool{},
 		events:       make(chan Event, eventBuffer),
 		gen:          map[string]uint64{},
@@ -426,7 +448,10 @@ func New(cfg Config) (*Engine, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
-	go e.watchVaults(ctx)
+	wctx, stopWatch := context.WithCancel(ctx)
+	e.stopWatch = stopWatch
+	go e.watchVaults(wctx)
+	go e.reconcileLoop(ctx)
 	return e, nil
 }
 

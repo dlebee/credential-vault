@@ -124,6 +124,13 @@ func newSealedDisk(master []byte, name string) ([]byte, error) {
 // Destroy removes one vault after a fresh approval. The shared sign-in key,
 // the master key, and the other vaults stay. reason is the Touch ID sentence.
 func (m *Manager) Destroy(ctx context.Context, name, reason string) error {
+	return m.DestroyAfter(ctx, name, reason, nil)
+}
+
+// DestroyAfter is Destroy with a hook: approved runs once the approval is
+// given and before anything is removed. The engine stops the vault's
+// machine there, so a refused approval leaves an open vault running.
+func (m *Manager) DestroyAfter(ctx context.Context, name, reason string, approved func()) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
@@ -143,6 +150,9 @@ func (m *Manager) Destroy(ctx context.Context, name, reason string) error {
 	if err := m.approve(ctx, name, reason); err != nil {
 		m.noteApproval(name, name, "destroy", err)
 		return fmt.Errorf("vaults: destroy %s: %w", name, err)
+	}
+	if approved != nil {
+		approved()
 	}
 
 	m.mu.Lock()
@@ -166,6 +176,12 @@ func (m *Manager) Destroy(ctx context.Context, name, reason string) error {
 // reason is the Touch ID sentence. The dialog's vault field is empty,
 // because the action is not for one vault.
 func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
+	return m.DestroyAllAfter(ctx, reason, nil)
+}
+
+// DestroyAllAfter is DestroyAll with a hook: approved runs once the
+// approval is given and before anything is removed.
+func (m *Manager) DestroyAllAfter(ctx context.Context, reason string, approved func()) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
@@ -192,6 +208,9 @@ func (m *Manager) DestroyAll(ctx context.Context, reason string) error {
 	if err := m.approve(ctx, "", reason); err != nil {
 		m.noteApproval(installLog, "", "destroy-all", err)
 		return fmt.Errorf("vaults: destroy all: %w", err)
+	}
+	if approved != nil {
+		approved()
 	}
 
 	m.mu.Lock()

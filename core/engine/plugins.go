@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,10 +30,15 @@ func (e *Engine) Plan(ctx context.Context, src installer.Source, vault string, v
 // Install applies a plan. On an open vault the plugin is started live.
 // An update (plan.Replaces set) stops the running plugin first so the
 // supervisor can start the new daemons.
+//
+// The approval names the plugin, its version, the vault and the optional
+// tools chosen, all from the plan: the app words it, and reason is not
+// shown.
 func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choices installer.Choices, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
+	reason = installText(plan, choices)
 	if plan.Replaces == "" && e.isOpen(plan.Vault) {
 		// Until it runs (or the install fails), the plugin is starting,
 		// not stopped.
@@ -114,11 +121,18 @@ func (e *Engine) Update(ctx context.Context, vault, id string) (installer.Update
 }
 
 // Remove uninstalls a plugin. On an open vault the plugin is stopped live.
+// The approval names the installed plugin and the vault: the app words
+// it, and reason is not shown.
 func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 	if e == nil {
 		return errors.New("engine: nil engine")
 	}
 	m := e.installedManifest(vault, id)
+	name := ""
+	if m != nil {
+		name = m.Name
+	}
+	reason = fmt.Sprintf("Remove %s from vault %s", pluginLabel(name, id), vault)
 	// Touch ID first. The plugin is stopped only once removal is approved.
 	defer e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "done"})
 	stop := func() {
@@ -154,6 +168,42 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)
 	return nil
+}
+
+// pluginLabel is how an approval or a prompt names a plugin: its display
+// name, which its author chose, with its id beside it when the two differ,
+// so a plugin cannot pass for another by its name alone.
+func pluginLabel(name, id string) string {
+	name = strings.TrimSpace(name)
+	switch {
+	case name == "":
+		return id
+	case id == "" || strings.EqualFold(name, id):
+		return name
+	}
+	return name + " (" + id + ")"
+}
+
+// installText is the approval sentence of an install or an update.
+func installText(plan installer.InstallPlan, choices installer.Choices) string {
+	label := pluginLabel(plan.Name, plan.ID)
+	if plan.Replaces != "" {
+		return fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
+	}
+	text := fmt.Sprintf("Add %s %s to vault %s", label, plan.Version, plan.Vault)
+	// One approval covers the plugin and the optional tools chosen with
+	// it, so the sentence names them.
+	var chosen []string
+	for _, tool := range plan.Optional {
+		if choices.Optional[tool.Name] {
+			chosen = append(chosen, tool.Name)
+		}
+	}
+	if len(chosen) > 0 {
+		slices.Sort(chosen)
+		text += " with " + strings.Join(chosen, " and ")
+	}
+	return text
 }
 
 // Installed lists plugins in a vault.
@@ -229,14 +279,24 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 	if err != nil {
 		return err
 	}
-	host := e.hostHandler(vault, rec.ID, m)
+	run := newPluginRun()
+	run.manifest, run.record, run.channels = m, rec, chans
+	run.noteSlots = make(chan struct{}, daemonNotesMax)
+	host := e.hostHandler(vault, rec.ID, m, run)
 	p, err := wasmhost.Load(ctx, wasmBytes, wasmhost.Limits{Host: host})
 	if err != nil {
 		_ = e.channels.Stop(vault, rec.ID)
 		return err
 	}
-	run := &pluginRun{wasm: p, manifest: m, record: rec, channels: chans, started: time.Now()}
+	run.wasm, run.started = p, time.Now()
 	e.mu.Lock()
+	if e.open[vault] != sess {
+		// The vault locked while the plugin was loading.
+		e.mu.Unlock()
+		_ = p.Close()
+		_ = e.channels.Stop(vault, rec.ID)
+		return fmt.Errorf("engine: vault %s is locked", vault)
+	}
 	if sess.plugins == nil {
 		sess.plugins = map[string]*pluginRun{}
 	}
@@ -247,7 +307,20 @@ func (e *Engine) startPlugin(ctx context.Context, vault string, rec installer.Re
 		daemons = append(daemons, name)
 	}
 	notify := func(_ string, note protocol.Notification) {
-		go e.onDaemonNote(vault, rec.ID, note)
+		// A daemon decides how many notes it sends; the app decides how
+		// many it handles at once. The rest are dropped.
+		select {
+		case run.noteSlots <- struct{}{}:
+		default:
+			if run.noteDrops.Add(1) == 1 {
+				e.appendLog(LogLine{Vault: vault, Plugin: rec.ID, Level: "error", Message: "the daemon sends notes faster than they are handled; some are dropped"})
+			}
+			return
+		}
+		go func() {
+			defer func() { <-run.noteSlots }()
+			e.onDaemonNote(vault, rec.ID, run, note)
+		}()
 	}
 	if err := sess.control.Allow(rec.ID, daemons, notify); err != nil {
 		e.dropPlugin(vault, rec.ID)
@@ -301,9 +374,11 @@ func (e *Engine) callPlugin(ctx context.Context, vault, plugin string, run *plug
 	if run == nil || run.wasm == nil {
 		return nil, errors.New("plugin is not running")
 	}
-	run.mu.Lock()
+	if err := run.lock(ctx); err != nil {
+		return nil, err
+	}
 	defer run.mu.Unlock()
-	raw, err := run.wasm.Call(ctx, method, params)
+	raw, err := e.wasmCall(ctx, run, method, params)
 	e.flushPlugin(vault, plugin, run)
 	return raw, err
 }
@@ -317,7 +392,7 @@ func (e *Engine) flushPlugin(vault, plugin string, run *pluginRun) {
 	notes := run.notes
 	run.notes = nil
 	for _, exp := range pending {
-		if err := e.mergeExport(vault, plugin, run, exp); err != nil {
+		if err := e.mergeExport(context.Background(), vault, plugin, run, exp); err != nil {
 			e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "shared export: " + err.Error()})
 		}
 	}
@@ -328,49 +403,92 @@ func (e *Engine) flushPlugin(vault, plugin string, run *pluginRun) {
 
 // flushExports applies the exports a plugin wrote in its last call and
 // drops its queued notes: for stop, where nothing is drawn again.
-func (e *Engine) flushExports(vault, plugin string, run *pluginRun) {
+func (e *Engine) flushExports(ctx context.Context, vault, plugin string, run *pluginRun) {
 	pending := run.pending
 	run.pending = nil
 	run.notes = nil
 	for _, exp := range pending {
-		if err := e.mergeExport(vault, plugin, run, exp); err != nil {
+		if err := e.mergeExport(ctx, vault, plugin, run, exp); err != nil {
 			e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "shared export: " + err.Error()})
 		}
 	}
 }
 
-func (e *Engine) onDaemonNote(vault, plugin string, note protocol.Notification) {
+// daemonNotesMax is how many notes from one plugin's daemons are handled
+// at once. A note redraws a screen or records one relayed call; a daemon
+// that sends them faster than that loses the extra ones.
+const daemonNotesMax = 16
+
+func (e *Engine) onDaemonNote(vault, plugin string, run *pluginRun, note protocol.Notification) {
 	if note.Method == "integration.called" {
 		// The supervisor relayed a call between two plugins: audit it,
 		// never pass it to plugin.wasm.
-		var p struct {
-			To   string `json:"to"`
-			Call string `json:"call"`
-			OK   bool   `json:"ok"`
-		}
-		_ = json.Unmarshal(note.Params, &p)
-		if log, err := e.logFor(vault); err == nil {
-			ok := "true"
-			if !p.OK {
-				ok = "false"
-			}
-			_, _ = log.Append(audit.Entry{Vault: vault, Plugin: plugin, Kind: "integration.call",
-				Fields: map[string]string{"to": p.To, "call": p.Call, "ok": ok}})
-		}
+		e.auditIntegrationCall(vault, plugin, run, note.Params)
 		return
 	}
-	run := e.plugin(vault, plugin)
-	if run == nil || run.wasm == nil {
+	if run == nil || run.wasm == nil || run.asks.Err() != nil {
 		return
 	}
-	run.mu.Lock()
+	if run.lock(run.asks) != nil {
+		return
+	}
 	defer run.mu.Unlock()
 	e.deliverNotify(vault, plugin, run, note)
 	e.flushPlugin(vault, plugin, run)
 }
 
+// auditIntegrationCall records one call the vault says it relayed from
+// plugin to another plugin. The note comes from inside the vault, so the
+// entry says so, and only a call this plugin's manifest accepts, to a
+// plugin of this vault whose manifest provides it, is recorded. Anything
+// else is dropped: its text is the vault's own and proves nothing.
+func (e *Engine) auditIntegrationCall(vault, plugin string, run *pluginRun, params json.RawMessage) {
+	var p struct {
+		To   string `json:"to"`
+		Call string `json:"call"`
+		OK   bool   `json:"ok"`
+	}
+	if len(params) > 1024 || json.Unmarshal(params, &p) != nil || !e.declaredCall(vault, plugin, run, p.To, p.Call) {
+		e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "the vault reported a call between plugins that their manifests do not declare; it was not recorded"})
+		return
+	}
+	log, err := e.logFor(vault)
+	if err != nil {
+		return
+	}
+	ok, dropped := run.callGate.take(time.Now())
+	if dropped > 0 {
+		_, _ = log.Append(audit.Entry{Vault: vault, Plugin: plugin, Kind: "integration.call.dropped",
+			Fields: map[string]string{"count": strconv.Itoa(dropped), "source": "vault"}})
+	}
+	if !ok {
+		return
+	}
+	_, _ = log.Append(audit.Entry{Vault: vault, Plugin: plugin, Kind: "integration.call",
+		Fields: map[string]string{"to": p.To, "call": p.Call, "ok": strconv.FormatBool(p.OK), "source": "vault"}})
+}
+
+// declaredCall reports whether call is one plugin accepts, under its own
+// namespace, and to is a plugin installed in the vault that provides it.
+func (e *Engine) declaredCall(vault, plugin string, run *pluginRun, to, call string) bool {
+	m := run.manifest
+	if m == nil || m.Integrations == nil || len(to) > 64 || len(call) > 256 || to == plugin {
+		return false
+	}
+	name, ok := strings.CutPrefix(call, m.Namespace()+"/")
+	if !ok || !slices.Contains(m.Integrations.Accepts, name) {
+		return false
+	}
+	target := e.installedManifest(vault, to)
+	if target == nil || target.Integrations == nil {
+		return false
+	}
+	prov, ok := target.Integrations.Provides[plugin]
+	return ok && prov.Name == m.Namespace() && slices.Contains(prov.Calls, name)
+}
+
 func (e *Engine) deliverNotify(vault, plugin string, run *pluginRun, note protocol.Notification) {
-	if run == nil || run.wasm == nil {
+	if run == nil || run.wasm == nil || run.asks.Err() != nil {
 		return
 	}
 	params := note.Params
@@ -385,7 +503,7 @@ func (e *Engine) deliverNotify(vault, plugin string, run *pluginRun, note protoc
 	if err != nil {
 		return
 	}
-	if _, err := run.wasm.Call(context.Background(), protocol.MethodUI, raw); err != nil {
+	if _, err := e.wasmCall(context.Background(), run, protocol.MethodUI, raw); err != nil {
 		e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "notify: " + err.Error()})
 		return
 	}
@@ -402,10 +520,9 @@ func (e *Engine) stopPlugin(vault, id string) error {
 	}
 	e.mu.Unlock()
 	if run != nil && run.wasm != nil {
-		run.mu.Lock()
-		_, _ = run.wasm.Call(context.Background(), protocol.MethodStop, []byte(`{}`))
-		_ = run.wasm.Close()
-		run.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), PluginStopLimit)
+		e.endPlugin(ctx, vault, id, run, false)
+		cancel()
 	}
 	_ = e.channels.Stop(vault, id)
 	if sess != nil {
@@ -537,9 +654,11 @@ func (e *Engine) dropExports(vault string, m *manifest.Manifest, destroyed bool)
 		if run == nil || run.wasm == nil {
 			continue
 		}
-		run.mu.Lock()
+		if run.lock(context.Background()) != nil {
+			continue
+		}
 		err := e.exports.RemoveVault(m, exports.Vault{Name: vault}, others, exports.MergerFunc(func(name string, files map[string][]byte) ([]byte, error) {
-			out, err := e.pluginMergeLocked(run, name, files)
+			out, err := e.pluginMergeLocked(context.Background(), run, name, files)
 			if err != nil {
 				return nil, err
 			}

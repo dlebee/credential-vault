@@ -808,7 +808,7 @@ func TestAuditTrail(t *testing.T) {
 		"vault.unlocked",
 		"plugin.install",
 		"rules.install",
-		"plugin.pinged",
+		"plugin.event.pinged",
 		"channel.open",
 		"egress.allowed",
 		"rules.block",

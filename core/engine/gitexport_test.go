@@ -345,7 +345,7 @@ func TestGitRawExportRefusedAndGitConfigOfficialOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := e.hostExport("prod", "git", m, req)
+	raw, _ := e.hostExport("prod", "git", m, newPluginRun(), req)
 	// The reply tells an old Git (which shows it as its status) to update.
 	if !strings.Contains(string(raw), gitUpdateMessage) || !strings.Contains(string(raw), `"error"`) {
 		t.Fatalf("raw export: %s", raw)
@@ -362,14 +362,14 @@ func TestGitRawExportRefusedAndGitConfigOfficialOnly(t *testing.T) {
 		{ID: "git", Repository: "github.com/example/cv-git"},
 		{ID: "hello", Repository: manifest.OfficialRepository},
 	} {
-		raw, _ := e.hostGitConfig("prod", other.ID, other, gc)
+		raw, _ := e.hostGitConfig("prod", other.ID, other, newPluginRun(), gc)
 		if !strings.Contains(string(raw), "method not found") {
 			t.Fatalf("%s/%s: %s", other.Repository, other.ID, raw)
 		}
 	}
 	// Unknown fields (such as a text body) are refused.
 	bad := protocol.Request{ID: protocol.NumberID(3), Method: protocol.MethodGitConfig, Params: []byte(`{"local":"x","text":"[core]"}`)}
-	raw, _ = e.hostGitConfig("prod", "git", m, bad)
+	raw, _ = e.hostGitConfig("prod", "git", m, newPluginRun(), bad)
 	if !strings.Contains(string(raw), "invalid gitConfig params") {
 		t.Fatalf("unknown field: %s", raw)
 	}
