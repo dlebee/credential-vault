@@ -137,3 +137,7 @@ func (k kubeHookup) refresh() error {
 	}
 	return err
 }
+
+// otherOwner is always "": ~/.kube/config is a file the app makes here, not
+// a link that names its folder.
+func (k kubeHookup) otherOwner() string { return "" }

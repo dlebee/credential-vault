@@ -67,12 +67,16 @@ func (k kubeHookup) open(path string, flag int, mode os.FileMode) (f *os.File, e
 	return f, err
 }
 
-// state is on (our link is there), conflict (our original is set aside
-// but ~/.kube/config is something else: put back by hand or replaced by a
-// tool) or off.
+// state is on (our link is there), other (another copy of the app, with
+// its own data folder, has the switch on), conflict (our original is set
+// aside but ~/.kube/config is something else: put back by hand or replaced
+// by a tool) or off.
 func (k kubeHookup) state() string {
 	if k.linked() {
 		return "on"
+	}
+	if k.otherOwner() != "" {
+		return "other"
 	}
 	if err := k.exists(k.aside()); err == nil {
 		return "conflict"
@@ -84,6 +88,8 @@ func (k kubeHookup) on() error {
 	switch k.state() {
 	case "on":
 		return nil
+	case "other":
+		return fmt.Errorf("%s is in use by another Credential Vault on this computer (its data is in %s): turn this off there first", k.path, k.otherOwner())
 	case "conflict":
 		return fmt.Errorf("%s is still there from an earlier switch: move it back to %s yourself first", k.aside(), k.path)
 	}
@@ -169,7 +175,7 @@ func (e *Engine) kubeMacHookup(vault, plugin, home, op string, req protocol.Requ
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "op must be get, on or off")
 	}
-	return marshalResp(req.ID, map[string]any{"state": k.state(), "file": tildePath(k.path, home), "include": tildePath(k.target, home), "original": tildePath(k.aside(), home)}, 0, "")
+	return marshalResp(req.ID, map[string]any{"state": k.state(), "file": tildePath(k.path, home), "include": tildePath(k.target, home), "owner": tildePath(k.otherOwner(), home), "original": tildePath(k.aside(), home)}, 0, "")
 }
 
 // refreshKubeHookup brings ~/.kube/config up to the shared export where it is

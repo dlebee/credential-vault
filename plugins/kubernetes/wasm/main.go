@@ -45,6 +45,7 @@ const (
 	varMac         = "mac"
 	varMacFile     = "macFile"
 	varMacOriginal = "macOriginal"
+	varMacOwner    = "macOwner"
 	varK9s         = "k9s"
 
 	screenHome = "home"
@@ -157,7 +158,7 @@ func stop() int32 {
 	if body, name := pdk.GetVar(varExported), string(pdk.GetVar(varExportName)); len(body) > 0 && name != "" && string(pdk.GetVar(varSharedOff)) != "1" {
 		_ = exportFile(name, []byte(sharedMarker(markerLocked)+string(body)))
 	}
-	for _, k := range []string{varVault, varExports, varChannel, varScreen, varStatus, varLevel, varClusters, varDiscover, varPicked, varFilter, varFrom, varProgress, varError, varSelected, varJob, varExported, varExportName, varSharedOff, varMac, varMacFile, varMacOriginal} {
+	for _, k := range []string{varVault, varExports, varChannel, varScreen, varStatus, varLevel, varClusters, varDiscover, varPicked, varFilter, varFrom, varProgress, varError, varSelected, varJob, varExported, varExportName, varSharedOff, varMac, varMacFile, varMacOriginal, varMacOwner} {
 		pdk.SetVar(k, nil)
 	}
 	if err := pdk.OutputJSON(map[string]any{}); err != nil {
@@ -1446,6 +1447,8 @@ func macLines() []any {
 	switch state {
 	case "on":
 		hint = "On: " + file + " is the shared kubeconfig, so plain kubectl sees the clusters of every unlocked vault. Your own file is kept as " + orig + " and comes back unchanged when you turn this off. A KUBECONFIG set in your shell still wins."
+	case "other":
+		hint = file + " is in use by another Credential Vault on this computer (its data is in " + string(pdk.GetVar(varMacOwner)) + "). Turn this off there first, then turn it on here."
 	case "conflict":
 		hint = orig + " is still there from an earlier switch, and " + file + " has been replaced since. Put your file back by hand, then turn this on again."
 	}
@@ -1454,7 +1457,7 @@ func macLines() []any {
 		"label":    "kubectl on this Mac uses the shared kubeconfig",
 		"value":    state == "on",
 		"hint":     hint,
-		"disabled": state == "conflict",
+		"disabled": state == "conflict" || state == "other",
 	}}}
 }
 
@@ -1489,6 +1492,7 @@ func macHookup(op string) error {
 		State    string `json:"state"`
 		File     string `json:"file"`
 		Original string `json:"original"`
+		Owner    string `json:"owner"`
 	}
 	if err := json.Unmarshal(resp.Result, &st); err != nil {
 		return err
@@ -1496,6 +1500,7 @@ func macHookup(op string) error {
 	pdk.SetVar(varMac, []byte(st.State))
 	pdk.SetVar(varMacFile, []byte(st.File))
 	pdk.SetVar(varMacOriginal, []byte(st.Original))
+	pdk.SetVar(varMacOwner, []byte(st.Owner))
 	return nil
 }
 
