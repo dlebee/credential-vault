@@ -220,8 +220,11 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 }
 
 // setSignIn records the plugin that claimed cluster name's sign-in, and
-// the exec entry it gave for kubectl in the vault's shell. Nothing is
-// recorded when the cluster was removed or replaced since k was read.
+// the exec entry it gave for kubectl in the vault's shell. k is the
+// cluster the provider was asked about: nothing is recorded when the
+// cluster was removed or replaced since (another address, certificate
+// authority or sign-in entry), the same test a fetched token has to pass
+// to be kept.
 func (s *store) setSignIn(name string, k kubeFile, plugin string, shell *signInExec) {
 	if plugin == "" {
 		return
@@ -232,10 +235,15 @@ func (s *store) setSignIn(name string, k kubeFile, plugin string, shell *signInE
 		if c.Name != name {
 			continue
 		}
-		if c.Server != "" && c.Server != k.Server {
+		if c.SignIn == plugin && sameExec(c.SignInExec, shell) {
 			return
 		}
-		if c.SignIn == plugin && sameExec(c.SignInExec, shell) {
+		raw, err := os.ReadFile(s.kubePath(name))
+		if err != nil {
+			return
+		}
+		now, err := parseStoredKubeconfig(raw, name)
+		if err != nil || c.Server != "" && c.Server != now.Server || execKey(name, now) != execKey(name, k) {
 			return
 		}
 		s.meta[i].SignIn, s.meta[i].SignInExec = plugin, shell

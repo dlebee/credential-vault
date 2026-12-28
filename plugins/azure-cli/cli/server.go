@@ -273,7 +273,7 @@ func serveControlConn(conn net.Conn, d *daemon) {
 		// A cluster sign-in runs kubelogin and az, which takes seconds, and
 		// the Kubernetes plugin asks for several clusters at once: each is
 		// answered on its own, so one does not hold up the next call.
-		if bytes.Contains(in.Bytes(), []byte(callKubeCredential)) {
+		if methodOf(in.Bytes()) == callKubeCredential {
 			line := append([]byte(nil), in.Bytes()...)
 			wg.Add(1)
 			go func() {
@@ -292,6 +292,21 @@ func serveControlConn(conn net.Conn, d *daemon) {
 			return
 		}
 	}
+}
+
+// methodOf is the method of one request line, or "" when it has none.
+func methodOf(line []byte) string {
+	// Most lines cannot be the call: skip the parse for them.
+	if !bytes.Contains(line, []byte(callKubeCredential)) {
+		return ""
+	}
+	var head struct {
+		Method string `json:"method"`
+	}
+	if json.Unmarshal(line, &head) != nil {
+		return ""
+	}
+	return head.Method
 }
 
 type rpcRequest struct {

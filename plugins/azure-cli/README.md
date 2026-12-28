@@ -137,7 +137,7 @@ The Kubernetes plugin runs no sign-in command. For a cluster whose kubeconfig ha
 | `{"mine": false}` | the command's base name is not `kubelogin`: a shell, `az`, another cloud's helper. Nothing is run |
 | `{"mine": true, "refused": "<reason>"}` | a kubelogin entry that fails a check below, an address that is not AKS, kubelogin missing, or kubelogin failing |
 | `{"mine": true, "exec": {...}, "problem": "<reason>"}` | to `"check": true`: acceptable, nothing run; `problem` is `kubelogin is missing: add it from the Azure CLI tab` when it is |
-| `{"mine": true, "token": "...", "expiresAt": "...", "exec": {...}}` | the token and its end, from the `ExecCredential` kubelogin printed |
+| `{"mine": true, "token": "...", "expiresAt": "...", "exec": {...}}` | the token and its end, from the `ExecCredential` kubelogin printed on its standard output |
 
 `exec` in an answer is the checked entry for kubectl in the vault's shell: `kubelogin` with the arguments this plugin built.
 
@@ -150,13 +150,13 @@ A kubeconfig can come from someone else, so its entry is never run as written:
 - `--server-id` must be the AKS server application `6dae42f8-4368-4678-94ff-3960e28e3630` (the same in every Azure cloud), tenant and client must be GUIDs, and the environment one of the cloud names kubelogin knows;
 - `--login` must be `azurecli`, `devicecode` (what `az aks get-credentials` writes) or `interactive` (what `kubelogin convert-kubeconfig -l interactive` writes). All three run as `azurecli`: the vault has az's sign-in and nobody can answer a device code or a browser from inside it. `spn`, `ropc`, `msi`, `azd`, `workloadidentity` and `azurepipelines` are refused;
 - the cluster's `server` must be an AKS API server address: `https`, port 443 or none, and a host name under `.azmk8s.io` (Azure public, private clusters included), `.cx.aks.containerservice.azure.us` (Azure US Government) or `.cx.prod.service.azk8s.cn` (Azure China), matched on a whole label. The Azure sign-in is a token any AKS cluster of that person would take, so none is given for another address: `this cluster asks for an Azure sign-in, but its address is not an AKS address, so no token is given for it`;
-- the daemon builds the arguments itself from those checked values and runs the vault's `kubelogin` (from `CV_KUBELOGIN_BIN`, then `CV_TOOLS_DIR`, then `PATH`) with az's own environment. The file's argument list, command path and `env` are not used. When kubelogin fails, the reason says to sign in again and repeats nothing of its output but Entra's error number.
+- the daemon builds the arguments itself from those checked values and runs the vault's `kubelogin` (from `CV_KUBELOGIN_BIN`, then `CV_TOOLS_DIR`, then `PATH`) with az's own environment. The file's argument list, command path and `env` are not used. The token is read from kubelogin's standard output alone, which must be the `ExecCredential` and nothing else: a warning or an error on its other output can neither hide the token nor be taken for one. When kubelogin fails, the reason says to sign in again and repeats nothing of its output but Entra's error number.
 
 Every check runs at each question, a check or a token. A sign-in takes seconds (kubelogin starts az), so these calls are answered side by side on the control connection, not one after the other; the Kubernetes plugin asks for at most four at once and keeps each token until it is close to its end.
 
 The daemon reads `CV_VAULT`, `CV_CONTROL_SOCKET`, `HTTPS_PROXY`, and `SSL_CERT_FILE`. It sets `AZURE_CONFIG_DIR` to `/root/.cv/plugins/azure-cli` when that directory can be created, otherwise a directory next to the control socket. `az` is taken from `CV_AZ_BIN`, then `CV_TOOLS_DIR`, then `PATH`.
 
-`Runner` is exec with args, env, and stdin, a timeout, and a 1 MiB output cap. Login uses a 15 minute timeout.
+`Runner` is exec with args, env, and stdin, a timeout, and a 1 MiB output cap. Its result holds the tool's two outputs together (`Stdout`, `Stderr`) and its standard output alone (`Out`). Login uses a 15 minute timeout.
 
 ## Tests
 
@@ -171,7 +171,7 @@ go test -race -count=1 -tags fakes ./...
 - Wasm tests build `plugin.wasm` and drive start, every view state, and each button and form event through `core/wasmhost`.
 - Proxy tests use a fake Azure and a fake egress. One runs the Mac's real `az` against them in a folder of its own; it is skipped where az is not installed.
 - Dist tests check `SHA256SUMS`, manifest digests, `spec/manifest`, and that no release file contains `/Users/` or the home directory.
-- The engine scenario (`-tags fakes`) installs `dist/` on fakes, unlocks, signs in, picks a subscription, and locks. A second one installs the Kubernetes plugin of this repository beside it: Kubernetes takes an AKS cluster from the stand-in az with a kubelogin kubeconfig, and a request on its channel gets its token through `v1/kube-credential` from the stand-in kubelogin, which asks the stand-in az.
+- The engine scenario (`-tags fakes`) installs `dist/` on fakes, unlocks, signs in, picks a subscription, and locks. A second one installs the Kubernetes plugin of this repository beside it: Kubernetes takes an AKS cluster from the stand-in az with a kubelogin kubeconfig, and a request on its channel gets its token through `v1/kube-credential` from the stand-in kubelogin, which asks the stand-in az. It then looks for that token in the audit log, the app's log, the network activity and every file of the app and the vault, and puts the cluster back the way an earlier Kubernetes plugin stored it to see it claimed and working after an unlock.
 
 ## Decisions
 
@@ -186,4 +186,4 @@ go test -race -count=1 -tags fakes ./...
 - graph.microsoft.com is on the allowlist and is not called by this daemon; `az` may use it.
 - A headless arm64 vault ran `az version -o none` (exit 0, empty output) and `kubelogin --version` after a real install.
 - The Microsoft-documented AKS address suffixes are the only ones a token is given for. Microsoft documents no private-cluster zone name for Azure China; a cluster whose address is under another name is refused.
-- The daemon's runner keeps a tool's two outputs together, so kubelogin's `ExecCredential` is looked for in the whole output and then line by line. The AKS sign-in was tested with the stand-in az and kubelogin only.
+- The AKS sign-in was tested with the stand-in az and kubelogin only.

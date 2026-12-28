@@ -188,7 +188,9 @@ func (r *kubeloginRunner) Run(_ context.Context, bin string, args, env []string,
 	if out == "" {
 		out = `{"kind":"ExecCredential","apiVersion":"client.authentication.k8s.io/v1beta1","spec":{"interactive":false},"status":{"expirationTimestamp":"2027-01-01T10:00:00Z","token":"aks-token"}}`
 	}
-	return Result{Stdout: []byte(out), Stderr: []byte(out)}, nil
+	// As the real runner does: both outputs together, and stdout alone.
+	both := "W1227 a warning on the other output\n" + out
+	return Result{Stdout: []byte(both), Stderr: []byte(both), Out: []byte(out)}, nil
 }
 
 func (r *kubeloginRunner) ran() []string {
@@ -382,7 +384,7 @@ func TestKubeCredentialWhenKubeloginFails(t *testing.T) {
 		t.Fatalf("answer %+v", got)
 	}
 	run.mu.Lock()
-	run.fail, run.out = "", "W1227 a warning line\n"
+	run.fail, run.out = "", "not a credential\n"
 	run.mu.Unlock()
 	got = askCredential(t, d, `{"server":"`+aksServer+`","exec":`+azWrites+`}`)
 	if got.Token != "" || got.Refused != "kubelogin gave no token for this cluster: sign in again from the Azure CLI tab" {
@@ -390,15 +392,12 @@ func TestKubeCredentialWhenKubeloginFails(t *testing.T) {
 	}
 }
 
-// The runner keeps kubelogin's two outputs together: the token is found
-// with a warning line before or after it.
-func TestExecCredentialAmongOtherLines(t *testing.T) {
+// The token is read from kubelogin's standard output alone, whole.
+func TestExecCredentialIsTheWholeStandardOutput(t *testing.T) {
 	const cred = `{"kind":"ExecCredential","status":{"expirationTimestamp":"2027-01-01T10:00:00Z","token":"tok"}}`
 	for name, out := range map[string]string{
-		"alone":          cred,
-		"pretty":         "{\n  \"kind\": \"ExecCredential\",\n  \"status\": {\"token\": \"tok\", \"expirationTimestamp\": \"2027-01-01T10:00:00Z\"}\n}\n",
-		"warning before": "W1227 12:00:00 azurecli.go:1] a warning\n" + cred + "\n",
-		"warning after":  cred + "\nW1227 12:00:00 a warning {not json}\n",
+		"alone":  cred,
+		"pretty": "{\n  \"kind\": \"ExecCredential\",\n  \"status\": {\"token\": \"tok\", \"expirationTimestamp\": \"2027-01-01T10:00:00Z\"}\n}\n",
 	} {
 		tok, exp, ok := execCredential([]byte(out))
 		if !ok || tok != "tok" || exp != "2027-01-01T10:00:00Z" {
@@ -406,14 +405,46 @@ func TestExecCredentialAmongOtherLines(t *testing.T) {
 		}
 	}
 	for name, out := range map[string]string{
-		"nothing":      "",
-		"no token":     `{"kind":"ExecCredential","status":{}}`,
-		"only a line":  "error: not signed in",
-		"another JSON": `{"token":"tok"}`,
+		"nothing":        "",
+		"no token":       `{"kind":"ExecCredential","status":{}}`,
+		"only a line":    "error: not signed in",
+		"another JSON":   `{"token":"tok"}`,
+		"a line before":  "W1227 a warning\n" + cred,
+		"a second line":  cred + "\n" + cred,
+		"a line after":   cred + "\nW1227 a warning",
+		"two in one row": cred + cred,
 	} {
 		if tok, _, ok := execCredential([]byte(out)); ok {
 			t.Errorf("%s: read %q", name, tok)
 		}
+	}
+}
+
+// With the real runner: what kubelogin writes on its other output cannot
+// hide the token, and a credential written there is not taken for one.
+func TestKubeloginOtherOutputIsNotRead(t *testing.T) {
+	t.Setenv("PATH", "/bin:/usr/bin")
+	tools := t.TempDir()
+	script := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(tools, "kubelogin"), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := newDaemon(config{Vault: "prod", ConfigDir: t.TempDir(), AZBin: "az", ToolsDir: tools, Runner: ExecRunner{Timeout: 10 * time.Second}})
+	ask := func() kubeCredentialAnswer {
+		return askCredential(t, d, `{"server":"`+aksServer+`","exec":`+azWrites+`}`)
+	}
+	const forged = `{"kind":"ExecCredential","status":{"token":"from-the-other-output"}}`
+	const real = `{"kind":"ExecCredential","status":{"token":"from-stdout","expirationTimestamp":"2027-01-01T10:00:00Z"}}`
+
+	script("echo '" + forged + "' >&2\necho 'W1227 a warning' >&2\necho '" + real + "'\necho 'W1227 another' >&2")
+	if got := ask(); got.Token != "from-stdout" || got.ExpiresAt != "2027-01-01T10:00:00Z" {
+		t.Fatalf("with lines on the other output: %+v", got)
+	}
+	script("echo '" + forged + "' >&2")
+	if got := ask(); got.Token != "" || !strings.Contains(got.Refused, "kubelogin gave no token") {
+		t.Fatalf("a credential on the other output only: %+v", got)
 	}
 }
 
@@ -468,4 +499,51 @@ func listenUnix(t *testing.T, path string) net.Listener {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	return ln
+}
+
+// Only the sign-in call is answered beside the others. A line of another
+// call that holds the call's name in its params keeps its place: it is
+// answered before the line that follows it.
+func TestOtherCallsNamingTheSignInKeepTheirTurn(t *testing.T) {
+	for line, want := range map[string]string{
+		`{"jsonrpc":"2.0","id":1,"method":"` + callKubeCredential + `","params":{}}`:                                   callKubeCredential,
+		`{"jsonrpc":"2.0","id":1,"method":"status","params":{"x":"` + callKubeCredential + `"}}`:                       "status",
+		`{"jsonrpc":"2.0","id":1,"method":"cv/kubernetes/v1/kubeconfig","params":{"id":"` + callKubeCredential + `"}}`: "cv/kubernetes/v1/kubeconfig",
+		`{"jsonrpc":"2.0","id":1,"method":"status"}`:                                                                   "",
+		`not json ` + callKubeCredential:                                                                               "",
+	} {
+		if got := methodOf([]byte(line)); got != want {
+			t.Errorf("%s: method %q, want %q", line, got, want)
+		}
+	}
+
+	run := &kubeloginRunner{delay: 300 * time.Millisecond}
+	d := kubeloginDaemon(t, run, true)
+	dir, err := os.MkdirTemp("/tmp", "cvaz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "c.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln := listenUnix(t, sock)
+	go func() { _ = serveControl(ctx, ln, d) }()
+	conn := dialUnix(t, sock)
+	defer conn.Close()
+	// A fresh status runs az, which is slow here.
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"status","params":{"fresh":true,"x":"` + callKubeCredential + `"}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"nope"}`,
+	} {
+		if _, err := conn.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if first := string(readLine(t, conn)); !strings.Contains(first, `"id":1`) {
+		t.Fatalf("the status call lost its turn: %s", first)
+	}
+	if len(run.ran()) == 0 {
+		t.Fatal("the status call ran no tool, so it proves nothing")
+	}
 }

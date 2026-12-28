@@ -111,7 +111,7 @@ func serve(ctx context.Context, cfg config) error {
 	if integ == nil {
 		integ = socketIntegrator{}
 	}
-	signs := &signIns{integ: integ}
+	signs := &signIns{integ: integ, now: cfg.Now}
 	d := &daemon{
 		cfg:     cfg,
 		store:   st,
@@ -213,7 +213,7 @@ func (d *daemon) claimStored(ctx context.Context, after []time.Duration) {
 		}
 		waited = at
 		cctx, cancel := context.WithTimeout(ctx, jobTimeout)
-		d.checkSignIns(cctx)
+		d.checkSignIns(cctx, true)
 		cancel()
 	}
 }
@@ -405,9 +405,9 @@ func (d *daemon) status(ctx context.Context) (any, *rpcError) {
 		text = "kubectl " + ver
 	}
 	text += fmt.Sprintf(" · %d clusters in %s", len(clusters), d.cfg.Vault)
-	// A cluster whose sign-in is another plugin's shows that plugin's own
-	// reason when it cannot be had.
-	problems := d.checkSignIns(ctx)
+	// A cluster whose sign-in is another plugin's shows the reason it
+	// could not be had, in that plugin's words when it gave one.
+	problems := d.checkSignIns(ctx, false)
 	if len(problems) > 0 {
 		text += " · " + problems[0].Cluster + ": " + problems[0].Reason
 		if more := len(problems) - 1; more > 0 {
@@ -496,7 +496,7 @@ func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
 		if err := d.store.put(meta, raw); err != nil {
 			return nil, err
 		}
-		d.signIns.note(name, signed.Answer.Problem)
+		d.signIns.noteCheck(name, signed.Answer.Problem)
 		// via: the plugin whose integration listed it, for the rule.
 		via, _, _ := strings.Cut(item.ID, "|")
 		added = append(added, addedEntry(name, host, via, parsed))
@@ -587,7 +587,7 @@ func (d *daemon) importKubeconfig(ctx context.Context, content, override string)
 		if err := d.store.put(meta, raw); err != nil {
 			return nil, err
 		}
-		d.signIns.note(name, g.signed.Answer.Problem)
+		d.signIns.noteCheck(name, g.signed.Answer.Problem)
 		added = append(added, addedEntry(name, g.host, "", g.file))
 	}
 	return map[string]any{"added": added, "failed": failedContexts(refused)}, nil

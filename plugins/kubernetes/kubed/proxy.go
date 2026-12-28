@@ -755,8 +755,9 @@ const signInTimeout = 2 * time.Minute
 // it. kubed runs nothing itself: the stored exec entry and the cluster's
 // address go to the provider as data, and the token that comes back is
 // kept only for this cluster at this address. With no provider recorded
-// (a cluster stored by a version that ran the command itself), every
-// provider in the vault is asked, and the one that answers is recorded.
+// (a cluster stored by a version that ran the command itself), or with one
+// that is not in the vault any more, every provider in the vault is asked,
+// and the one that answers is recorded.
 func (p *proxy) fetchToken(ctx context.Context, cluster, signedBy string, creds kubeFile) (token string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
 	defer cancel()
@@ -766,11 +767,11 @@ func (p *proxy) fetchToken(ctx context.Context, cluster, signedBy string, creds 
 	if err != nil {
 		// Never the token: the cluster, how long, and the reason.
 		log.Printf("token for %s: no sign-in after %s: %v", cluster, took, err)
-		p.signIns.note(cluster, err.Error())
+		p.signIns.noteToken(cluster, err.Error())
 		return "", err
 	}
 	log.Printf("token for %s: %s answered in %s", cluster, got.Plugin, took)
-	p.signIns.note(cluster, "")
+	p.signIns.noteToken(cluster, "")
 	if p.store != nil {
 		p.store.setSignIn(cluster, creds, got.Plugin, got.Answer.Exec)
 	}
@@ -834,6 +835,7 @@ func (p *proxy) forget(names []string) {
 		return true
 	})
 	p.flightMu.Unlock()
+	p.signIns.forget(names)
 	p.trMu.Lock()
 	for _, n := range names {
 		if ct, ok := p.trs[n]; ok {

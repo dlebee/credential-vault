@@ -313,7 +313,7 @@ func (c *azClient) kubeloginPath() (string, bool) {
 
 // kubeloginToken runs kubelogin with args, which are this plugin's own,
 // in az's environment, and reads the token from the ExecCredential it
-// prints. kubelogin's output is never repeated in the error: only Entra's
+// prints on its standard output. kubelogin's output is never repeated in the error: only Entra's
 // own error number is.
 func (c *azClient) kubeloginToken(ctx context.Context, bin string, args []string) (string, time.Time, error) {
 	res, err := c.runner.Run(ctx, bin, args, c.env, nil)
@@ -324,7 +324,7 @@ func (c *azClient) kubeloginToken(ctx context.Context, bin string, args []string
 		}
 		return "", time.Time{}, fmt.Errorf("kubelogin could not get a token for this cluster%s: sign in again from the Azure CLI tab", why)
 	}
-	token, expires, ok := execCredential(res.Stdout)
+	token, expires, ok := execCredential(res.Out)
 	if !ok {
 		return "", time.Time{}, errors.New("kubelogin gave no token for this cluster: sign in again from the Azure CLI tab")
 	}
@@ -339,30 +339,19 @@ func (c *azClient) kubeloginToken(ctx context.Context, bin string, args []string
 	return token, exp, nil
 }
 
-// execCredential finds the ExecCredential in what kubelogin wrote. The
-// runner keeps the tool's two outputs together, so a warning line may come
-// before or after it: the whole output is tried first, then each line.
+// execCredential reads the ExecCredential kubelogin printed: its standard
+// output, whole, and nothing else. What kubelogin or az writes on the other
+// output (a warning, an error) is not looked at, so it can neither hide the
+// token nor be taken for one.
 func execCredential(out []byte) (token, expires string, ok bool) {
-	read := func(b []byte) bool {
-		var doc struct {
-			Status struct {
-				Token               string `json:"token"`
-				ExpirationTimestamp string `json:"expirationTimestamp"`
-			} `json:"status"`
-		}
-		if json.Unmarshal(b, &doc) != nil || doc.Status.Token == "" {
-			return false
-		}
-		token, expires = doc.Status.Token, doc.Status.ExpirationTimestamp
-		return true
+	var doc struct {
+		Status struct {
+			Token               string `json:"token"`
+			ExpirationTimestamp string `json:"expirationTimestamp"`
+		} `json:"status"`
 	}
-	if read(out) {
-		return token, expires, true
+	if json.Unmarshal(bytes.TrimSpace(out), &doc) != nil || doc.Status.Token == "" {
+		return "", "", false
 	}
-	for _, line := range bytes.Split(out, []byte("\n")) {
-		if line = bytes.TrimSpace(line); len(line) > 0 && line[0] == '{' && read(line) {
-			return token, expires, true
-		}
-	}
-	return "", "", false
+	return doc.Status.Token, doc.Status.ExpirationTimestamp, true
 }

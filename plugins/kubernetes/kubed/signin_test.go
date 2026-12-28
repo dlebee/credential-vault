@@ -31,6 +31,9 @@ type fakeProvider struct {
 	// Refuse is the reason it gives no token; Problem is the reason a
 	// token cannot be had right now, said to a check.
 	Refuse, Problem string
+	// RefuseToken is the reason it gives no token when asked for one,
+	// while a check finds nothing wrong: a sign-in that has run out.
+	RefuseToken string
 	// Domain, when set, is where this provider's clusters are: it refuses
 	// to sign in for an address outside it.
 	Domain string
@@ -99,6 +102,8 @@ func (f *fakeProvider) Call(_ context.Context, to, call string, params, out any)
 		ans = credentialAnswer{Mine: true, Refused: notCloudAddress}
 	case f.Problem != "" && !p.Check:
 		ans = credentialAnswer{Mine: true, Refused: f.Problem}
+	case f.RefuseToken != "" && !p.Check:
+		ans = credentialAnswer{Mine: true, Refused: f.RefuseToken}
 	default:
 		shell := f.Shell
 		if shell == nil {
@@ -159,7 +164,7 @@ func (f *fakeProvider) questions() []string {
 
 // newTestDaemon is a daemon over st whose provider plugins are in.
 func newTestDaemon(st *store, in integrator) *daemon {
-	signs := &signIns{integ: in}
+	signs := &signIns{integ: in, now: time.Now}
 	return &daemon{
 		cfg:     config{Vault: "v"},
 		store:   st,
@@ -241,6 +246,11 @@ func TestSignInIsAskedOfTheProviderAsData(t *testing.T) {
 	stored, err := os.ReadFile(d.store.kubePath("lab"))
 	if err != nil || strings.Contains(string(stored), "from-the-file") || strings.Contains(string(stored), "LOGIN_METHOD") {
 		t.Fatalf("stored kubeconfig keeps the file's env: %v\n%s", err, stored)
+	}
+	// Nor the folder the file gave for its command: only the name, and the
+	// arguments the provider is asked about.
+	if strings.Contains(string(stored), "/opt/anything") || !strings.Contains(string(stored), "command: cloud-login\n") || !strings.Contains(string(stored), "- --cluster") {
+		t.Fatalf("stored kubeconfig:\n%s", stored)
 	}
 	if m, _, err := d.store.get("lab"); err != nil || m.SignIn != "cloud-cli" {
 		t.Fatalf("the provider is not recorded: %+v %v", m, err)
@@ -349,9 +359,11 @@ func TestImportShowsTheProvidersReasonForRefusing(t *testing.T) {
 	}
 }
 
-// A provider that refuses when the cluster is used: the request is
-// answered 502 with the provider's reason, the cluster's server gets
-// nothing, and the tab's status shows the reason until it is gone.
+// A provider that gives no token when the cluster is used, while its
+// check finds nothing wrong (its sign-in ran out): the request is answered
+// 502 with the provider's reason, the cluster's server gets nothing, and
+// the tab's status keeps showing the reason until a token is really got. A
+// clean check does not take it away, and the status asks nothing for it.
 func TestProviderRefusalAtUseAnswers502WithItsReason(t *testing.T) {
 	var seen seenRequests
 	upstream := seen.server(t)
@@ -360,15 +372,16 @@ func TestProviderRefusalAtUseAnswers502WithItsReason(t *testing.T) {
 	if err := importFile(d, "lab", signInKubeconfig(clusterAddress(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
-	prov.Refuse = "cloud-login is missing: add it from the Cloud CLI tab"
-	got := getStatus(t, front.URL+"/lab/api")
-	if got != "502 cloud-login is missing: add it from the Cloud CLI tab\n" {
+	const why = "cloud-login could not get a token: sign in again from the Cloud CLI tab"
+	prov.RefuseToken = why
+	if got := getStatus(t, front.URL+"/lab/api"); got != "502 "+why+"\n" {
 		t.Fatalf("%q", got)
 	}
 	if seen.all() != "" {
 		t.Fatalf("the cluster was sent %q", seen.all())
 	}
 	status := func() (text, level string) {
+		t.Helper()
 		res, rpcErr := d.status(context.Background())
 		if rpcErr != nil {
 			t.Fatal(rpcErr.Message)
@@ -376,22 +389,89 @@ func TestProviderRefusalAtUseAnswers502WithItsReason(t *testing.T) {
 		m := res.(map[string]any)
 		return m["text"].(string), m["level"].(string)
 	}
-	if text, level := status(); level != "warning" || !strings.HasSuffix(text, " · lab: cloud-login is missing: add it from the Cloud CLI tab") {
-		t.Fatalf("status %q %s", text, level)
+	asked := len(prov.questions())
+	for i := 0; i < 3; i++ {
+		if text, level := status(); level != "warning" || !strings.HasSuffix(text, " · lab: "+why) {
+			t.Fatalf("look %d: status %q %s", i, text, level)
+		}
 	}
-	// Fixed in the provider's tab: the next look asks it again.
-	prov.Refuse = ""
-	if text, level := status(); level != "ready" || strings.Contains(text, "missing") {
-		t.Fatalf("status after the fix %q %s", text, level)
+	// Also a check that finds nothing wrong leaves it there.
+	d.checkSignIns(context.Background(), true)
+	d.signIns.noteCheck("lab", "")
+	if text, level := status(); level != "warning" || !strings.HasSuffix(text, " · lab: "+why) {
+		t.Fatalf("after a clean check: status %q %s", text, level)
+	}
+	if n := len(prov.questions()); n != asked {
+		t.Fatalf("the status asked the provider %d times about a problem only a token can settle", n-asked)
+	}
+	// Signed in again in the provider's tab: still shown, until a request
+	// got its token.
+	prov.RefuseToken = ""
+	if text, _ := status(); !strings.HasSuffix(text, " · lab: "+why) {
+		t.Fatalf("before a token was got: status %q", text)
 	}
 	if got := getStatus(t, front.URL+"/lab/api"); !strings.HasPrefix(got, "200") {
 		t.Fatal(got)
 	}
-	// A cluster that works is not asked about again for the status.
+	if text, level := status(); level != "ready" || strings.Contains(text, "lab:") {
+		t.Fatalf("status after a token was got %q %s", text, level)
+	}
+	// A cluster that works is not asked about for the status.
 	before := len(prov.questions())
 	status()
 	if n := len(prov.questions()); n != before {
 		t.Fatalf("the status asked the provider %d more times", n-before)
+	}
+}
+
+// A problem a check reported (a tool that is not added yet) is asked about
+// again by a look at the status, but at most once a minute for a cluster,
+// and it goes when the check comes back clean.
+func TestStatusAsksAboutACheckProblemOnceAMinute(t *testing.T) {
+	prov := &fakeProvider{Problem: "cloud-login is missing: add it from the Cloud CLI tab"}
+	d, _ := importDaemon(t, prov)
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC).Unix())
+	d.signIns.now = func() time.Time { return time.Unix(clock.Load(), 0) }
+	for _, name := range []string{"lab", "lab-2"} {
+		if err := importFile(d, name, signInKubeconfig("https://"+name+".clusters.example")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func() string {
+		t.Helper()
+		res, rpcErr := d.status(context.Background())
+		if rpcErr != nil {
+			t.Fatal(rpcErr.Message)
+		}
+		return res.(map[string]any)["text"].(string)
+	}
+	asked := len(prov.questions()) // the two checks of the imports
+	for i := 0; i < 5; i++ {
+		if text := status(); !strings.Contains(text, "lab: cloud-login is missing") || !strings.Contains(text, "(and 1 more cluster)") {
+			t.Fatalf("status %q", text)
+		}
+	}
+	if n := len(prov.questions()) - asked; n != 2 {
+		t.Fatalf("five looks in one minute asked the provider %d times, want once for each of the two clusters", n)
+	}
+	// Added in the provider's tab. Within the minute the line is the old one.
+	prov.Problem = ""
+	if text := status(); !strings.Contains(text, "cloud-login is missing") {
+		t.Fatalf("status %q", text)
+	}
+	clock.Add(61)
+	if text := status(); strings.Contains(text, "missing") {
+		t.Fatalf("a minute later: status %q", text)
+	}
+	if n := len(prov.questions()) - asked; n != 4 {
+		t.Fatalf("asked %d times in all, want 4", n)
+	}
+	// Nothing to ask about any more.
+	clock.Add(600)
+	status()
+	if n := len(prov.questions()) - asked; n != 4 {
+		t.Fatalf("a cluster without a problem was asked about: %d asks", n)
 	}
 }
 
@@ -555,7 +635,7 @@ func TestStoredClusterWithoutAProviderIsNotRun(t *testing.T) {
 			front := httptest.NewServer(d.proxy)
 			got := getStatus(t, front.URL+"/old/api")
 			front.Close()
-			want := "502 no plugin in this vault can sign in for this cluster: update or add the plugin that signs in for it\n"
+			want := "502 no plugin in this vault can sign in for this cluster: add or update the plugin that signs in for it, or remove this cluster\n"
 			if name == "no supervisor" {
 				want = "502 could not ask the other plugins for this cluster's sign-in: no integration socket\n"
 			}
@@ -592,8 +672,9 @@ func (e *eagerIntegrations) Call(ctx context.Context, to, call string, params, o
 }
 
 // Only a plugin the supervisor lists as a provider of the call is asked.
-// A cluster whose recorded provider is no longer one gets no token from
-// any other plugin, and its recorded provider is not called.
+// A cluster whose recorded provider is not in the vault any more is never
+// answered for by that plugin: the providers that are there now are asked,
+// and the one that claims it is recorded.
 func TestOnlyListedProvidersAreAsked(t *testing.T) {
 	var seen seenRequests
 	upstream := seen.server(t)
@@ -608,17 +689,269 @@ func TestOnlyListedProvidersAreAsked(t *testing.T) {
 	d := newTestDaemon(st, in)
 	front := httptest.NewServer(d.proxy)
 	defer front.Close()
-	if got := getStatus(t, front.URL+"/gone/api"); !strings.HasPrefix(got, "502 no plugin in this vault can sign in for this cluster") {
-		t.Fatal(got)
+	for _, name := range []string{"gone", "kept"} {
+		if got := getStatus(t, front.URL+"/"+name+"/api"); !strings.HasPrefix(got, "200") {
+			t.Fatalf("%s: %s", name, got)
+		}
 	}
-	if got := getStatus(t, front.URL+"/kept/api"); !strings.HasPrefix(got, "200") {
-		t.Fatal(got)
-	}
-	if asked := strings.Join(in.questions(), ","); asked != "to cloud-cli" {
+	if asked := strings.Join(in.questions(), ","); asked != "to cloud-cli,to cloud-cli" {
 		t.Fatalf("asked %q", asked)
 	}
-	if seen.all() != "Bearer token-from-cloud-cli" {
+	if seen.all() != "Bearer token-from-cloud-cli,Bearer token-from-cloud-cli" {
 		t.Fatalf("the cluster was sent %q", seen.all())
+	}
+	if m, _, err := st.get("gone"); err != nil || m.SignIn != "cloud-cli" {
+		t.Fatalf("the new provider is not recorded: %+v %v", m, err)
+	}
+}
+
+// twoProviders is a vault with two plugins that sign in for the same
+// command. listed says which of them the supervisor lists now.
+type twoProviders struct {
+	first, second *fakeProvider
+	listed        func() []string
+}
+
+func (p *twoProviders) Providers(_ context.Context, call string) ([]provider, error) {
+	var out []provider
+	for _, id := range p.listed() {
+		out = append(out, provider{Plugin: id, Title: id})
+	}
+	return out, nil
+}
+
+func (p *twoProviders) Call(ctx context.Context, to, call string, params, out any) error {
+	for _, f := range []*fakeProvider{p.first, p.second} {
+		if f.id() == to {
+			return f.Call(ctx, to, call, params, out)
+		}
+	}
+	return fmt.Errorf("%q does not provide cv/kubernetes/%s", to, call)
+}
+
+// A recorded provider keeps its cluster while it is in the vault, also
+// when it does not answer: no other plugin is asked then. Once it is not
+// in the vault any more, the providers that are there are asked, and when
+// none of them claims the cluster the record stays, the answer names the
+// ways out, and the cluster works again when its provider is back.
+func TestRecordedProviderGoneOrNotAnswering(t *testing.T) {
+	var seen seenRequests
+	upstream := seen.server(t)
+	server := clusterAddress(t, upstream)
+	first := &fakeProvider{Plugin: "first-cli", Token: "token-of-the-first"}
+	second := &fakeProvider{Plugin: "second-cli", Token: "token-of-the-second"}
+	var listed atomic.Value
+	listed.Store([]string{"first-cli", "second-cli"})
+	in := &twoProviders{first: first, second: second, listed: func() []string { return listed.Load().([]string) }}
+	st, err := openStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeStored(t, st, clusterMeta{Name: "lab", Server: server, SignIn: "second-cli"}, signInKubeconfig(server))
+	d := newTestDaemon(st, in)
+	front := httptest.NewServer(d.proxy)
+	defer front.Close()
+	recorded := func() string {
+		t.Helper()
+		m, _, err := st.get("lab")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.SignIn
+	}
+
+	// In the vault, but stopped: its error, and the other one is not asked.
+	second.Err = fmt.Errorf("second-cli is not running")
+	if got := getStatus(t, front.URL+"/lab/api"); got != "502 second-cli did not answer for this cluster's sign-in: second-cli is not running\n" {
+		t.Fatalf("%q", got)
+	}
+	if len(first.questions()) != 0 || recorded() != "second-cli" {
+		t.Fatalf("another provider was asked (%v) or recorded (%s)", first.questions(), recorded())
+	}
+
+	// Not in the vault, and nobody else claims this command.
+	second.Err = nil
+	first.Command = "other-login"
+	listed.Store([]string{"first-cli"})
+	if got := getStatus(t, front.URL+"/lab/api"); got != "502 "+errNoSignInAtUse.Error()+"\n" || !strings.Contains(got, "or remove this cluster") {
+		t.Fatalf("%q", got)
+	}
+	if recorded() != "second-cli" {
+		t.Fatalf("the record was lost: %s", recorded())
+	}
+	// Back (it was being updated): its cluster is its own again.
+	listed.Store([]string{"first-cli", "second-cli"})
+	if got := getStatus(t, front.URL+"/lab/api"); !strings.HasPrefix(got, "200") || seen.all() != "Bearer token-of-the-second" {
+		t.Fatalf("%s, the cluster saw %q", got, seen.all())
+	}
+}
+
+// What a provider answers after its cluster was removed is not written on
+// a cluster that took the name since, even at the same address: neither
+// its provider nor its entry for kubectl in the vault's shell.
+func TestLateAnswerIsNotRecordedOnAnotherCluster(t *testing.T) {
+	st, err := openStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const server = "https://lab.clusters.example"
+	mine := &signInExec{Command: signInCommand, Args: []string{"token", "--tenant", "b"}}
+	put := func(tenant string) kubeFile {
+		t.Helper()
+		raw := execKubeconfig(server, signInCommand, "get-token", "--tenant", tenant)
+		if err := st.put(clusterMeta{Name: "lab", Server: server, SignIn: "cloud-cli", SignInExec: mine}, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		_, k, err := st.get("lab")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	old := put("a")
+	if err := st.remove([]string{"lab"}); err != nil {
+		t.Fatal(err)
+	}
+	now := put("b")
+	st.setSignIn("lab", old, "other-cli", &signInExec{Command: signInCommand, Args: []string{"token", "--tenant", "a"}})
+	if m, _, _ := st.get("lab"); m.SignIn != "cloud-cli" || !sameExec(m.SignInExec, mine) {
+		t.Fatalf("a late answer for the removed cluster was recorded: %+v %+v", m, m.SignInExec)
+	}
+	// An answer for the cluster that is there is.
+	st.setSignIn("lab", now, "other-cli", nil)
+	if m, _, _ := st.get("lab"); m.SignIn != "other-cli" || m.SignInExec != nil {
+		t.Fatalf("an answer for this cluster was not recorded: %+v", m)
+	}
+}
+
+// A cluster a provider lists and hands over with a sign-in command that
+// no plugin in the vault claims is not added, and the reason says what to
+// do: the case of a provider from before the call. Nothing is stored.
+func TestAddFromAListRefusesASignInNoPluginClaims(t *testing.T) {
+	for name, signIn := range map[string]*fakeProvider{
+		"no provider of the call":  nil,
+		"a provider that refuses":  {Refuse: notCloudAddress},
+		"a provider of another":    {Command: "other-login"},
+		"a provider that takes it": {},
+	} {
+		in := &fakeIntegrations{kube: signInKubeconfig("https://prod.clusters.example"), signIn: signIn}
+		st, err := openStore(t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := newTestDaemon(st, in)
+		res, err := d.addClusters(context.Background(), []string{"cloud-cli|sub-a:rg-prod:cloud-prod"})
+		switch name {
+		case "a provider that takes it":
+			if err != nil || len(st.list()) != 1 || st.list()[0].SignIn != "cloud-cli" {
+				t.Fatalf("%s: %v %v, stored %+v", name, res, err, st.list())
+			}
+			continue
+		case "a provider that refuses":
+			if err == nil || err.Error() != "no cluster was added: cloud-prod: "+notCloudAddress {
+				t.Fatalf("%s: %v", name, err)
+			}
+		default:
+			if err == nil || err.Error() != "no cluster was added: cloud-prod: "+errNoSignIn.Error() {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if len(st.list()) != 0 {
+			t.Fatalf("%s: stored %+v", name, st.list())
+		}
+		if _, err := os.Stat(st.kubePath("cloud-prod")); err == nil {
+			t.Fatalf("%s: a kubeconfig was written", name)
+		}
+	}
+}
+
+// lateProvider is a provider plugin the supervisor lists only from a
+// moment on: it starts after kubed does.
+type lateProvider struct {
+	*fakeProvider
+	from time.Time
+}
+
+func (l lateProvider) Providers(ctx context.Context, call string) ([]provider, error) {
+	if time.Now().Before(l.from) {
+		return nil, nil
+	}
+	return l.fakeProvider.Providers(ctx, call)
+}
+
+// The provider plugin may start after kubed: the first try after the
+// start finds nobody, a later one finds it, and the cluster is claimed.
+func TestStoredClusterIsClaimedByAProviderThatStartsLater(t *testing.T) {
+	st, err := openStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStyleStored(t, st, "old", "https://old.clusters.example", signInCommand, "get-token")
+	prov := &fakeProvider{}
+	d := newTestDaemon(st, lateProvider{fakeProvider: prov, from: time.Now().Add(150 * time.Millisecond)})
+	d.claimStored(context.Background(), []time.Duration{10 * time.Millisecond, 400 * time.Millisecond})
+	if m, _, err := st.get("old"); err != nil || m.SignIn != "cloud-cli" {
+		t.Fatalf("not claimed at the later try: %+v %v", m, err)
+	}
+	if n := len(prov.questions()); n != 1 || len(prov.ran()) != 0 {
+		t.Fatalf("the provider got %d questions, %d of them for a token", n, len(prov.ran()))
+	}
+	// Between the tries the status said why, and now it is clean.
+	if got := d.checkSignIns(context.Background(), false); len(got) != 0 {
+		t.Fatalf("problems after the claim: %+v", got)
+	}
+}
+
+// The daemon itself asks after it starts: a cluster kept from a version
+// that ran the command itself is claimed with nobody opening the tab or
+// using it, and kubectl in the vault's shell gets its sign-in back.
+func TestServeClaimsStoredClustersAfterItStarts(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "cvk") // short, for the sockets
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	state := filepath.Join(dir, "state")
+	st, err := openStore(state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStyleStored(t, st, "old", "https://old.clusters.example", signInCommand, "get-token")
+	prov := &fakeProvider{}
+	cfg := config{
+		Vault:         "prod",
+		ControlSocket: filepath.Join(dir, "c.sock"),
+		KubeSocket:    filepath.Join(dir, "k.sock"),
+		DataDir:       state,
+		StateDir:      state,
+		Now:           time.Now,
+		Runner:        &fakeRunner{bins: map[string]bool{"kubectl": true}},
+		Integrations:  prov,
+		ClaimAfter:    []time.Duration{20 * time.Millisecond},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- serve(ctx, cfg) }()
+	waitFile(t, cfg.ControlSocket)
+	defer stopDaemon(t, cancel, errc)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		raw, _ := os.ReadFile(filepath.Join(state, "clusters.json"))
+		if strings.Contains(string(raw), `"signIn": "cloud-cli"`) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("not claimed after the start:\n%s", raw)
+		}
+	}
+	if len(prov.ran()) != 0 {
+		t.Fatalf("a token was fetched: %v", prov.ran())
+	}
+	// The environment's own defaults ask a few times, seconds apart.
+	fromEnv, err := configFromEnv(func(k string) string {
+		return map[string]string{"CV_VAULT": "v", "CV_CONTROL_SOCKET": "c", "CV_CHANNEL_KUBECTL_SOCKET": "k", "CV_DATA_DIR": "d"}[k]
+	})
+	if err != nil || len(fromEnv.ClaimAfter) < 2 || fromEnv.ClaimAfter[0] > 5*time.Second {
+		t.Fatalf("the daemon as the vault starts it: %v %v", fromEnv.ClaimAfter, err)
 	}
 }
 

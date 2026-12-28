@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 // A kubeconfig user with an exec entry signs in with a command. kubed
@@ -58,8 +59,9 @@ var (
 	// errNoSignIn refuses a kubeconfig whose sign-in command no plugin in
 	// the vault claims.
 	errNoSignIn = errors.New("its sign-in command is not one a plugin in this vault can do: add or update the plugin that signs in for this cluster")
-	// errNoSignInAtUse is what a stored cluster answers then.
-	errNoSignInAtUse = errors.New("no plugin in this vault can sign in for this cluster: update or add the plugin that signs in for it")
+	// errNoSignInAtUse is what a stored cluster answers then, with the
+	// ways out.
+	errNoSignInAtUse = errors.New("no plugin in this vault can sign in for this cluster: add or update the plugin that signs in for it, or remove this cluster")
 )
 
 // refusedSignIn is a provider's own reason for giving no token.
@@ -71,16 +73,35 @@ func (r refusedSignIn) Error() string { return string(r) }
 // cluster, the last reason one could not be had, for the tab's status.
 type signIns struct {
 	integ integrator
+	now   func() time.Time
 
 	mu       sync.Mutex
-	problems map[string]string
+	problems map[string]problemNote
+	checked  map[string]time.Time // when a cluster's provider was last asked to check
 }
 
+// problemNote is why a cluster's sign-in could not be had. A note a token
+// ask left stays until a token is really got: a check, which fetches none,
+// cannot tell that the sign-in works again.
+type problemNote struct {
+	reason    string
+	fromToken bool
+}
+
+// recheckEvery is how often, at most, a look at the status asks a
+// cluster's provider again about a problem a check reported.
+const recheckEvery = time.Minute
+
 // ask finds the provider of k's sign-in. Only the plugins the supervisor
-// lists as providers of the call are asked; with only set, that one alone.
-// A provider that gives a token comes before one that refuses, and a
-// refusal before one that could not be reached.
-func (s *signIns) ask(ctx context.Context, k kubeFile, check bool, only string) (signedBy, error) {
+// lists as providers of the call are asked. When recorded, the plugin that
+// claimed the cluster before, is among them, it alone is asked: also when
+// it does not answer, so a provider that is stopped for a moment keeps its
+// clusters. When it is not in the list (it was removed from the vault, or
+// is being updated), or none is recorded, every listed provider is asked,
+// and the caller records the one that claims the sign-in. A provider that
+// gives a token comes before one that refuses, and a refusal before one
+// that could not be reached.
+func (s *signIns) ask(ctx context.Context, k kubeFile, check bool, recorded string) (signedBy, error) {
 	none := errNoSignIn
 	if !check {
 		none = errNoSignInAtUse
@@ -91,6 +112,12 @@ func (s *signIns) ask(ctx context.Context, k kubeFile, check bool, only string) 
 	provs, err := s.integ.Providers(ctx, callKubeCredential)
 	if err != nil {
 		return signedBy{}, fmt.Errorf("could not ask the other plugins for this cluster's sign-in: %s", oneLine(err.Error()))
+	}
+	only := ""
+	for _, p := range provs {
+		if recorded != "" && p.Plugin == recorded {
+			only = recorded
+		}
 	}
 	params := credentialParams{
 		Server: k.Server,
@@ -141,9 +168,9 @@ func (s *signIns) ask(ctx context.Context, k kubeFile, check bool, only string) 
 	return signedBy{}, none
 }
 
-// note remembers why cluster's sign-in could not be had; an empty reason
-// forgets it.
-func (s *signIns) note(cluster, reason string) {
+// noteToken remembers how a token ask for cluster ended: the reason it
+// gave none, or "" when it gave one, which forgets every earlier problem.
+func (s *signIns) noteToken(cluster, reason string) {
 	if s == nil {
 		return
 	}
@@ -154,18 +181,74 @@ func (s *signIns) note(cluster, reason string) {
 		return
 	}
 	if s.problems == nil {
-		s.problems = map[string]string{}
+		s.problems = map[string]problemNote{}
 	}
-	s.problems[cluster] = reason
+	s.problems[cluster] = problemNote{reason: reason, fromToken: true}
 }
 
-func (s *signIns) problem(cluster string) string {
+// noteCheck remembers what a check said about cluster: the problem, or ""
+// for none. It leaves a note of a token ask as it is.
+func (s *signIns) noteCheck(cluster, reason string) {
 	if s == nil {
-		return ""
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.problems[cluster].fromToken {
+		return
+	}
+	if reason == "" {
+		delete(s.problems, cluster)
+		return
+	}
+	if s.problems == nil {
+		s.problems = map[string]problemNote{}
+	}
+	s.problems[cluster] = problemNote{reason: reason}
+}
+
+func (s *signIns) problem(cluster string) problemNote {
+	if s == nil {
+		return problemNote{}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.problems[cluster]
+}
+
+// forget drops what is remembered about removed clusters.
+func (s *signIns) forget(names []string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, n := range names {
+		delete(s.problems, n)
+		delete(s.checked, n)
+	}
+}
+
+// due reports whether cluster's provider may be asked to check now, and
+// counts the ask: at most one every recheckEvery, unless force.
+func (s *signIns) due(cluster string, force bool) bool {
+	if s == nil {
+		return false
+	}
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if last, ok := s.checked[cluster]; ok && !force && now.Sub(last) < recheckEvery {
+		return false
+	}
+	if s.checked == nil {
+		s.checked = map[string]time.Time{}
+	}
+	s.checked[cluster] = now
+	return true
 }
 
 // signInProblem is one cluster whose sign-in cannot be had, for the
@@ -176,11 +259,14 @@ type signInProblem struct {
 }
 
 // checkSignIns looks at the stored clusters that sign in through a
-// provider plugin and returns those with a problem. A provider is asked
-// again only for a cluster nobody has claimed yet (one stored by a
-// version that ran the command itself) and for one whose last sign-in had
-// a problem; nothing is asked for the others, and no token is fetched.
-func (d *daemon) checkSignIns(ctx context.Context) []signInProblem {
+// provider plugin and returns those with a remembered problem. It asks a
+// provider (a check: no token is fetched) only for a cluster nobody has
+// claimed yet, which is one stored by a version that ran the command
+// itself, and for one whose problem a check reported; and for each of those
+// at most once every recheckEvery, unless force. A problem a token ask left
+// is shown as it is and not asked about: it goes when a token is got.
+// Nothing is asked for a cluster without a problem.
+func (d *daemon) checkSignIns(ctx context.Context, force bool) []signInProblem {
 	var out []signInProblem
 	for _, c := range d.store.list() {
 		if c.CertUnconfirmed {
@@ -190,23 +276,23 @@ func (d *daemon) checkSignIns(ctx context.Context) []signInProblem {
 		if err != nil || creds.Exec == nil {
 			continue
 		}
-		if meta.SignIn != "" && d.signIns.problem(c.Name) == "" {
-			continue
-		}
-		got, err := d.signIns.ask(ctx, creds, true, meta.SignIn)
-		reason := ""
-		if err != nil {
-			reason = err.Error()
-			if errors.Is(err, errNoSignIn) {
-				reason = errNoSignInAtUse.Error()
+		note := d.signIns.problem(c.Name)
+		if (meta.SignIn == "" || note.reason != "" && !note.fromToken) && d.signIns.due(c.Name, force) {
+			got, err := d.signIns.ask(ctx, creds, true, meta.SignIn)
+			if err != nil {
+				reason := err.Error()
+				if errors.Is(err, errNoSignIn) {
+					reason = errNoSignInAtUse.Error()
+				}
+				d.signIns.noteCheck(c.Name, reason)
+			} else {
+				d.store.setSignIn(c.Name, creds, got.Plugin, got.Answer.Exec)
+				d.signIns.noteCheck(c.Name, got.Answer.Problem)
 			}
-		} else {
-			reason = got.Answer.Problem
-			d.store.setSignIn(c.Name, creds, got.Plugin, got.Answer.Exec)
+			note = d.signIns.problem(c.Name)
 		}
-		d.signIns.note(c.Name, reason)
-		if reason != "" {
-			out = append(out, signInProblem{Cluster: c.Name, Reason: reason})
+		if note.reason != "" {
+			out = append(out, signInProblem{Cluster: c.Name, Reason: note.reason})
 		}
 	}
 	return out

@@ -315,13 +315,17 @@ func parseKubeconfigContexts(raw []byte) (parts []namedKube, refused []refusedCo
 
 // renderKubeconfig writes k as the kubeconfig kubed stores, with one
 // context called name. Only what kubed read and checked is written:
-// nothing else from the file the cluster came from is kept. An exec entry
-// is kept as it was read, for the plugin that signs in; kubed does not run
-// it, and this file is never given to kubectl.
+// nothing else from the file the cluster came from is kept. Of an exec
+// entry that is the command's name, without the folder the file gave, so
+// that nothing here can be run by a path the file chose, and its
+// arguments as written. The arguments are kept because they are what the
+// plugin that signs in is asked about, each time a token is needed: that
+// plugin checks them and builds its own. kubed does not run the entry, and
+// this file is not given to kubectl.
 func renderKubeconfig(name string, k kubeFile) ([]byte, error) {
 	user := userEntry(k)
 	if k.Exec != nil {
-		ex := map[string]any{"command": k.Exec.Command, "args": k.Exec.Args}
+		ex := map[string]any{"command": baseName(k.Exec.Command), "args": k.Exec.Args}
 		if k.Exec.APIVersion != "" {
 			ex["apiVersion"] = k.Exec.APIVersion
 		}

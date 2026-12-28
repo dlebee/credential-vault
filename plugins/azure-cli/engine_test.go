@@ -3,6 +3,7 @@
 package azurecli_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -55,7 +57,12 @@ type azLab struct {
 	bin     string
 	standin string // the stand-in az, which is also the stand-in kubelogin
 	inet    *inetfake.Internet
+	disk    string // the vaults' own disks, one folder each
 }
+
+// labAKSToken is the one token the lab's AKS API takes and the stand-in az
+// gives for AKS. It is nowhere else, so a test can look for it.
+const labAKSToken = "lab-aks-token-4e8a1b7c9d2f"
 
 // kubeParts is the Kubernetes plugin of this repository, built for a lab
 // that holds both plugins.
@@ -134,11 +141,14 @@ func newAZLab(t *testing.T, kube ...kubeParts) azLab {
 	pr := promptfake.New()
 	enc := sealfake.New(engineBridge{a: bio})
 	hyper := vmfake.New()
-	inet, err := inetfake.Start(inetfake.Config{})
+	inet, err := inetfake.Start(inetfake.Config{AKSToken: labAKSToken})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = inet.Close() })
+	if err := os.WriteFile(filepath.Join(binDir, "aks-token"), []byte(labAKSToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	caFile := filepath.Join(root, "fake-ca.pem")
 	if err := os.WriteFile(caFile, inet.CACertPEM(), 0o600); err != nil {
 		t.Fatal(err)
@@ -233,7 +243,7 @@ func newAZLab(t *testing.T, kube ...kubeParts) azLab {
 	if err := eng.Setup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return azLab{eng: eng, bio: bio, root: root, bin: binDir, standin: standin, inet: inet, src: installer.Source{
+	return azLab{eng: eng, bio: bio, root: root, bin: binDir, standin: standin, inet: inet, disk: disk, src: installer.Source{
 		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/azure-cli"},
 		Folder: &releases.LocalFolder{Dir: dist},
 	}}
@@ -468,7 +478,7 @@ users:
 	}
 	// The token is kept in the vault: not in what the Mac gets.
 	exported, _ := os.ReadFile(filepath.Join(l.root, "exports", "kubernetes", "kube", "prod.config"))
-	if !strings.Contains(string(exported), "prod/aks-prod") || strings.Contains(string(exported), inetfake.DefaultAKSToken) || strings.Contains(string(exported), "kubelogin") {
+	if !strings.Contains(string(exported), "prod/aks-prod") || strings.Contains(string(exported), labAKSToken) || strings.Contains(string(exported), "kubelogin") {
 		t.Fatalf("the kubeconfig for the Mac:\n%s", exported)
 	}
 
@@ -487,6 +497,103 @@ users:
 		}
 		return seen["cv/kubernetes/v1/cluster-list"] && seen["cv/kubernetes/v1/kubeconfig"] && seen["cv/kubernetes/v1/kube-credential"]
 	})
+
+	// The token went from Azure CLI's daemon to kubed through the vault's
+	// relay. It is written nowhere on the way: not in the audit log, the
+	// app's log, the network activity, or any file of the app or the vault.
+	noToken := func(when string) {
+		t.Helper()
+		var said bytes.Buffer
+		entries, err := l.eng.Audit("prod", audit.Filter{})
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("audit: %d entries, %v", len(entries), err)
+		}
+		activity, err := l.eng.Activity("prod", time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []any{entries, l.eng.Logs(), activity} {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			said.Write(raw)
+		}
+		files := 0
+		for _, dir := range []string{l.root, l.disk} {
+			_ = filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+				if err == nil && e.Type().IsRegular() {
+					if body, err := os.ReadFile(path); err == nil {
+						files++
+						said.WriteString("\n" + path + "\n")
+						said.Write(body)
+					}
+				}
+				return nil
+			})
+		}
+		if files == 0 || !bytes.Contains(said.Bytes(), []byte("kube-credential")) {
+			t.Fatalf("%s: looked at %d files and found no trace of the call at all", when, files)
+		}
+		if at := bytes.Index(said.Bytes(), []byte(labAKSToken)); at >= 0 {
+			t.Fatalf("%s: the token is written down: ...%s...", when, said.Bytes()[max(0, at-300):at+len(labAKSToken)])
+		}
+	}
+	noToken("after the first sign-in")
+
+	// The same cluster as an earlier Kubernetes plugin kept it: the file
+	// az wrote, whole, and a record without the plugin that signs in. After
+	// the update (here: a lock, the old files, an unlock) it works with
+	// nothing to do, and Azure CLI is recorded for it.
+	if err := l.eng.Lock("prod"); err != nil {
+		t.Fatal(err)
+	}
+	var record string
+	_ = filepath.WalkDir(l.disk, func(path string, e fs.DirEntry, err error) error {
+		if err == nil && e.Name() == "clusters.json" {
+			record = path
+		}
+		return nil
+	})
+	raw, err := os.ReadFile(record)
+	if err != nil || !strings.Contains(string(raw), `"signIn": "azure-cli"`) {
+		t.Fatalf("the cluster's record before: %v\n%s", err, raw)
+	}
+	var doc struct {
+		Clusters []map[string]any `json:"clusters"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Clusters) != 1 {
+		t.Fatalf("clusters.json: %v\n%s", err, raw)
+	}
+	delete(doc.Clusters[0], "signIn")
+	delete(doc.Clusters[0], "signInExec")
+	doc.Clusters[0]["aad"] = true
+	old, _ := json.MarshalIndent(doc, "", "  ")
+	if err := os.WriteFile(record, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(record), "kube", "aks-prod.kubeconfig"), []byte(kubeconfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	approveN(t, l.bio, 1)
+	if err := l.eng.Unlock(ctx, "prod", "unlock prod again", 0); err != nil {
+		t.Fatal(err)
+	}
+	azWait(t, "the stored cluster to answer after the unlock", func() bool {
+		cli, addr = kubeChannel(t, l.root, "prod")
+		resp, err := cli.Get(addr + "/aks-prod/api/v1/namespaces")
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode == http.StatusOK && strings.Contains(string(body), "default")
+	})
+	azWait(t, "Azure CLI to be recorded for the stored cluster", func() bool {
+		raw, err := os.ReadFile(record)
+		return err == nil && strings.Contains(string(raw), `"signIn": "azure-cli"`) && strings.Contains(string(raw), `"signInExec"`)
+	})
+	noToken("after the stored cluster's sign-in")
 }
 
 // kubeChannel is a client for the Kubernetes plugin's channel on the Mac.
