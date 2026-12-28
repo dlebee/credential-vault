@@ -21,8 +21,6 @@ A build without the signing pieces below reports the method as unavailable.
    is `BJNLYJTA8W.io.github.dlebee.credential-vault.m6`.
 3. A Developer ID provisioning profile for the app id with the Associated
    Domains capability, embedded as `Contents/embedded.provisionprofile`.
-   The release workflow reads it from the `MACOS_PROVISION_PROFILE_BASE64`
-   secret when that secret is set.
 4. The entitlements `com.apple.application-identifier`,
    `com.apple.developer.team-identifier` and
    `com.apple.developer.associated-domains = webcredentials:<domain>`
