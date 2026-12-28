@@ -19,6 +19,8 @@ That target:
 3. `make -C apps/macos/native` so the Swift static libraries exist.
 4. Builds `./apps/macos/app` and `./cmd/cv` for this Mac, or for the
    one `ARCH=arm64` (Apple silicon) or `ARCH=amd64` (Intel) names.
+   The app is linked with `-X main.passkeyRP=$(PASSKEY_RP)` (default
+   `dlebee.github.io`) so the iPhone passkey method is in the Mac build.
    The app is linked with the SHA-256 of the kernel and initramfs it is
    bundled with (`image-pins.sh`, `apps/bootsum`) and boots no others.
    It is also linked with one SHA-256 over every file of `ui/dist`
@@ -65,6 +67,18 @@ Release (`entitlements.release.plist`), used only by the documented
 Developer ID commands:
 
 - `com.apple.security.virtualization` — vault VMs
+- `com.apple.security.cs.allow-unsigned-executable-memory` — compiled plugins
+
+Passkey release (`entitlements.passkey.plist`), used only when a Developer
+ID provisioning profile is embedded as `Contents/embedded.provisionprofile`:
+
+- the release entitlements above
+- `com.apple.application-identifier` and `com.apple.developer.team-identifier`
+- `com.apple.developer.associated-domains` = `webcredentials:dlebee.github.io`
+
+Do not put the associated-domains entitlements on an ad hoc build: without
+the profile, macOS kills the process at launch. Without the profile, the
+Mac build still contains the passkey method and reports it unavailable.
 
 The helper stays without entitlements.
 

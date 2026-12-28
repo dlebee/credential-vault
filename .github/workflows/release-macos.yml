@@ -100,10 +100,18 @@ jobs:
       - name: Sign with Developer ID (hardened runtime)
         env:
           SIGN_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          MACOS_PROVISION_PROFILE_BASE64: ${{ secrets.MACOS_PROVISION_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
           APP=build/credential-vault.app
           ENT=apps/macos/packaging/entitlements.release.plist
+          # Passkeys need Associated Domains and a matching provisioning
+          # profile. Without the profile, keep the current release entitlements
+          # so the app still launches; the method then reports unavailable.
+          if [ -n "${MACOS_PROVISION_PROFILE_BASE64:-}" ]; then
+            echo "$MACOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$APP/Contents/embedded.provisionprofile"
+            ENT=apps/macos/packaging/entitlements.passkey.plist
+          fi
           codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$APP/Contents/MacOS/cv"
           codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp --entitlements "$ENT" "$APP/Contents/MacOS/CredentialVault"
           codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp --entitlements "$ENT" "$APP"
