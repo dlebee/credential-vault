@@ -31,8 +31,16 @@ func TestUpstreamTransportReusedOverHTTP2(t *testing.T) {
 
 	p := &proxy{}
 	creds := kubeFile{Server: upstream.URL, CAData: []byte(pemCert(t, upstream))}
-	tr := p.transport("lab", creds)
-	if p.transport("lab", creds) != tr {
+	transport := func(cluster string, creds kubeFile) http.RoundTripper {
+		t.Helper()
+		rt, err := p.transport(cluster, creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rt
+	}
+	tr := transport("lab", creds)
+	if transport("lab", creds) != tr {
 		t.Fatal("a second request made a new transport")
 	}
 	for i := 0; i < 5; i++ {
@@ -50,10 +58,10 @@ func TestUpstreamTransportReusedOverHTTP2(t *testing.T) {
 		t.Fatalf("%d upstream connections for 5 requests, want 1", n)
 	}
 	creds.Insecure = true
-	if p.transport("lab", creds) == tr {
+	if transport("lab", creds) == tr {
 		t.Fatal("changed TLS settings kept the old transport")
 	}
-	if p.transport("other", creds) == p.transport("lab", creds) {
+	if transport("other", creds) == transport("lab", creds) {
 		t.Fatal("two clusters share a transport")
 	}
 }

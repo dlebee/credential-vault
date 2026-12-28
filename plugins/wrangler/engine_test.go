@@ -151,11 +151,15 @@ func TestEngineFlow(t *testing.T) {
 			t.Fatalf("wrangler deploy: %v\n%s", err, out)
 		}
 	}
-	if v := click("wrangler-sign-out"); !strings.Contains(v, "wrangler is not signed in") {
+	// Signing out ends the placeholder, so it switches wrangler off as well.
+	if v := click("wrangler-sign-out"); !strings.Contains(v, "wrangler is not signed in") || strings.Contains(v, `"level":"error"`) {
 		t.Fatalf("signed out: %s", v)
 	}
-	if got := call(); !strings.Contains(got, "not signed in to Cloudflare in vault prod") {
+	if got := call(); !strings.Contains(got, "wrangler in Terminal is switched off for vault prod") {
 		t.Fatalf("signed out, through the vault: %s", got)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".zshrc")); err == nil {
+		t.Fatal("signing out left the switch on")
 	}
 	if err := h.eng.Lock("prod"); err != nil {
 		t.Fatal(err)
@@ -169,6 +173,14 @@ func TestEngineFlow(t *testing.T) {
 			t.Fatalf("wrangler, locked: %v\n%s", err, out)
 		}
 	}
+	h.approve(1)
+	if err := h.eng.Unlock(ctx, "prod", "unlock prod again", 0); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if v := toggle(true); strings.Contains(v, `"level":"error"`) {
+		t.Fatalf("switched on again: %s", v)
+	}
 
 	// Removing the plugin takes the switch with it.
 	h.approve(1)
@@ -179,6 +191,77 @@ func TestEngineFlow(t *testing.T) {
 		if _, err := os.Lstat(p); err == nil {
 			t.Errorf("%s is still there", p)
 		}
+	}
+}
+
+// Moving the switch to another open vault ends the first vault's placeholder
+// at once, without its tab being opened.
+func TestMovingTheSwitchEndsTheOtherVault(t *testing.T) {
+	requireWasip1(t)
+	t.Setenv("HOME", t.TempDir())
+	h := newEngineHarness(t)
+	ctx := context.Background()
+	h.approve(1)
+	if err := h.eng.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// on switches it on for a new vault and returns a call with what a
+	// terminal gets.
+	on := func(vault string) func() string {
+		t.Helper()
+		h.approve(1)
+		if _, err := h.eng.CreateVault(ctx, vault, vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+			t.Fatal(err)
+		}
+		h.approve(1)
+		if err := h.eng.Unlock(ctx, vault, "unlock", 0); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := h.eng.Plan(ctx, installer.Source{
+			Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/wrangler"},
+			Folder: &releases.LocalFolder{Dir: h.dist},
+		}, vault, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.approve(1)
+		if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add Wrangler."); err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		h.approve(1)
+		if v, err := h.eng.PluginEvent(ctx, vault, "wrangler", protocol.UIParams{Kind: protocol.UIToggle, ID: "wrangler-terminal", On: &yes}); err != nil || strings.Contains(string(v), `"level":"error"`) {
+			t.Fatalf("switch on for %s: %v %s", vault, err, v)
+		}
+		raw, err := os.ReadFile(filepath.Join(h.root, "wrangler", "env.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := regexp.MustCompile(`(?s)BASE_URL='(http://127[^']+)'.*TOKEN='(cv-vault-[0-9a-f]{64})'`).FindStringSubmatch(string(raw))
+		if found == nil {
+			t.Fatalf("env.sh:\n%s", raw)
+		}
+		return func() string {
+			req, _ := http.NewRequest(http.MethodGet, found[1]+"/accounts", nil)
+			req.Header.Set("Authorization", "Bearer "+found[2])
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			return string(b)
+		}
+	}
+	const off = "is switched off for vault"
+	prod := on("prod")
+	if got := prod(); strings.Contains(got, off) {
+		t.Fatalf("prod, switched on: %s", got)
+	}
+	dev := on("dev")
+	waitUntil(t, func() bool { return strings.Contains(prod(), off) })
+	if got := dev(); strings.Contains(got, off) {
+		t.Fatalf("dev, switched on: %s", got)
 	}
 }
 
@@ -227,6 +310,8 @@ type engineHarness struct {
 	inet   *inetfake.Internet
 	dist   string
 	daemon string
+	start  func() // the app starting: a new engine on the same folder
+	disks  string // each vault's disk outlives a lock
 }
 
 type bridge struct{ a biometric.Approver }
@@ -290,32 +375,36 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	}
 	t.Setenv("SSL_CERT_FILE", caFile)
 
-	h := &engineHarness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, inet: inet, dist: dist, daemon: daemon}
+	h := &engineHarness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, inet: inet, dist: dist, daemon: daemon, disks: t.TempDir()}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
-	eng, err := engine.New(engine.Config{
-		Root:        root,
-		Approver:    bio,
-		Sealer:      enc,
-		Hypervisor:  hyper,
-		Prompt:      pr,
-		DialContext: h.dial,
-		Resolver:    pubDNS{},
-		Arch:        runtime.GOARCH,
-		Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
-		DaemonFile: func(plugin, daemonName, installed string) (string, error) {
-			if plugin == "wrangler" && daemonName == "cli" {
-				return daemon, nil
-			}
-			return installed, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+	h.start = func() {
+		t.Helper()
+		eng, err := engine.New(engine.Config{
+			Root:        root,
+			Approver:    bio,
+			Sealer:      enc,
+			Hypervisor:  hyper,
+			Prompt:      pr,
+			DialContext: h.dial,
+			Resolver:    pubDNS{},
+			Arch:        runtime.GOARCH,
+			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
+			DaemonFile: func(plugin, daemonName, installed string) (string, error) {
+				if plugin == "wrangler" && daemonName == "cli" {
+					return daemon, nil
+				}
+				return installed, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = eng.Close() })
+		h.eng = eng
 	}
-	t.Cleanup(func() { _ = eng.Close() })
-	h.eng = eng
+	h.start()
 	return h
 }
 
@@ -336,7 +425,7 @@ func (h *engineHarness) guest(g vmfake.GuestEnv) {
 	sup, err := supervisor.New(supervisor.Config{
 		Vault:      g.Vault(),
 		Dir:        filepath.Join(dir, "run"),
-		DataDir:    filepath.Join(dir, "data"),
+		DataDir:    filepath.Join(h.disks, g.Vault(), "data"),
 		KillWait:   200 * time.Millisecond,
 		ListenWait: 3 * time.Second,
 	})

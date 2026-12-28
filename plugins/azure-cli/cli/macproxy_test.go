@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -15,6 +16,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"os"
 	"os/exec"
@@ -22,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -184,7 +188,7 @@ func (l *macLab) requests() []*http.Request {
 
 func (l *macLab) placeholder(t *testing.T, aud string) string {
 	t.Helper()
-	tok, err := l.id.accessPlaceholder(placeholderClaims{Audience: aud, Tenant: labTenant})
+	tok, err := l.id.accessPlaceholder(placeholderClaims{Audience: aud, Tenant: labTenant, Expires: time.Now().Add(time.Hour).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +266,7 @@ func TestPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := id.accessPlaceholder(placeholderClaims{Audience: "https://vault.azure.net", Tenant: labTenant})
+	tok, err := id.accessPlaceholder(placeholderClaims{Audience: "https://vault.azure.net", Tenant: labTenant, Expires: time.Now().Add(time.Hour).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +274,7 @@ func TestPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, ours, err := again.readPlaceholder(tok)
+	c, ours, err := again.readPlaceholder(tok, time.Now())
 	if err != nil || !ours || c.Audience != "https://vault.azure.net" || c.Tenant != labTenant {
 		t.Fatalf("read back %+v %v %v", c, ours, err)
 	}
@@ -281,21 +285,21 @@ func TestPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ours, err := other.readPlaceholder(tok); !ours || err == nil {
+	if _, ours, err := other.readPlaceholder(tok, time.Now()); !ours || err == nil {
 		t.Fatal("another vault's placeholder was accepted")
 	}
 	// The audience cannot be rewritten.
 	parts := strings.Split(tok, ".")
 	parts[1] = base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"https://graph.microsoft.com/"}`))
-	if _, ours, err := id.readPlaceholder(strings.Join(parts, ".")); !ours || err == nil {
+	if _, ours, err := id.readPlaceholder(strings.Join(parts, "."), time.Now()); !ours || err == nil {
 		t.Fatal("a rewritten placeholder was accepted")
 	}
 	for _, s := range []string{"", "eyJ.real.token", "abc"} {
-		if _, ours, _ := id.readPlaceholder(s); ours {
+		if _, ours, _ := id.readPlaceholder(s, time.Now()); ours {
 			t.Fatalf("%q passed for a placeholder", s)
 		}
 	}
-	if _, ours, err := id.readPlaceholder(placeholderMark + "x"); !ours || err == nil {
+	if _, ours, err := id.readPlaceholder(placeholderMark+"x", time.Now()); !ours || err == nil {
 		t.Fatal("a bare mark was accepted")
 	}
 	if id.isRefreshPlaceholder(tok) || !id.isRefreshPlaceholder(id.refreshPlaceholder()) {
@@ -449,12 +453,13 @@ func TestChallengeAndRefusalPassThrough(t *testing.T) {
 func TestSwitchedOff(t *testing.T) {
 	t.Parallel()
 	l := newMacLab(t, ok)
+	arm := l.placeholder(t, "https://management.azure.com/")
 	reply := string(l.d.handleRPC([]byte(`{"jsonrpc":"2.0","id":1,"method":"macSetup","params":{"on":false}}`)))
 	if !strings.Contains(reply, `"ca":""`) || !strings.Contains(reply, `"profile":""`) {
 		t.Fatalf("files while off: %s", reply)
 	}
 	for _, u := range []string{"https://management.azure.com/x", "https://login.microsoftonline.com/common/discovery/instance"} {
-		code, body, _ := l.do(t, "GET", u, map[string]string{"Authorization": "Bearer " + l.placeholder(t, "https://management.azure.com/")}, nil)
+		code, body, _ := l.do(t, "GET", u, map[string]string{"Authorization": "Bearer " + arm}, nil)
 		if code != 403 || !strings.Contains(body, "switched off for vault lab") {
 			t.Errorf("%s: %d %s", u, code, body)
 		}
@@ -490,7 +495,7 @@ func TestSignInAnswers(t *testing.T) {
 	}
 	code, m := post(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {l.id.refreshPlaceholder()}, "scope": {"https://management.core.windows.net//.default offline_access openid profile"}})
 	tok, _ := m["access_token"].(string)
-	c, ours, err := l.id.readPlaceholder(tok)
+	c, ours, err := l.id.readPlaceholder(tok, time.Now())
 	if code != 200 || !ours || err != nil || c.Audience != "https://management.core.windows.net/" || c.Tenant != labTenant {
 		t.Fatalf("token %d %v %+v %v", code, m, c, err)
 	}
@@ -630,6 +635,166 @@ func TestStreaming(t *testing.T) {
 	}
 }
 
+// A method az does not send is refused inside the tunnel before the
+// vault's az is asked for a token, and nothing is sent to Azure.
+func TestMethods(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, ok)
+	auth := map[string]string{"Authorization": "Bearer " + l.placeholder(t, "https://management.core.windows.net/")}
+	for _, method := range []string{"TRACE", "PROPFIND", "MERGE", "get"} {
+		code, body, _ := l.do(t, method, "https://management.azure.com/subscriptions", auth, nil)
+		if code != http.StatusMethodNotAllowed || !strings.Contains(body, "vault: method not allowed") {
+			t.Errorf("%s: %d %s", method, code, body)
+		}
+		if code, _, _ := l.do(t, method, "https://login.microsoftonline.com/common/discovery/instance", nil, nil); code != http.StatusMethodNotAllowed {
+			t.Errorf("%s to a sign-in host: %d", method, code)
+		}
+	}
+	// CONNECT opens the tunnel and is nothing else: inside one it is refused.
+	raw, err := net.Dial("tcp", strings.TrimPrefix(l.addr, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(20 * time.Second))
+	fmt.Fprint(raw, "CONNECT management.azure.com:443 HTTP/1.1\r\nHost: management.azure.com:443\r\n\r\n")
+	if cr, err := http.ReadResponse(bufio.NewReader(raw), &http.Request{Method: "CONNECT"}); err != nil || cr.StatusCode != 200 {
+		t.Fatalf("CONNECT %v %v", cr, err)
+	}
+	tc := tls.Client(raw, &tls.Config{RootCAs: l.pool(t), ServerName: "management.azure.com"})
+	fmt.Fprintf(tc, "CONNECT management.azure.com:443 HTTP/1.1\r\nHost: management.azure.com:443\r\nAuthorization: %s\r\n\r\n", auth["Authorization"])
+	if in, err := http.ReadResponse(bufio.NewReader(tc), &http.Request{Method: "CONNECT"}); err != nil || in.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("CONNECT inside the tunnel %v %v", in, err)
+	}
+	if n := l.runner.count(); n != 0 {
+		t.Errorf("az was asked for a token %d times for refused methods", n)
+	}
+	if n := len(l.requests()); n != 0 {
+		t.Errorf("%d refused requests reached Azure", n)
+	}
+	for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		if code, body, _ := l.do(t, method, "https://management.azure.com/subscriptions", auth, nil); code != 200 {
+			t.Errorf("%s: %d %s", method, code, body)
+		}
+	}
+}
+
+// An answer that holds a token the proxy put in the request does not
+// reach the Mac: in a header, or in a small body of text, whichever of
+// the request's tokens it is.
+func TestTokenInAnswer(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/header":
+			w.Header().Set("X-Echo", auth)
+			ok(w, r)
+		case "/json":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"sent": strings.TrimPrefix(auth, "Bearer ")})
+		case "/text":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "you sent "+auth)
+		case "/auxiliary":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"sent": r.Header.Get(auxHeader)})
+		case "/oauth2/exchange":
+			_ = r.ParseForm()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"refresh_token": r.PostForm.Get("access_token")})
+		case "/trailer":
+			w.Header().Set("Trailer", "X-Echo, X-Fine")
+			_, _ = io.WriteString(w, "body")
+			w.Header().Set("X-Echo", auth)
+			w.Header().Set("X-Fine", "kept")
+		}
+	})
+	arm := l.placeholder(t, "https://management.core.windows.net/")
+	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	exchange := func(tok string) io.Reader {
+		return strings.NewReader(url.Values{"grant_type": {"access_token"}, "service": {"reg.azurecr.io"}, "access_token": {tok}}.Encode())
+	}
+	for name, c := range map[string]struct {
+		method, url string
+		headers     map[string]string
+		body        io.Reader
+	}{
+		"header":    {"GET", "https://management.azure.com/header", map[string]string{"Authorization": "Bearer " + arm}, nil},
+		"json":      {"GET", "https://management.azure.com/json", map[string]string{"Authorization": "Bearer " + arm}, nil},
+		"text":      {"POST", "https://management.azure.com/text", map[string]string{"Authorization": "Bearer " + arm}, nil},
+		"auxiliary": {"GET", "https://management.azure.com/auxiliary", map[string]string{"Authorization": "Bearer mine", auxHeader: "Bearer " + arm}, nil},
+		"exchange":  {"POST", "https://reg.azurecr.io/oauth2/exchange", form, exchange(arm)},
+	} {
+		code, body, h := l.do(t, c.method, c.url, c.headers, c.body)
+		host := mustURL(t, c.url).Host
+		if code != http.StatusBadGateway || !strings.Contains(body, "the answer from "+host+" contains the vault's token") {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+		if strings.Contains(body, realToken) || strings.Contains(h.Get("X-Echo"), realToken) {
+			t.Errorf("%s: the token reached the Mac", name)
+		}
+	}
+	req, _ := http.NewRequest("GET", "https://management.azure.com/trailer", nil)
+	req.Header.Set("Authorization", "Bearer "+arm)
+	resp, err := l.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(b) != "body" || resp.Trailer.Get("X-Echo") != "" || resp.Trailer.Get("X-Fine") != "kept" {
+		t.Errorf("trailer: %q %v", b, resp.Trailer)
+	}
+	// Credentials that are not the vault's are the caller's own: their
+	// answers are not read.
+	if code, body, _ := l.do(t, "GET", "https://management.azure.com/json", map[string]string{"Authorization": "Bearer mine"}, nil); code != 200 || !strings.Contains(body, "mine") {
+		t.Errorf("the caller's own token: %d %s", code, body)
+	}
+	if code, body, _ := l.do(t, "POST", "https://reg.azurecr.io/oauth2/exchange", form, exchange("someone-elses")); code != 200 || !strings.Contains(body, "someone-elses") {
+		t.Errorf("the caller's own exchange: %d %s", code, body)
+	}
+}
+
+// A large answer of a known length is not held back either: its first
+// bytes reach the Mac while Azure is still sending.
+func TestLargeAnswerStreams(t *testing.T) {
+	t.Parallel()
+	const size = 1 << 20
+	next := make(chan struct{})
+	l := newMacLab(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", fmt.Sprint(size))
+		_, _ = io.WriteString(w, "first\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-next:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(make([]byte, size-len("first\n")))
+	})
+	req, _ := http.NewRequest("GET", "https://management.azure.com/large", nil)
+	req.Header.Set("Authorization", "Bearer "+l.placeholder(t, "https://management.azure.com/"))
+	resp, err := l.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	br := bufio.NewReader(resp.Body)
+	if line, err := br.ReadString('\n'); err != nil || line != "first\n" {
+		t.Fatalf("first line %q %v", line, err)
+	}
+	select {
+	case next <- struct{}{}: // Azure was still waiting: the line came before the rest
+	case <-time.After(10 * time.Second):
+		t.Fatal("the answer was held back")
+	}
+	if n, _ := io.Copy(io.Discard, br); n != size-int64(len("first\n")) {
+		t.Errorf("%d bytes after the first line", n)
+	}
+}
+
 // profileJSON is an az profile as the vault's az writes it.
 func profileJSON() string {
 	sub := func(id, user, env string, def bool) string {
@@ -748,5 +913,197 @@ func TestMacsOwnAZ(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A token in an answer's body, however it comes, does not reach the Mac.
+func TestTokenInBody(t *testing.T) {
+	t.Parallel()
+	l := newMacLab(t, echoUpstream("", func(r *http.Request) string {
+		return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}))
+	arm := l.placeholder(t, "https://management.core.windows.net/")
+	echoCases(t, realToken+":https://management.core.windows.net/", func(path string, change func(*http.Request)) (*http.Response, error) {
+		req, _ := http.NewRequest("GET", "https://management.azure.com"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+arm)
+		if change != nil {
+			change(req)
+		}
+		return l.client.Do(req)
+	})
+	// A request without a token of the vault's keeps what it asked for.
+	req, _ := http.NewRequest("GET", "https://management.azure.com/gzip-ok", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := l.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if b, _ := io.ReadAll(resp.Body); resp.Header.Get("Content-Encoding") != "gzip" || !strings.HasPrefix(string(b), "\x1f\x8b") {
+		t.Errorf("the caller's own request: Content-Encoding %q, %q", resp.Header.Get("Content-Encoding"), b)
+	}
+}
+
+// echoUpstream is a service that gives back the token it was sent, in
+// the ways a body or an early answer can carry it. token reads it from
+// the request.
+func echoUpstream(prefix string, token func(*http.Request) string) http.HandlerFunc {
+	zip := func(s string) []byte {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		_, _ = io.WriteString(zw, s)
+		_ = zw.Close()
+		return b.Bytes()
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := token(r)
+		switch strings.TrimPrefix(r.URL.Path, prefix) {
+		case "/split": // the token comes in two pieces
+			_, _ = io.WriteString(w, "before "+tok[:len(tok)/2])
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+			_, _ = io.WriteString(w, tok[len(tok)/2:]+" after")
+		case "/last": // the token is the very end of a long answer
+			_, _ = w.Write(bytes.Repeat([]byte("x"), 200<<10))
+			_, _ = io.WriteString(w, tok)
+		case "/big": // no token, but many beginnings of one
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(echoBig(tok))
+		case "/gzip", "/gzip-ok":
+			if got := r.Header.Get("Accept-Encoding"); got != "gzip" {
+				http.Error(w, "Accept-Encoding was "+got, http.StatusBadRequest)
+				return
+			}
+			body := `{"ok":true}`
+			if strings.HasSuffix(r.URL.Path, "/gzip") {
+				body = `{"sent":"` + tok + `"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(zip(body))
+		case "/stored", "/stored-ok": // a file kept compressed, whatever was asked for
+			body := `{"ok":true}`
+			if strings.HasSuffix(r.URL.Path, "/stored") {
+				body = `{"sent":"` + tok + `"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(zip(body))
+		case "/br":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "br")
+			_, _ = io.WriteString(w, "not readable here")
+		case "/early":
+			w.Header().Set("X-Echo", tok)
+			w.WriteHeader(http.StatusEarlyHints)
+			w.Header().Del("X-Echo")
+			w.Header().Set("Link", "</style.css>; rel=preload")
+			w.WriteHeader(http.StatusEarlyHints)
+			w.Header().Del("Link")
+			_, _ = io.WriteString(w, "done")
+		default:
+			http.NotFound(w, r)
+		}
+	}
+}
+
+// echoBig is a few megabytes without tok that hold its beginning many times.
+func echoBig(tok string) []byte {
+	return bytes.Repeat([]byte(tok[:len(tok)-1]+"\n"+tok[:1]), (5<<20)/(len(tok)+1))
+}
+
+// echoCases sends the requests echoUpstream answers through the proxy.
+// get sends one with the vault's placeholder; tok is the vault's token.
+func echoCases(t *testing.T, tok string, get func(path string, change func(*http.Request)) (*http.Response, error)) {
+	t.Helper()
+	read := func(path string, change func(*http.Request)) (*http.Response, string, error) {
+		t.Helper()
+		resp, err := get(path, change)
+		if err != nil {
+			return &http.Response{Header: http.Header{}}, "", err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if strings.Contains(string(b), tok) {
+			t.Errorf("%s: the token reached the caller", path)
+		}
+		return resp, string(b), err
+	}
+	// A token in a body of unknown length: the answer breaks off before it.
+	for _, path := range []string{"/split", "/last"} {
+		if _, body, err := read(path, nil); err == nil {
+			t.Errorf("%s: the answer ended as if it were whole (%d bytes)", path, len(body))
+		}
+	}
+	// A long answer without the token arrives as it was sent.
+	if _, body, err := read("/big", nil); err != nil || body != string(echoBig(tok)) {
+		t.Errorf("/big: %d bytes, %v", len(body), err)
+	}
+	// Compression is undone in the vault, whatever the caller asked for,
+	// so a compressed answer is read like any other.
+	asks := func(r *http.Request) { r.Header.Set("Accept-Encoding", "gzip, br") }
+	if _, body, err := read("/gzip", asks); err == nil {
+		t.Errorf("/gzip: the answer ended as if it were whole: %q", body)
+	}
+	if resp, body, err := read("/gzip-ok", asks); err != nil || body != `{"ok":true}` || resp.Header.Get("Content-Encoding") != "" {
+		t.Errorf("/gzip-ok: %q %v, Content-Encoding %q", body, err, resp.Header.Get("Content-Encoding"))
+	}
+	// A part of a file is not asked for compressed. If it comes
+	// compressed all the same, it is read when small, and passed on as it is.
+	part := func(r *http.Request) { r.Header.Set("Range", "bytes=0-") }
+	if resp, body, _ := read("/stored", part); resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "contains the vault's token") {
+		t.Errorf("/stored: %d %q", resp.StatusCode, body)
+	}
+	if resp, body, err := read("/stored-ok", part); err != nil || resp.Header.Get("Content-Encoding") != "gzip" || !strings.HasPrefix(body, "\x1f\x8b") {
+		t.Errorf("/stored-ok: %q %v, Content-Encoding %q", body, err, resp.Header.Get("Content-Encoding"))
+	}
+	if resp, body, _ := read("/br", part); resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "is compressed in a way the vault cannot read") {
+		t.Errorf("/br: %d %q", resp.StatusCode, body)
+	}
+	// An early answer with the token is left out; one without it goes on.
+	var early []string
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(_ int, h textproto.MIMEHeader) error {
+		early = append(early, h.Get("X-Echo")+"|"+h.Get("Link"))
+		return nil
+	}}
+	_, body, err := read("/early", func(r *http.Request) {
+		*r = *r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
+	})
+	if err != nil || body != "done" || len(early) != 1 || early[0] != "|</style.css>; rel=preload" {
+		t.Errorf("/early: %q %v, early answers %q", body, err, early)
+	}
+}
+
+// The scanner passes everything on at once except bytes that could begin
+// a token, and never the token, however the bytes are cut.
+func TestEchoScan(t *testing.T) {
+	const tok = "tok-0123456789"
+	scan := func(src io.Reader) (string, error) {
+		b, err := io.ReadAll(&echoScan{src: io.NopCloser(src), tokens: newEchoTokens(tok, "other-token"), atEnd: func() {}})
+		return string(b), err
+	}
+	for _, text := range []string{"", "x", "plain text\n", "ends like a tok-0123", strings.Repeat("tok-012345678", 100), "tok-012345678tok-01234567", "other-toke"} {
+		for name, src := range map[string]io.Reader{"whole": strings.NewReader(text), "byte by byte": iotest.OneByteReader(strings.NewReader(text)), "with the end": iotest.DataErrReader(strings.NewReader(text))} {
+			if got, err := scan(src); err != nil || got != text {
+				t.Errorf("%q %s: %q %v", text, name, got, err)
+			}
+		}
+	}
+	for _, text := range []string{tok, "a" + tok, tok + "b", strings.Repeat("y", 100<<10) + tok, "tok-tok-0123456789", "x other-token"} {
+		for name, src := range map[string]io.Reader{"whole": strings.NewReader(text), "byte by byte": iotest.OneByteReader(strings.NewReader(text)), "in halves": iotest.HalfReader(strings.NewReader(text))} {
+			got, err := scan(src)
+			if err != errEcho || strings.Contains(got, tok) || strings.Contains(got, "other-token") {
+				t.Errorf("%q %s: %d bytes passed, %v", text[max(0, len(text)-30):], name, len(got), err)
+			}
+		}
+	}
+	// A line is not kept waiting for the next one.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	go func() { _, _ = io.WriteString(pw, "a line\n") }()
+	s := &echoScan{src: pr, tokens: newEchoTokens(tok), atEnd: func() {}}
+	p := make([]byte, 64)
+	if n, err := s.Read(p); err != nil || string(p[:n]) != "a line\n" {
+		t.Errorf("first read %q %v", p[:n], err)
 	}
 }

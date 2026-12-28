@@ -16,6 +16,7 @@ install: image
 	mkdir -p "$(ROOT)/loginbox"
 	cp -c out/$(ARCH)/Image out/$(ARCH)/initramfs.gz out/$(ARCH)/disk.img out/$(ARCH)/SHA256SUMS "$(ROOT)/loginbox/" 2>/dev/null || \
 	  cp out/$(ARCH)/Image out/$(ARCH)/initramfs.gz out/$(ARCH)/disk.img out/$(ARCH)/SHA256SUMS "$(ROOT)/loginbox/"
+	cp VERSION "$(ROOT)/loginbox/VERSION"
 
 clean:
 	rm -rf out .work

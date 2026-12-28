@@ -15,7 +15,9 @@ import (
 	"time"
 )
 
-func TestKubeloginExecToken(t *testing.T) {
+// A cluster that signs in with a command gets its token from the provider
+// plugin, through the daemon as it runs in the vault.
+func TestSignInTokenFromTheProvider(t *testing.T) {
 	var gotAuth atomic.Value
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth.Store(r.Header.Get("Authorization"))
@@ -27,23 +29,22 @@ func TestKubeloginExecToken(t *testing.T) {
 	}))
 	defer upstream.Close()
 	ca := pemCert(t, upstream)
-	kube := sampleExecKubeconfig(upstream.URL, ca)
-	run := &fakeRunner{
-		bins:  map[string]bool{"kubectl": true, "kubelogin": true},
-		files: map[string][]byte{"exec-token": []byte("exec-token")},
-	}
-	cfg, cancel, errc := startDaemon(t, "prod", run)
+	kube := sampleExecKubeconfig(clusterAddress(t, upstream), ca)
+	prov := &fakeProvider{Token: "exec-token"}
+	run := &fakeRunner{bins: map[string]bool{"kubectl": true}}
+	cfg, cancel, errc := startDaemonWith(t, "prod", run, prov)
 	defer stopDaemon(t, cancel, errc)
 	conn := dialUnix(t, cfg.ControlSocket)
 	defer conn.Close()
 	rpc(t, conn, 1, "importKubeconfig", map[string]any{
 		"contentBase64": encodeExport(kube),
-		"name":          "aks-aad",
+		"name":          "lab-exec",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	client := unixHTTPClient(cfg.KubeSocket)
-	resp, err := client.Get("http://kubed/aks-aad/api/v1/namespaces")
+	resp, err := client.Get("http://kubed/lab-exec/api/v1/namespaces")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,64 +56,69 @@ func TestKubeloginExecToken(t *testing.T) {
 	if got, _ := gotAuth.Load().(string); got != "Bearer exec-token" {
 		t.Fatalf("upstream auth %q", got)
 	}
-	found := false
-	run.mu.Lock()
-	for _, c := range run.calls {
-		if strings.HasPrefix(c, "kubelogin ") {
-			found = true
-		}
+	if ran := prov.ran(); len(ran) != 1 || ran[0] != "cloud-login get-token --cluster lab" {
+		t.Fatalf("the provider was asked %q", ran)
 	}
-	run.mu.Unlock()
-	if !found {
-		t.Fatalf("kubelogin was not run: %v", run.calls)
+	// kubed itself ran kubectl for its version at most, never a sign-in.
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	for _, c := range run.calls {
+		if !strings.HasPrefix(c, "kubectl ") {
+			t.Fatalf("kubed ran %q", c)
+		}
 	}
 }
 
-func TestKubeloginMissing(t *testing.T) {
+// A provider that cannot sign in right now: the cluster is still stored,
+// the status says why in the provider's words, and a request is answered
+// with them without reaching the cluster.
+func TestSignInProblemOfTheProvider(t *testing.T) {
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("upstream should not be called when kubelogin is missing")
+		t.Error("upstream should not be called when the provider cannot sign in")
 	}))
 	defer upstream.Close()
 	ca := pemCert(t, upstream)
-	kube := sampleExecKubeconfig(upstream.URL, ca)
+	kube := sampleExecKubeconfig(clusterAddress(t, upstream), ca)
 	run := &fakeRunner{bins: map[string]bool{"kubectl": true}}
-	cfg, cancel, errc := startDaemon(t, "prod", run)
+	prov := &fakeProvider{Problem: "cloud-login is missing: add it from the Cloud CLI tab"}
+	cfg, cancel, errc := startDaemonWith(t, "prod", run, prov)
 	defer stopDaemon(t, cancel, errc)
 	conn := dialUnix(t, cfg.ControlSocket)
 	defer conn.Close()
 	rpc(t, conn, 1, "importKubeconfig", map[string]any{
 		"contentBase64": encodeExport(kube),
-		"name":          "aks-aad",
+		"name":          "lab-exec",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	st := rpc(t, conn, 2, "status", nil)
 	var status struct {
-		KubeloginNeeded bool   `json:"kubeloginNeeded"`
-		Level           string `json:"level"`
-		Text            string `json:"text"`
+		Problems []signInProblem `json:"signInProblems"`
+		Level    string          `json:"level"`
+		Text     string          `json:"text"`
 	}
 	if err := json.Unmarshal(st, &status); err != nil {
 		t.Fatal(err)
 	}
-	if !status.KubeloginNeeded || status.Level != "warning" {
+	if len(status.Problems) != 1 || status.Problems[0].Cluster != "lab-exec" || status.Level != "warning" {
 		t.Fatalf("status %+v", status)
 	}
-	if !strings.Contains(status.Text, "kubelogin missing") {
+	if status.Text != "kubectl 1.39.2 · 1 clusters in prod · lab-exec: cloud-login is missing: add it from the Cloud CLI tab" {
 		t.Fatalf("status text %q", status.Text)
 	}
 
 	client := unixHTTPClient(cfg.KubeSocket)
-	resp, err := client.Get("http://kubed/aks-aad/api/v1/namespaces")
+	resp, err := client.Get("http://kubed/lab-exec/api/v1/namespaces")
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode == 200 {
-		t.Fatalf("proxy succeeded without kubelogin: %s", body)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
 	}
-	if !strings.Contains(string(body), "kubelogin is missing") {
+	if !strings.Contains(string(body), "cloud-login is missing") {
 		t.Fatalf("error body %s", body)
 	}
 }
@@ -144,27 +150,28 @@ func TestExecTokenRefreshAnd401(t *testing.T) {
 	clock := func() time.Time { return muNow.Load().(time.Time) }
 
 	var issued atomic.Int32
-	run := &tokenRunner{
-		fakeRunner: fakeRunner{bins: map[string]bool{"kubectl": true, "kubelogin": true}},
-		issue: func() (string, string) {
-			n := issued.Add(1)
-			exp := clock().Add(time.Hour).UTC().Format(time.RFC3339)
-			return fmt.Sprintf("tok-%d", n), exp
-		},
-	}
+	run := &clockProvider{issue: func() (string, string) {
+		n := issued.Add(1)
+		exp := clock().Add(time.Hour).UTC().Format(time.RFC3339)
+		return fmt.Sprintf("tok-%d", n), exp
+	}}
 
 	dir := t.TempDir()
 	st, err := openStore(filepath.Join(dir, "state"), clock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(sampleExecKubeconfig(upstream.URL, ca))
-	if err := st.put(clusterMeta{Name: "aks-aad", AAD: true, Host: "127.0.0.1"}, raw); err != nil {
+	raw := []byte(sampleExecKubeconfig(clusterAddress(t, upstream), ca))
+	if err := st.put(clusterMeta{Name: "lab-exec", SignIn: "cloud-cli", Host: "127.0.0.1"}, raw); err != nil {
 		t.Fatal(err)
 	}
-	p := &proxy{store: st, run: run, now: clock}
+	// The fixture turns the certificate check off: approved, as in the tab.
+	if _, err := st.confirm([]string{"lab-exec"}); err != nil {
+		t.Fatal(err)
+	}
+	p := &proxy{store: st, signIns: &signIns{integ: run}, now: clock}
 
-	req, _ := http.NewRequest(http.MethodGet, "http://kubed/aks-aad/api/v1/namespaces", nil)
+	req, _ := http.NewRequest(http.MethodGet, "http://kubed/lab-exec/api/v1/namespaces", nil)
 	rec := httptest.NewRecorder()
 	p.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -174,14 +181,14 @@ func TestExecTokenRefreshAnd401(t *testing.T) {
 		t.Fatalf("issued %d", issued.Load())
 	}
 
-	req, _ = http.NewRequest(http.MethodGet, "http://kubed/aks-aad/api/v1/namespaces", nil)
+	req, _ = http.NewRequest(http.MethodGet, "http://kubed/lab-exec/api/v1/namespaces", nil)
 	rec = httptest.NewRecorder()
 	p.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("401 status %d", rec.Code)
 	}
 
-	req, _ = http.NewRequest(http.MethodGet, "http://kubed/aks-aad/api/v1/namespaces", nil)
+	req, _ = http.NewRequest(http.MethodGet, "http://kubed/lab-exec/api/v1/namespaces", nil)
 	rec = httptest.NewRecorder()
 	p.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -192,7 +199,7 @@ func TestExecTokenRefreshAnd401(t *testing.T) {
 	}
 
 	muNow.Store(clock().Add(2 * time.Hour))
-	req, _ = http.NewRequest(http.MethodGet, "http://kubed/aks-aad/api/v1/namespaces", nil)
+	req, _ = http.NewRequest(http.MethodGet, "http://kubed/lab-exec/api/v1/namespaces", nil)
 	rec = httptest.NewRecorder()
 	p.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -206,27 +213,27 @@ func TestExecTokenRefreshAnd401(t *testing.T) {
 func TestClusterNameCollisionAndSlash(t *testing.T) {
 	kubeA := sampleKubeconfig("https://a.example:443", "tok-a", "")
 	kubeB := sampleKubeconfig("https://b.example:443", "tok-b", "")
-	run := &collideRunner{kubeA: []byte(kubeA), kubeB: []byte(kubeB)}
+	run := &fakeRunner{bins: map[string]bool{"kubectl": true}}
 	cfg, cancel, errc := startDaemonWith(t, "prod", run, collideIntegrations{kubeA: kubeA, kubeB: kubeB})
 	defer stopDaemon(t, cancel, errc)
 	conn := dialUnix(t, cfg.ControlSocket)
 	defer conn.Close()
 
-	rpc(t, conn, 1, "addClusters", map[string]any{"ids": []string{"azure-cli|sub-a:rg-prod:aks-prod"}})
+	rpc(t, conn, 1, "addClusters", map[string]any{"ids": []string{"cloud-cli|sub-a:rg-prod:cloud-prod"}})
 	added := waitNote(t, conn, "addDone")
-	if !strings.Contains(string(added), `"name":"aks-prod"`) {
+	if !strings.Contains(string(added), `"name":"cloud-prod"`) {
 		t.Fatalf("first add %s", added)
 	}
-	rpc(t, conn, 2, "addClusters", map[string]any{"ids": []string{"azure-cli|sub-b:rg-other:aks-prod"}})
+	rpc(t, conn, 2, "addClusters", map[string]any{"ids": []string{"cloud-cli|sub-b:rg-other:cloud-prod"}})
 	added = waitNote(t, conn, "addDone")
-	if !strings.Contains(string(added), `"name":"aks-prod-2"`) {
+	if !strings.Contains(string(added), `"name":"cloud-prod-2"`) {
 		t.Fatalf("second add %s", added)
 	}
-	bodyA, err := os.ReadFile(filepath.Join(cfg.StateDir, "kube", "aks-prod.kubeconfig"))
+	bodyA, err := os.ReadFile(filepath.Join(cfg.StateDir, "kube", "cloud-prod.kubeconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bodyB, err := os.ReadFile(filepath.Join(cfg.StateDir, "kube", "aks-prod-2.kubeconfig"))
+	bodyB, err := os.ReadFile(filepath.Join(cfg.StateDir, "kube", "cloud-prod-2.kubeconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,16 +243,16 @@ func TestClusterNameCollisionAndSlash(t *testing.T) {
 
 	rpc(t, conn, 3, "importKubeconfig", map[string]any{
 		"contentBase64": encodeExport(sampleKubeconfig("https://slash.example:443", "tok-s", "")),
-		"name":          "aks/prod",
+		"name":          "cloud/prod",
 	})
 	imp := waitNote(t, conn, "importDone")
-	if !strings.Contains(string(imp), "aks-prod-3") && !strings.Contains(string(imp), "aks-prod") {
+	if !strings.Contains(string(imp), "cloud-prod-3") && !strings.Contains(string(imp), "cloud-prod") {
 		t.Fatalf("slash import %s", imp)
 	}
-	if strings.Contains(string(imp), "aks/prod") {
+	if strings.Contains(string(imp), "cloud/prod") {
 		t.Fatalf("slash kept in name %s", imp)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.StateDir, "kube", "aks-prod.kubeconfig")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg.StateDir, "kube", "cloud-prod.kubeconfig")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -258,8 +265,8 @@ func TestTouchDebounced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(sampleKubeconfig("https://aks.example:443", "tok", ""))
-	if err := st.put(clusterMeta{Name: "aks-prod"}, raw); err != nil {
+	raw := []byte(sampleKubeconfig("https://prod.example:443", "tok", ""))
+	if err := st.put(clusterMeta{Name: "cloud-prod"}, raw); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "clusters.json")
@@ -267,14 +274,14 @@ func TestTouchDebounced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.touch("aks-prod")
+	st.touch("cloud-prod")
 	afterTouch, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The first touch may save because lastSave is recent from put; a second
 	// touch inside the same minute must not rewrite the file again.
-	st.touch("aks-prod")
+	st.touch("cloud-prod")
 	again, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +291,7 @@ func TestTouchDebounced(t *testing.T) {
 	}
 	_ = before
 	now = now.Add(2 * time.Minute)
-	st.touch("aks-prod")
+	st.touch("cloud-prod")
 	later, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +300,7 @@ func TestTouchDebounced(t *testing.T) {
 		t.Fatalf("lastUsed not saved after a minute: %s", later)
 	}
 	now = now.Add(time.Second)
-	st.touch("aks-prod")
+	st.touch("cloud-prod")
 	if err := st.flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -322,11 +329,11 @@ clusters:
   user:
     exec:
       apiVersion: client.authentication.k8s.io/v1beta1
-      command: kubelogin
+      command: cloud-login
       args:
       - get-token
-      - --login
-      - azurecli
+      - --cluster
+      - lab
 contexts:
 - name: c
   context:
@@ -336,70 +343,24 @@ current-context: c
 `, server, extra)
 }
 
-type tokenRunner struct {
-	fakeRunner
+// clockProvider is a provider plugin whose tokens end by the test's clock.
+type clockProvider struct {
+	fakeProvider
 	issue func() (token, exp string)
 }
 
-func (t *tokenRunner) Run(ctx context.Context, name string, args, env []string, stdin []byte) ([]byte, []byte, error) {
-	if name == "kubelogin" {
-		tok, exp := t.issue()
-		return []byte(fmt.Sprintf(`{"kind":"ExecCredential","status":{"token":%q,"expirationTimestamp":%q}}`, tok, exp)), nil, nil
-	}
-	return t.fakeRunner.Run(ctx, name, args, env, stdin)
+func (c *clockProvider) Call(_ context.Context, _, _ string, _, out any) error {
+	tok, exp := c.issue()
+	b, _ := json.Marshal(credentialAnswer{Mine: true, Token: tok, ExpiresAt: exp})
+	return json.Unmarshal(b, out)
 }
 
-type collideRunner struct {
-	fakeRunner
-	kubeA []byte
-	kubeB []byte
-}
-
-func (c *collideRunner) Look(name string) (string, error) {
-	switch name {
-	case "kubectl", "az":
-		return "/fake/" + name, nil
-	default:
-		return "", fmt.Errorf("%s is not installed", name)
-	}
-}
-
-func (c *collideRunner) Run(ctx context.Context, name string, args, env []string, stdin []byte) ([]byte, []byte, error) {
-	joined := strings.Join(args, " ")
-	switch name {
-	case "kubectl":
-		return []byte(`{"clientVersion":{"gitVersion":"v1.39.2"}}`), nil, nil
-	case "az":
-		if strings.Contains(joined, "account list") {
-			return []byte(`[{"id":"sub-a","name":"Subscription A"},{"id":"sub-b","name":"Subscription B"}]`), nil, nil
-		}
-		if strings.Contains(joined, "aks list") && strings.Contains(joined, "sub-a") {
-			return []byte(`[{"name":"aks-prod","location":"eastus","resourceGroup":"rg-prod","kubernetesVersion":"1.29.7","id":"/subscriptions/sub-a/resourceGroups/rg-prod/providers/Microsoft.ContainerService/managedClusters/aks-prod"}]`), nil, nil
-		}
-		if strings.Contains(joined, "aks list") && strings.Contains(joined, "sub-b") {
-			return []byte(`[{"name":"aks-prod","location":"westeurope","resourceGroup":"rg-other","kubernetesVersion":"1.29.7","id":"/subscriptions/sub-b/resourceGroups/rg-other/providers/Microsoft.ContainerService/managedClusters/aks-prod"}]`), nil, nil
-		}
-		if strings.Contains(joined, "get-credentials") {
-			path := flagValue(args, "--file")
-			body := c.kubeA
-			if strings.Contains(joined, "sub-b") {
-				body = c.kubeB
-			}
-			if err := os.WriteFile(path, body, 0o600); err != nil {
-				return nil, nil, err
-			}
-			return []byte("ok"), nil, nil
-		}
-	}
-	return nil, []byte("unexpected " + name + " " + joined), fmt.Errorf("unexpected %s %s", name, joined)
-}
-
-// collideIntegrations lists two AKS clusters with the same name in two
-// subscriptions, each with its own kubeconfig.
+// collideIntegrations lists two clusters with the same name in two
+// accounts, each with its own kubeconfig.
 type collideIntegrations struct{ kubeA, kubeB string }
 
 func (c collideIntegrations) Providers(ctx context.Context, call string) ([]provider, error) {
-	return []provider{{Plugin: "azure-cli", Title: "Azure CLI"}}, nil
+	return []provider{{Plugin: "cloud-cli", Title: "Cloud CLI"}}, nil
 }
 
 func (c collideIntegrations) Call(ctx context.Context, to, call string, params, out any) error {
@@ -407,8 +368,8 @@ func (c collideIntegrations) Call(ctx context.Context, to, call string, params, 
 	switch call {
 	case callClusterList:
 		answer = map[string]any{"signedIn": true, "clusters": []map[string]string{
-			{"id": "sub-a:rg-prod:aks-prod", "name": "aks-prod", "group": "A"},
-			{"id": "sub-b:rg-other:aks-prod", "name": "aks-prod", "group": "B"},
+			{"id": "sub-a:rg-prod:cloud-prod", "name": "cloud-prod", "group": "A"},
+			{"id": "sub-b:rg-other:cloud-prod", "name": "cloud-prod", "group": "B"},
 		}}
 	case callKubeconfig:
 		raw, _ := json.Marshal(params)

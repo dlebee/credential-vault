@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,12 +12,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -134,6 +139,16 @@ func lab(t *testing.T) (*daemon, *cloudflare) {
 	}
 	d.upstream = toServer{u}
 	return d, cf
+}
+
+// switchOn is the person switching wrangler in Terminal on: a new placeholder,
+// then the app's word.
+func switchOn(d *daemon) (string, error) {
+	hold, err := d.newPlaceholder()
+	if err != nil {
+		return "", err
+	}
+	return hold, d.mac.set(true)
 }
 
 // signedIn waits for the sign-in under way to end.
@@ -290,7 +305,7 @@ func TestProxy(t *testing.T) {
 	d, cf := lab(t)
 	srv := httptest.NewServer(d.apiHandler())
 	defer srv.Close()
-	hold, err := d.placeholder()
+	hold, err := switchOn(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,10 +338,13 @@ func TestProxy(t *testing.T) {
 	if code, body := call("/client/v4/user/tokens/verify", "Bearer "+hold, nil); code != 200 || !strings.Contains(body, `"status":"active"`) || cf.last().URL.Path == "/client/v4/user/tokens/verify" {
 		t.Fatalf("verify: %d %s", code, body)
 	}
-	if code, body := call("/client/v4/echo?a=1", "Bearer "+hold, nil); code != 200 || !strings.Contains(body, "access-1") {
+	if code, body := call("/client/v4/user?a=1", "Bearer "+hold, nil); code != 200 || !strings.Contains(body, "lab@example.com") {
 		t.Fatalf("placeholder: %d %s", code, body)
 	}
 	got := cf.last()
+	if got.Header.Get("Authorization") != "Bearer access-1" {
+		t.Errorf("Cloudflare got %q, not the vault's token", got.Header.Get("Authorization"))
+	}
 	if got.Header.Get("X-Test-Host") != "api.cloudflare.com" || got.URL.RawQuery != "a=1" || got.Method != http.MethodPost {
 		t.Errorf("sent %s %s to %s", got.Method, got.URL, got.Header.Get("X-Test-Host"))
 	}
@@ -338,6 +356,15 @@ func TestProxy(t *testing.T) {
 	// An upload's own token stays, and the vault's is not added.
 	if code, body := call("/client/v4/echo", "Bearer upload-token", nil); code != 200 || !strings.Contains(body, "upload-token") || strings.Contains(body, "access-1") {
 		t.Fatalf("upload token: %d %s", code, body)
+	}
+	if err := d.mac.set(false); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := call("/client/v4/echo", "Bearer upload-token", nil); code != 200 || !strings.Contains(body, "upload-token") {
+		t.Fatalf("upload token, switched off: %d %s", code, body)
+	}
+	if err := d.mac.set(true); err != nil {
+		t.Fatal(err)
 	}
 	sent := len(cf.seen)
 	for name, c := range map[string]struct {
@@ -358,6 +385,263 @@ func TestProxy(t *testing.T) {
 	}
 	if len(cf.seen) != sent {
 		t.Error("a refused request reached Cloudflare")
+	}
+}
+
+// proxyTo signs the lab's daemon in and puts cloudflare behind its proxy
+// in place of the lab's Cloudflare.
+func proxyTo(t *testing.T, cloudflare http.HandlerFunc) (d *daemon, proxy, hold string) {
+	t.Helper()
+	d, cf := lab(t)
+	signIn(t, d, cf)
+	up := httptest.NewServer(cloudflare)
+	t.Cleanup(up.Close)
+	u, _ := url.Parse(up.URL)
+	d.upstream = toServer{u}
+	srv := httptest.NewServer(d.apiHandler())
+	t.Cleanup(srv.Close)
+	hold, err := switchOn(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, srv.URL, hold
+}
+
+// The placeholder works only while the switch is on for this vault. A new
+// switch-on and a sign-out end the earlier one for good; a lock, which starts
+// a new daemon on the same disk, does not.
+func TestPlaceholderFollowsTheSwitch(t *testing.T) {
+	d, cf := lab(t)
+	signIn(t, d, cf)
+	ctx := context.Background()
+	control := func(d *daemon, method, params string) string {
+		t.Helper()
+		out := d.handle(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":`+params+`}`))
+		if out.Error != nil {
+			t.Fatalf("%s: %s", method, out.Error.Message)
+		}
+		if m, ok := out.Result.(map[string]string); ok {
+			return m["token"]
+		}
+		return ""
+	}
+	expect := func(when string, d *daemon, hold string, code int, says string) {
+		t.Helper()
+		srv := httptest.NewServer(d.apiHandler())
+		defer srv.Close()
+		cf.mu.Lock()
+		sent := len(cf.seen)
+		cf.mu.Unlock()
+		resp, body := send(t, "GET", srv.URL+"/client/v4/user", "Bearer "+hold)
+		if resp.StatusCode != code || !strings.Contains(body, says) {
+			t.Errorf("%s: %d %s", when, resp.StatusCode, body)
+		}
+		cf.mu.Lock()
+		defer cf.mu.Unlock()
+		if code != 200 && len(cf.seen) != sent {
+			t.Errorf("%s: the request reached Cloudflare", when)
+		}
+	}
+	const off, old = "switched off for vault prod", "this terminal has an old address"
+	unlocked := func() *daemon {
+		t.Helper()
+		control := filepath.Join(t.TempDir(), "c") // a new machine: nothing is remembered
+		next, err := newDaemon(func(k string) string {
+			return map[string]string{"CV_VAULT": d.vault, "CV_DATA_DIR": d.dataDir, "CV_CONTROL_SOCKET": control}[k]
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.upstream = d.upstream
+		next.mac.wait = 50 * time.Millisecond
+		return next
+	}
+
+	first := control(d, "macSetup", `{}`)
+	control(d, "macSwitch", `{"on":true}`)
+	expect("on", d, first, 200, "lab@example.com")
+
+	d = unlocked()
+	expect("after an unlock, before the app says anything", d, first, 403, off)
+	control(d, "macSwitch", `{"on":true}`)
+	expect("after an unlock with the switch on", d, first, 200, "lab@example.com")
+
+	control(d, "macSwitch", `{"on":false}`)
+	expect("off", d, first, 403, off)
+	d = unlocked()
+	control(d, "macSwitch", `{"on":false}`)
+	expect("off, after an unlock", d, first, 403, off)
+	second := control(d, "macSetup", `{}`)
+	control(d, "macSwitch", `{"on":true}`)
+	expect("the new one", d, second, 200, "lab@example.com")
+	expect("the first one, switched on again", d, first, 401, old)
+
+	// The switch is on and the vault has no placeholder left: a new terminal
+	// would not help, so the answer says what does.
+	const again = "off and on again"
+	control(d, "signOut", `{}`)
+	expect("signed out", d, second, 401, again)
+	cf.set(func() { cf.n = 0 })
+	signIn(t, d, cf)
+	control(d, "macSwitch", `{"on":true}`)
+	expect("a copy after a new sign-in", d, second, 401, again)
+	d = unlocked()
+	control(d, "macSwitch", `{"on":true}`)
+	expect("a copy after a new sign-in and an unlock", d, second, 401, again)
+	third := control(d, "macSetup", `{}`)
+	expect("switched off and on again", d, third, 200, "lab@example.com")
+	expect("a copy, once there is a new one", d, second, 401, old)
+}
+
+// A vault that had the switch on before the vault's daemon knew of it keeps
+// its placeholder.
+func TestPlaceholderFromBefore(t *testing.T) {
+	d, cf := lab(t)
+	signIn(t, d, cf)
+	hold := "cv-vault-" + strings.Repeat("ab", 32)
+	if err := os.WriteFile(filepath.Join(d.dataDir, "placeholder"), []byte(hold), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(d.apiHandler())
+	defer srv.Close()
+	// wrangler asks right after the unlock, a moment before the app does.
+	time.AfterFunc(200*time.Millisecond, func() { _ = d.mac.set(true) })
+	if resp, body := send(t, "GET", srv.URL+"/client/v4/user", "Bearer "+hold); resp.StatusCode != 200 {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+}
+
+func send(t *testing.T, method, url, auth string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", auth)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+// A method Cloudflare's API does not use is refused before the token is
+// read: signed out it is still the method that is refused, and nothing is
+// sent to Cloudflare.
+func TestProxyMethods(t *testing.T) {
+	d, cf := lab(t)
+	srv := httptest.NewServer(d.apiHandler())
+	defer srv.Close()
+	hold, err := switchOn(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when string) {
+		t.Helper()
+		sent := len(cf.seen)
+		for _, method := range []string{"TRACE", "CONNECT", "OPTIONS", "PROPFIND", "get"} {
+			resp, body := send(t, method, srv.URL+"/client/v4/user", "Bearer "+hold)
+			if resp.StatusCode != http.StatusMethodNotAllowed || !strings.Contains(body, "vault: method not allowed") {
+				t.Errorf("%s, %s: %d %s", when, method, resp.StatusCode, body)
+			}
+		}
+		if len(cf.seen) != sent {
+			t.Errorf("%s: a refused method reached Cloudflare", when)
+		}
+	}
+	refused("signed out")
+	signIn(t, d, cf)
+	refused("signed in")
+	for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
+		if resp, _ := send(t, method, srv.URL+"/client/v4/user", "Bearer "+hold); resp.StatusCode != 200 {
+			t.Errorf("%s: %d", method, resp.StatusCode)
+		}
+	}
+}
+
+// An answer that holds the token the proxy added does not reach the
+// computer, in a header or in a small body of text.
+func TestProxyTokenInAnswer(t *testing.T) {
+	_, proxy, hold := proxyTo(t, func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/client/v4/header":
+			w.Header().Set("X-Echo", auth)
+			_, _ = io.WriteString(w, `{"success":true}`)
+		case "/client/v4/json":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": strings.TrimPrefix(auth, "Bearer ")})
+		case "/client/v4/text":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "you sent "+auth)
+		case "/client/v4/trailer":
+			w.Header().Set("Trailer", "X-Echo, X-Fine")
+			_, _ = io.WriteString(w, "body")
+			w.Header().Set("X-Echo", auth)
+			w.Header().Set("X-Fine", "kept")
+		}
+	})
+	for _, path := range []string{"/client/v4/header", "/client/v4/json", "/client/v4/text"} {
+		resp, body := send(t, "GET", proxy+path, "Bearer "+hold)
+		if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "the answer from api.cloudflare.com contains the vault's token") {
+			t.Errorf("%s: %d %s", path, resp.StatusCode, body)
+		}
+		if strings.Contains(body, "access-1") || strings.Contains(resp.Header.Get("X-Echo"), "access-1") {
+			t.Errorf("%s: the token reached the computer", path)
+		}
+	}
+	resp, body := send(t, "GET", proxy+"/client/v4/trailer", "Bearer "+hold)
+	if resp.StatusCode != 200 || body != "body" || resp.Trailer.Get("X-Echo") != "" || resp.Trailer.Get("X-Fine") != "kept" {
+		t.Errorf("trailer: %d %q %v", resp.StatusCode, body, resp.Trailer)
+	}
+	// A token that is not the vault's is the caller's own: its answer is not read.
+	if resp, body := send(t, "GET", proxy+"/client/v4/json", "Bearer upload-token"); resp.StatusCode != 200 || !strings.Contains(body, "upload-token") {
+		t.Errorf("the caller's own token: %d %s", resp.StatusCode, body)
+	}
+}
+
+// Large answers and answers of unknown length are not held back: the first
+// bytes reach the computer while Cloudflare is still sending.
+func TestProxyStreams(t *testing.T) {
+	const size = 1 << 20
+	next := make(chan struct{})
+	_, proxy, hold := proxyTo(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/client/v4/large" {
+			w.Header().Set("Content-Length", fmt.Sprint(size))
+		}
+		_, _ = io.WriteString(w, "first\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-next:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(make([]byte, size-len("first\n")))
+	})
+	for _, path := range []string{"/client/v4/large", "/client/v4/stream"} {
+		req, _ := http.NewRequest("GET", proxy+path, nil)
+		req.Header.Set("Authorization", "Bearer "+hold)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		br := bufio.NewReader(resp.Body)
+		if line, err := br.ReadString('\n'); err != nil || line != "first\n" {
+			t.Fatalf("%s: first line %q %v", path, line, err)
+		}
+		select {
+		case next <- struct{}{}: // Cloudflare was still waiting: the line came before the rest
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the answer was held back", path)
+		}
+		n, _ := io.Copy(io.Discard, br)
+		resp.Body.Close()
+		if n != size-int64(len("first\n")) {
+			t.Errorf("%s: %d bytes after the first line", path, n)
+		}
 	}
 }
 
@@ -398,7 +682,14 @@ func TestDaemon(t *testing.T) {
 	if got := ask("status"); !strings.Contains(got, `"signedIn":false`) {
 		t.Fatal(got)
 	}
-	if got := ask("macSetup"); !strings.Contains(got, `"token":"cv-vault-`) {
+	first := ask("macSetup")
+	if !strings.Contains(first, `"token":"cv-vault-`) {
+		t.Fatal(first)
+	}
+	if again := ask("macSetup"); !strings.Contains(again, `"token":"cv-vault-`) || again == first {
+		t.Fatalf("switched on twice with the same placeholder: %s", again)
+	}
+	if got := ask("macSwitch"); !strings.Contains(got, "on is required") {
 		t.Fatal(got)
 	}
 	cf.set(func() { cf.answer = "" })
@@ -422,5 +713,184 @@ func TestDaemon(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the daemon did not stop")
+	}
+}
+
+// A token in an answer's body, however it comes, does not reach the computer.
+func TestProxyTokenInBody(t *testing.T) {
+	_, proxy, hold := proxyTo(t, echoUpstream("/client/v4", func(r *http.Request) string {
+		return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}))
+	echoCases(t, "access-1", func(path string, change func(*http.Request)) (*http.Response, error) {
+		req, _ := http.NewRequest("GET", proxy+"/client/v4"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+hold)
+		if change != nil {
+			change(req)
+		}
+		return http.DefaultClient.Do(req)
+	})
+}
+
+// echoUpstream is a service that gives back the token it was sent, in
+// the ways a body or an early answer can carry it. token reads it from
+// the request.
+func echoUpstream(prefix string, token func(*http.Request) string) http.HandlerFunc {
+	zip := func(s string) []byte {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		_, _ = io.WriteString(zw, s)
+		_ = zw.Close()
+		return b.Bytes()
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := token(r)
+		switch strings.TrimPrefix(r.URL.Path, prefix) {
+		case "/split": // the token comes in two pieces
+			_, _ = io.WriteString(w, "before "+tok[:len(tok)/2])
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+			_, _ = io.WriteString(w, tok[len(tok)/2:]+" after")
+		case "/last": // the token is the very end of a long answer
+			_, _ = w.Write(bytes.Repeat([]byte("x"), 200<<10))
+			_, _ = io.WriteString(w, tok)
+		case "/big": // no token, but many beginnings of one
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(echoBig(tok))
+		case "/gzip", "/gzip-ok":
+			if got := r.Header.Get("Accept-Encoding"); got != "gzip" {
+				http.Error(w, "Accept-Encoding was "+got, http.StatusBadRequest)
+				return
+			}
+			body := `{"ok":true}`
+			if strings.HasSuffix(r.URL.Path, "/gzip") {
+				body = `{"sent":"` + tok + `"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(zip(body))
+		case "/stored", "/stored-ok": // a file kept compressed, whatever was asked for
+			body := `{"ok":true}`
+			if strings.HasSuffix(r.URL.Path, "/stored") {
+				body = `{"sent":"` + tok + `"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(zip(body))
+		case "/br":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "br")
+			_, _ = io.WriteString(w, "not readable here")
+		case "/early":
+			w.Header().Set("X-Echo", tok)
+			w.WriteHeader(http.StatusEarlyHints)
+			w.Header().Del("X-Echo")
+			w.Header().Set("Link", "</style.css>; rel=preload")
+			w.WriteHeader(http.StatusEarlyHints)
+			w.Header().Del("Link")
+			_, _ = io.WriteString(w, "done")
+		default:
+			http.NotFound(w, r)
+		}
+	}
+}
+
+// echoBig is a few megabytes without tok that hold its beginning many times.
+func echoBig(tok string) []byte {
+	return bytes.Repeat([]byte(tok[:len(tok)-1]+"\n"+tok[:1]), (5<<20)/(len(tok)+1))
+}
+
+// echoCases sends the requests echoUpstream answers through the proxy.
+// get sends one with the vault's placeholder; tok is the vault's token.
+func echoCases(t *testing.T, tok string, get func(path string, change func(*http.Request)) (*http.Response, error)) {
+	t.Helper()
+	read := func(path string, change func(*http.Request)) (*http.Response, string, error) {
+		t.Helper()
+		resp, err := get(path, change)
+		if err != nil {
+			return &http.Response{Header: http.Header{}}, "", err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if strings.Contains(string(b), tok) {
+			t.Errorf("%s: the token reached the caller", path)
+		}
+		return resp, string(b), err
+	}
+	// A token in a body of unknown length: the answer breaks off before it.
+	for _, path := range []string{"/split", "/last"} {
+		if _, body, err := read(path, nil); err == nil {
+			t.Errorf("%s: the answer ended as if it were whole (%d bytes)", path, len(body))
+		}
+	}
+	// A long answer without the token arrives as it was sent.
+	if _, body, err := read("/big", nil); err != nil || body != string(echoBig(tok)) {
+		t.Errorf("/big: %d bytes, %v", len(body), err)
+	}
+	// Compression is undone in the vault, whatever the caller asked for,
+	// so a compressed answer is read like any other.
+	asks := func(r *http.Request) { r.Header.Set("Accept-Encoding", "gzip, br") }
+	if _, body, err := read("/gzip", asks); err == nil {
+		t.Errorf("/gzip: the answer ended as if it were whole: %q", body)
+	}
+	if resp, body, err := read("/gzip-ok", asks); err != nil || body != `{"ok":true}` || resp.Header.Get("Content-Encoding") != "" {
+		t.Errorf("/gzip-ok: %q %v, Content-Encoding %q", body, err, resp.Header.Get("Content-Encoding"))
+	}
+	// A part of a file is not asked for compressed. If it comes
+	// compressed all the same, it is read when small, and passed on as it is.
+	part := func(r *http.Request) { r.Header.Set("Range", "bytes=0-") }
+	if resp, body, _ := read("/stored", part); resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "contains the vault's token") {
+		t.Errorf("/stored: %d %q", resp.StatusCode, body)
+	}
+	if resp, body, err := read("/stored-ok", part); err != nil || resp.Header.Get("Content-Encoding") != "gzip" || !strings.HasPrefix(body, "\x1f\x8b") {
+		t.Errorf("/stored-ok: %q %v, Content-Encoding %q", body, err, resp.Header.Get("Content-Encoding"))
+	}
+	if resp, body, _ := read("/br", part); resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "is compressed in a way the vault cannot read") {
+		t.Errorf("/br: %d %q", resp.StatusCode, body)
+	}
+	// An early answer with the token is left out; one without it goes on.
+	var early []string
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(_ int, h textproto.MIMEHeader) error {
+		early = append(early, h.Get("X-Echo")+"|"+h.Get("Link"))
+		return nil
+	}}
+	_, body, err := read("/early", func(r *http.Request) {
+		*r = *r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
+	})
+	if err != nil || body != "done" || len(early) != 1 || early[0] != "|</style.css>; rel=preload" {
+		t.Errorf("/early: %q %v, early answers %q", body, err, early)
+	}
+}
+
+// The scanner passes everything on at once except bytes that could begin
+// a token, and never the token, however the bytes are cut.
+func TestEchoScan(t *testing.T) {
+	const tok = "tok-0123456789"
+	scan := func(src io.Reader) (string, error) {
+		b, err := io.ReadAll(&echoScan{src: io.NopCloser(src), tokens: newEchoTokens(tok, "other-token"), atEnd: func() {}})
+		return string(b), err
+	}
+	for _, text := range []string{"", "x", "plain text\n", "ends like a tok-0123", strings.Repeat("tok-012345678", 100), "tok-012345678tok-01234567", "other-toke"} {
+		for name, src := range map[string]io.Reader{"whole": strings.NewReader(text), "byte by byte": iotest.OneByteReader(strings.NewReader(text)), "with the end": iotest.DataErrReader(strings.NewReader(text))} {
+			if got, err := scan(src); err != nil || got != text {
+				t.Errorf("%q %s: %q %v", text, name, got, err)
+			}
+		}
+	}
+	for _, text := range []string{tok, "a" + tok, tok + "b", strings.Repeat("y", 100<<10) + tok, "tok-tok-0123456789", "x other-token"} {
+		for name, src := range map[string]io.Reader{"whole": strings.NewReader(text), "byte by byte": iotest.OneByteReader(strings.NewReader(text)), "in halves": iotest.HalfReader(strings.NewReader(text))} {
+			got, err := scan(src)
+			if err != errEcho || strings.Contains(got, tok) || strings.Contains(got, "other-token") {
+				t.Errorf("%q %s: %d bytes passed, %v", text[max(0, len(text)-30):], name, len(got), err)
+			}
+		}
+	}
+	// A line is not kept waiting for the next one.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	go func() { _, _ = io.WriteString(pw, "a line\n") }()
+	s := &echoScan{src: pr, tokens: newEchoTokens(tok), atEnd: func() {}}
+	p := make([]byte, 64)
+	if n, err := s.Read(p); err != nil || string(p[:n]) != "a line\n" {
+		t.Errorf("first read %q %v", p[:n], err)
 	}
 }

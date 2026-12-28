@@ -5,11 +5,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/dlebee/credential-vault/core/channels"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -33,13 +36,14 @@ func exportFormat(plugin string) string {
 }
 
 // filterExport refuses a Kubernetes or Git export that could make a
-// user's tools run a program. Other plugins pass through. name is the
+// user's tools run a program, or send kubectl anywhere but this plugin's
+// channel. Other plugins pass through. name is the
 // expanded export path. The body is not rewritten: a refused file is
 // not written at all.
 func (e *Engine) filterExport(vault, plugin string, m *manifest.Manifest, name string, body []byte) error {
 	switch exportFormat(plugin) {
 	case formatKubeconfig:
-		return e.filterKubeconfig(vault, plugin, m, body)
+		return e.filterKubeconfig(vault, plugin, m, name, body)
 	case formatGitConfig:
 		return e.filterGitConfig(name, body)
 	default:
@@ -47,85 +51,163 @@ func (e *Engine) filterExport(vault, plugin string, m *manifest.Manifest, name s
 	}
 }
 
-func (e *Engine) filterKubeconfig(vault, plugin string, m *manifest.Manifest, body []byte) error {
+// The keys a kubeconfig export may hold, at each level. They are the keys
+// the Kubernetes plugin writes and no others: kubectl gives meaning to many
+// more (proxy-url, tokenFile, insecure-skip-tls-verify, extensions), and a
+// key that is not listed here refuses the file.
+var (
+	kubeTopKeys     = []string{"apiVersion", "kind", "clusters", "contexts", "users", "current-context"}
+	kubeClusterItem = []string{"name", "cluster"}
+	kubeClusterKeys = []string{"server", "certificate-authority"}
+	kubeContextItem = []string{"name", "context"}
+	kubeContextKeys = []string{"cluster", "user"}
+	kubeUserItem    = []string{"name", "user"}
+	kubeUserKeys    = []string{"client-certificate", "client-key"}
+)
+
+// onlyKeys refuses a mapping that has a key not in allowed. Keys match
+// exactly: kubectl reads keys without regard to case, so another spelling
+// of an allowed key is refused too.
+func onlyKeys(m map[string]any, where string, allowed []string) error {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if !slices.Contains(allowed, key) {
+			return fmt.Errorf("%s.%s is refused: a kubeconfig export may not set it", where, key)
+		}
+	}
+	return nil
+}
+
+// kubeEntries walks one of the lists clusters, contexts and users: each
+// item has a name and one mapping (inner), and nothing else.
+func kubeEntries(root map[string]any, list, inner string, item []string, each func(i int, where string, m map[string]any) error) error {
+	raw, ok := root[list]
+	if !ok {
+		return nil
+	}
+	entries, err := asList(raw, list)
+	if err != nil {
+		return err
+	}
+	for i, it := range entries {
+		at := fmt.Sprintf("%s[%d]", list, i)
+		entry, err := asMap(it, at)
+		if err != nil {
+			return err
+		}
+		if err := onlyKeys(entry, at, item); err != nil {
+			return err
+		}
+		where := at + "." + inner
+		m, err := asMap(entry[inner], where)
+		if err != nil {
+			return err
+		}
+		if err := each(i, where, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// filterKubeconfig checks a kubeconfig before it is written: a vault's own
+// file, or the shared one, which lists every vault's clusters.
+func (e *Engine) filterKubeconfig(vault, plugin string, m *manifest.Manifest, name string, body []byte) error {
+	if isSharedExport(m, name) {
+		vault = ""
+	}
+	_, err := e.checkKubeconfig(vault, plugin, body)
+	return err
+}
+
+// checkKubeconfig checks a kubeconfig and returns what is in it. With a
+// vault it is that vault's own file: it names only that vault's channel and
+// certificates, and calls everything <vault>/<name>.
+func (e *Engine) checkKubeconfig(vault, plugin string, body []byte) (map[string]any, error) {
 	var doc any
 	if err := yaml.Unmarshal(body, &doc); err != nil {
-		return fmt.Errorf("kubeconfig is not valid YAML: %w", err)
+		return nil, fmt.Errorf("kubeconfig is not valid YAML: %w", err)
 	}
 	root, ok := doc.(map[string]any)
 	if !ok {
 		converted, err := asMap(doc, "kubeconfig")
 		if err != nil {
-			return fmt.Errorf("kubeconfig is not a mapping")
+			return nil, fmt.Errorf("kubeconfig is not a mapping")
 		}
 		root = converted
 	}
 	if err := refuseCommandTree(root, "kubeconfig"); err != nil {
-		return err
+		return nil, err
 	}
-	ports, err := e.pluginTCPPorts(plugin)
+	if err := onlyKeys(root, "kubeconfig", kubeTopKeys); err != nil {
+		return nil, err
+	}
+	ports, err := e.pluginTCPPorts(plugin, vault)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if clusters, ok := root["clusters"]; ok {
-		list, err := asList(clusters, "clusters")
-		if err != nil {
+	err = kubeEntries(root, "clusters", "cluster", kubeClusterItem, func(i int, where string, cluster map[string]any) error {
+		if err := refuseCommandKeys(cluster, where); err != nil {
 			return err
 		}
-		for i, item := range list {
-			entry, err := asMap(item, fmt.Sprintf("clusters[%d]", i))
-			if err != nil {
-				return err
-			}
-			cluster, err := asMap(entry["cluster"], fmt.Sprintf("clusters[%d].cluster", i))
-			if err != nil {
-				return err
-			}
-			if err := refuseCommandKeys(cluster, fmt.Sprintf("clusters[%d].cluster", i)); err != nil {
-				return err
-			}
-			server, _ := cluster["server"].(string)
-			if err := checkClusterServer(server, ports); err != nil {
-				return fmt.Errorf("clusters[%d]: %w", i, err)
-			}
-			if err := e.checkCertPath(cluster, "certificate-authority"); err != nil {
-				return fmt.Errorf("clusters[%d]: %w", i, err)
-			}
-		}
-	}
-	if users, ok := root["users"]; ok {
-		list, err := asList(users, "users")
-		if err != nil {
+		if err := onlyKeys(cluster, where, kubeClusterKeys); err != nil {
 			return err
 		}
-		for i, item := range list {
-			entry, err := asMap(item, fmt.Sprintf("users[%d]", i))
-			if err != nil {
-				return err
-			}
-			user, err := asMap(entry["user"], fmt.Sprintf("users[%d].user", i))
-			if err != nil {
-				return err
-			}
-			if _, ok := user["exec"]; ok {
-				return fmt.Errorf("users[%d].user.exec is refused", i)
-			}
-			if _, ok := user["auth-provider"]; ok {
-				return fmt.Errorf("users[%d].user.auth-provider is refused", i)
-			}
-			if err := refuseCommandKeys(user, fmt.Sprintf("users[%d].user", i)); err != nil {
-				return err
-			}
-			for _, key := range []string{"client-certificate", "client-key", "tokenFile"} {
-				if err := e.checkCertPath(user, key); err != nil {
-					return fmt.Errorf("users[%d]: %w", i, err)
-				}
+		server, _ := cluster["server"].(string)
+		if err := checkClusterServer(server, ports); err != nil {
+			return fmt.Errorf("clusters[%d]: %w", i, err)
+		}
+		if err := e.checkCertPath(cluster, "certificate-authority", plugin, vault, channels.CAFile); err != nil {
+			return fmt.Errorf("clusters[%d]: %w", i, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = kubeEntries(root, "contexts", "context", kubeContextItem, func(_ int, where string, context map[string]any) error {
+		return onlyKeys(context, where, kubeContextKeys)
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = kubeEntries(root, "users", "user", kubeUserItem, func(i int, where string, user map[string]any) error {
+		if _, ok := user["exec"]; ok {
+			return fmt.Errorf("users[%d].user.exec is refused", i)
+		}
+		if _, ok := user["auth-provider"]; ok {
+			return fmt.Errorf("users[%d].user.auth-provider is refused", i)
+		}
+		if err := refuseCommandKeys(user, where); err != nil {
+			return err
+		}
+		if err := onlyKeys(user, where, kubeUserKeys); err != nil {
+			return err
+		}
+		for key, file := range map[string]string{"client-certificate": channels.CertFile, "client-key": channels.KeyFile} {
+			if err := e.checkCertPath(user, key, plugin, vault, file); err != nil {
+				return fmt.Errorf("users[%d]: %w", i, err)
 			}
 		}
+		return nil
+	})
+	if err == nil && vault != "" {
+		err = checkKubeNames(root, vault)
 	}
-	_ = vault
-	_ = m
-	return nil
+	if err != nil {
+		return nil, err
+	}
+	return root, nil
+}
+
+// isSharedExport reports whether name is one of the manifest's shared
+// exports. Every other name is some vault's own file.
+func isSharedExport(m *manifest.Manifest, name string) bool {
+	return m == nil || slices.Contains(m.Exports, name)
 }
 
 func refuseCommandKeys(m map[string]any, where string) error {
@@ -193,7 +275,10 @@ func checkClusterServer(server string, ports map[string]struct{}) error {
 	return nil
 }
 
-func (e *Engine) checkCertPath(m map[string]any, key string) error {
+// checkCertPath accepts only a file the app made for one of this plugin's
+// channels: <root>/channels/<vault>/<plugin>/<channel>/<file>. vault is
+// the one vault allowed, or "" for any.
+func (e *Engine) checkCertPath(m map[string]any, key, plugin, vault, file string) error {
 	if m == nil {
 		return nil
 	}
@@ -205,25 +290,28 @@ func (e *Engine) checkCertPath(m map[string]any, key string) error {
 	if !ok {
 		return fmt.Errorf("%s is not a path", key)
 	}
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return nil
+	refused := fmt.Errorf("%s %q is not a certificate of this plugin's channel", key, path)
+	if !filepath.IsAbs(path) || filepath.ToSlash(filepath.Clean(path)) != filepath.ToSlash(path) {
+		return refused
 	}
-	if !filepath.IsAbs(path) {
-		return fmt.Errorf("%s %q is not under the app data root", key, path)
+	rel, err := filepath.Rel(filepath.Join(e.root, "channels"), filepath.Clean(path))
+	if err != nil {
+		return refused
 	}
-	clean := filepath.Clean(path)
-	rel, err := filepath.Rel(e.root, clean)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("%s %q is not under the app data root", key, path)
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 4 || parts[0] == ".." || parts[0] == "." || parts[2] == ".." || parts[1] != plugin || parts[3] != file {
+		return refused
+	}
+	if vault != "" && parts[0] != vault {
+		return refused
 	}
 	return nil
 }
 
-// pluginTCPPorts collects every TCP port this plugin currently holds.
-// Shared kube/config lists every vault's clusters, so the scan covers
-// every vault under the data root, not only the vault that exported.
-func (e *Engine) pluginTCPPorts(plugin string) (map[string]struct{}, error) {
+// pluginTCPPorts collects the TCP ports this plugin currently holds in
+// vault, or in every vault when vault is "": the shared kube/config lists
+// every vault's clusters.
+func (e *Engine) pluginTCPPorts(plugin, vault string) (map[string]struct{}, error) {
 	ports := map[string]struct{}{}
 	base := filepath.Join(e.root, "channels")
 	vaults, err := os.ReadDir(base)
@@ -234,7 +322,7 @@ func (e *Engine) pluginTCPPorts(plugin string) (map[string]struct{}, error) {
 		return nil, fmt.Errorf("channel ports: %w", err)
 	}
 	for _, v := range vaults {
-		if !v.IsDir() {
+		if !v.IsDir() || (vault != "" && v.Name() != vault) {
 			continue
 		}
 		pluginDir := filepath.Join(base, v.Name(), plugin)

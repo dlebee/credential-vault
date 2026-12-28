@@ -12,6 +12,8 @@ import (
 
 const (
 	rcEnd = "# <<< credential-vault"
+	// rcAnyBegin starts the first line of every block the app writes.
+	rcAnyBegin = "# >>> credential-vault"
 	// What the block's first line adds when the app had to do more than
 	// append, so removing it can undo that too.
 	rcMadeFile = " [new file]"
@@ -48,8 +50,10 @@ func (b rcBlock) state() string {
 	}
 }
 
-// find finds the next block from at. start is -1 when there is none; end is
-// -1 when its last line is missing.
+// find finds the next block from at. start is -1 when there is none. end is
+// past the block's own last line, or -1 when that line is missing: the first
+// line of another block of the app's, or the end of the file, came first.
+// What follows a block without its last line is never taken for part of it.
 func (b rcBlock) find(text string, at int) (start, end int) {
 	for {
 		i := strings.Index(text[at:], b.begin)
@@ -62,15 +66,31 @@ func (b rcBlock) find(text string, at int) (start, end int) {
 		}
 		at = start + len(b.begin)
 	}
-	size := strings.Index(text[start:], "\n"+rcEnd)
-	if size < 0 {
-		return start, -1
+	for next := rcLineEnd(text, start); next < len(text); {
+		stop := rcLineEnd(text, next)
+		line := strings.TrimRight(text[next:stop], " \t\r\n")
+		if strings.HasPrefix(line, rcAnyBegin) {
+			return start, -1
+		}
+		if line == rcEnd {
+			return start, stop
+		}
+		next = stop
 	}
-	end = start + size + len("\n"+rcEnd)
-	if end < len(text) && text[end] == '\n' {
-		end++
+	return start, -1
+}
+
+// rcLineEnd is where the line after the one at i begins.
+func rcLineEnd(text string, i int) int {
+	if n := strings.IndexByte(text[i:], '\n'); n >= 0 {
+		return i + n + 1
 	}
-	return start, end
+	return len(text)
+}
+
+// rcLine is a line without its line end.
+func rcLine(line string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 }
 
 func (b rcBlock) add() error {
@@ -91,6 +111,10 @@ func (b rcBlock) add() error {
 	return writeThroughLink(b.file, string(raw)+begin+"\n"+b.line+"\n"+rcEnd+"\n")
 }
 
+// remove takes our block out and leaves every other byte of the file. Of a
+// block that lost its last line only what is surely the app's goes: its first
+// line and, right after it, the very line this app writes. The error then
+// says so. Lines that follow are the person's and stay.
 func (b rcBlock) remove() error {
 	raw, err := os.ReadFile(b.file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -99,44 +123,63 @@ func (b rcBlock) remove() error {
 	if err != nil {
 		return err
 	}
-	text, madeFile := string(raw), false
+	text, madeFile, cut := string(raw), false, false
 	for at := 0; ; {
 		start, end := b.find(text, at)
 		if start < 0 {
 			break
 		}
-		if end < 0 {
-			return fmt.Errorf("the block in %s was changed: remove its lines yourself", b.file)
-		}
-		if !strings.Contains(text[start:end], b.ours) {
+		second := rcLineEnd(text, start)
+		first, whole := text[start:second], end >= 0
+		if !whole {
+			end = rcLineEnd(text, second)
+			if rcLine(text[second:end]) != b.line {
+				return fmt.Errorf("the block in %s was changed: remove its lines yourself", b.file)
+			}
+			cut = true
+		} else if !strings.Contains(text[start:end], b.ours) {
 			at = end
 			continue
 		}
-		first, _, _ := strings.Cut(text[start:], "\n")
 		before, after := text[:start], text[end:]
 		// The line break the app added goes too, unless something follows.
-		if strings.HasSuffix(first, rcMadeLine) && after == "" {
-			before = strings.TrimSuffix(before, "\n")
+		if strings.HasSuffix(rcLine(first), rcMadeLine) && after == "" {
+			if strings.HasSuffix(first, "\r\n") {
+				before = strings.TrimSuffix(before, "\r\n")
+			} else {
+				before = strings.TrimSuffix(before, "\n")
+			}
 		}
-		madeFile = madeFile || strings.HasSuffix(first, rcMadeFile)
+		madeFile = madeFile || (whole && strings.HasSuffix(rcLine(first), rcMadeFile))
 		text, at = before+after, len(before)
 	}
-	if text == string(raw) {
-		return nil
+	switch {
+	case text == string(raw):
+	case text == "" && madeFile:
+		err = os.Remove(b.file)
+	default:
+		err = writeThroughLink(b.file, text)
 	}
-	if text == "" && madeFile {
-		return os.Remove(b.file)
+	if err == nil && cut {
+		err = fmt.Errorf("the block in %s had lost its last line: only its first two lines were taken out. If more of it is left, remove its lines yourself", b.file)
 	}
-	return writeThroughLink(b.file, text)
+	return err
 }
 
 // writeThroughLink replaces path's text. A link (a dotfiles repository)
-// stays a link: the file it leads to is written.
+// stays a link: the file it leads to is written. A file the person made
+// read-only is left as it is.
 func writeThroughLink(path, text string) error {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
+	real := path
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		real = r
 	}
-	return writeKeepingMode(path, text)
+	if f, err := os.OpenFile(real, os.O_WRONLY, 0); err == nil {
+		_ = f.Close()
+	} else if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%s is read-only, so it was left as it is. Allow writing to it, then try again", path)
+	}
+	return writeKeepingMode(real, text)
 }
 
 // shellPath is path for a line of the shell file, through $HOME when it can.

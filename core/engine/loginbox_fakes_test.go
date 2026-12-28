@@ -101,3 +101,35 @@ func TestAskSecretViaLoginBox(t *testing.T) {
 		}
 	}
 }
+
+// The box's window and its bar name the plugin by its display name and its
+// id, as the secure prompt does, so a plugin cannot open a sign-in page
+// under another plugin's name.
+func TestLoginBoxNamesThePluginWithItsID(t *testing.T) {
+	h := newHarness(t)
+	h.createAndUnlock()
+	dir := rewriteManifest(t, h.dist, func(s string) string {
+		return strings.Replace(s, "\nname: Hello\n", "\nname: \"GitHub CLI\"\n", 1)
+	})
+	if err := h.installHello(dir); err != nil {
+		t.Fatal(err)
+	}
+	h.box.Avail = true
+	h.box.Token = "box-made-token"
+	if _, err := h.eng.PluginEvent(context.Background(), "prod", "hello", protocol.UIParams{Kind: protocol.UIClick, ID: "ask-secret-box"}); err != nil {
+		t.Fatal(err)
+	}
+	reqs := h.box.TokenRequests()
+	if len(reqs) != 1 || reqs[0].Title != "“GitHub CLI” (hello)" || reqs[0].Label != "GitHub CLI - hello" {
+		t.Fatalf("box request %+v", reqs)
+	}
+	// The vault agent took the label: the token still reaches the daemon.
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if got, _ := os.ReadFile(h.secretOut); string(got) == "box-made-token" {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("the token did not reach the daemon")
+		}
+	}
+}

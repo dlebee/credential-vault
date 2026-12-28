@@ -28,7 +28,7 @@ it closes by itself, no restart of Windows is asked for, and your vaults are sti
 
 ## 4. Around the desktop
 
-1. Tray icon: left click opens the window, right click shows the menu. The buddy can be dragged and stays on top. Settings, Buddy, **Size** Slim: it gets narrow at once and nothing is cut off; Normal brings it back.
+1. Tray icon: left click opens the window, right click shows the menu. The buddy can be dragged and stays on top; a right click on it does nothing. When it is not showing, **Show vault buddy** in the tray menu brings it back (not offered when Settings, Buddy, **Show** is Never). Settings, Buddy, **Size** Slim: it gets narrow at once and nothing is cut off; Normal brings it back.
 2. Unlock a vault, then press Win+L. After signing in, it is locked. The same with sleep.
 3. Settings, **Start at login**, on. Sign out and in: tray icon and buddy, no window.
 4. Two screens with different scaling, if you have them: prompts and windows stay sharp.

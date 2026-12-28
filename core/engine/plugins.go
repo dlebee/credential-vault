@@ -12,10 +12,13 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -88,6 +91,7 @@ func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choice
 			if sess == nil {
 				return nil
 			}
+			e.clearBeforeStart(ctx, plan.Vault, rec.ID, sess.machine)
 			if _, err := e.pushPluginFiles(ctx, plan.Vault, sess.machine, rec); err != nil {
 				return err
 			}
@@ -127,7 +131,10 @@ func (e *Engine) Update(ctx context.Context, vault, id string) (installer.Update
 	return e.installer.Update(ctx, vault, id)
 }
 
-// Remove uninstalls a plugin. On an open vault the plugin is stopped live.
+// Remove uninstalls a plugin. On an open vault the plugin is stopped live
+// and what it kept in the vault, its sign-in included, is deleted. When that
+// is not possible now, Remove still succeeds, the vault's header says so,
+// and the next unlock does it.
 // The approval names the installed plugin and the vault: the app words
 // it, and reason is not shown.
 func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
@@ -138,22 +145,33 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 	reason = fmt.Sprintf("Remove %s from vault %s", pluginLabel(e.checkedName(vault, id), id), vault)
 	// Touch ID first. The plugin is stopped only once removal is approved.
 	defer e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "done"})
+	noted := false
 	stop := func() {
 		// Approved: the UI swaps "Waiting for Touch ID" for "Removing…".
 		e.emit(Event{Kind: EventInstall, Vault: vault, Plugin: id, State: "removing"})
+		// Written down first: a removal that is cut short here is finished
+		// at the next unlock.
+		noted = e.noteRemoval(vault, id)
 		e.uninstallHook(ctx, vault, id, m)
-		if e.isOpen(vault) {
+		var machine vm.Machine
+		if sess := e.session(vault); sess != nil {
+			machine = sess.machine
 			_ = e.stopPlugin(vault, id)
-			if sess := e.session(vault); sess != nil {
-				_ = e.agentStop(ctx, sess.machine, id)
-			}
 		}
+		e.clearRemoved(ctx, vault, id, "removed", machine)
 		// The plugin is going: its ports are let go, whether the vault is
 		// open or locked (a lock keeps them bound).
 		_ = e.channels.Stop(vault, id)
 		e.setPortWarnings(vault, id, nil)
 	}
 	if err := e.installer.RemoveAfter(ctx, vault, id, reason, stop); err != nil {
+		// The plugin was not removed: what this call wrote down is crossed
+		// out, or the next unlock would delete the sign-in and data of a
+		// plugin that is still installed.
+		if noted && e.stillInstalled(vault, id) {
+			e.crossOutRemoval(vault, id)
+			e.setRemovalWarning(vault, id, "")
+		}
 		return err
 	}
 	if m != nil {
@@ -175,6 +193,17 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)
 	return nil
+}
+
+// stillInstalled reports whether a removal that returned an error left id
+// installed in vault. Only a list that can be read and does not name the
+// plugin says it is gone.
+func (e *Engine) stillInstalled(vault, id string) bool {
+	recs, err := e.installer.Installed(vault)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(recs, func(r installer.Record) bool { return r.ID == id })
 }
 
 // pluginLabel is how an approval or a prompt names a plugin: its display
@@ -242,24 +271,7 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 		from = " from " + promptName(plan.Repository)
 	}
 	if plan.Replaces != "" {
-		// An update comes from where the plugin was installed from.
-		text := fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
-		var adds []string
-		if plan.InstalledChanged {
-			// What is installed could not be compared with: everything
-			// the new version asks for is counted.
-			adds = append(adds, "the installed copy was changed on "+device.This)
-		}
-		if plan.NewHosts > 0 {
-			adds = append(adds, newAddresses(plan.NewHosts, plan.NewHostNames))
-		}
-		if plan.NewTools > 0 {
-			adds = append(adds, countOf(plan.NewTools, "new tool", "new tools"))
-		}
-		if len(adds) > 0 {
-			text += ": " + strings.Join(adds, ", ")
-		}
-		return text
+		return updateText(plan, label)
 	}
 	text := fmt.Sprintf("Add %s %s to vault %s%s", label, plan.Version, plan.Vault, from)
 	// One approval covers the plugin and the optional tools chosen with
@@ -277,18 +289,57 @@ func installText(plan installer.InstallPlan, choices installer.Choices) string {
 	return text
 }
 
+// updateText is the approval sentence of an update: what it adds, with up
+// to namedAddresses addresses by name, then in counts whatever else is
+// new. When all of it is longer than an approval may be, fewer addresses
+// are named, and then the counts are said in fewer words, so the counts
+// are never what is left out. An update comes from where the plugin was
+// installed from, so that is not said again.
+func updateText(plan installer.InstallPlan, label string) string {
+	var text string
+	for named := namedAddresses; named >= -1; named-- {
+		text = fmt.Sprintf("Update %s in vault %s from %s to %s", label, plan.Vault, plan.Replaces, plan.Version)
+		var adds []string
+		if plan.InstalledChanged {
+			// What is installed could not be compared with: everything
+			// the new version asks for is counted.
+			adds = append(adds, "the installed copy was changed on "+device.This)
+		}
+		if plan.NewHosts > 0 {
+			adds = append(adds, newAddresses(plan.NewHosts, plan.NewHostNames, max(named, 0)))
+		}
+		if plan.NewTools > 0 {
+			adds = append(adds, countOf(plan.NewTools, "new tool", "new tools"))
+		}
+		if len(adds) > 0 {
+			text += ": " + strings.Join(adds, ", ")
+		}
+		also := plan.Diff.Also()
+		if named < 0 {
+			also = plan.Diff.AlsoShort()
+		}
+		if also != "" {
+			text += ". " + also
+		}
+		if utf8.RuneCountInString(text) <= biometric.MaxReasonLen {
+			break
+		}
+	}
+	return text
+}
+
 // namedAddresses is how many new addresses an update's approval names
 // before it says "and N more".
 const namedAddresses = 3
 
-// newAddresses says which addresses an update adds: up to namedAddresses
-// by name, then how many more. The names come from the new release's
+// newAddresses says which addresses an update adds: up to named of
+// them, then how many more. The names come from the new release's
 // manifest and are cleaned like every other word of a plugin's. Without
 // names it gives the count alone.
-func newAddresses(n int, names []string) string {
+func newAddresses(n int, names []string, named int) string {
 	var shown []string
 	for _, name := range names {
-		if len(shown) == namedAddresses {
+		if len(shown) == named {
 			break
 		}
 		if name = promptName(name); name != "" {
@@ -875,7 +926,8 @@ func (e *Engine) auditStartFailure(vault, id string, err error) {
 // uninstallHook sends "uninstall" to each of the plugin's daemons before
 // they are stopped, so a plugin can sign out (Azure CLI runs az logout).
 // A daemon without the method, or one that does not answer within 20
-// seconds, does not hold the removal up.
+// seconds, does not hold the removal up: the vault's agent deletes the
+// sign-in after it either way (see clearRemoved).
 func (e *Engine) uninstallHook(ctx context.Context, vault, id string, m *manifest.Manifest) {
 	sess := e.session(vault)
 	if sess == nil || m == nil {

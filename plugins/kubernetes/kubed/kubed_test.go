@@ -60,16 +60,16 @@ func TestConfigFromEnv(t *testing.T) {
 
 func TestParseKubeconfig(t *testing.T) {
 	t.Parallel()
-	raw := sampleKubeconfig("https://aks.example:443", "tok-1", "")
+	raw := sampleKubeconfig("https://prod.example:443", "tok-1", "")
 	got, err := parseKubeconfig([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Server != "https://aks.example:443" || got.Token != "tok-1" {
+	if got.Server != "https://prod.example:443" || got.Token != "tok-1" {
 		t.Fatalf("%+v", got)
 	}
 	host, err := askHostFromServer(got.Server)
-	if err != nil || host != "aks.example" {
+	if err != nil || host != "prod.example" {
 		t.Fatalf("host %q %v", host, err)
 	}
 }
@@ -87,17 +87,26 @@ func TestHandleRPCUnknown(t *testing.T) {
 	}
 }
 
-// fakeIntegrations plays three provider plugins in the vault.
+// fakeIntegrations plays three provider plugins in the vault that list
+// clusters and hand over kubeconfigs. signIn, when set, is the one among
+// them that also signs in for clusters.
 type fakeIntegrations struct {
 	mu    sync.Mutex
 	kube  string
 	calls []string
 	// linodeNote makes Linode signed in with no clusters and this note.
 	linodeNote string
+	signIn     *fakeProvider
 }
 
 func (f *fakeIntegrations) Providers(ctx context.Context, call string) ([]provider, error) {
-	return []provider{{Plugin: "azure-cli", Title: "Azure CLI"}, {Plugin: "digitalocean", Title: "DigitalOcean"}, {Plugin: "linode", Title: "Linode"}}, nil
+	if call == callKubeCredential {
+		if f.signIn == nil {
+			return nil, nil
+		}
+		return f.signIn.Providers(ctx, call)
+	}
+	return []provider{{Plugin: "cloud-cli", Title: "Cloud CLI"}, {Plugin: "digitalocean", Title: "DigitalOcean"}, {Plugin: "linode", Title: "Linode"}}, nil
 }
 
 func (f *fakeIntegrations) Call(ctx context.Context, to, call string, params, out any) error {
@@ -107,12 +116,17 @@ func (f *fakeIntegrations) Call(ctx context.Context, to, call string, params, ou
 	f.mu.Unlock()
 	var answer any
 	switch call {
+	case callKubeCredential:
+		if f.signIn == nil {
+			return fmt.Errorf("%q does not provide cv/kubernetes/%s", to, call)
+		}
+		return f.signIn.Call(ctx, to, call, params, out)
 	case callClusterList:
 		switch to {
-		case "azure-cli":
+		case "cloud-cli":
 			answer = map[string]any{"signedIn": true, "clusters": []map[string]string{
-				{"id": "sub-a:rg-prod:aks-prod", "name": "aks-prod", "group": "Subscription A", "location": "eastus", "version": "1.31"},
-				{"id": "sub-b:rg-stage:aks-staging", "name": "aks-staging", "group": "Subscription B", "location": "westus"},
+				{"id": "sub-a:rg-prod:cloud-prod", "name": "cloud-prod", "group": "Subscription A", "location": "eastus", "version": "1.31"},
+				{"id": "sub-b:rg-stage:cloud-staging", "name": "cloud-staging", "group": "Subscription B", "location": "westus"},
 			}}
 		case "digitalocean":
 			answer = map[string]any{"signedIn": true, "clusters": []map[string]string{
@@ -135,12 +149,12 @@ func (f *fakeIntegrations) Call(ctx context.Context, to, call string, params, ou
 
 func TestDiscoverAsksProviders(t *testing.T) {
 	in := &fakeIntegrations{}
-	doc := discover(context.Background(), in, "", map[string]bool{"azure-cli|sub-a:rg-prod:aks-prod": true})
+	doc := discover(context.Background(), in, "", map[string]bool{"cloud-cli|sub-a:rg-prod:cloud-prod": true})
 	groups := map[string]int{}
 	for _, c := range doc.Clusters {
 		groups[c.Group]++
 	}
-	if groups["Azure CLI · Subscription A"] != 1 || groups["Azure CLI · Subscription B"] != 1 || groups["DigitalOcean"] != 1 {
+	if groups["Cloud CLI · Subscription A"] != 1 || groups["Cloud CLI · Subscription B"] != 1 || groups["DigitalOcean"] != 1 {
 		t.Fatalf("groups %v clusters %+v", groups, doc.Clusters)
 	}
 	if len(doc.Sources) != 3 {
@@ -150,12 +164,12 @@ func TestDiscoverAsksProviders(t *testing.T) {
 		if s.Plugin == "linode" && s.SignedIn {
 			t.Fatal("linode should be signed out")
 		}
-		if s.Plugin == "azure-cli" && (s.Count != 2 || !s.SignedIn) {
-			t.Fatalf("azure source %+v", s)
+		if s.Plugin == "cloud-cli" && (s.Count != 2 || !s.SignedIn) {
+			t.Fatalf("cloud source %+v", s)
 		}
 	}
 	for _, c := range doc.Clusters {
-		if c.ID == "azure-cli|sub-a:rg-prod:aks-prod" && !c.InVault {
+		if c.ID == "cloud-cli|sub-a:rg-prod:cloud-prod" && !c.InVault {
 			t.Fatal("cluster already in the vault not marked")
 		}
 	}
@@ -180,8 +194,8 @@ func TestDiscoverKeepsProviderNote(t *testing.T) {
 }
 
 func TestAddImportRemoveAndMode(t *testing.T) {
-	kube := sampleKubeconfig("https://aks.example:443", "secret-token", "")
-	run := azureDOLinodeRunner(t, kube)
+	kube := sampleKubeconfig("https://prod.example:443", "secret-token", "")
+	run := &fakeRunner{bins: map[string]bool{"kubectl": true}}
 	in := &fakeIntegrations{kube: kube}
 	cfg, cancel, errc := startDaemonWith(t, "prod", run, in)
 	defer stopDaemon(t, cancel, errc)
@@ -194,7 +208,7 @@ func TestAddImportRemoveAndMode(t *testing.T) {
 		t.Fatalf("discover %s", started)
 	}
 	_ = waitNote(t, conn, "discoverDone")
-	started = rpc(t, conn, 2, "addClusters", map[string]any{"ids": []string{"azure-cli|sub-a:rg-prod:aks-prod"}})
+	started = rpc(t, conn, 2, "addClusters", map[string]any{"ids": []string{"cloud-cli|sub-a:rg-prod:cloud-prod"}})
 	if !strings.Contains(string(started), `"started":true`) {
 		t.Fatalf("addClusters %s", started)
 	}
@@ -208,25 +222,25 @@ func TestAddImportRemoveAndMode(t *testing.T) {
 	if err := json.Unmarshal(added, &addRes); err != nil {
 		t.Fatal(err)
 	}
-	if len(addRes.Added) != 1 || addRes.Added[0].Name != "aks-prod" || addRes.Added[0].Host != "aks.example" {
+	if len(addRes.Added) != 1 || addRes.Added[0].Name != "cloud-prod" || addRes.Added[0].Host != "prod.example" {
 		t.Fatalf("added %+v", addRes)
 	}
 	// The kubeconfig came from the provider, for the id it listed.
 	in.mu.Lock()
 	asked := strings.Join(in.calls, "\n")
 	in.mu.Unlock()
-	if !strings.Contains(asked, `azure-cli v1/kubeconfig {"id":"sub-a:rg-prod:aks-prod"}`) {
+	if !strings.Contains(asked, `cloud-cli v1/kubeconfig {"id":"sub-a:rg-prod:cloud-prod"}`) {
 		t.Fatalf("provider calls:\n%s", asked)
 	}
 
-	info, err := os.Stat(filepath.Join(cfg.StateDir, "kube", "aks-prod.kubeconfig"))
+	info, err := os.Stat(filepath.Join(cfg.StateDir, "kube", "cloud-prod.kubeconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %o", info.Mode().Perm())
 	}
-	body, _ := os.ReadFile(filepath.Join(cfg.StateDir, "kube", "aks-prod.kubeconfig"))
+	body, _ := os.ReadFile(filepath.Join(cfg.StateDir, "kube", "cloud-prod.kubeconfig"))
 	if !strings.Contains(string(body), "secret-token") {
 		t.Fatal("credentials were not stored")
 	}
@@ -264,7 +278,7 @@ func TestAddImportRemoveAndMode(t *testing.T) {
 	if strings.Contains(string(exp), "secret-token") {
 		t.Fatalf("export leaked token: %s", exp)
 	}
-	if !strings.Contains(string(exp), "prod/aks-prod") || !strings.Contains(string(exp), "https://127.0.0.1:41020/aks-prod") {
+	if !strings.Contains(string(exp), "prod/cloud-prod") || !strings.Contains(string(exp), "https://127.0.0.1:41020/cloud-prod") {
 		t.Fatalf("export %s", exp)
 	}
 }
@@ -299,12 +313,13 @@ func TestProxyForwardsAnd401(t *testing.T) {
 	defer conn.Close()
 	rpc(t, conn, 1, "importKubeconfig", map[string]any{
 		"contentBase64": encodeExport(kube),
-		"name":          "aks-prod",
+		"name":          "cloud-prod",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	client := unixHTTPClient(cfg.KubeSocket)
-	resp, err := client.Get("http://kubed/aks-prod/api/v1/namespaces")
+	resp, err := client.Get("http://kubed/cloud-prod/api/v1/namespaces")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +329,7 @@ func TestProxyForwardsAnd401(t *testing.T) {
 		t.Fatalf("status %d body %s", resp.StatusCode, body)
 	}
 
-	req, _ := http.NewRequest(http.MethodGet, "http://kubed/aks-prod/api/v1/namespaces?watch=true", nil)
+	req, _ := http.NewRequest(http.MethodGet, "http://kubed/cloud-prod/api/v1/namespaces?watch=true", nil)
 	req.Header.Set("Authorization", "Bearer forged")
 	req.Header.Set("Impersonate-User", "evil")
 	wresp, err := client.Do(req)
@@ -328,13 +343,14 @@ func TestProxyForwardsAnd401(t *testing.T) {
 	}
 
 	bad := sampleKubeconfig(upstream.URL, "wrong-token", ca)
-	rpc(t, conn, 2, "removeClusters", map[string]any{"names": []string{"aks-prod"}})
+	rpc(t, conn, 2, "removeClusters", map[string]any{"names": []string{"cloud-prod"}})
 	rpc(t, conn, 3, "importKubeconfig", map[string]any{
 		"contentBase64": encodeExport(bad),
-		"name":          "aks-prod",
+		"name":          "cloud-prod",
 	})
 	_ = waitNote(t, conn, "importDone")
-	resp, err = client.Get("http://kubed/aks-prod/api/v1/namespaces")
+	approveUnchecked(t, conn)
+	resp, err = client.Get("http://kubed/cloud-prod/api/v1/namespaces")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,12 +394,13 @@ func TestWatchClosedMidStream(t *testing.T) {
 	defer conn.Close()
 	rpc(t, conn, 1, "importKubeconfig", map[string]any{
 		"contentBase64": encodeExport(kube),
-		"name":          "aks-prod",
+		"name":          "cloud-prod",
 	})
 	_ = waitNote(t, conn, "importDone")
+	approveUnchecked(t, conn)
 
 	client := unixHTTPClient(cfg.KubeSocket)
-	resp, err := client.Get("http://kubed/aks-prod/api/v1/pods?watch=true")
+	resp, err := client.Get("http://kubed/cloud-prod/api/v1/pods?watch=true")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,10 +413,10 @@ func TestWatchClosedMidStream(t *testing.T) {
 
 func TestMergeExports(t *testing.T) {
 	t.Parallel()
-	prod := renderExport(exportParams{Vault: "prod", Address: "https://127.0.0.1:1", CA: "ca", Cert: "c", Key: "k"}, []clusterMeta{{Name: "aks-prod"}})
+	prod := renderExport(exportParams{Vault: "prod", Address: "https://127.0.0.1:1", CA: "ca", Cert: "c", Key: "k"}, []clusterMeta{{Name: "cloud-prod"}})
 	dev := renderExport(exportParams{Vault: "dev", Address: "https://127.0.0.1:2", CA: "ca", Cert: "c", Key: "k"}, []clusterMeta{{Name: "doks-lab"}})
 	got := string(mergeExports(map[string][]byte{"prod": []byte(prod), "dev": []byte(dev)}))
-	if !strings.Contains(got, "prod/aks-prod") || !strings.Contains(got, "dev/doks-lab") {
+	if !strings.Contains(got, "prod/cloud-prod") || !strings.Contains(got, "dev/doks-lab") {
 		t.Fatalf("merged %s", got)
 	}
 }
@@ -439,10 +456,11 @@ func TestSIGTERMExits(t *testing.T) {
 	}
 }
 
+// fakeRunner is a vault with the tools in bins. kubed runs only kubectl,
+// for its version.
 type fakeRunner struct {
 	mu    sync.Mutex
 	bins  map[string]bool
-	files map[string][]byte
 	calls []string
 }
 
@@ -464,69 +482,8 @@ func (f *fakeRunner) Run(ctx context.Context, name string, args, env []string, s
 	switch name {
 	case "kubectl":
 		return []byte(`{"clientVersion":{"gitVersion":"v1.39.2"}}`), nil, nil
-	case "kubelogin":
-		tok := "exec-token"
-		if f.files != nil && len(f.files["exec-token"]) > 0 {
-			tok = string(f.files["exec-token"])
-		}
-		exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-		if f.files != nil && len(f.files["exec-exp"]) > 0 {
-			exp = string(f.files["exec-exp"])
-		}
-		return []byte(fmt.Sprintf(`{"kind":"ExecCredential","status":{"token":%q,"expirationTimestamp":%q}}`, tok, exp)), nil, nil
-	case "az":
-		if strings.Contains(joined, "account list") {
-			return []byte(`[{"id":"sub-a","name":"Subscription A"},{"id":"sub-b","name":"Subscription B"}]`), nil, nil
-		}
-		if strings.Contains(joined, "aks list") && strings.Contains(joined, "sub-a") {
-			return []byte(`[{"name":"aks-prod","location":"eastus","resourceGroup":"rg-prod","kubernetesVersion":"1.29.7","id":"/subscriptions/sub-a/resourceGroups/rg-prod/providers/Microsoft.ContainerService/managedClusters/aks-prod"}]`), nil, nil
-		}
-		if strings.Contains(joined, "aks list") && strings.Contains(joined, "sub-b") {
-			return []byte(`[{"name":"aks-staging","location":"eastus","resourceGroup":"rg-staging","kubernetesVersion":"1.39.0","id":"/subscriptions/sub-b/resourceGroups/rg-staging/providers/Microsoft.ContainerService/managedClusters/aks-staging"}]`), nil, nil
-		}
-		if strings.Contains(joined, "get-credentials") {
-			path := flagValue(args, "--file")
-			body := f.files["kube"]
-			if err := os.WriteFile(path, body, 0o600); err != nil {
-				return nil, nil, err
-			}
-			return []byte("ok"), nil, nil
-		}
-	case "doctl":
-		if strings.Contains(joined, "cluster list") {
-			return []byte(`[{"id":"doks-lab","name":"doks-lab","region":"nyc1","version":"1.30.2"}]`), nil, nil
-		}
-		if strings.Contains(joined, "kubeconfig save") {
-			path := envValue(env, "KUBECONFIG")
-			if err := os.WriteFile(path, f.files["kube"], 0o600); err != nil {
-				return nil, nil, err
-			}
-			return []byte("ok"), nil, nil
-		}
-	case "linode-cli":
-		if strings.Contains(joined, "clusters-list") {
-			return []byte(`[{"id":101,"label":"lke-dev","region":"us-east","k8s_version":"1.29.4"}]`), nil, nil
-		}
-		if strings.Contains(joined, "kubeconfig-view") {
-			quoted, err := json.Marshal(string(f.files["kube"]))
-			if err != nil {
-				return nil, nil, err
-			}
-			return []byte(`[{"kubeconfig":` + string(quoted) + `}]`), nil, nil
-		}
 	}
 	return nil, []byte("unexpected " + name + " " + joined), fmt.Errorf("unexpected %s %s", name, joined)
-}
-
-func azureDOLinodeRunner(t *testing.T, kube string) *fakeRunner {
-	t.Helper()
-	if kube == "" {
-		kube = sampleKubeconfig("https://aks.example:443", "tok", "")
-	}
-	return &fakeRunner{
-		bins:  map[string]bool{"kubectl": true, "az": true, "doctl": true, "linode-cli": true},
-		files: map[string][]byte{"kube": []byte(kube)},
-	}
 }
 
 func sampleKubeconfig(server, token, caPEM string) string {
@@ -624,6 +581,28 @@ func dialUnix(t *testing.T, path string) net.Conn {
 	}
 	t.Fatalf("dial %s: %v", path, last)
 	return nil
+}
+
+// approveUnchecked does what the tab does once the person has approved
+// the addresses of new clusters in a prompt that said which of them have
+// the check of the server's certificate turned off.
+func approveUnchecked(t *testing.T, conn net.Conn) {
+	t.Helper()
+	var list struct {
+		Clusters []clusterMeta `json:"clusters"`
+	}
+	if err := json.Unmarshal(rpc(t, conn, 900, "listClusters", nil), &list); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range list.Clusters {
+		if c.CertUnconfirmed {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) > 0 {
+		rpc(t, conn, 901, "confirmClusters", map[string]any{"names": names})
+	}
 }
 
 func rpc(t *testing.T, conn net.Conn, id int, method string, params any) json.RawMessage {

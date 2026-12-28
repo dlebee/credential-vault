@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/promptwords"
 	"github.com/dlebee/credential-vault/core/wasmhost"
 	"github.com/dlebee/credential-vault/spec/components"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -46,7 +47,7 @@ func TestPluginWasm(t *testing.T) {
 		Params: discoverNotify(),
 	})
 	mustTree(t, view, "add")
-	if !strings.Contains(string(view), "Azure · Subscription A") || !strings.Contains(string(view), "1 listed cluster already in prod") {
+	if !strings.Contains(string(view), "Cloud · Account A") || !strings.Contains(string(view), "1 listed cluster already in prod") {
 		t.Fatalf("picker groups %s", view)
 	}
 
@@ -56,7 +57,7 @@ func TestPluginWasm(t *testing.T) {
 	}
 
 	h.resetCalls()
-	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	picked, err := protocol.NewStringsValue([]string{"cloud-cli|sub-a:rg-prod:cloud-prod"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,18 +68,18 @@ func TestPluginWasm(t *testing.T) {
 	if !strings.Contains(string(view), "Adding 1 cluster") {
 		t.Fatalf("add busy %s", view)
 	}
-	if got := h.lastParams("addClusters"); !strings.Contains(got, "azure-cli|sub-a:rg-prod:aks-prod") {
+	if got := h.lastParams("addClusters"); !strings.Contains(got, "cloud-cli|sub-a:rg-prod:cloud-prod") {
 		t.Fatalf("addClusters params %s", got)
 	}
 
-	h.addCluster("aks-prod", "Azure · Subscription A · eastus", "1.29.7")
+	h.addCluster("cloud-prod", "Cloud · Account A · eastus", "1.29.7")
 	view = uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"cloud-prod","host":"cloud-prod.example.com"}]}}`),
 	})
 	mustTree(t, view, "after add")
-	if !strings.Contains(string(view), "aks-prod") {
+	if !strings.Contains(string(view), "cloud-prod") {
 		t.Fatalf("cluster missing %s", view)
 	}
 	if h.askCount() != 1 {
@@ -121,10 +122,10 @@ func TestPluginWasm(t *testing.T) {
 	h.mu.Lock()
 	promptsBefore := h.prompts
 	h.mu.Unlock()
-	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "clusters", Rows: []string{"aks-prod"}})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "clusters", Rows: []string{"cloud-prod"}})
 	view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "remove-clusters"})
 	mustTree(t, view, "remove")
-	if got := h.lastParams("removeClusters"); !strings.Contains(got, "aks-prod") {
+	if got := h.lastParams("removeClusters"); !strings.Contains(got, "cloud-prod") {
 		t.Fatalf("removeClusters params %s calls %v", got, h.methods())
 	}
 	if !h.called("exportConfig") {
@@ -134,7 +135,7 @@ func TestPluginWasm(t *testing.T) {
 	h.mu.Lock()
 	dropped, prompts := strings.Join(h.dropped, ","), h.prompts
 	h.mu.Unlock()
-	if dropped != "aks-prod.example.com:443" {
+	if dropped != "cloud-prod.example.com:443" {
 		t.Fatalf("dropHosts %q", dropped)
 	}
 	if prompts != promptsBefore {
@@ -145,7 +146,7 @@ func TestPluginWasm(t *testing.T) {
 	mustTree(t, view, "cancel")
 
 	merge, _ := json.Marshal(protocol.MergeParams{Files: map[string]string{
-		"prod": base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nclusters:\n- name: prod/aks-prod\n  cluster:\n    server: https://127.0.0.1:1/aks-prod\ncontexts:\n- name: prod/aks-prod\n  context:\n    cluster: prod/aks-prod\n    user: prod/aks-prod\nusers:\n- name: prod/aks-prod\n  user:\n    client-certificate: /tmp/c.pem\ncurrent-context: prod/aks-prod\n")),
+		"prod": base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nclusters:\n- name: prod/cloud-prod\n  cluster:\n    server: https://127.0.0.1:1/cloud-prod\ncontexts:\n- name: prod/cloud-prod\n  context:\n    cluster: prod/cloud-prod\n    user: prod/cloud-prod\nusers:\n- name: prod/cloud-prod\n  user:\n    client-certificate: /tmp/c.pem\ncurrent-context: prod/cloud-prod\n")),
 		"dev":  base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nclusters:\n- name: dev/doks-lab\n  cluster:\n    server: https://127.0.0.1:2/doks-lab\ncontexts:\n- name: dev/doks-lab\n  context:\n    cluster: dev/doks-lab\n    user: dev/doks-lab\nusers:\n- name: dev/doks-lab\n  user:\n    client-certificate: /tmp/c.pem\ncurrent-context: dev/doks-lab\n")),
 	}})
 	merged, err := p.Call(context.Background(), protocol.MethodMerge, merge)
@@ -160,7 +161,7 @@ func TestPluginWasm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "prod/aks-prod") || !strings.Contains(string(body), "dev/doks-lab") {
+	if !strings.Contains(string(body), "prod/cloud-prod") || !strings.Contains(string(body), "dev/doks-lab") {
 		t.Fatalf("merged %s", body)
 	}
 
@@ -178,7 +179,7 @@ func TestPluginWasmJobAppliedOnce(t *testing.T) {
 
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
-	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	picked, err := protocol.NewStringsValue([]string{"cloud-cli|sub-a:rg-prod:cloud-prod"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,12 +187,12 @@ func TestPluginWasmJobAppliedOnce(t *testing.T) {
 	_ = picked
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
 
-	h.addCluster("aks-prod", "Azure · Subscription A · eastus", "1.29.7")
+	h.addCluster("cloud-prod", "Cloud · Account A · eastus", "1.29.7")
 	h.setJobStatus(map[string]any{
 		"busy": false,
 		"kind": "add",
 		"result": map[string]any{
-			"added": []map[string]string{{"name": "aks-prod", "host": "aks-prod.example.com"}},
+			"added": []map[string]string{{"name": "cloud-prod", "host": "cloud-prod.example.com"}},
 		},
 	})
 	h.resetCalls()
@@ -205,7 +206,7 @@ func TestPluginWasmJobAppliedOnce(t *testing.T) {
 	view = uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"cloud-prod","host":"cloud-prod.example.com"}]}}`),
 	})
 	mustTree(t, view, "notify after open")
 	if h.askCount() != 1 {
@@ -214,7 +215,7 @@ func TestPluginWasmJobAppliedOnce(t *testing.T) {
 	if h.called("removeClusters") {
 		t.Fatalf("removeClusters after open+notify: %v", h.methods())
 	}
-	if !strings.Contains(string(view), "aks-prod") {
+	if !strings.Contains(string(view), "cloud-prod") {
 		t.Fatalf("cluster missing after open+notify %s", view)
 	}
 }
@@ -231,7 +232,7 @@ func TestPluginWasmStrayAddDone(t *testing.T) {
 	view := uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"cloud-prod","host":"cloud-prod.example.com"}]}}`),
 	})
 	mustTree(t, view, "stray addDone")
 	if h.askCount() != 0 {
@@ -251,22 +252,22 @@ func TestPluginWasmAskHostDeclined(t *testing.T) {
 	startPlugin(t, p)
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
-	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	picked, err := protocol.NewStringsValue([]string{"cloud-cli|sub-a:rg-prod:cloud-prod"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0"}})
 	_ = picked
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
-	h.addCluster("aks-prod", "Azure", "1.29")
+	h.addCluster("cloud-prod", "Cloud", "1.29")
 	h.resetCalls()
 	view := uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"cloud-prod","host":"cloud-prod.example.com"}]}}`),
 	})
 	mustTree(t, view, "askHost declined")
-	if got := h.lastParams("removeClusters"); !strings.Contains(got, "aks-prod") {
+	if got := h.lastParams("removeClusters"); !strings.Contains(got, "cloud-prod") {
 		t.Fatalf("declined remove %s calls %v", got, h.methods())
 	}
 	if !strings.Contains(string(view), "declined") && !strings.Contains(string(view), "askHost") {
@@ -282,31 +283,31 @@ func TestPluginWasmAskHostsPartial(t *testing.T) {
 	wasm := buildPluginWasm(t)
 	h := newFakeHost()
 	h.declineAsk = true
-	h.partialAdded = []string{"aks-prod.example.com:443"}
+	h.partialAdded = []string{"cloud-prod.example.com:443"}
 	p := loadPlugin(t, wasm, h.handle)
 	startPlugin(t, p)
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0", "c1"}})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
-	h.addCluster("aks-prod", "Azure · Subscription A", "1.29")
-	h.addCluster("aks-staging", "Azure · Subscription B", "1.39")
+	h.addCluster("cloud-prod", "Cloud · Account A", "1.29")
+	h.addCluster("cloud-staging", "Cloud · Account B", "1.39")
 	h.resetCalls()
 
 	view := uiCall(t, p, protocol.UIParams{
 		Kind: protocol.UINotify,
 		Name: "addDone",
 		Params: json.RawMessage(`{"kind":"add","result":{"added":[
-			{"name":"aks-prod","host":"AKS-prod.example.com"},
-			{"name":"aks-staging","host":"aks-staging.example.com"}
+			{"name":"cloud-prod","host":"CLOUD-prod.example.com"},
+			{"name":"cloud-staging","host":"cloud-staging.example.com"}
 		]}}`),
 	})
 	mustTree(t, view, "partly approved")
 	got := strings.Join(h.allParams("removeClusters"), " ")
-	if strings.Contains(got, "aks-prod") || !strings.Contains(got, "aks-staging") {
-		t.Fatalf("removeClusters %q, want only aks-staging", got)
+	if strings.Contains(got, "cloud-prod") || !strings.Contains(got, "cloud-staging") {
+		t.Fatalf("removeClusters %q, want only cloud-staging", got)
 	}
-	if !strings.Contains(string(view), "dropped aks-staging") {
+	if !strings.Contains(string(view), "dropped cloud-staging") {
 		t.Fatalf("partial decline not shown %s", view)
 	}
 }
@@ -317,26 +318,26 @@ func TestPluginWasmAskHostsOnePrompt(t *testing.T) {
 	requireWasip1(t)
 	wasm := buildPluginWasm(t)
 	h := newFakeHost()
-	h.declineHosts = map[string]bool{"aks-prod.example.com": true}
+	h.declineHosts = map[string]bool{"cloud-prod.example.com": true}
 	p := loadPlugin(t, wasm, h.handle)
 	startPlugin(t, p)
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0", "c1"}})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
-	if got := h.lastParams("addClusters"); !strings.Contains(got, "aks-staging") || !strings.Contains(got, "aks-prod") {
+	if got := h.lastParams("addClusters"); !strings.Contains(got, "cloud-staging") || !strings.Contains(got, "cloud-prod") {
 		t.Fatalf("addClusters params %s", got)
 	}
-	h.addCluster("aks-prod", "Azure · Subscription A", "1.29")
-	h.addCluster("aks-staging", "Azure · Subscription B", "1.39")
+	h.addCluster("cloud-prod", "Cloud · Account A", "1.29")
+	h.addCluster("cloud-staging", "Cloud · Account B", "1.39")
 	h.resetCalls()
 
 	view := uiCall(t, p, protocol.UIParams{
 		Kind: protocol.UINotify,
 		Name: "addDone",
 		Params: json.RawMessage(`{"kind":"add","result":{"added":[
-			{"name":"aks-prod","host":"aks-prod.example.com"},
-			{"name":"aks-staging","host":"aks-staging.example.com"}
+			{"name":"cloud-prod","host":"cloud-prod.example.com"},
+			{"name":"cloud-staging","host":"cloud-staging.example.com"}
 		]}}`),
 	})
 	mustTree(t, view, "one prompt declined")
@@ -347,7 +348,7 @@ func TestPluginWasmAskHostsOnePrompt(t *testing.T) {
 		t.Fatalf("prompts %d, hosts asked %v", prompts, h.askHosts())
 	}
 	got := strings.Join(h.allParams("removeClusters"), " ")
-	if !strings.Contains(got, "aks-prod") || !strings.Contains(got, "aks-staging") {
+	if !strings.Contains(got, "cloud-prod") || !strings.Contains(got, "cloud-staging") {
 		t.Fatalf("declined clusters not removed %s calls %v", got, h.methods())
 	}
 	if !strings.Contains(string(view), "dropped") {
@@ -365,6 +366,7 @@ func TestPluginWasmStatusViews(t *testing.T) {
 		err    error
 		want   string
 		click  string
+		noFix  bool
 	}{
 		{
 			name:   "kubectl missing",
@@ -373,10 +375,12 @@ func TestPluginWasmStatusViews(t *testing.T) {
 			click:  "fix-kubectl",
 		},
 		{
-			name:   "kubelogin missing",
-			status: map[string]any{"text": "kubectl 1.39.2 · kubelogin missing · 1 clusters in prod", "level": "warning"},
-			want:   "kubelogin missing",
-			click:  "fix-kubelogin",
+			// A cluster's sign-in is another plugin's: the line shows that
+			// plugin's reason as kubed gave it, and offers no fix of its own.
+			name:   "sign-in problem",
+			status: map[string]any{"text": "kubectl 1.39.2 · 1 clusters in prod · cloud-prod: cloud-login is missing: add it from the Cloud CLI tab", "level": "warning"},
+			want:   "cloud-prod: cloud-login is missing: add it from the Cloud CLI tab",
+			noFix:  true,
 		},
 		{
 			name: "daemon error",
@@ -396,6 +400,9 @@ func TestPluginWasmStatusViews(t *testing.T) {
 			if !strings.Contains(string(view), tc.want) {
 				t.Fatalf("%s view %s", tc.name, view)
 			}
+			if tc.noFix && strings.Contains(string(view), "fixId") {
+				t.Fatalf("%s offers a fix button: %s", tc.name, view)
+			}
 			if tc.click != "" {
 				h.resetCalls()
 				view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: tc.click})
@@ -414,8 +421,9 @@ type fakeHost struct {
 	params       map[string][]string
 	exports      []string
 	asks         []string
+	reasons      []string // the words of each askHosts call
 	prompts      int
-	clusters     []map[string]string
+	clusters     []map[string]any
 	status       map[string]any
 	statusErr    error
 	declineAsk   bool
@@ -423,10 +431,16 @@ type fakeHost struct {
 	// partialAdded, when set, makes a declined askHosts report these
 	// hosts as allowed by parts approved before the refusal.
 	partialAdded []string
-	jobStatus    map[string]any
-	dropped      []string
-	mac          string // the macHookup state: on or off
-	dropPrompts  int
+	// alreadyAllowed are addresses (host:port) the vault may reach
+	// already: asking for one shows nothing and adds nothing.
+	alreadyAllowed map[string]bool
+	// ownRules are those of alreadyAllowed that this plugin asked for
+	// itself: dropHosts takes only these away.
+	ownRules    map[string]bool
+	jobStatus   map[string]any
+	dropped     []string
+	mac         string // the macHookup state: on or off
+	dropPrompts int
 }
 
 func newFakeHost() *fakeHost {
@@ -521,6 +535,12 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			_ = json.Unmarshal(got.Params, &params)
 			h.mu.Lock()
 			h.dropped = append(h.dropped, params.Hosts...)
+			// Only a rule this plugin asked for goes.
+			for _, host := range params.Hosts {
+				if key := fakeAskKey(host); h.ownRules[key] {
+					delete(h.alreadyAllowed, key)
+				}
+			}
 			h.mu.Unlock()
 			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{"dropped":[]}`))
 			if err != nil {
@@ -529,11 +549,28 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			return json.Marshal(resp)
 		case "askHosts":
 			var params struct {
-				Hosts []string `json:"hosts"`
+				Hosts  []string `json:"hosts"`
+				Reason string   `json:"reason"`
 			}
 			_ = json.Unmarshal(got.Params, &params)
 			h.mu.Lock()
+			pending := 0
+			for _, host := range params.Hosts {
+				if !h.alreadyAllowed[fakeAskKey(host)] {
+					pending++
+				}
+			}
+			if pending == 0 {
+				// Every address is allowed already: nobody is asked.
+				h.mu.Unlock()
+				resp, err := protocol.NewResult(got.ID, json.RawMessage(`{"added":[]}`))
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(resp)
+			}
 			h.prompts++
+			h.reasons = append(h.reasons, params.Reason)
 			decline := h.declineAsk
 			for _, host := range params.Hosts {
 				h.asks = append(h.asks, host)
@@ -553,7 +590,15 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 				}
 				return json.Marshal(resp)
 			}
-			resp, err := protocol.NewResult(got.ID, json.RawMessage(`{"added":[]}`))
+			// As the vault answers: the addresses it asked about and
+			// added. One it already allowed is not asked about.
+			added := []string{}
+			for _, host := range params.Hosts {
+				if key := fakeAskKey(host); !h.alreadyAllowed[key] {
+					added = append(added, key)
+				}
+			}
+			resp, err := protocol.NewResult(got.ID, map[string]any{"added": added})
 			if err != nil {
 				return nil, err
 			}
@@ -616,7 +661,7 @@ func (h *fakeHost) fakeKubed(method string, params json.RawMessage) (json.RawMes
 		}
 		kept := h.clusters[:0]
 		for _, c := range h.clusters {
-			if !drop[c["name"]] {
+			if name, _ := c["name"].(string); !drop[name] {
 				kept = append(kept, c)
 			}
 		}
@@ -626,6 +671,12 @@ func (h *fakeHost) fakeKubed(method string, params json.RawMessage) (json.RawMes
 			unused = append(unused, name+".example.com:443")
 		}
 		return json.Marshal(map[string]any{"removed": req.Names, "unusedHosts": unused})
+	case "confirmClusters":
+		var req struct {
+			Names []string `json:"names"`
+		}
+		_ = json.Unmarshal(params, &req)
+		return json.Marshal(map[string]any{"confirmed": req.Names})
 	case "exportConfig":
 		return json.Marshal(map[string]any{
 			"name":       "kube/prod.config",
@@ -639,7 +690,7 @@ func (h *fakeHost) fakeKubed(method string, params json.RawMessage) (json.RawMes
 func (h *fakeHost) addCluster(name, where, version string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.clusters = append(h.clusters, map[string]string{"name": name, "where": where, "version": version})
+	h.clusters = append(h.clusters, map[string]any{"name": name, "where": where, "version": version})
 }
 
 func (h *fakeHost) setJobStatus(st map[string]any) {
@@ -719,7 +770,7 @@ func (h *fakeHost) exportNames() []string {
 }
 
 func discoverNotify() json.RawMessage {
-	return json.RawMessage(`{"kind":"discover","result":{"clusters":[{"id":"azure-cli|sub-a:rg-prod:aks-prod","name":"aks-prod","group":"Azure · Subscription A","where":"Azure · Subscription A · eastus","version":"1.29.7","region":"eastus","inVault":false},{"id":"azure-cli|sub-b:rg-staging:aks-staging","name":"aks-staging","group":"Azure · Subscription B","where":"Azure · Subscription B · eastus","version":"1.39.0","region":"eastus","inVault":false},{"id":"do:doks-lab","name":"doks-lab","group":"DigitalOcean · nyc1","where":"DigitalOcean · nyc1","version":"1.30.2","region":"nyc1","inVault":true}],"notes":["Linode isn't signed in, so its clusters can't be listed."]}}`)
+	return json.RawMessage(`{"kind":"discover","result":{"clusters":[{"id":"cloud-cli|sub-a:rg-prod:cloud-prod","name":"cloud-prod","group":"Cloud · Account A","where":"Cloud · Account A · eastus","version":"1.29.7","region":"eastus","inVault":false},{"id":"cloud-cli|sub-b:rg-staging:cloud-staging","name":"cloud-staging","group":"Cloud · Account B","where":"Cloud · Account B · eastus","version":"1.39.0","region":"eastus","inVault":false},{"id":"do:doks-lab","name":"doks-lab","group":"DigitalOcean · nyc1","where":"DigitalOcean · nyc1","version":"1.30.2","region":"nyc1","inVault":true}],"notes":["Linode isn't signed in, so its clusters can't be listed."]}}`)
 }
 
 func loadPlugin(t *testing.T, wasm []byte, host wasmhost.HostHandler) *wasmhost.Plugin {
@@ -864,7 +915,7 @@ func TestPluginWasmAddErrorSurvivesRefresh(t *testing.T) {
 	_ = uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","error":"no cluster was added: aks-prod: kubeconfig has no cluster server"}`),
+		Params: json.RawMessage(`{"kind":"add","error":"no cluster was added: cloud-prod: kubeconfig has no cluster server"}`),
 	})
 	view := uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
 	if !strings.Contains(string(view), "kubeconfig has no cluster server") {
@@ -897,5 +948,292 @@ func TestPluginWasmKubectlOnMacSwitch(t *testing.T) {
 	uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &off})
 	if h.mac != "off" {
 		t.Fatalf("off: mac=%q", h.mac)
+	}
+}
+
+func (h *fakeHost) lastReason() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.reasons) == 0 {
+		return ""
+	}
+	return h.reasons[len(h.reasons)-1]
+}
+
+// The approval for a new cluster's address carries the plugin's words.
+// For a cluster whose kubeconfig turns the check of the server's
+// certificate off they say so first, in words the app shows as written
+// and keeps when it has to cut them; the cluster's row says it too.
+func TestPluginWasmApprovalSaysWhenCertificateIsNotChecked(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	h := newFakeHost()
+	p := loadPlugin(t, wasm, h.handle)
+	startPlugin(t, p)
+	done := func(added string) string {
+		t.Helper()
+		_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+		_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
+		_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0"}})
+		_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+		view := uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "addDone", Params: json.RawMessage(`{"kind":"add","result":{"added":[` + added + `]}}`)})
+		mustTree(t, view, "after add")
+		return h.lastReason()
+	}
+	const warning = "Server certificate NOT checked"
+	long := strings.Repeat("n", 63)
+	for _, tc := range []struct {
+		added, want string
+	}{
+		{`{"name":"lab","host":"lab.example.com"}`, "Add cluster lab"},
+		{`{"name":"a","host":"a.example.com"},{"name":"b","host":"b.example.com"}`, "Add 2 clusters"},
+		{`{"name":"lab","host":"lab.example.com","certNotChecked":"true"}`, warning + ". Add cluster lab"},
+		{`{"name":"` + long + `","host":"lab.example.com","certNotChecked":"true"}`, warning + ". Add cluster " + long},
+		{`{"name":"a","host":"a.example.com"},{"name":"b","host":"b.example.com","certNotChecked":"true"},{"name":"c","host":"c.example.com","certNotChecked":"true"}`,
+			warning + " for 2 of 3. Add 3 clusters. Not checked: b, c"},
+	} {
+		got := done(tc.added)
+		if got != tc.want {
+			t.Fatalf("reason %q, want %q", got, tc.want)
+		}
+		if !strings.Contains(got, warning) {
+			continue
+		}
+		// What the app does with a plugin's words: clean them, drop them
+		// whole if they read like its own prompt, cut them from the end.
+		shown, err := promptwords.Clean(got, 0)
+		if err != nil || shown != got || promptwords.PromptPhrase(shown) != "" {
+			t.Fatalf("the app would not show %q as written: %q %v, prompt phrase %q", got, shown, err, promptwords.PromptPhrase(shown))
+		}
+		if cut, _ := promptwords.Clean(got, 60); !strings.HasPrefix(cut, warning) {
+			t.Fatalf("cut to 60 characters the warning is lost: %q", cut)
+		}
+	}
+	// Forty unchecked clusters: every name does not fit, the count does.
+	var many []string
+	for i := 0; i < 40; i++ {
+		many = append(many, `{"name":"cluster-number-`+strings.Repeat("x", 20)+`","host":"h.example.com","certNotChecked":"true"}`)
+	}
+	if got := done(strings.Join(many, ",")); !strings.HasPrefix(got, warning+" for 40 of 40. Add 40 clusters. Not checked: cluster-number-") || !strings.HasSuffix(got, " more") || len(got) > 512 {
+		t.Fatalf("long list: %d characters: %q", len(got), got)
+	}
+
+	// The table says it beside the cluster.
+	h.mu.Lock()
+	h.clusters = []map[string]any{
+		{"name": "lab", "where": "Imported", "version": "", "insecure": true},
+		{"name": "prod", "where": "Imported", "version": ""},
+	}
+	h.mu.Unlock()
+	view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
+	if strings.Count(view, "Imported · server certificate not checked") != 1 {
+		t.Fatalf("the table does not mark the one cluster: %s", view)
+	}
+}
+
+// fakeAskKey is an address as the vault names it: lower case, with a port.
+func fakeAskKey(host string) string {
+	host = strings.ToLower(host)
+	if !strings.Contains(host, ":") {
+		host += ":443"
+	}
+	return host
+}
+
+// importDoneWith opens a plugin, picks a kubeconfig to import and gives
+// the tab kubed's result for it. It returns the view that follows.
+func importDoneWith(t *testing.T, h *fakeHost, result string) string {
+	t.Helper()
+	p := loadPlugin(t, buildPluginWasm(t), h.handle)
+	startPlugin(t, p)
+	content := "YQ=="
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIFile, ID: "import-kubeconfig", Name: "config", ContentBase64: &content})
+	h.resetCalls()
+	view := uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "importDone", Params: json.RawMessage(`{"kind":"import","result":` + result + `}`)})
+	mustTree(t, view, "after import")
+	return string(view)
+}
+
+// An imported file whose contexts cannot all be used: the ones that pass
+// are asked for and kept, and the tab names each one left out with its
+// reason.
+func TestPluginWasmImportNamesTheContextsLeftOut(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	view := importDoneWith(t, h, `{"added":[{"name":"do","host":"do.example.com"}],"failed":[
+		"eks: its sign-in command is not one a plugin in this vault can do: add or update the plugin that signs in for this cluster",
+		"old: cluster \"gone\" is not in the file"]}`)
+	if got := h.askHosts(); len(got) != 1 || got[0] != "do.example.com" {
+		t.Fatalf("asked for %v", got)
+	}
+	if h.called("removeClusters") {
+		t.Fatalf("a cluster was taken out: %v", h.allParams("removeClusters"))
+	}
+	for _, want := range []string{
+		"Not imported: eks: its sign-in command is not one a plugin in this vault can do: add or update the plugin that signs in for this cluster; old: cluster",
+		`"tone":"error"`,
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the tab lacks %q:\n%s", want, view)
+		}
+	}
+}
+
+// A cluster whose kubeconfig turns the certificate check off is kept
+// only when the vault asked about its own address, in the approval that
+// carries the warning. kubed is then told it was approved.
+func TestPluginWasmUncheckedCertificateIsConfirmedAfterItsApproval(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	view := importDoneWith(t, h, `{"added":[
+		{"name":"prod","host":"prod.example.com"},
+		{"name":"lab","host":"Lab.example.com","certNotChecked":"true"}]}`)
+	if got := h.lastReason(); got != "Server certificate NOT checked for 1 of 2. Add 2 clusters. Not checked: lab" {
+		t.Fatalf("reason %q", got)
+	}
+	if got := h.allParams("confirmClusters"); len(got) != 1 || got[0] != `{"names":["lab"]}` {
+		t.Fatalf("confirmClusters %v", got)
+	}
+	if h.called("removeClusters") || strings.Contains(view, "Not imported") {
+		t.Fatalf("removed %v, view %s", h.allParams("removeClusters"), view)
+	}
+}
+
+// The vault does not ask about an address it already allows, so nothing
+// would say that the certificate of a new cluster there is not checked.
+// When another cluster uses that address, or a rule that is not this
+// plugin's allows it, the new cluster is taken out again and the tab says
+// why. kubed is not told it was approved, and the address keeps its rule.
+// The other clusters of the same import stay.
+func TestPluginWasmUncheckedCertificateWithoutApprovalIsTakenOut(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	h.alreadyAllowed = map[string]bool{"lab.example.com:443": true, "also.example.com:6443": true}
+	h.ownRules = map[string]bool{"lab.example.com:443": true}
+	h.clusters = []map[string]any{
+		{"name": "earlier", "where": "Imported", "version": "", "host": "lab.example.com"}, // uses lab's address
+		{"name": "prod", "where": "Imported", "version": "", "host": "prod.example.com"},
+		{"name": "lab", "where": "Imported", "version": "", "host": "lab.example.com", "insecure": true, "certUnconfirmed": true},
+		{"name": "fresh", "where": "Imported", "version": "", "host": "fresh.example.com", "insecure": true, "certUnconfirmed": true},
+		{"name": "also", "where": "Imported", "version": "", "host": "also.example.com:6443", "insecure": true, "certUnconfirmed": true},
+	}
+	view := importDoneWith(t, h, `{"added":[
+		{"name":"prod","host":"prod.example.com"},
+		{"name":"lab","host":"lab.example.com","certNotChecked":"true"},
+		{"name":"fresh","host":"fresh.example.com","certNotChecked":"true"},
+		{"name":"also","host":"also.example.com:6443","certNotChecked":"true"}],
+		"failed":["eks: not supported"]}`)
+	if got := h.allParams("removeClusters"); len(got) != 1 || got[0] != `{"names":["lab","also"]}` {
+		t.Fatalf("removeClusters %v", got)
+	}
+	if got := h.allParams("confirmClusters"); len(got) != 1 || got[0] != `{"names":["fresh"]}` {
+		t.Fatalf("confirmClusters %v", got)
+	}
+	// Only the address no other cluster uses was given back and asked
+	// again; a rule that is not the plugin's stays, so nothing was shown.
+	h.mu.Lock()
+	dropped, allowed := strings.Join(h.dropped, ","), h.alreadyAllowed["lab.example.com:443"] && h.alreadyAllowed["also.example.com:6443"]
+	h.mu.Unlock()
+	if dropped != "also.example.com:6443" || !allowed {
+		t.Fatalf("gave back %q, addresses still allowed: %t", dropped, allowed)
+	}
+	for _, want := range []string{
+		"Not imported: eks: not supported; lab: its server certificate is not checked, and its address is already allowed, so nothing asked you about that.",
+		"; also: its server certificate is not checked",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the tab lacks %q:\n%s", want, view)
+		}
+	}
+
+	// A cluster whose certificate is checked needs no approval of its own.
+	h = newFakeHost()
+	h.alreadyAllowed = map[string]bool{"prod.example.com:443": true}
+	view = importDoneWith(t, h, `{"added":[{"name":"prod-2","host":"prod.example.com"}]}`)
+	if h.called("confirmClusters") || h.called("removeClusters") || strings.Contains(view, "Not imported") {
+		t.Fatalf("checked cluster at an allowed address: %v %s", h.methods(), view)
+	}
+}
+
+// An address only a leftover rule of this plugin allows (the plugin was
+// removed and added again, say) and no other cluster uses: the rule is
+// given back and the address asked for again, so the approval with the
+// warning is shown after all. Refusing it leaves the cluster out.
+func TestPluginWasmUncheckedCertificateIsAskedAgainForALeftoverRule(t *testing.T) {
+	requireWasip1(t)
+	setup := func() *fakeHost {
+		h := newFakeHost()
+		h.alreadyAllowed = map[string]bool{"lab.example.com:443": true}
+		h.ownRules = map[string]bool{"lab.example.com:443": true}
+		h.clusters = []map[string]any{{"name": "lab", "where": "Imported", "version": "", "host": "lab.example.com", "insecure": true, "certUnconfirmed": true}}
+		return h
+	}
+	const added = `{"added":[{"name":"lab","host":"lab.example.com","certNotChecked":"true"}]}`
+	h := setup()
+	view := importDoneWith(t, h, added)
+	h.mu.Lock()
+	prompts, reasons := h.prompts, strings.Join(h.reasons, " | ")
+	h.mu.Unlock()
+	if prompts != 1 || reasons != "Server certificate NOT checked. Add cluster lab" {
+		t.Fatalf("asked %d times: %s", prompts, reasons)
+	}
+	if got := h.allParams("confirmClusters"); len(got) != 1 || got[0] != `{"names":["lab"]}` {
+		t.Fatalf("confirmClusters %v", got)
+	}
+	if h.called("removeClusters") || strings.Contains(view, "Not imported") {
+		t.Fatalf("removed %v, view %s", h.allParams("removeClusters"), view)
+	}
+
+	// Refused the second time.
+	h = setup()
+	h.declineHosts = map[string]bool{"lab.example.com": true}
+	view = importDoneWith(t, h, added)
+	h.mu.Lock()
+	prompts = h.prompts
+	h.mu.Unlock()
+	if prompts != 1 || h.called("confirmClusters") || !strings.Contains(h.lastParams("removeClusters"), `"lab"`) || !strings.Contains(view, "Not imported: lab: its server certificate is not checked, and that was not approved") {
+		t.Fatalf("asked %d times, confirm %v, remove %v, view %s", prompts, h.allParams("confirmClusters"), h.allParams("removeClusters"), view)
+	}
+}
+
+// Asked in parts: an unchecked cluster in a part that was approved is
+// confirmed, one in the refused part is taken out and never confirmed.
+func TestPluginWasmUncheckedCertificateAskedInParts(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	h.declineAsk = true
+	h.partialAdded = []string{"a.example.com:443"}
+	_ = importDoneWith(t, h, `{"added":[
+		{"name":"a","host":"a.example.com","certNotChecked":"true"},
+		{"name":"b","host":"b.example.com","certNotChecked":"true"}]}`)
+	if got := h.allParams("confirmClusters"); len(got) != 1 || got[0] != `{"names":["a"]}` {
+		t.Fatalf("confirmClusters %v", got)
+	}
+	if got := h.allParams("removeClusters"); len(got) != 1 || got[0] != `{"names":["b"]}` {
+		t.Fatalf("removeClusters %v", got)
+	}
+	// Refused whole: nothing is confirmed.
+	h = newFakeHost()
+	h.declineAsk = true
+	_ = importDoneWith(t, h, `{"added":[{"name":"a","host":"a.example.com","certNotChecked":"true"}]}`)
+	if h.called("confirmClusters") || !strings.Contains(h.lastParams("removeClusters"), `"a"`) {
+		t.Fatalf("confirm %v, remove %v", h.allParams("confirmClusters"), h.allParams("removeClusters"))
+	}
+}
+
+// A cluster left waiting for its approval (the app closed before it) is
+// marked in the table.
+func TestPluginWasmTableMarksAnUnapprovedUncheckedCertificate(t *testing.T) {
+	requireWasip1(t)
+	h := newFakeHost()
+	h.clusters = []map[string]any{
+		{"name": "lab", "where": "Imported", "version": "", "insecure": true, "certUnconfirmed": true},
+		{"name": "ok", "where": "Imported", "version": "", "insecure": true},
+	}
+	p := loadPlugin(t, buildPluginWasm(t), h.handle)
+	startPlugin(t, p)
+	view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
+	if strings.Count(view, "Imported · server certificate not checked and not approved: remove it and add it again") != 1 || strings.Count(view, `"Imported · server certificate not checked"`) != 1 {
+		t.Fatalf("the table: %s", view)
 	}
 }

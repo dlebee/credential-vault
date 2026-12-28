@@ -88,7 +88,7 @@ func TestBrowser(t *testing.T) {
 		}
 	}
 	p.do("loginbox.close", nil)
-	if title := <-gone; title != "Azure CLI sign-in (throwaway browser)" {
+	if title := <-gone; title != "Opened at example.com: Azure CLI sign-in (throwaway browser)" {
 		t.Error(title)
 	}
 	// The person closes the window: the page hears of it.

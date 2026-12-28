@@ -25,7 +25,7 @@ func TestHomeKubeconfig(t *testing.T) {
 		t.Fatal("home kubeconfig off inside the vault layout")
 	}
 	for _, c := range []struct{ name, server string }{
-		{"aks-prod", "https://aks-prod.example.com:443"},
+		{"cloud-prod", "https://cloud-prod.example.com:443"},
 		{"lke-dev", "https://lke-dev.example.com:6443"},
 	} {
 		if err := st.put(clusterMeta{Name: c.name}, []byte(sampleKubeconfig(c.server, "tok-"+c.name, ""))); err != nil {
@@ -46,12 +46,12 @@ func TestHomeKubeconfig(t *testing.T) {
 	}
 	doc := read()
 	raw, _ := os.ReadFile(path)
-	for _, want := range []string{"dev/aks-prod", "dev/lke-dev", "https://lke-dev.example.com:6443", "tok-aks-prod"} {
+	for _, want := range []string{"dev/cloud-prod", "dev/lke-dev", "https://lke-dev.example.com:6443", "tok-cloud-prod"} {
 		if !strings.Contains(string(raw), want) {
 			t.Fatalf("merged kubeconfig lacks %q:\n%s", want, raw)
 		}
 	}
-	if doc["current-context"] != "dev/aks-prod" {
+	if doc["current-context"] != "dev/cloud-prod" {
 		t.Fatalf("current-context %v", doc["current-context"])
 	}
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
@@ -59,7 +59,7 @@ func TestHomeKubeconfig(t *testing.T) {
 	}
 
 	// kubectl config use-context sticks across a rewrite.
-	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "current-context: dev/aks-prod", "current-context: dev/lke-dev", 1)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "current-context: dev/cloud-prod", "current-context: dev/lke-dev", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.put(clusterMeta{Name: "doks-lab"}, []byte(sampleKubeconfig("https://doks.example.com", "tok-doks", ""))); err != nil {
@@ -69,7 +69,7 @@ func TestHomeKubeconfig(t *testing.T) {
 		t.Fatalf("chosen context lost: %v", doc["current-context"])
 	}
 
-	if err := st.remove([]string{"aks-prod", "lke-dev", "doks-lab"}); err != nil {
+	if err := st.remove([]string{"cloud-prod", "lke-dev", "doks-lab"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

@@ -33,7 +33,9 @@ Not signed in: **Sign in with a token…** calls `askSecret` with label `API tok
 
 Signed in: account (`keyValue`), Kubernetes clusters (name, region, version, `added` when the Kubernetes plugin store lists that cluster), **Refresh**, **Sign out**, a tools table with `doctl`'s version, and a note that the plugin reaches only `api.digitalocean.com`.
 
-`doctl` uses `HTTPS_PROXY` from the supervisor, so its traffic is the vault egress path. State lives in `CV_DATA_DIR`.
+`doctl` uses `HTTPS_PROXY` from the supervisor, so its traffic is the vault egress path. State lives in `CV_DATA_DIR`; doctl's config, with the token, in the vault's home (`~/.config/doctl`).
+
+Removing the plugin deletes the token: the daemon does it when asked, and the vault's agent does it after that whatever the daemon answered. From a locked vault it goes at the next unlock.
 
 ## Manifest changes from the sample
 

@@ -49,7 +49,12 @@ func (a azHookup) off() error {
 	return nil
 }
 
-func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string, req protocol.Request) (json.RawMessage, error) {
+// azOn reports whether the switch is on. The caller holds azMu.
+func (e *Engine) azOn(string) bool { return e.azHookupFor("").state() == "on" }
+
+// azMacHookup answers the switch. approve asks the person; it is called
+// before the switch goes from off to on, and at no other time.
+func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string, req protocol.Request, approve func() error) (json.RawMessage, error) {
 	a := e.azHookupFor(home)
 	fail := func(err error) (json.RawMessage, error) {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
@@ -60,18 +65,38 @@ func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string
 		if a.state() == "on" {
 			break
 		}
+		if err := approve(); err != nil {
+			return fail(err)
+		}
 		if e.helper == "" || e.azPath == nil {
 			return fail(errors.New("this build of the app has no command-line helper"))
 		}
 		if err := e.azPath(ctx); err != nil {
 			return fail(err)
 		}
-		if err := os.WriteFile(a.marker, nil, 0o600); err != nil {
+		azMu.Lock()
+		err := os.WriteFile(a.marker, nil, 0o600)
+		if err == nil {
+			e.azServeAgain()
+			e.azTellAll(vault, false)
+		}
+		azMu.Unlock()
+		if err != nil {
 			return fail(err)
 		}
 		e.auditHookup(vault, plugin, op, azHookupFile)
 	case "off":
-		if err := a.off(); err != nil {
+		azMu.Lock()
+		was := e.azOn(vault)
+		err := a.off()
+		if err == nil {
+			e.azStopServing()
+		}
+		if err == nil && was {
+			e.azTellAll(vault, false)
+		}
+		azMu.Unlock()
+		if err != nil {
 			return fail(err)
 		}
 		if err := e.inHome(func() error { return os.RemoveAll(a.config) }); err != nil {
@@ -84,13 +109,19 @@ func (e *Engine) azMacHookup(ctx context.Context, vault, plugin, home, op string
 	return marshalResp(req.ID, map[string]any{"state": a.state(), "file": azHookupFile}, 0, "")
 }
 
-// azHookupOffIfLast turns the hookup off when Azure CLI leaves its last vault.
+// azHookupOffIfLast removes az's own folder of a vault that Azure CLI left,
+// and turns the hookup off when that was its last vault.
 func (e *Engine) azHookupOffIfLast(vault string) {
+	home, homeErr := e.hookupHome()
+	a := e.azHookupFor(home)
+	if homeErr == nil && vault != "" {
+		_ = e.inHome(func() error { return os.RemoveAll(filepath.Join(a.config, vault)) })
+	}
 	if len(e.vaultsWith("azure-cli", vault)) > 0 {
 		return
 	}
-	home, homeErr := e.hookupHome()
-	a := e.azHookupFor(home)
+	azMu.Lock()
+	defer azMu.Unlock()
 	if a.state() == "off" || a.off() != nil {
 		return
 	}

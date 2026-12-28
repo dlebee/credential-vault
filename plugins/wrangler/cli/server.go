@@ -19,6 +19,7 @@ import (
 const (
 	codeParseError     = -32700
 	codeMethodNotFound = -32601
+	codeInvalidParams  = -32602
 	codeInternalError  = -32603
 	maxControlLine     = 1 << 20
 )
@@ -32,6 +33,7 @@ type daemon struct {
 
 	holdMu sync.Mutex
 	hold   string // the placeholder
+	mac    *macSwitch
 
 	loginMu    sync.Mutex // the sign-in on the disk: one renewal at a time
 	signInMu   sync.Mutex // starting and cancelling a sign-in
@@ -71,6 +73,7 @@ func newDaemon(getenv func(string) string) (*daemon, error) {
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
 	d.upstream = tr
+	d.mac = newMacSwitch(d.control)
 	return d, nil
 }
 
@@ -260,6 +263,9 @@ func (d *daemon) handle(ctx context.Context, line []byte) *rpcResponse {
 	var req struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
+		Params struct {
+			On *bool `json:"on"`
+		} `json:"params"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
 		return &rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{codeParseError, "parse error"}}
@@ -288,12 +294,23 @@ func (d *daemon) handle(ctx context.Context, line []byte) *rpcResponse {
 		}
 		out.Result = d.status(ctx, false)
 	case "macSetup":
-		hold, err := d.placeholder()
+		// The person is switching wrangler in Terminal on.
+		hold, err := d.newPlaceholder()
 		if err != nil {
 			fail(err)
 			break
 		}
 		out.Result = map[string]string{"token": hold}
+	case "macSwitch":
+		if req.Params.On == nil {
+			out.Error = &rpcError{codeInvalidParams, "on is required"}
+			break
+		}
+		if err := d.mac.set(*req.Params.On); err != nil {
+			fail(err)
+			break
+		}
+		out.Result = map[string]bool{"on": *req.Params.On}
 	case "uninstall":
 		// The plugin is being removed; the supervisor deletes its folder.
 		if err := d.signOut(ctx); err != nil {

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/ports/loginbox"
 	"github.com/dlebee/credential-vault/core/ports/vm"
@@ -28,6 +30,34 @@ func (e *Engine) offerBox(url, name string) bool {
 		return false
 	}
 	return e.box.Available()
+}
+
+// boxTitle names the plugin in the box's window as the secure prompt does:
+// its display name, which its author chose, with its id beside it when the
+// two differ. When both do not fit it is the id alone, or its start.
+func boxTitle(name, id string) string {
+	if label := pluginLabel(name, id); utf8.RuneCountInString(label) <= loginbox.MaxTitleLen {
+		return label
+	}
+	return promptName(id)
+}
+
+// boxTokenLabel names the token in the box's bar. It carries the plugin's
+// id too when the name differs from it. A label has few characters and no
+// quotes, so a dash sets the id apart, and the name is cut, not the id.
+func boxTokenLabel(name, id string) string {
+	if strings.EqualFold(name, id) {
+		return loginbox.BoxLabel(name)
+	}
+	label := loginbox.BoxLabel(id)
+	if room := loginbox.MaxLabelLen - len(label) - len(" - "); room > 0 {
+		short := loginbox.BoxLabel(name)
+		if len(short) > room {
+			short = strings.TrimSpace(short[:room])
+		}
+		label = short + " - " + label
+	}
+	return label
 }
 
 // startBoxSecret opens the box and returns at once; the rest runs in the
@@ -58,7 +88,7 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 		return "", err
 	}
 	m := sess.machine
-	boxLabel := loginbox.BoxLabel(name)
+	boxLabel := boxTokenLabel(name, plugin)
 	key, err := e.agentSealKey(ctx, m, plugin, daemon, channel, boxLabel)
 	if err != nil {
 		err = fmt.Errorf("sealing key: %w", err)
@@ -68,7 +98,7 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 	delivered := make(chan struct{})
 	closed := make(chan struct{})
 	var once, closeOnce onceFlag
-	err = e.box.OpenToken(loginbox.TokenRequest{URL: url, Title: name, Label: boxLabel, Key: key},
+	err = e.box.OpenToken(loginbox.TokenRequest{URL: url, Title: boxTitle(name, plugin), Label: boxLabel, Key: key},
 		func(msg []byte) error {
 			uctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()

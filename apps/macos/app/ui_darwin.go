@@ -274,8 +274,6 @@ func deliver(win application.Window, msg string) {
 	switch cmd.Name {
 	case "openMain":
 		openMain()
-	case "hideBuddy":
-		win.Hide()
 	case "moveBuddy":
 		C.cv_buddy_move(C.double(a[0]), C.double(a[1]))
 	case "buddySize":
@@ -344,6 +342,9 @@ func openSettings() {
 	}
 	openMain()
 }
+
+//export goShowBuddy
+func goShowBuddy() { go showBuddy() }
 
 //export goAllowInAppNavigation
 func goAllowInAppNavigation(rawURL *C.char) C.int {
@@ -480,6 +481,8 @@ func refreshMenu() {
 		}
 	}
 	model := BuildMenu(vaults, time.Now(), menuBar)
+	done, count, show, _ := buddyFacts(app)
+	model.ShowBuddy = CanShowBuddy(done, count, show)
 	uiMu.Lock()
 	if menuShown && menuOpen != model.AnyOpen {
 		model.Frames = MenuFrames(model.AnyOpen, model.level)
@@ -497,39 +500,44 @@ func refreshMenu() {
 
 // lastBuddy is the buddy state last applied (-1 none yet). The panel is
 // shown or hidden only when the wanted state changes, so closing it by hand
-// sticks until something changes.
+// sticks until something changes, and so does showing it from the menu bar
+// ("Show vault buddy") while no vault is open and Show is "open".
 var lastBuddy = -1
+
+// buddyFacts reads what decides the buddy: whether setup is done, how many
+// vaults exist, Settings > Vault buddy > Show, and whether a vault is open.
+func buddyFacts(app *App) (done bool, count int, show string, anyOpen bool) {
+	if app == nil || app.Engine == nil {
+		return false, 0, "", false
+	}
+	if d, err := app.Engine.SetupDone(); err == nil {
+		done = d
+	}
+	if list, err := app.Engine.ListVaults(); err == nil {
+		count = len(list)
+		for _, v := range list {
+			if v.State == "open" {
+				anyOpen = true
+				break
+			}
+		}
+	}
+	if app.Settings != nil {
+		if s, err := app.Settings.Get(); err == nil {
+			show = s.Buddy.Show
+		}
+	}
+	return done, count, show, anyOpen
+}
 
 func applyBuddy() {
 	uiMu.Lock()
 	app := uiApp
 	uiMu.Unlock()
 	show := 0
-	if app != nil && app.Engine != nil {
-		// Never with no vault: setup done and at least one vault.
-		if done, err := app.Engine.SetupDone(); err == nil && done {
-			if list, err := app.Engine.ListVaults(); err == nil && len(list) > 0 {
-				show = 1
-			}
-		}
-	}
-	if show == 1 && app != nil && app.Settings != nil {
-		if s, err := app.Settings.Get(); err == nil {
-			switch s.Buddy.Show {
-			case "never":
-				show = 0
-			case "open":
-				show = 0
-				if list, err := app.Engine.ListVaults(); err == nil {
-					for _, v := range list {
-						if v.State == "open" {
-							show = 1
-							break
-						}
-					}
-				}
-			}
-		}
+	// Never with no vault: setup done and at least one vault.
+	if WantBuddy(buddyFacts(app)) {
+		show = 1
 	}
 	uiMu.Lock()
 	changed := show != lastBuddy

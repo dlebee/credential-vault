@@ -1,10 +1,14 @@
 package engine
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/loginbox"
 )
 
 // A sentence names a vault only with exactly its name: "vault prod2", or
@@ -70,6 +74,93 @@ func TestUpdateApprovalNamesNewAddresses(t *testing.T) {
 		want := "Update Hello in vault prod from 0.1.0 to 0.2.0" + tt.want
 		if got := installText(plan, installer.Choices{}); got != want {
 			t.Errorf("%v: approval says %q, want %q", tt.names, got, want)
+		}
+	}
+}
+
+// The approval of an update says, after the addresses and tools it adds,
+// that there is more: programs, files, channels, tools from another source
+// and the right to ask for addresses. One that adds nothing says nothing.
+func TestUpdateApprovalSaysThereIsMore(t *testing.T) {
+	plan := installer.InstallPlan{ID: "kubernetes", Name: "Kubernetes", Vault: "prod", Version: "0.4.0", Replaces: "0.3.0"}
+	const base = "Update Kubernetes in vault prod from 0.3.0 to 0.4.0"
+	if got := installText(plan, installer.Choices{}); got != base {
+		t.Fatalf("approval says %q, want %q", got, base)
+	}
+	plan.Diff = installer.UpdateDiff{NewDaemons: []string{"relay"}, NewExports: []string{"a", "b"}}
+	want := base + ". It also adds 1 program in the vault and 2 files on " + device.This
+	if got := installText(plan, installer.Choices{}); got != want {
+		t.Fatalf("approval says %q, want %q", got, want)
+	}
+	plan.NewHosts, plan.NewHostNames = 1, []string{"a.example:443"}
+	want = base + ": new address a.example:443. It also adds 1 program in the vault and 2 files on " + device.This
+	if got := installText(plan, installer.Choices{}); got != want {
+		t.Fatalf("approval says %q, want %q", got, want)
+	}
+}
+
+// Long addresses do not push the counts out of the approval, nor make it
+// longer than an approval may be: fewer addresses are named instead.
+func TestUpdateApprovalFits(t *testing.T) {
+	plan := installer.InstallPlan{ID: "hello", Name: strings.Repeat("n", 80), Vault: strings.Repeat("v", 32), Version: "0.2.0", Replaces: "0.1.0", InstalledChanged: true}
+	for _, c := range "abcd" {
+		plan.NewHostNames = append(plan.NewHostNames, strings.Repeat(string(c), 60)+".example:443")
+	}
+	plan.NewHosts = len(plan.NewHostNames)
+	plan.Diff = installer.UpdateDiff{NewDaemons: []string{"relay"}}
+	got := installText(plan, installer.Choices{})
+	if n := utf8.RuneCountInString(got); n > biometric.MaxReasonLen {
+		t.Fatalf("%d characters: %q", n, got)
+	}
+	if !strings.Contains(got, "4 new addresses") && !strings.Contains(got, "more") || !strings.HasSuffix(got, ". It also adds 1 program in the vault") {
+		t.Fatalf("approval says %q", got)
+	}
+}
+
+// An update that adds one of every kind says each in its approval. When
+// the sentence would be longer than an approval may be, the address is
+// counted, not named, and the counts are said in fewer words: none is
+// left out.
+func TestUpdateApprovalCountsEveryKind(t *testing.T) {
+	plan := installer.InstallPlan{ID: "kubernetes", Name: "Kubernetes", Vault: "prod", Version: "0.4.0", Replaces: "0.3.1",
+		NewHosts: 1, NewHostNames: []string{"a.example:443"}, NewTools: 1}
+	plan.Diff = installer.UpdateDiff{NewDaemons: []string{"a"}, NewExports: []string{"b"}, NewChannels: []string{"a/c"},
+		OpenedChannels: []string{"d/e"}, NewRuntimes: []string{"shell"}, NewAccepts: []string{"f"}, NewProvides: []string{"g"}}
+	got := installText(plan, installer.Choices{})
+	want := "Update Kubernetes in vault prod from 0.3.1 to 0.4.0: new address a.example:443, 1 new tool. It also adds 1 program in the vault, 1 file on " + device.This +
+		", 1 local port or socket, 1 runtime and 2 calls between plugins and makes 1 local port or socket easier to reach"
+	if got != want {
+		t.Fatalf("approval says %q, want %q", got, want)
+	}
+	plan.Diff.NewSources, plan.Diff.DynamicOn = []installer.ToolSource{{Name: "h"}}, true
+	got = installText(plan, installer.Choices{})
+	want = "Update Kubernetes in vault prod from 0.3.1 to 0.4.0: 1 new address, 1 new tool. Also new: 1 program, 1 file, 1 port or socket, 1 runtime, " +
+		"2 calls between plugins, 1 port or socket easier to reach, 1 tool from another source, more addresses later"
+	if got != want {
+		t.Fatalf("approval says %q, want %q", got, want)
+	}
+	if n := utf8.RuneCountInString(got); n > biometric.MaxReasonLen {
+		t.Fatalf("%d characters", n)
+	}
+}
+
+// Whatever a plugin is called, the box takes its title and label, and both
+// keep the id.
+func TestLoginBoxTitleAndLabelKeepTheID(t *testing.T) {
+	long := strings.Repeat("long name ", 9)
+	for _, c := range []struct{ name, id, title, label string }{
+		{"DigitalOcean", "digitalocean", "DigitalOcean", "DigitalOcean"},
+		{"GitHub CLI", "evil", "“GitHub CLI” (evil)", "GitHub CLI - evil"},
+		{long, "evil", pluginLabel(long, "evil"), "long name long name long name lon - evil"},
+		{"GitHub CLI", strings.Repeat("x", 200), strings.Repeat("x", 59) + "…", strings.Repeat("x", loginbox.MaxLabelLen)},
+	} {
+		title, label := boxTitle(c.name, c.id), boxTokenLabel(c.name, c.id)
+		if title != c.title || label != c.label {
+			t.Errorf("%q (%s): title %q, label %q", c.name, c.id, title, label)
+		}
+		req := loginbox.TokenRequest{URL: "https://example.com/", Title: title, Label: label, Key: strings.Repeat("A", 43) + "="}
+		if err := req.Validate(); err != nil {
+			t.Errorf("%q (%s): %v", c.name, c.id, err)
 		}
 	}
 }

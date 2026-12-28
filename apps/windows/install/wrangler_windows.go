@@ -10,20 +10,11 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// The Wrangler tab's "Use this sign-in for wrangler" sets two environment
-// variables of the person's own. The token is a placeholder.
-
-const (
-	wranglerBase  = "CLOUDFLARE_API_BASE_URL"
-	wranglerToken = "CLOUDFLARE_API_TOKEN"
-	// wranglerOurs is how every placeholder starts.
-	wranglerOurs = "cv-vault-"
-)
-
 var personEnv = envKey{registry.CURRENT_USER, `Environment`}
 
 // SetWrangler sets the variables for the person who runs this, or takes the
-// app's out again when token is empty.
+// app's out again when token is empty. base is then the address the app had
+// set, or "" when the caller does not know it.
 func SetWrangler(base, token string) error { return setWrangler(personEnv, base, token) }
 
 func setWrangler(env envKey, base, token string) error {
@@ -36,12 +27,16 @@ func setWrangler(env envKey, base, token string) error {
 	if err != nil && !errors.Is(err, registry.ErrNotExist) {
 		return fmt.Errorf("your environment variables: %w", err)
 	}
-	ours := strings.HasPrefix(now, wranglerOurs)
 	if token == "" {
-		if !ours {
+		at, _, err := k.GetStringValue(wranglerBase)
+		if err != nil && !errors.Is(err, registry.ErrNotExist) && !errors.Is(err, registry.ErrUnexpectedType) {
+			return fmt.Errorf("your environment variables: %w", err)
+		}
+		drop := wranglerDrop(at, now, base)
+		if len(drop) == 0 {
 			return nil // nothing of ours is there
 		}
-		for _, name := range []string{wranglerToken, wranglerBase} {
+		for _, name := range drop {
 			if err := k.DeleteValue(name); err != nil && !errors.Is(err, registry.ErrNotExist) {
 				return fmt.Errorf("your environment variables: %w", err)
 			}
@@ -49,7 +44,7 @@ func setWrangler(env envKey, base, token string) error {
 		announce()
 		return nil
 	}
-	if now != "" && !ours {
+	if now != "" && !strings.HasPrefix(now, wranglerOurs) {
 		return errors.New("you have a " + wranglerToken + " environment variable of your own. Remove it first")
 	}
 	if err := errors.Join(k.SetStringValue(wranglerBase, base), k.SetStringValue(wranglerToken, token)); err != nil {

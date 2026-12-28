@@ -33,6 +33,9 @@ type MenuModel struct {
 	MenuBar   bool        `json:"menuBar"`
 	OpenCount int         `json:"openCount"`
 	LockCount int         `json:"lockCount"`
+	// ShowBuddy is whether the menu offers "Show vault buddy": the caller
+	// sets it from CanShowBuddy.
+	ShowBuddy bool `json:"showBuddy"`
 	level     float64
 }
 
@@ -111,4 +114,17 @@ func BuildMenu(vaults []engine.Vault, now time.Time, menuBar bool) MenuModel {
 // buddy panel forward: setup is done and at least one vault exists.
 func ShouldShowBuddyOnReminder(setupDone bool, vaultCount int) bool {
 	return setupDone && vaultCount > 0
+}
+
+// CanShowBuddy reports whether the buddy may be on screen at all: setup is
+// done, at least one vault exists, and Settings > Vault buddy > Show (show)
+// is not "never". The menu offers "Show vault buddy" when it holds.
+func CanShowBuddy(setupDone bool, vaultCount int, show string) bool {
+	return setupDone && vaultCount > 0 && show != "never"
+}
+
+// WantBuddy reports whether the buddy shows by itself: CanShowBuddy, and
+// with show "open" only while a vault is open.
+func WantBuddy(setupDone bool, vaultCount int, show string, anyOpen bool) bool {
+	return CanShowBuddy(setupDone, vaultCount, show) && (show != "open" || anyOpen)
 }

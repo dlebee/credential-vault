@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -266,7 +267,23 @@ func serveControlConn(conn net.Conn, d *daemon) {
 	}()
 	in := bufio.NewScanner(conn)
 	in.Buffer(make([]byte, 0, 64*1024), maxControlLine)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for in.Scan() {
+		// A cluster sign-in runs kubelogin and az, which takes seconds, and
+		// the Kubernetes plugin asks for several clusters at once: each is
+		// answered on its own, so one does not hold up the next call.
+		if methodOf(in.Bytes()) == callKubeCredential {
+			line := append([]byte(nil), in.Bytes()...)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if reply := d.handleRPC(line); reply != nil {
+					_ = cc.writeLine(reply)
+				}
+			}()
+			continue
+		}
 		reply := d.handleRPC(in.Bytes())
 		if reply == nil {
 			continue
@@ -275,6 +292,21 @@ func serveControlConn(conn net.Conn, d *daemon) {
 			return
 		}
 	}
+}
+
+// methodOf is the method of one request line, or "" when it has none.
+func methodOf(line []byte) string {
+	// Most lines cannot be the call: skip the parse for them.
+	if !bytes.Contains(line, []byte(callKubeCredential)) {
+		return ""
+	}
+	var head struct {
+		Method string `json:"method"`
+	}
+	if json.Unmarshal(line, &head) != nil {
+		return ""
+	}
+	return head.Method
 }
 
 type rpcRequest struct {
@@ -367,6 +399,9 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 		}
 		d.mac.on.Store(p.On)
 		if !p.On {
+			if err := d.endMacPlaceholders(); err != nil {
+				return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+			}
 			return macFiles{}, nil
 		}
 		files, err := d.macSetup()
@@ -406,14 +441,21 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		return kc, nil
+	case callKubeCredential:
+		var params kubeCredentialParams
+		if err := json.Unmarshal(req.Params, &params); err != nil || params.Exec.Command == "" || params.Server == "" {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "server and exec are required"}
+		}
+		return d.kubeCredential(ctx, params), nil
 	case "uninstall":
-		// The plugin is being removed from the vault: sign out of Azure.
-		if err := d.logout(ctx); err != nil {
+		// The plugin is being removed from the vault: sign out of Azure,
+		// with every account.
+		if err := d.endSignIn(ctx, d.az.logoutAll); err != nil {
 			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		return map[string]any{"signedOut": true}, nil
 	case "logout":
-		if err := d.logout(ctx); err != nil {
+		if err := d.endSignIn(ctx, d.az.logout); err != nil {
 			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		st, err := d.status(ctx)
@@ -668,13 +710,14 @@ func (d *daemon) stopLogin() {
 	}
 }
 
-func (d *daemon) logout(ctx context.Context) error {
+// endSignIn runs logout and ends what stood for the sign-in.
+func (d *daemon) endSignIn(ctx context.Context, logout func(context.Context) error) error {
 	d.stopLogin()
 	defer d.forget()
-	if err := d.az.logout(ctx); err != nil {
+	if err := logout(ctx); err != nil {
 		return err
 	}
-	return nil
+	return d.endMacPlaceholders()
 }
 
 func (d *daemon) kubernetesInstalled() bool {

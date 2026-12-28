@@ -1,5 +1,7 @@
 // The bar pinned on top of every page of the box. Device mode: the code
-// and Copy. Token mode: a password field and "Send to vault". Both: Cancel.
+// and Copy. Token mode: a password field and "Send to vault". Both: the host
+// of the page under the bar, since the browser shows no address, and Cancel.
+// A page can cover the bar; the window's title says where the box started.
 // Shadow DOM keeps the page's styles out and ours in.
 (function () {
   const cfg = window.__cvLogin || {};
@@ -23,11 +25,13 @@
                border:1px solid #39b26b; background:#39b26b; color:#06140c; white-space:nowrap; }
       button.q { background:transparent; color:#e8f3ec; border-color:#2a4536; }
       button[disabled] { opacity:.5; cursor:default; }
+      .site { font:600 13px ui-monospace, Menlo, monospace; white-space:nowrap; }
       .msg { color:#a9bdb1; font-size:13px; }
       .msg.err { color:#ff8a80; }
       .grow { flex:1; }
     </style>
     <div class="bar">
+      <span class="site"></span>
       ${token
         ? `<span class="lbl">${cfg.label ? "" : ""}</span>
            <input type="password" autocomplete="off" spellcheck="false" />
@@ -38,6 +42,9 @@
       <span class="grow"></span>
       <button type="button" class="q cancel">Cancel</button>
     </div>`;
+  // A long host keeps its end, which says whose it is.
+  const site = location.hostname;
+  root.querySelector(".site").textContent = site.length > 40 ? "…" + site.slice(-40) : site;
   const msg = root.querySelector(".msg");
   const say = (t, err) => { msg.textContent = t; msg.className = "msg" + (err ? " err" : ""); };
   const ask = (m) => new Promise((ok) => chrome.runtime.sendMessage(m, (r) => ok(r || { ok: false, error: "no answer" })));

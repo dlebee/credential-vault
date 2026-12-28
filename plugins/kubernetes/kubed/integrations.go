@@ -14,7 +14,8 @@ import (
 )
 
 // Calls this plugin accepts (cv/kubernetes). Provider plugins answer them
-// through the supervisor; kubeconfigs never leave the vault.
+// through the supervisor; kubeconfigs never leave the vault. A third one,
+// v1/kube-credential, is in signin.go.
 const (
 	callClusterList = "v1/cluster-list"
 	callKubeconfig  = "v1/kubeconfig"
@@ -136,7 +137,7 @@ func discover(ctx context.Context, in integrator, from string, haveID map[string
 		provs = keep
 	}
 	if len(provs) == 0 {
-		out.Notes = append(out.Notes, "No plugin in this vault lists clusters. Add Azure CLI, DigitalOcean or Linode from the catalog.")
+		out.Notes = append(out.Notes, "No plugin in this vault lists clusters. Add your cloud's plugin from the catalog.")
 		return out
 	}
 	var (

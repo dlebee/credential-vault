@@ -165,6 +165,7 @@ WKWebView *cvViewOf(NSWindow *w) {
 @implementation CVStatusTarget
 - (void)openMain:(id)sender { goOpenMain(); }
 - (void)openSettings:(id)sender { goOpenSettings(); }
+- (void)showBuddy:(id)sender { goShowBuddy(); }
 - (void)lockAll:(id)sender { goLockAll(); }
 - (void)quitApp:(id)sender { [NSApp terminate:nil]; }
 - (void)lockVault:(NSMenuItem *)sender {
@@ -295,6 +296,11 @@ static void rebuildMenu(NSString *json) {
     NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"Open" action:@selector(openMain:) keyEquivalent:@""];
     open.target = gDelegate;
     [menu addItem:open];
+    if ([root[@"showBuddy"] boolValue]) {
+        NSMenuItem *buddy = [[NSMenuItem alloc] initWithTitle:@"Show vault buddy" action:@selector(showBuddy:) keyEquivalent:@""];
+        buddy.target = gDelegate;
+        [menu addItem:buddy];
+    }
     NSMenuItem *settings = [[NSMenuItem alloc] initWithTitle:@"Settings…" action:@selector(openSettings:) keyEquivalent:@""];
     settings.target = gDelegate;
     [menu addItem:settings];

@@ -48,4 +48,30 @@ func TestWranglerVariables(t *testing.T) {
 	if err := setWrangler(env, "", ""); err != nil || value(wranglerToken) != "mine" || value(wranglerBase) != "" {
 		t.Fatalf("own token: %v %q %q", err, value(wranglerToken), value(wranglerBase))
 	}
+	// The person put a token of their own in while the switch was on: off
+	// takes the app's address away and leaves the token.
+	if err := k.SetStringValue(wranglerBase, "http://127.0.0.1:1/client/v4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setWrangler(env, "", ""); err != nil || value(wranglerToken) != "mine" || value(wranglerBase) != "" {
+		t.Fatalf("own token after on: %v %q %q", err, value(wranglerToken), value(wranglerBase))
+	}
+	// Nor is a stand-in the person runs on this computer, when the caller
+	// says which address the app had set.
+	if err := k.SetStringValue(wranglerBase, "http://127.0.0.1:8787/client/v4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setWrangler(env, "http://127.0.0.1:1/client/v4", ""); err != nil || value(wranglerBase) != "http://127.0.0.1:8787/client/v4" {
+		t.Fatalf("own local address: %v %q", err, value(wranglerBase))
+	}
+	if err := setWrangler(env, "http://127.0.0.1:8787/client/v4", ""); err != nil || value(wranglerBase) != "" {
+		t.Fatalf("the app's address, named: %v %q", err, value(wranglerBase))
+	}
+	// An address of the person's own is not touched either.
+	if err := k.SetStringValue(wranglerBase, "https://api.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setWrangler(env, "", ""); err != nil || value(wranglerBase) != "https://api.example.com" {
+		t.Fatalf("own address: %v %q", err, value(wranglerBase))
+	}
 }

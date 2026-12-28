@@ -15,6 +15,8 @@ const (
 	tokenAZ    = "az"
 	pushDenied = "denied"
 	pushAllow  = "allowed"
+	// customName is the label of a host that is not a built-in service.
+	customName = "Custom"
 )
 
 // Host is one git host this vault serves.
@@ -77,8 +79,21 @@ func (h Host) covers(host string) bool {
 	return false
 }
 
+// lookupHost finds the row for a host. A row that names the host exactly
+// decides before any *.domain row, wherever it is in the list, so its
+// off and push switches and its token are the ones used.
 func lookupHost(hosts []Host, name string) (Host, bool) {
 	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return Host{}, false
+	}
+	for _, h := range hosts {
+		for _, p := range h.Patterns {
+			if strings.ToLower(strings.TrimSpace(p)) == name {
+				return h, true
+			}
+		}
+	}
 	for _, h := range hosts {
 		if h.covers(name) {
 			return h, true
@@ -118,7 +133,7 @@ func presetFor(pattern string) (id, name, token string) {
 		if id == "" || id[0] < 'a' || id[0] > 'z' {
 			id = "h-" + id
 		}
-		return id, "Custom", tokenAuto
+		return id, customName, tokenAuto
 	}
 }
 

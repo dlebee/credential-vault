@@ -10,20 +10,20 @@ A provider (shown in the app as a **plugin**) handles one kind of credential. Th
 Each provider lives in `src/providers/<name>/` and has:
 
 - **guest part:** installs its tools in the vault, holds the credential, and serves requests;
-- **host part (optional):** the stand-in the user's own tools see;
-- **policy:** which requests count as read, write or secret-reading, for step-up approvals;
-- **deny list:** commands that would print a raw secret and are always refused.
+- **host part (optional):** the stand-in the user's own tools see.
+
+Requests are not sorted into reads, writes and secret reads, and no command is refused for what it prints: inside the window the sign-in can do what its account allows ([known-risks R2, R21](known-risks.md)).
 
 ## First providers
 
 | Provider | Inside the vault | What the host sees | Notes |
 |---|---|---|---|
-| `kube-context` | Real kubeconfigs and their auth plugins (for example kubelogin), plus a reverse proxy that supports upgrades | A kubeconfig per context: `server: http://127.0.0.1:<port>/clusters/<name>`, no credentials | The proxy adds fresh tokens, checks upstream TLS, supports exec/attach/port-forward (SPDY and WebSocket), `logs -f` and watch, and drops incoming `Authorization` and `Impersonate-*` headers |
+| `kube-context` | Real kubeconfigs, one stored per context. The plugin runs no sign-in command itself: a kubeconfig's `exec` entry is handed, as data, to the plugin in the vault that signs in for that cloud (Azure CLI for `kubelogin get-token` and an AKS address, run with arguments it builds itself), and a sign-in command no plugin in the vault claims is refused at import. Importing a kubeconfig stores the contexts the vault can use and lists the others with the reason. A kubeconfig with `insecure-skip-tls-verify: true` is used only after its address was approved in a prompt that says the server's certificate is not checked; when the address is already allowed and nothing can ask, the cluster is not added. Plus a reverse proxy that supports upgrades | A kubeconfig per context: `server: http://127.0.0.1:<port>/clusters/<name>`, no credentials | The proxy adds fresh tokens, checks upstream TLS, supports exec/attach/port-forward (SPDY and WebSocket), `logs -f` and watch, and drops incoming `Authorization` and `Impersonate-*` headers. It passes on only the methods the Kubernetes API uses, joins an upgrade only after the cluster answers 101, and does not pass back a redirect that leaves the cluster or an answer that holds the token it added (headers, and uncompressed JSON or text bodies of up to 64 KiB; longer and streamed answers such as watches and logs are passed on as they come). When a kubeconfig names a certificate authority, only that authority is trusted for the cluster. A kubeconfig with `insecure-skip-tls-verify: true` is used as written: that cluster's server is not checked, and the approval for adding it starts with "Server certificate NOT checked" |
 | `azure-cli` | `az` and its login cache (device-code login done once, inside) | Your own `az` with placeholder tokens, through the vault's proxy (off by default) | The proxy adds the token only for Microsoft's own hosts, see [the plugin's README](../plugins/azure-cli/README.md#az-on-the-mac) |
 
 ## One vault, several providers
 
-Providers that depend on each other live in the **same** vault, with no bridging between vaults. For example, AKS kubeconfigs get their tokens through kubelogin, which uses the Azure CLI login. So `azure-cli` and `kube-context` go in one vault: Azure refreshes the token inside the VM, and the Mac never sees it.
+Providers that depend on each other live in the **same** vault, with no bridging between vaults. For example, AKS kubeconfigs get their tokens through kubelogin, which uses the Azure CLI login. The Kubernetes plugin asks the Azure CLI plugin for that token, and the Azure CLI plugin runs kubelogin. So `azure-cli` and `kube-context` go in one vault: the token is fetched and refreshed inside the VM, and the Mac never sees it. A vault that holds an AKS cluster without the Azure CLI plugin answers that no plugin in it can sign in for that cluster.
 
 Stand-in contexts stay in sync with the vault. When a context is added inside the vault, its `cv/<vault>/<context>` stand-in appears in `~/.kube/config`, and when one is removed, its stand-in goes too.
 
@@ -32,14 +32,14 @@ Stand-in contexts stay in sync with the vault. When a context is added inside th
 | Plugin | Tools installed in the vault (runtimes) | Network rules | Sign-in | Clusters |
 |---|---|---|---|---|
 | Shell | bash, coreutils, ps, which, tar, less, vi, jq (libc, shell); extra: git (git) | none | | |
-| Azure CLI | az 2.94.1 (RPM), kubelogin 0.2.22 (libc, python, certs) | login.microsoftonline.com, management.azure.com, graph.microsoft.com | `az login --use-device-code` from its tab | AKS in every subscription |
+| Azure CLI | az 2.94.1 (RPM), kubelogin 0.2.22 (libc, shell, python, certs) | login.microsoftonline.com, management.azure.com, graph.microsoft.com | `az login --use-device-code` from its tab | AKS in every subscription |
 | Kubernetes | kubectl 1.38.0 (certs) | each cluster's exact address, approved with Touch ID | from the cloud plugins, or an imported kubeconfig | Add clusters picker, Import, Remove |
 | GitHub CLI | gh 2.108.0 (certs) | github.com, api.github.com | device code from its tab | |
 | Git | nothing | the hosts of each git host entry (GitHub, GitLab, Bitbucket, Azure DevOps or a custom pattern) | SSH keys made in the vault; HTTPS token from GitHub CLI's sign-in (GitHub) or `cv-git-token <key>` in the Shell | |
 | DigitalOcean | doctl 2.19.0 (certs) | api.digitalocean.com | `doctl auth init` in the vault's Shell (add the Shell plugin) | DOKS |
-| Linode | linode-cli 5.71.0, 20 hashed wheels (libc, python, certs) | api.linode.com | `linode-cli configure --token` in the vault's Shell (no device code; add the Shell plugin) | LKE |
+| Linode | linode-cli 5.71.0, 20 hashed wheels (libc, python, certs) | api.linode.com | an API token typed into the app's own prompt from its tab (no device code) | LKE |
 
-**Linode.** Its tab shows the account (`linode-cli account view`) or the instructions above. The cluster picker lists LKE clusters with `linode-cli lke clusters-list`; adding one runs `linode-cli lke kubeconfig-view <id>`, `base64 -d` and a `kubectl` merge into `/root/.kube/config`, all inside the vault in one script, so the kubeconfig (it holds the cluster's token) never reaches the output. LKE API servers are `<id>.<region>.linodelke.net`, two labels under the domain, so a wildcard would cover every customer's cluster: each cluster's exact host is approved with Touch ID instead. Commands that print a credential are refused for the app: `lke kubeconfig-view`, `get-kubeconfig`, `profile token-create`, `account client-create` and `client-reset-secret`, `object-storage keys-create`, `profile tfa-enable`, database `*-creds*`/`*credentials*` commands, and `configure` (interactive: use the shell).
+**Linode.** Its tab shows the account (`linode-cli account view`) or a **Sign in with a token…** button: the app asks for the token in its own prompt and hands it to the plugin's daemon in the vault, which stores it for `linode-cli`; the tab's page never sees it. The Kubernetes plugin's cluster picker gets the LKE clusters from the Linode daemon (`v1/cluster-list`), and adding one asks that daemon for the cluster's kubeconfig (`v1/kubeconfig`, from `linode-cli lke kubeconfig-view <id>`): a call between the two plugins inside the vault, declared in both manifests, so the kubeconfig (it holds the cluster's token) never reaches the Mac. The Kubernetes plugin stores it like any other cluster. A token without the `lke` scope signs in for everything else and lists no clusters. LKE API servers are `<id>.<region>.linodelke.net`, two labels under the domain, so a wildcard would cover every customer's cluster: each cluster's exact host is approved with Touch ID instead. The app runs only the commands its tab needs; nothing on the Mac can send others to `linode-cli`.
 
 **Removing a cluster** deletes its context (and its cluster and user entries when nothing else uses them) and drops its approved address when no other cluster in the kubeconfig uses that address.
 

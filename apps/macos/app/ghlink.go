@@ -10,9 +10,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/engine"
 )
@@ -21,11 +24,15 @@ import (
 // GitHub CLI plugin, ~/.config/gh (gh's own folder) is a link to a folder
 // the app owns, <root>/gh-link/config:
 //
-//   - hosts.yml links to the vault's export: the login and the placeholder
-//     token cv-vault-placeholder. The real token never leaves the vault.
+//   - hosts.yml names the vault's login and the placeholder token
+//     cv-vault-placeholder. The real token never leaves the vault.
 //   - config.yml is a copy of the user's config.yml with http_unix_socket
 //     added, so gh sends every request to the vault's proxy, which swaps
 //     the placeholder for the token.
+//
+// The app writes both itself. From the plugin's export it takes the login
+// name only, and only when it has the form of a GitHub login: no text of
+// the plugin's reaches a file gh reads.
 //
 // The user's folder is renamed to ~/.config/gh.credential-vault-original
 // and never opened for writing; a copy of it is kept in
@@ -179,10 +186,11 @@ func (g *ghLinker) linked() bool {
 
 func (g *ghLinker) link(vault string) error {
 	exp := g.export(vault)
-	sockLine, err := socketLine(filepath.Join(exp, "config.yml"))
+	sockLine, err := socketLine(g.root, vault)
 	if err != nil {
 		return err
 	}
+	hosts := ghHosts(ghLoginOf(filepath.Join(exp, "hosts.yml"), vault))
 	if !g.linked() {
 		if err := g.moveAside(); err != nil {
 			return err
@@ -200,7 +208,7 @@ func (g *ghLinker) link(vault string) error {
 	if err := writeIfChanged(filepath.Join(g.linkDir(), "config.yml"), cfg); err != nil {
 		return err
 	}
-	if err := relink(filepath.Join(g.linkDir(), "hosts.yml"), filepath.Join(exp, "hosts.yml")); err != nil {
+	if err := writeIfChanged(filepath.Join(g.linkDir(), "hosts.yml"), hosts); err != nil {
 		return err
 	}
 	if g.linked() {
@@ -266,18 +274,58 @@ func (g *ghLinker) unlink() error {
 	return os.Rename(g.aside(), g.ghDir)
 }
 
-// socketLine is the http_unix_socket line of the vault's exported config.
-func socketLine(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	for _, l := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(l, "http_unix_socket:") {
-			return l, nil
+// socketLine is the http_unix_socket line for vault: the GitHub CLI plugin's
+// api socket, at the path the app itself opened it. Nothing in it comes from
+// the plugin.
+func socketLine(root, vault string) (string, error) {
+	sock := filepath.ToSlash(filepath.Join(root, "sockets", vault, "github-cli", "api.sock"))
+	for _, r := range sock {
+		// One line of YAML, whatever the folder or the vault is called.
+		if r < 0x20 || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 || r == utf8.RuneError {
+			return "", fmt.Errorf("vault %s: the path of its socket for gh cannot be written in gh's config", strconv.Quote(vault))
 		}
 	}
-	return "", fmt.Errorf("%s has no http_unix_socket", path)
+	sock = strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(sock)
+	return `http_unix_socket: "` + sock + `"`, nil
+}
+
+// ghLogin is the form of a GitHub login: safe in YAML as it is.
+var ghLogin = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+
+// maxGhHosts bounds what is read of the plugin's hosts.yml.
+const maxGhHosts = 64 << 10
+
+// ghLoginOf is the login the plugin's exported hosts.yml names for
+// github.com. It is the one thing read from that file, and only a value in
+// the form of a GitHub login counts. Without one (not signed in, or a file
+// that is not the plugin's usual one) gh gets a made-up name: the vault
+// decides who gh really is, whatever this says.
+func ghLoginOf(path, vault string) string {
+	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Size() <= maxGhHosts {
+		if b, err := os.ReadFile(path); err == nil {
+			for _, l := range strings.Split(string(b), "\n") {
+				if user, ok := strings.CutPrefix(l, "    user: "); ok && ghLogin.MatchString(user) {
+					return user
+				}
+			}
+		}
+	}
+	if name := "vault-" + vault; ghLogin.MatchString(name) {
+		return name
+	}
+	return "vault"
+}
+
+// ghHosts is gh's hosts.yml for login: github.com, over https, with the
+// placeholder where gh keeps a token.
+func ghHosts(login string) []byte {
+	return []byte("github.com:\n" +
+		"    users:\n" +
+		"        " + login + ":\n" +
+		"            oauth_token: cv-vault-placeholder\n" +
+		"    oauth_token: cv-vault-placeholder\n" +
+		"    user: " + login + "\n" +
+		"    git_protocol: https\n")
 }
 
 // stripSocket drops top-level http_unix_socket lines from a gh config.
@@ -303,15 +351,6 @@ func writeIfChanged(path string, body []byte) error {
 		return err
 	}
 	return os.Rename(tmp, path)
-}
-
-// relink makes path a link to target.
-func relink(path, target string) error {
-	if t, err := os.Readlink(path); err == nil && t == target {
-		return nil
-	}
-	_ = os.Remove(path)
-	return os.Symlink(target, path)
 }
 
 // copyTree copies regular files and folders (links are copied as links).

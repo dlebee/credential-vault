@@ -27,10 +27,17 @@ import (
 // certificate authority only that az trusts, and the secret that makes the
 // vault's placeholders recognisable. Both private parts stay in the vault.
 type macIdentity struct {
-	caPEM  []byte
-	ca     *x509.Certificate
-	key    *ecdsa.PrivateKey
+	path  string // where it is kept
+	caPEM []byte
+	ca    *x509.Certificate
+	key   *ecdsa.PrivateKey
+
+	// secret signs the placeholders. A sign-out and switching az in Terminal
+	// off end it, and every placeholder made with it. The next sign-in for
+	// az on the Mac makes a new one; until then it is empty.
+	secMu  sync.Mutex
 	secret []byte
+	stale  bool // the file still has a secret that has ended
 
 	mu     sync.Mutex
 	leaves map[string]*tls.Certificate
@@ -51,6 +58,7 @@ func openMacIdentity(dir string) (*macIdentity, error) {
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		if id, err := parseMacIdentity(raw); err == nil {
+			id.path = path
 			return id, nil
 		}
 		// Unreadable or expired: a new one replaces it, and the files on
@@ -62,14 +70,65 @@ func openMacIdentity(dir string) (*macIdentity, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := writeMacIdentity(path, raw); err != nil {
+		return nil, err
+	}
+	id, err := parseMacIdentity(raw)
+	if err != nil {
+		return nil, err
+	}
+	id.path = path
+	return id, nil
+}
+
+func writeMacIdentity(path string, raw []byte) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return nil, err
+		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return nil, err
+	return os.Rename(tmp, path)
+}
+
+// save writes the identity with secret, or without one.
+func (m *macIdentity) save(secret []byte) error {
+	raw, err := encodeMacIdentity(m.ca.Raw, m.key, secret)
+	if err != nil {
+		return err
 	}
-	return parseMacIdentity(raw)
+	return writeMacIdentity(m.path, raw)
+}
+
+// needSecret makes the secret when there is none.
+func (m *macIdentity) needSecret() error {
+	m.secMu.Lock()
+	defer m.secMu.Unlock()
+	if len(m.secret) > 0 {
+		return nil
+	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return err
+	}
+	if err := m.save(secret); err != nil {
+		return err
+	}
+	m.secret, m.stale = secret, false
+	return nil
+}
+
+// endPlaceholders makes every placeholder so far worthless.
+func (m *macIdentity) endPlaceholders() error {
+	m.secMu.Lock()
+	defer m.secMu.Unlock()
+	if len(m.secret) == 0 && !m.stale {
+		return nil
+	}
+	m.secret, m.stale = nil, true
+	if err := m.save(nil); err != nil {
+		return errors.New("az on the Mac: the earlier placeholders could not be ended on the vault's disk")
+	}
+	m.stale = false
+	return nil
 }
 
 func newMacIdentity() ([]byte, error) {
@@ -96,17 +155,25 @@ func newMacIdentity() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return nil, err
-	}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
+	return encodeMacIdentity(der, key, secret)
+}
+
+// encodeMacIdentity is the identity's file.
+func encodeMacIdentity(der []byte, key *ecdsa.PrivateKey, secret []byte) ([]byte, error) {
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
 	out := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	out = append(out, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})...)
-	return append(out, pem.EncodeToMemory(&pem.Block{Type: "PLACEHOLDER SECRET", Bytes: secret})...), nil
+	if len(secret) > 0 {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "PLACEHOLDER SECRET", Bytes: secret})...)
+	}
+	return out, nil
 }
 
 func parseMacIdentity(raw []byte) (*macIdentity, error) {
@@ -134,7 +201,7 @@ func parseMacIdentity(raw []byte) (*macIdentity, error) {
 			id.secret = b.Bytes
 		}
 	}
-	if id.ca == nil || id.key == nil || len(id.secret) != 32 || !id.key.PublicKey.Equal(id.ca.PublicKey) {
+	if id.ca == nil || id.key == nil || (len(id.secret) != 0 && len(id.secret) != 32) || !id.key.PublicKey.Equal(id.ca.PublicKey) {
 		return nil, errors.New("az on the Mac: the vault's identity file is incomplete")
 	}
 	if time.Now().Add(leafLife).After(id.ca.NotAfter) {
@@ -203,8 +270,15 @@ type placeholderClaims struct {
 	Note     string `json:"cv"`
 }
 
+// sign returns "" when there is no secret: nothing is a placeholder then.
 func (m *macIdentity) sign(s string) string {
-	h := hmac.New(sha256.New, m.secret)
+	m.secMu.Lock()
+	secret := m.secret
+	m.secMu.Unlock()
+	if len(secret) == 0 {
+		return ""
+	}
+	h := hmac.New(sha256.New, secret)
 	h.Write([]byte(s))
 	return placeholderMark + base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
@@ -213,7 +287,8 @@ func (m *macIdentity) sign(s string) string {
 func (m *macIdentity) refreshPlaceholder() string { return m.sign("refresh") }
 
 func (m *macIdentity) isRefreshPlaceholder(s string) bool {
-	return hmac.Equal([]byte(s), []byte(m.refreshPlaceholder()))
+	want := m.refreshPlaceholder()
+	return want != "" && hmac.Equal([]byte(s), []byte(want))
 }
 
 // accessPlaceholder looks like an access token (az reads its claims) and
@@ -225,20 +300,34 @@ func (m *macIdentity) accessPlaceholder(c placeholderClaims) (string, error) {
 		return "", err
 	}
 	s := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(body)
-	return s + "." + m.sign(s), nil
+	sig := m.sign(s)
+	if sig == "" {
+		return "", errors.New("the vault makes no placeholders now")
+	}
+	return s + "." + sig, nil
 }
 
-var errForeignPlaceholder = errors.New("this placeholder was not made by this vault")
+var (
+	errForeignPlaceholder = errors.New("this placeholder was not made by this vault")
+	errExpiredPlaceholder = errors.New("this placeholder has expired")
+)
+
+// clockSlack is how long after its end an access placeholder still works.
+// az renews one that has less than five minutes left.
+const clockSlack = 5 * time.Minute
 
 // readPlaceholder returns an access placeholder's claims. ok is false for
 // anything that is not a placeholder at all; one this vault did not make
-// is an error.
-func (m *macIdentity) readPlaceholder(tok string) (c placeholderClaims, ok bool, err error) {
+// is an error, and so is one that had expired at now.
+func (m *macIdentity) readPlaceholder(tok string, now time.Time) (c placeholderClaims, ok bool, err error) {
 	if !strings.Contains(tok, placeholderMark) {
 		return c, false, nil
 	}
 	i := strings.LastIndexByte(tok, '.')
-	if i < 0 || !hmac.Equal([]byte(tok[i+1:]), []byte(m.sign(tok[:i]))) {
+	if i < 0 {
+		return c, true, errForeignPlaceholder
+	}
+	if want := m.sign(tok[:i]); want == "" || !hmac.Equal([]byte(tok[i+1:]), []byte(want)) {
 		return c, true, errForeignPlaceholder
 	}
 	_, body, _ := strings.Cut(tok[:i], ".")
@@ -248,6 +337,9 @@ func (m *macIdentity) readPlaceholder(tok string) (c placeholderClaims, ok bool,
 	}
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return c, true, fmt.Errorf("%w: %v", errForeignPlaceholder, err)
+	}
+	if now.After(time.Unix(c.Expires, 0).Add(clockSlack)) {
+		return c, true, errExpiredPlaceholder
 	}
 	return c, true, nil
 }

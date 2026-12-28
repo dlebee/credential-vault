@@ -38,6 +38,7 @@ func runDaemon(args []string) int {
 	printN := fs.Int("print", 0, "stdout lines to write")
 	stderrLine := fs.Bool("stderr", false, "write one stderr line")
 	noControl := fs.Bool("no-control", false, "do not listen on the control socket")
+	token := fs.String("token", "", "returned as the token of every control result")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -83,7 +84,7 @@ func runDaemon(args []string) int {
 			fmt.Fprintf(os.Stderr, "control: %v\n", err)
 			return 1
 		}
-		go acceptControl(ln, *id)
+		go acceptControl(ln, *id, *token)
 	}
 	for _, path := range channelPaths() {
 		ln, err := listenUnix(path)
@@ -135,14 +136,14 @@ func listenUnix(path string) (net.Listener, error) {
 	return net.Listen("unix", path)
 }
 
-func acceptControl(ln net.Listener, id string) {
+func acceptControl(ln net.Listener, id, token string) {
 	defer ln.Close()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		go serveControl(c, id)
+		go serveControl(c, id, token)
 	}
 }
 
@@ -160,7 +161,7 @@ func acceptEcho(ln net.Listener) {
 	}
 }
 
-func serveControl(c net.Conn, id string) {
+func serveControl(c net.Conn, id, token string) {
 	defer c.Close()
 	sc := bufio.NewScanner(c)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
@@ -182,15 +183,15 @@ func serveControl(c net.Conn, id string) {
 		if len(req.ID) == 0 {
 			continue
 		}
-		writeJSON(c, map[string]any{
-			"jsonrpc": "2.0",
-			"id":      req.ID,
-			"result": map[string]any{
-				"daemon": id,
-				"method": req.Method,
-				"pong":   true,
-			},
-		})
+		result := map[string]any{
+			"daemon": id,
+			"method": req.Method,
+			"pong":   true,
+		}
+		if token != "" {
+			result["token"] = token
+		}
+		writeJSON(c, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	}
 }
 

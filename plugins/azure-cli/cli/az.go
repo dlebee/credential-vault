@@ -137,18 +137,9 @@ func (c *azClient) version(ctx context.Context) (string, error) {
 }
 
 func (c *azClient) kubeloginVersion(ctx context.Context) string {
-	bin := c.kubeBin
-	if !c.kubeFixed {
-		// Added after the daemon started? It is in the tools folder now.
-		bin = lookTool("kubelogin", c.toolsDir)
-	}
-	if bin == "" {
+	bin, found := c.kubeloginPath()
+	if !found {
 		return ""
-	}
-	if _, err := os.Stat(bin); err != nil && !strings.Contains(bin, string(os.PathSeparator)) {
-		if _, lookErr := exec.LookPath(bin); lookErr != nil {
-			return ""
-		}
 	}
 	res, err := c.runner.Run(ctx, bin, []string{"--version"}, c.env, nil)
 	if err != nil {
@@ -229,6 +220,15 @@ func (c *azClient) logout(ctx context.Context) error {
 	_, err := c.runner.Run(ctx, c.azBin, []string{"logout"}, c.env, nil)
 	if err != nil {
 		return fmt.Errorf("az logout: %w", err)
+	}
+	return nil
+}
+
+// logoutAll signs out every account az has. az logout ends only the one of
+// the default subscription.
+func (c *azClient) logoutAll(ctx context.Context) error {
+	if _, err := c.runner.Run(ctx, c.azBin, []string{"account", "clear"}, c.env, nil); err != nil {
+		return fmt.Errorf("az account clear: %w", err)
 	}
 	return nil
 }

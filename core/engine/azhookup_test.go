@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -252,5 +253,186 @@ func TestAZMacHookupRequest(t *testing.T) {
 	}
 	if got := call(&manifest.Manifest{ID: "azure-cli", Repository: "github.com/example/az"}, "on"); !strings.Contains(got, "has no Mac hookup") {
 		t.Fatalf("unofficial %s", got)
+	}
+}
+
+// azSwitchLab is an engine with a state key, and what its plugin would call.
+func azSwitchLab(t *testing.T) (e *Engine, a azHookup, appr *stubApprover, call func(op string) string) {
+	t.Helper()
+	a = azLab(t)
+	t.Setenv("HOME", a.home)
+	appr = &stubApprover{result: biometric.Approved}
+	e = &Engine{root: filepath.Join(a.home, ".cv"), helper: a.helper, approver: appr, keys: statemac.NewEphemeral()}
+	m := &manifest.Manifest{ID: "azure-cli", Repository: manifest.OfficialRepository}
+	call = func(op string) string {
+		t.Helper()
+		r, err := protocol.NewRequest(protocol.NumberID(1), "macHookup", map[string]string{"op": op})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := e.hostMacHookup(context.Background(), "dev", "azure-cli", m, r)
+		return string(raw)
+	}
+	return e, a, appr, call
+}
+
+// A block in ~/.zshrc does not switch az in Terminal on, whoever wrote it:
+// only the approved "on" does. The block of a version that kept no record
+// reads as off and is taken out, and switching on asks as usual.
+func TestAZSwitchIsNotTheBlock(t *testing.T) {
+	e, a, appr, call := azSwitchLab(t)
+	before := "export A=1\n"
+	if err := os.WriteFile(a.profile, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// What a.on() does is what another program, or the earlier version, did.
+	if err := a.on(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(a.config, "dev"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := call("get"); !strings.Contains(got, `"state":"off"`) {
+		t.Fatalf("a block alone reads as %s", got)
+	}
+	if len(appr.reqs) != 0 {
+		t.Fatalf("get asked %+v", appr.reqs)
+	}
+	if raw, _ := os.ReadFile(a.profile); string(raw) != before {
+		t.Errorf("the leftover block stayed: %q", raw)
+	}
+	for _, p := range []string{a.link, a.config, e.azRecordPath()} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("%s is there", p)
+		}
+	}
+
+	appr.result = biometric.Cancelled
+	if got := call("on"); !strings.Contains(got, "not approved") || !strings.Contains(call("get"), `"state":"off"`) {
+		t.Fatalf("on without approval: %s", got)
+	}
+	if _, err := os.Lstat(e.azRecordPath()); err == nil {
+		t.Fatal("a record was written without approval")
+	}
+	appr.result = biometric.Approved
+	if got := call("on"); !strings.Contains(got, `"state":"on"`) || a.state() != "on" {
+		t.Fatalf("on: %s", got)
+	}
+	if len(appr.reqs) != 2 {
+		t.Fatalf("asked %d times", len(appr.reqs))
+	}
+	// On again asks nothing.
+	if got := call("on"); !strings.Contains(got, `"state":"on"`) || len(appr.reqs) != 2 {
+		t.Fatalf("on twice: %s, asked %d times", got, len(appr.reqs))
+	}
+	if got := call("off"); !strings.Contains(got, `"state":"off"`) {
+		t.Fatalf("off: %s", got)
+	}
+	if _, err := os.Lstat(e.azRecordPath()); err == nil {
+		t.Error("off left the record")
+	}
+	if raw, _ := os.ReadFile(a.profile); string(raw) != before {
+		t.Errorf("off left %q", raw)
+	}
+}
+
+// A record another program wrote, with no MAC or one it made up, reads as
+// off, and so does the app's own record under another key or with no key
+// in memory. Nothing is exported on such a record and the block is not
+// taken as proof.
+func TestAZSwitchRecordIsChecked(t *testing.T) {
+	e, a, appr, call := azSwitchLab(t)
+	if got := call("on"); !strings.Contains(got, `"state":"on"`) {
+		t.Fatalf("on: %s", got)
+	}
+	good, err := os.ReadFile(e.azRecordPath())
+	if err != nil || !strings.Contains(string(good), `"mac"`) {
+		t.Fatalf("record %q %v", good, err)
+	}
+	for name, forged := range map[string]string{
+		"no MAC":      `{"on":true}`,
+		"made-up MAC": `{"on":true,"mac":"00ff"}`,
+		"not JSON":    "on",
+	} {
+		if err := os.WriteFile(e.azRecordPath(), []byte(forged), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := call("get"); !strings.Contains(got, `"state":"off"`) {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	if got := e.keys.Refused(); len(got) != 1 || got[0] != azRecordFile {
+		t.Errorf("refused files %v", got)
+	}
+	// A refused record that says on is sealed by "Trust changed files".
+	if err := os.WriteFile(e.azRecordPath(), []byte(`{"on":true,"mac":"00ff"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := e.keys.RunAdopters()
+	if err != nil || len(files) != 1 || files[0] != azRecordFile {
+		t.Fatalf("adopt %v %v", files, err)
+	}
+	if got := call("get"); !strings.Contains(got, `"state":"on"`) {
+		t.Fatalf("after trusting: %s", got)
+	}
+
+	// The same file under another installation's key.
+	e.keys = statemac.NewEphemeral()
+	if got := call("get"); !strings.Contains(got, `"state":"off"`) {
+		t.Errorf("another key: %s", got)
+	}
+	// No key in memory: not checked, so off, and nothing is touched.
+	if err := os.WriteFile(e.azRecordPath(), good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.keys = statemac.New()
+	e.keys.SetAdopted(true)
+	if got := call("get"); !strings.Contains(got, `"state":"off"`) || a.state() != "on" {
+		t.Errorf("no key: %s, block %s", got, a.state())
+	}
+	if raw, _ := os.ReadFile(e.azRecordPath()); string(raw) != string(good) {
+		t.Errorf("the record was changed: %q", raw)
+	}
+	if len(appr.reqs) != 1 {
+		t.Errorf("asked %d times", len(appr.reqs))
+	}
+}
+
+// Switched on, with the block taken out of ~/.zshrc by hand or the app
+// moved: the record decides, and the block and the link are put back.
+func TestAZSwitchRepairsTheBlock(t *testing.T) {
+	_, a, _, call := azSwitchLab(t)
+	if got := call("on"); !strings.Contains(got, `"state":"on"`) {
+		t.Fatalf("on: %s", got)
+	}
+	if err := os.Remove(a.profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(a.link); err != nil {
+		t.Fatal(err)
+	}
+	if got := call("get"); !strings.Contains(got, `"state":"on"`) || a.state() != "on" {
+		t.Fatalf("get: %s, block %s", got, a.state())
+	}
+	if dest, err := os.Readlink(a.link); err != nil || dest != a.helper {
+		t.Errorf("link %q %v", dest, err)
+	}
+}
+
+// Off switches off even when the block was changed and cannot be taken out.
+func TestAZSwitchOffWithABrokenBlock(t *testing.T) {
+	e, a, _, call := azSwitchLab(t)
+	if got := call("on"); !strings.Contains(got, `"state":"on"`) {
+		t.Fatalf("on: %s", got)
+	}
+	raw, _ := os.ReadFile(a.profile)
+	if err := os.WriteFile(a.profile, []byte(strings.Replace(string(raw), rcEnd, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := call("off"); !strings.Contains(got, "remove its lines yourself") {
+		t.Fatalf("off: %s", got)
+	}
+	if _, err := os.Lstat(e.azRecordPath()); err == nil {
+		t.Error("the record stayed")
 	}
 }

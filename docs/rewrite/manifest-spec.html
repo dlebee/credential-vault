@@ -203,8 +203,8 @@ assets:
 <h3>Per vault, and shared</h3>
 <ul>
 <li><b>A name with <code>{{vault}}</code></b> is written by each vault's copy of the plugin, for its own vault only. Different vaults get different names, so they never overwrite each other.</li>
-<li><b>A name without <code>{{vault}}</code></b> is shared by all vaults. No single vault's copy can write it. When a per-vault file changes, our app calls plugin.wasm with <code>merge</code> and hands it the plugin's own per-vault files (already on your disk, no secrets in them). The plugin returns the shared file, and our app writes it. Our app moves files; the plugin knows how to merge a kubeconfig.</li>
-<li>A locked vault's file stays in the merge; its contexts are refused until the vault is unlocked.</li>
+<li><b>A name without <code>{{vault}}</code></b> is shared by all vaults. No single vault's copy can write it. When a per-vault file changes, our app calls plugin.wasm with <code>merge</code> and hands it the plugin's own per-vault files (already on your disk, no secrets in them). The plugin returns the shared file, and our app writes it. Two shared files are written by our app itself, without <code>merge</code>: the shared kubeconfig and Git's shared file.</li>
+<li>A locked vault's contexts are left out of the shared kubeconfig until the vault is unlocked.</li>
 </ul>
 <div class="codebox">
 <div class="bar"><span>One line in ~/.zshrc, as today</span><button data-copy="kcfg">Copy</button></div>
@@ -597,7 +597,7 @@ git.example.com:443</pre></div>
 <tr><td><code>ui</code></td><td>app → plugin</td><td>tab opened, button, form, or a daemon notification</td><td>return the View with the cluster list</td></tr>
 <tr><td><code>daemon</code></td><td>plugin → app</td><td>talk to one of its daemons</td><td><code>listContexts</code> on kubed</td></tr>
 <tr><td><code>export</code></td><td>plugin → app</td><td>it has a per-vault file for you (a name from <code>exports</code> with <code>{{vault}}</code>)</td><td>write kube/prod.config</td></tr>
-<tr><td><code>merge</code></td><td>app → plugin</td><td>a per-vault file changed and a shared export exists</td><td>build kube/config from every vault's file</td></tr>
+<tr><td><code>merge</code></td><td>app → plugin</td><td>a per-vault file changed and a shared export exists</td><td>build the shared file from every vault's file (not for the shared kubeconfig and Git's shared file, which our app writes)</td></tr>
 <tr><td><code>askHost</code></td><td>plugin → app</td><td>it needs a new internet host (only with <code>networkRules.dynamic</code>)</td><td>allow aks-prod's address, with Touch ID</td></tr>
 <tr><td><code>addTool</code></td><td>plugin → app</td><td>the tab asks to add one of the plugin's optional tools</td><td>install kubelogin, with Touch ID</td></tr>
 <tr><td><code>askSecret</code></td><td>plugin → app</td><td>it needs a secret typed by you, such as an API token. Our app draws a native secure prompt (not the web view) naming the plugin, the vault and why, then writes what you typed into a new pipe to the named daemon and channel inside the vault. plugin.wasm gets back only <code>delivered</code> or <code>cancelled</code>, never the value. An optional <code>url</code> (https) names the page where the secret is made. With <code>"box": true</code> the app skips the prompt and opens that page in the throwaway login box instead, and answers <code>opened</code> (or <code>unavailable</code> when the box is not installed; ask first with the <code>loginBox</code> request, which answers <code>{"available": true|false}</code>). The token pasted in the box is sealed to a one-use key of the vault's agent and opened only inside the vault, which writes it to the named channel; the daemon goes on from there.</td><td>Linode asks for an API token; it goes to the <code>cli</code> daemon, which runs <code>linode-cli configure</code></td></tr>

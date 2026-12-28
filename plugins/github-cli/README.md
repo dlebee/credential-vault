@@ -26,14 +26,16 @@ Signed in: accounts table (login, scopes, active), scope badges for the active a
 
 Plain `gh` in a Mac terminal uses an open vault's sign-in, and the Mac's own `gh` login when no vault with GitHub CLI is open. Nothing to set up.
 
-While exactly one open vault has this plugin, the app (`apps/macos/app/ghlink.go`) makes `~/.config/gh` a link to `<root>/gh-link/config`. There, `hosts.yml` links to the vault's export below, and `config.yml` is a copy of the user's `config.yml` with `http_unix_socket` added. The user's folder is renamed to `~/.config/gh.credential-vault-original` and never opened for writing; a copy is kept in `<root>/gh-link/backup`. On lock, with two such vaults open, at app quit, or at the next start after a crash, the app removes only its own link and renames the folder back. It checks every 2 seconds. A `~/.config/gh` that is a link of the user's or a file, or an aside folder that already exists, is left alone (logged). While linked, what gh saves (`gh config set`, `gh auth login`) lands in the app's folder, not the user's.
+While exactly one open vault has this plugin, the app (`apps/macos/app/ghlink.go`) makes `~/.config/gh` a link to `<root>/gh-link/config`. The app writes both files there itself: `config.yml` is a copy of the user's `config.yml` with `http_unix_socket` added, naming the socket the app opened (`<root>/sockets/<vault>/github-cli/api.sock`), and `hosts.yml` names github.com, the login and the placeholder token. From the export below the app takes two things only: whether `config.yml` has content (the switch), and the login in `hosts.yml` when it has the form of a GitHub login (otherwise `vault-<vault>`). No other text of the plugin's reaches a file gh reads. The user's folder is renamed to `~/.config/gh.credential-vault-original` and never opened for writing; a copy is kept in `<root>/gh-link/backup`. On lock, with two such vaults open, at app quit, or at the next start after a crash, the app removes only its own link and renames the folder back. It checks every 2 seconds. A `~/.config/gh` that is a link of the user's or a file, or an aside folder that already exists, is left alone (logged). While linked, what gh saves (`gh config set`, `gh auth login`) lands in the app's folder, not the user's.
 
 The export holds two files the plugin writes:
 
 - `config.yml`: `http_unix_socket` names the `api` channel's socket (`<root>/sockets/<vault>/github-cli/api.sock`, 0600), `git_protocol: https`.
 - `hosts.yml`: the active login and the placeholder token `cv-vault-placeholder`.
 
-gh sends every API call as plain HTTP over that socket, with the real host in `Host`. The daemon's proxy (`cli/apiproxy.go`) accepts only `api.github.com`, `github.com` and `uploads.github.com` (403 otherwise). It drops the incoming `Authorization`, `Cookie`, proxy and forwarding headers, adds `token <vault token>` read with `gh auth token` (cached a minute, cleared on sign-in, switch and sign-out), and forwards over HTTPS through the vault's egress. It strips `Set-Cookie` from answers. With no sign-in it answers 401 naming the vault.
+gh sends every API call as plain HTTP over that socket, with the real host in `Host`. The daemon's proxy (`cli/apiproxy.go`) accepts only `api.github.com`, `github.com` and `uploads.github.com` (403 otherwise). It drops the incoming `Authorization`, `Cookie`, proxy and forwarding headers, adds `token <vault token>` read with `gh auth token` (cached a minute, cleared on sign-in, switch and sign-out; a token that was being read while one of these ran is read again, not used), and forwards over HTTPS through the vault's egress. It strips `Set-Cookie` from answers. With no sign-in it answers 401 naming the vault.
+
+The token is kept from coming back. Only `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` are sent on; any other method (`TRACE`, `CONNECT`, ...) gets 405 before the token is read. An answer that holds the token the proxy added does not reach the Mac: in any header, including an early (1xx) answer's, which is left out. Bodies are read too: the proxy drops the caller's `Accept-Encoding`, the vault's transport asks for gzip and undoes it, and every body that is not an upgraded connection is searched as it passes. Nothing is held back except bytes that could be the start of the token, so logs and downloads stream as before. A small text or JSON answer (at most 64 KiB, of a known length) that holds the token is refused whole with 502; in any other body the answer breaks off before the token (the connection is cut, so the client sees a failed transfer). A trailer that holds it is dropped. A small text answer in a compression other than gzip is refused with 502, since it cannot be read. Answers that were gzip upstream arrive plain, without `Content-Length`.
 
 The channel is `http: true`. A lock keeps it bound, so gh prints `vault <name> is locked` (503) at once. Destroy and remove stop it. After the app restarts, a locked vault has no socket until it is first unlocked, so gh reports the missing socket.
 
@@ -41,7 +43,7 @@ Limits:
 
 - `gh repo clone`, `gh pr checkout` and pushes run git, and `gh auth git-credential` hands git the placeholder. They work when the same vault's Git plugin serves `github.com`, because its proxy replaces credentials too.
 - `gh auth login`, `logout` and `refresh` on the Mac only rewrite the exported files. Sign in from the tab.
-- Any program running as the user can use the socket while the vault is open. That is the same as the git and kubectl channels: the unlock window is the consent.
+- Any program running as the user can use the socket while the vault is open and the switch is on. That is the same as the git and kubectl channels: the unlock window is the consent.
 - `gh auth status` shows the placeholder's account. The scopes come from GitHub's `X-OAuth-Scopes`, through the proxy.
 
 `itest/vm` `TestHostGhThroughVault` proves it in a real vault with the Mac's own gh: signed out (the proxy's 401), a made-up token (GitHub's own "Bad credentials", so the call left the vault with the vault's token), locked (503 in under 100 ms), then unlocked again.
@@ -55,6 +57,7 @@ Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
 | `status` | none | `{signedIn, active, accounts:[{login, host, active, scopes}], login:{state, code?, url?, error?}}` |
 | `login` | none | `{login:{state, code, url}}` — starts the device flow if idle |
 | `loginCancel` | none | `{ok:true}` |
+| `macSwitch` | `{on}` | `{on}`: whether the `api` channel serves gh on the Mac |
 | `switch` | `{user, host?}` | status after `gh auth switch` |
 | `logout` | `{user?, host?}` | status after `gh auth logout` |
 | `cv/git/v1/git-hosts` | — | `{signedIn, account, hosts}` |
@@ -130,4 +133,6 @@ go test -race -count=1 -tags fakes ./...
 - gh 2.108 may ask about expiring tokens on a TTY. The daemon uses `--with-token` and `GH_PROMPT_DISABLED=1`.
 - The plugin asks for runtime `certs`. Check: `["gh","--version"]`. A headless arm64 vault printed `gh version 2.108.0`.
 
-**gh in Terminal switch.** The tab's `gh-on-mac` switch (on by default, kept per vault in the plugin store) decides whether gh on the Mac follows this vault. Off writes empty `gh/<vault>/config.yml` and `hosts.yml`; the app's gh link only follows a vault whose exported `config.yml` has content, so gh stays on the user's own login.
+**gh in Terminal switch.** The tab's `gh-on-mac` switch (on by default, kept per vault in the plugin store) decides whether gh on the Mac follows this vault. Off writes empty `gh/<vault>/config.yml` and `hosts.yml`; the app's gh link only follows a vault whose exported `config.yml` has content, so gh stays on the user's own login. Off also closes the `api` channel for every program: the plugin tells the daemon the state (`macSwitch`) at the start, whenever the tab is read and at each change, and the proxy answers 403 while it is off, before a token is read. Git keeps the sign-in, and so does the tab.
+
+A daemon that has not been told serves nothing. A request waits up to 10 seconds for the word, which covers the moment after an unlock. The state is kept next to the control socket (`cli/switch.go`), in memory, so a daemon that is started again while the vault is open knows it, and a lock forgets it. A setting that cannot be read counts as off.

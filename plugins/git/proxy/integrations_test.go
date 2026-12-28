@@ -216,6 +216,9 @@ func TestHostTokenFallbacks(t *testing.T) {
 		t.Fatalf("unserved host: %v", err)
 	}
 	gl, _ := hostFromPattern("gitlab.com")
+	if err := cfg.store.setHosts([]Host{gl}); err != nil {
+		t.Fatal(err)
+	}
 	cfg.store.setPending("gitlab")
 	if err := cfg.store.pasteToken("gitlab", "glpat-lab"); err != nil {
 		t.Fatal(err)

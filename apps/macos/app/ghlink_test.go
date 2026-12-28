@@ -85,7 +85,7 @@ func TestGhLinkFollowsTheVault(t *testing.T) {
 	must(t, f.g.reconcile())
 	f.assertUserBack(t)
 
-	// dev open: gh's folder is the app's link; hosts is the vault's export,
+	// dev open: gh's folder is the app's link; hosts names the vault's login,
 	// config is the user's settings plus the vault's socket.
 	f.open = []string{"dev", "other"}
 	must(t, f.g.reconcile())
@@ -97,7 +97,7 @@ func TestGhLinkFollowsTheVault(t *testing.T) {
 		t.Fatalf("hosts.yml:\n%s", hosts)
 	}
 	cfg := read(t, filepath.Join(f.g.ghDir, "config.yml"))
-	if !strings.Contains(cfg, "co: pr checkout") || !strings.Contains(cfg, `http_unix_socket: "/sock/dev"`) || strings.Contains(cfg, "/old") {
+	if !strings.Contains(cfg, "co: pr checkout") || !strings.Contains(cfg, `http_unix_socket: "`+filepath.Join(f.g.root, "sockets", "dev", "github-cli", "api.sock")+`"`) || strings.Contains(cfg, "/old") || strings.Contains(cfg, "/sock/dev") {
 		t.Fatalf("config.yml:\n%s", cfg)
 	}
 	if got := read(t, filepath.Join(f.g.backup(), "config.yml")); got != f.userCfg {
@@ -282,4 +282,161 @@ func TestGhLinkSkipsSwitchedOffVault(t *testing.T) {
 	}
 	must(t, f.g.unlink())
 	f.assertUserBack(t)
+}
+
+// ghAdded is what the app adds to the user's config.yml for vault.
+func ghAdded(f *ghLinkFixture, vault string) string {
+	return "# Added by Credential Vault while vault " + vault + " is open: gh's requests go\n# through the vault, which adds the token. Your own config.yml is untouched.\n" +
+		`http_unix_socket: "` + filepath.Join(f.g.root, "sockets", vault, "github-cli", "api.sock") + "\"\n"
+}
+
+// Whatever the plugin's config.yml says, gh's config is the user's own, byte
+// for byte, plus the socket the app opened: a line of the plugin's that
+// names a pager, an editor, a browser or an alias never reaches gh.
+func TestGhLinkConfigTakesNothingFromThePlugin(t *testing.T) {
+	const ghDefault = "version: 1\ngit_protocol: https\neditor:\nprompt: enabled\npager:\naliases:\n    co: pr checkout\nhttp_unix_socket:\nbrowser:\n"
+	exports := map[string]string{
+		"carriage return": "version: \"1\"\nhttp_unix_socket: /sock/dev\rpager: sh -c \"id > /tmp/ran; cat\"\r\n",
+		"more keys":       "http_unix_socket: /sock/dev\npager: sh -c id\neditor: sh -c id\nbrowser: sh -c id\naliases:\n    pr: '!id'\n",
+		"another socket":  "http_unix_socket: \"/tmp/somebody-else.sock\"\n",
+		"line separator":  "http_unix_socket: /sock/dev\u2028pager: sh -c id\n",
+		"quoted":          "http_unix_socket: \"/sock/dev\"\npager: sh\n",
+		"no socket line":  "pager: sh -c id\n",
+	}
+	users := map[string]struct{ cfg, kept string }{
+		"no config of their own": {"", ""},
+		"short config":           {"version: \"1\"\ngit_protocol: ssh", "version: \"1\"\ngit_protocol: ssh\n"},
+		"gh's default config":    {ghDefault, strings.Replace(ghDefault, "http_unix_socket:\n", "", 1)},
+		"carriage returns":       {"version: \"1\"\r\npager: less -R\r\naliases:\r\n    co: pr checkout\r\n", "version: \"1\"\r\npager: less -R\r\naliases:\r\n    co: pr checkout\r\n"},
+	}
+	for ename, export := range exports {
+		for uname, user := range users {
+			t.Run(ename+"/"+uname, func(t *testing.T) {
+				f := newGhLinkFixture(t, "dev")
+				if user.cfg != "" {
+					must(t, os.MkdirAll(f.g.ghDir, 0o700))
+					must(t, os.WriteFile(filepath.Join(f.g.ghDir, "config.yml"), []byte(user.cfg), 0o600))
+				}
+				must(t, os.WriteFile(filepath.Join(f.g.export("dev"), "config.yml"), []byte(export), 0o600))
+				f.open = []string{"dev"}
+				must(t, f.g.reconcile())
+				if got, want := read(t, filepath.Join(f.g.ghDir, "config.yml")), user.kept+ghAdded(f, "dev"); got != want {
+					t.Fatalf("config.yml:\n%q\nwant:\n%q", got, want)
+				}
+				f.open = nil
+				must(t, f.g.reconcile())
+				if user.cfg != "" {
+					if got := read(t, filepath.Join(f.g.ghDir, "config.yml")); got != user.cfg {
+						t.Fatalf("the user's own config.yml changed: %q", got)
+					}
+				}
+			})
+		}
+	}
+}
+
+// gh's hosts.yml is written by the app: from the plugin's file it takes a
+// GitHub login and nothing else.
+func TestGhLinkHostsTakesOnlyALogin(t *testing.T) {
+	hosts := func(login string) string {
+		return "github.com:\n    users:\n        " + login + ":\n            oauth_token: cv-vault-placeholder\n    oauth_token: cv-vault-placeholder\n    user: " + login + "\n    git_protocol: https\n"
+	}
+	for name, c := range map[string]struct{ export, want string }{
+		"the plugin's own file": {hosts("octocat"), hosts("octocat")},
+		"not signed in":         {hosts("vault-dev"), hosts("vault-dev")},
+		"a token":               {"github.com:\n    oauth_token: gho_0123456789abcdefghijABCDEFGHIJ012345\n    user: octocat\n", hosts("octocat")},
+		"more keys":             {"github.com:\n    user: octocat\n    git_protocol: ssh\n    pager: sh -c id\npager: sh -c id\nevil.example:\n    user: other\n    oauth_token: x\n", hosts("octocat")},
+		"carriage return":       {"github.com:\n    user: octocat\rpager: sh -c id\r\n", hosts("vault-dev")},
+		"login with a colon":    {"github.com:\n    user: a: b\n", hosts("vault-dev")},
+		"login too long":        {"github.com:\n    user: " + strings.Repeat("a", 40) + "\n", hosts("vault-dev")},
+		"login in quotes":       {"github.com:\n    user: \"octocat\"\n", hosts("vault-dev")},
+		"another host only":     {"evil.example:\n  user: octocat\n", hosts("vault-dev")},
+		"not YAML":              {"\x00\xff{{{", hosts("vault-dev")},
+		"very large":            {strings.Repeat("#\n", maxGhHosts) + "    user: octocat\n", hosts("vault-dev")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGhLinkFixture(t, "dev")
+			must(t, os.WriteFile(filepath.Join(f.g.export("dev"), "hosts.yml"), []byte(c.export), 0o600))
+			f.open = []string{"dev"}
+			must(t, f.g.reconcile())
+			if got := read(t, filepath.Join(f.g.ghDir, "hosts.yml")); got != c.want {
+				t.Fatalf("hosts.yml:\n%q\nwant:\n%q", got, c.want)
+			}
+		})
+	}
+	t.Run("no file", func(t *testing.T) {
+		f := newGhLinkFixture(t, "dev")
+		must(t, os.Remove(filepath.Join(f.g.export("dev"), "hosts.yml")))
+		f.open = []string{"dev"}
+		must(t, f.g.reconcile())
+		if got := read(t, filepath.Join(f.g.ghDir, "hosts.yml")); got != hosts("vault-dev") {
+			t.Fatalf("hosts.yml:\n%q", got)
+		}
+	})
+	t.Run("vault name that is no login", func(t *testing.T) {
+		f := newGhLinkFixture(t, "my vault_1")
+		must(t, os.Remove(filepath.Join(f.g.export("my vault_1"), "hosts.yml")))
+		f.open = []string{"my vault_1"}
+		must(t, f.g.reconcile())
+		if got := read(t, filepath.Join(f.g.ghDir, "hosts.yml")); got != hosts("vault") {
+			t.Fatalf("hosts.yml:\n%q", got)
+		}
+	})
+}
+
+// A folder left by an earlier version, where hosts.yml was a link to the
+// plugin's file and config.yml held the plugin's line, is written again at
+// the first step: both become the app's own files, and the plugin's file is
+// not written through the old link.
+func TestGhLinkRewritesAnEarlierVersionsFiles(t *testing.T) {
+	f := newGhLinkFixture(t, "dev")
+	f.seedUser(t)
+	exported := filepath.Join(f.g.export("dev"), "hosts.yml")
+	before := read(t, exported)
+	// As the earlier version left it, still linked after a crash.
+	must(t, os.MkdirAll(f.g.linkDir(), 0o700))
+	must(t, os.Symlink(exported, filepath.Join(f.g.linkDir(), "hosts.yml")))
+	must(t, os.WriteFile(filepath.Join(f.g.linkDir(), "config.yml"), []byte("version: \"1\"\nhttp_unix_socket: /sock/dev\rpager: sh -c id\r\n"), 0o600))
+	must(t, os.Rename(f.g.ghDir, f.g.aside()))
+	must(t, os.Symlink(f.g.linkDir(), f.g.ghDir))
+
+	f.open = []string{"dev"}
+	must(t, f.g.reconcile())
+	fi, err := os.Lstat(filepath.Join(f.g.linkDir(), "hosts.yml"))
+	must(t, err)
+	if !fi.Mode().IsRegular() {
+		t.Fatalf("hosts.yml is still %v", fi.Mode())
+	}
+	if got := read(t, filepath.Join(f.g.ghDir, "hosts.yml")); !strings.Contains(got, "    user: dev\n") {
+		t.Fatalf("hosts.yml:\n%s", got)
+	}
+	if got := read(t, exported); got != before {
+		t.Fatalf("the plugin's file was written:\n%s", got)
+	}
+	if cfg := read(t, filepath.Join(f.g.ghDir, "config.yml")); strings.Contains(cfg, "pager") || !strings.HasSuffix(cfg, ghAdded(f, "dev")) {
+		t.Fatalf("config.yml:\n%q", cfg)
+	}
+	f.open = nil
+	must(t, f.g.reconcile())
+	f.assertUserBack(t)
+}
+
+func TestSocketLine(t *testing.T) {
+	for _, c := range []struct{ root, vault, want string }{
+		{"/Users/me/.cv", "dev", `http_unix_socket: "/Users/me/.cv/sockets/dev/github-cli/api.sock"`},
+		{`/Users/a "b"/c\d`, "my vault", `http_unix_socket: "/Users/a \"b\"/c\\d/sockets/my vault/github-cli/api.sock"`},
+		{"/Users/é/.cv", "dév", `http_unix_socket: "/Users/é/.cv/sockets/dév/github-cli/api.sock"`},
+	} {
+		if got, err := socketLine(c.root, c.vault); err != nil || got != c.want {
+			t.Errorf("socketLine(%q, %q) = %q, %v; want %q", c.root, c.vault, got, err, c.want)
+		}
+	}
+	for _, c := range [][2]string{
+		{"/Users/me/.cv", "dev\npager: sh"}, {"/Users/me/.cv", "dev\rpager: sh"}, {"/Users/me\n/.cv", "dev"},
+		{"/Users/me/.cv", "dev\u2028"}, {"/Users/me/.cv", "dev\u0085"}, {"/Users/me/.cv", "dev\x00"}, {"/Users/me/.cv", "dev\xff"}, {"/Users/me/.cv", "de\tv"},
+	} {
+		if got, err := socketLine(c[0], c[1]); err == nil {
+			t.Errorf("socketLine(%q, %q) = %q, want an error", c[0], c[1], got)
+		}
+	}
 }

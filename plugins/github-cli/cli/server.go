@@ -139,6 +139,8 @@ type daemon struct {
 	conns  map[*rpcConn]struct{}
 	// apiTok caches the token the api proxy adds.
 	apiTok apiToken
+	// mac is the "gh in Terminal" switch, which the api proxy follows.
+	mac *macSwitch
 }
 
 // rpcConn serializes writes: replies and notifications share it.
@@ -195,7 +197,7 @@ func serve(ctx context.Context, cfg config) error {
 	defer ln.Close()
 	defer os.Remove(cfg.ControlSocket)
 
-	d := &daemon{cfg: cfg}
+	d := &daemon{cfg: cfg, mac: newMacSwitch(cfg.ControlSocket)}
 	d.login.changed = func() {
 		d.apiTok.forget()
 		d.notify("loginChanged")
@@ -369,11 +371,23 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 			return map[string]any{"login": st}, &rpcError{Code: codeInternal, Message: redact(err.Error())}
 		}
 		return map[string]any{"login": st}, nil
+	case "macSwitch":
+		var p struct {
+			On *bool `json:"on"`
+		}
+		if err := decodeParams(req.Params, &p); err != nil || p.On == nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "on is required"}
+		}
+		if err := d.mac.set(*p.On); err != nil {
+			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
+		}
+		return map[string]any{"on": *p.On}, nil
 	case "loginCancel":
 		cancelLogin(&d.login)
 		return map[string]any{"ok": true}, nil
 	case "switch":
 		d.apiTok.forget()
+		defer d.apiTok.forget() // a request may have read the old one while gh ran
 		var p struct {
 			User string `json:"user"`
 			Host string `json:"host"`
@@ -392,6 +406,7 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 	case "uninstall":
 		// The plugin is being removed from the vault: sign out of GitHub.
 		cancelLogin(&d.login)
+		defer d.apiTok.forget()
 		st, err := d.status(ctx)
 		if err != nil {
 			return nil, &rpcError{Code: codeInternal, Message: redact(err.Error())}
@@ -406,6 +421,7 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 		return map[string]any{"signedOut": true}, nil
 	case "logout":
 		d.apiTok.forget()
+		defer d.apiTok.forget() // as for switch
 		var p struct {
 			User string `json:"user"`
 			Host string `json:"host"`

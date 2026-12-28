@@ -498,22 +498,16 @@ func dispatch(req rpcRequest, cfg *config) (any, *rpcError) {
 		if err := decodeParams(req.Params, &params); err != nil {
 			return nil, err
 		}
-		hosts, _ := cfg.store.snapshot()
-		out := hosts[:0]
-		found := false
-		for _, h := range hosts {
-			if h.ID == params.ID {
-				found = true
-				continue
-			}
-			out = append(out, h)
+		found, err := cfg.store.removeHost(params.ID)
+		if err != nil {
+			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		if !found {
 			return nil, &rpcError{Code: codeInvalidParams, Message: "unknown host"}
 		}
-		if err := cfg.store.setHosts(out); err != nil {
-			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
-		}
+		// Nothing kept for the removed host is reused: cached sign-in
+		// answers go too.
+		cfg.providers.forget("")
 		return statusResult(cfg), nil
 	case "prepareSecret":
 		var params struct {
@@ -572,7 +566,10 @@ type publicHostView struct {
 	Token    string   `json:"token"`
 	Push     string   `json:"push"`
 	HasPaste bool     `json:"hasPaste"`
-	Off      bool     `json:"off,omitempty"`
+	// PasteAgain: the stored token could not be tied to one host and was
+	// deleted; the person sets it again.
+	PasteAgain bool `json:"pasteAgain,omitempty"`
+	Off        bool `json:"off,omitempty"`
 	// Via and Account name the plugin that signs in to this host, if any.
 	Via     string `json:"via,omitempty"`
 	Account string `json:"account,omitempty"`
@@ -618,13 +615,14 @@ func publicHosts(hosts []Host, st *store) []publicHostView {
 
 func publicHost(h Host, st *store) publicHostView {
 	return publicHostView{
-		ID:       h.ID,
-		Name:     h.Name,
-		Patterns: append([]string(nil), h.Patterns...),
-		Token:    h.Token,
-		Push:     h.Push,
-		HasPaste: st.pasted(h.ID) != "",
-		Off:      h.Off,
+		ID:         h.ID,
+		Name:       h.Name,
+		Patterns:   append([]string(nil), h.Patterns...),
+		Token:      h.Token,
+		Push:       h.Push,
+		HasPaste:   st.hasPaste(h),
+		PasteAgain: st.pasteAgain(h.ID),
+		Off:        h.Off,
 	}
 }
 

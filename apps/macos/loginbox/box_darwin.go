@@ -103,7 +103,7 @@ func (b *Box) Open(req port.Request, closed func()) error {
 	if err := req.Validate(); err != nil {
 		return err
 	}
-	return b.start(req.Title, func(scale int) string { return cmdline(req, scale) }, nil, closed)
+	return b.start(port.WindowTitle(req.URL, req.Title), func(scale int) string { return cmdline(req, scale) }, nil, closed)
 }
 
 // OpenToken closes any open box and starts a token-mode box on req.URL.
@@ -118,7 +118,7 @@ func (b *Box) OpenToken(req port.TokenRequest, sealed func([]byte) error, closed
 	if title == "" {
 		title = req.Label
 	}
-	return b.start(title+" token", func(scale int) string { return tokenCmdline(req, scale) }, sealed, closed)
+	return b.start(port.WindowTitle(req.URL, title+" token"), func(scale int) string { return tokenCmdline(req, scale) }, sealed, closed)
 }
 
 func (b *Box) start(title string, line func(scale int) string, sealed func([]byte) error, closed func()) error {
@@ -157,10 +157,6 @@ func (b *Box) start(title string, line func(scale int) string, sealed func([]byt
 	handles[s.handle] = s
 	handlesMu.Unlock()
 
-	if title == "" {
-		title = "Sign in"
-	}
-	title += " (throwaway browser)"
 	ct := C.CString(title)
 	defer C.free(unsafe.Pointer(ct))
 	ptr := machinePointer(vm)

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 )
 
@@ -79,17 +78,4 @@ func parseKubectlVersionText(s string) string {
 		}
 	}
 	return strings.TrimPrefix(s, "v")
-}
-
-func kubeloginPresent(run Runner) bool {
-	_, err := run.Look("kubelogin")
-	return err == nil
-}
-
-func kubeconfigNeedsKubelogin(k kubeFile) bool {
-	if k.Exec == nil {
-		return false
-	}
-	cmd := strings.ToLower(filepath.Base(k.Exec.Command))
-	return cmd == "kubelogin" || strings.Contains(cmd, "kubelogin")
 }

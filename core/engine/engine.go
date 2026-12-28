@@ -265,6 +265,8 @@ type pluginRun struct {
 	// rawGitExport is set when the Git plugin sent git config text, which
 	// this app refuses: that Git predates gitConfig and must be updated.
 	rawGitExport atomic.Bool
+	// az is what the app keeps for the Azure CLI plugin (azserve.go).
+	az azFollow
 }
 
 // pendingExport is a per-vault file written while plugin.wasm was inside a

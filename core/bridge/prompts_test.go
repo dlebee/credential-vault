@@ -1,9 +1,11 @@
 package bridge_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/resolver"
 	"github.com/dlebee/credential-vault/core/vaults"
@@ -304,5 +306,124 @@ func TestQuietUpdateIsOneCall(t *testing.T) {
 	stub.mu.Unlock()
 	if n != 0 {
 		t.Fatal("a written update was installed again")
+	}
+}
+
+// An update that adds no address and no tool is still shown before
+// anything is asked when it adds something else, whatever that is.
+func TestUpdateShowsEveryKindOfNew(t *testing.T) {
+	for name, c := range map[string]struct {
+		diff installer.UpdateDiff
+		key  string
+		want string
+		asks string
+	}{
+		"daemon":  {installer.UpdateDiff{NewDaemons: []string{"relay"}}, "newDaemons", `["relay"]`, "adds 1 program in the vault"},
+		"file":    {installer.UpdateDiff{NewExports: []string{"config"}}, "newExports", `["config"]`, "adds 1 file on " + device.This},
+		"channel": {installer.UpdateDiff{NewChannels: []string{"proxy/raw"}}, "newChannels", `["proxy/raw"]`, "adds 1 local port or socket"},
+		"dynamic": {installer.UpdateDiff{DynamicOn: true}, "dynamic", `true`, "may ask for more addresses later"},
+		"source": {installer.UpdateDiff{NewSources: []installer.ToolSource{{Name: "git", Source: "pin", URL: "https://files.example.com/git"}}},
+			"newSources", `[{"name":"git","source":"pin","url":"https://files.example.com/git"}]`, "gets 1 tool from another source"},
+		"channel of a new daemon": {installer.UpdateDiff{NewChannels: []string{"relay/api"}, ChannelKinds: map[string]string{"relay/api": "TCP port without TLS"}},
+			"newChannels", `["relay/api (TCP port without TLS)"]`, "adds 1 local port or socket"},
+		"opened channel": {installer.UpdateDiff{OpenedChannels: []string{"proxy/api"}, ChannelKinds: map[string]string{"proxy/api": "TCP port with TLS"}},
+			"openedChannels", `["proxy/api (TCP port with TLS)"]`, "makes 1 local port or socket easier to reach"},
+		"runtime":  {installer.UpdateDiff{NewRuntimes: []string{"python", "shell"}}, "newRuntimes", `["python","shell"]`, "adds 2 runtimes"},
+		"accepts":  {installer.UpdateDiff{NewAccepts: []string{"cv/git/v1/git-credential"}}, "newAccepts", `["cv/git/v1/git-credential"]`, "adds 1 call between plugins"},
+		"provides": {installer.UpdateDiff{NewProvides: []string{"git: cv/git/v1/git-hosts"}}, "newProvides", `["git: cv/git/v1/git-hosts"]`, "adds 1 call between plugins"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := newStub()
+			stub.installed = []installer.Record{{ID: "git", Version: "0.1.0"}}
+			stub.update = updateOf("0.2.0", nil, nil)
+			stub.update.Diff = c.diff
+			_, mem := startBridge(t, stub)
+			got := call(t, mem, "u1", "plugin.update", `{"vault":"prod","plugin":"git"}`)
+			res, _ := got["result"].(map[string]any)
+			planID, _ := res["planId"].(string)
+			if got["ok"] != true || res["updated"] != false || planID == "" {
+				t.Fatalf("first answer: %v", got)
+			}
+			if shown, _ := json.Marshal(res[c.key]); string(shown) != c.want {
+				t.Fatalf("%s = %s, want %s", c.key, shown, c.want)
+			}
+			stub.mu.Lock()
+			n := len(stub.applied)
+			stub.mu.Unlock()
+			if n != 0 {
+				t.Fatal("the update was applied before what is new was shown")
+			}
+			got = call(t, mem, "u2", "plugin.update", `{"vault":"prod","plugin":"git","planId":"`+planID+`"}`)
+			if got["ok"] != true || got["result"].(map[string]any)["updated"] != true {
+				t.Fatalf("second call: %v", got)
+			}
+			stub.mu.Lock()
+			reason := stub.installReason
+			stub.mu.Unlock()
+			if want := "Update git in vault prod. It also " + c.asks; reason != want {
+				t.Fatalf("asked %q, want %q", reason, want)
+			}
+		})
+	}
+}
+
+// A new tool is shown with where it comes from, and every name of the
+// plugin's own that the page lists is made safe to show first.
+func TestUpdateListsAreSafeToShow(t *testing.T) {
+	const flip, blank = "\u202e", "\u2800"
+	long := "https://files.example.com/" + strings.Repeat("a", 400)
+	stub := newStub()
+	stub.installed = []installer.Record{{ID: "git", Version: "0.1.0"}}
+	stub.update = updateOf("0.2.0", nil, nil)
+	stub.update.Diff = installer.UpdateDiff{
+		NewTools:       []resolver.Locked{{Name: "jq" + flip}},
+		NewToolSources: []installer.ToolSource{{Name: "jq" + flip, Source: "pin", URL: long}},
+		NewSources:     []installer.ToolSource{{Name: "git", Source: "pin" + blank, URL: "https://files.example.com/" + flip + "git"}},
+		NewDaemons:     []string{"relay" + flip},
+		NewExports:     []string{"config" + flip + "fnoc", blank},
+		NewChannels:    []string{"relay" + flip + "/api"},
+		OpenedChannels: []string{"proxy/api" + blank},
+		ChannelKinds:   map[string]string{"relay" + flip + "/api": "socket", "proxy/api" + blank: "TCP port without TLS"},
+		NewRuntimes:    []string{"shell" + flip},
+		NewAccepts:     []string{"cv/git/v1/x" + flip},
+		NewProvides:    []string{"git: cv/git/v1/y" + blank},
+	}
+	_, mem := startBridge(t, stub)
+	got := call(t, mem, "u1", "plugin.update", `{"vault":"prod","plugin":"git"}`)
+	res, _ := got["result"].(map[string]any)
+	if got["ok"] != true || res["planId"] == "" {
+		t.Fatalf("answer: %v", got)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(string(raw), flip+blank) {
+		t.Fatalf("the answer holds a character that does not show: %q", raw)
+	}
+	for key, want := range map[string]string{
+		"newTools":       `["jq<U+202E>"]`,
+		"newDaemons":     `["relay<U+202E>"]`,
+		"newExports":     `["config<U+202E>fnoc","<U+2800>"]`,
+		"newChannels":    `["relay<U+202E>/api (socket)"]`,
+		"openedChannels": `["proxy/api<U+2800> (TCP port without TLS)"]`,
+		"newRuntimes":    `["shell<U+202E>"]`,
+		"newAccepts":     `["cv/git/v1/x<U+202E>"]`,
+		"newProvides":    `["git: cv/git/v1/y<U+2800>"]`,
+		"newSources":     `[{"name":"git","source":"pin<U+2800>","url":"https://files.example.com/<U+202E>git"}]`,
+	} {
+		shown, _ := json.Marshal(res[key])
+		if s := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">").Replace(string(shown)); s != want {
+			t.Errorf("%s = %s, want %s", key, s, want)
+		}
+	}
+	from, _ := res["newToolSources"].([]any)
+	if len(from) != 1 {
+		t.Fatalf("newToolSources = %v", res["newToolSources"])
+	}
+	one, _ := from[0].(map[string]any)
+	url, _ := one["url"].(string)
+	if one["name"] != "jq<U+202E>" || one["source"] != "pin" || len([]rune(url)) != 200 || !strings.HasSuffix(url, "…") {
+		t.Fatalf("newToolSources = %v", one)
 	}
 }

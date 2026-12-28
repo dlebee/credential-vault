@@ -311,7 +311,8 @@ func (d *daemon) cancelSignIn() {
 }
 
 // signOut takes the sign-in off the vault's disk, then ends it at Cloudflare
-// as `wrangler logout` does. Cloudflare being away does not stop it.
+// as `wrangler logout` does. Cloudflare being away does not stop it. The
+// placeholder ends with the sign-in it stood for.
 func (d *daemon) signOut(ctx context.Context) error {
 	d.cancelSignIn()
 	d.loginMu.Lock()
@@ -323,12 +324,13 @@ func (d *daemon) signOut(ctx context.Context) error {
 	d.mu.Lock()
 	d.known = nil
 	d.mu.Unlock()
+	ended := d.endPlaceholder()
 	if l != nil {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		_ = d.post(ctx, revokeURL, url.Values{"client_id": {clientID}, "token_type_hint": {"refresh_token"}, "token": {l.Refresh}}, nil)
 	}
-	return nil
+	return ended
 }
 
 // check asks Cloudflare who the sign-in is and which accounts it reaches.
@@ -391,28 +393,56 @@ func (d *daemon) get(ctx context.Context, tok, path string, into any) error {
 	return nil
 }
 
-// placeholder is what wrangler gets instead of a token. It is made once per
-// vault, so only a program that can read the person's settings can use the
-// channel's sign-in.
+// The placeholder is what wrangler gets instead of a token, so only a program
+// that can read the person's settings can use the channel's sign-in. Each time
+// the person switches wrangler in Terminal on there is a new one, and a
+// sign-out ends it: a copy of an earlier one is worth nothing. As long as the
+// switch stays on it is kept, so open terminals go on working after a lock.
+
+func (d *daemon) placeholderFile() string { return filepath.Join(d.dataDir, "placeholder") }
+
+// newPlaceholder replaces the placeholder. It is on the disk before the app
+// hands it out.
+func (d *daemon) newPlaceholder() (string, error) {
+	d.holdMu.Lock()
+	defer d.holdMu.Unlock()
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	hold := placeholderMark + hex.EncodeToString(b)
+	if err := writeFile(d.placeholderFile(), []byte(hold)); err != nil {
+		return "", errDisk
+	}
+	d.hold = hold
+	return hold, nil
+}
+
+// placeholder is the one that works now, or "" when there is none.
 func (d *daemon) placeholder() (string, error) {
 	d.holdMu.Lock()
 	defer d.holdMu.Unlock()
 	if d.hold != "" {
 		return d.hold, nil
 	}
-	path := filepath.Join(d.dataDir, "placeholder")
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(d.placeholderFile())
 	if errors.Is(err, os.ErrNotExist) {
-		b := make([]byte, 32)
-		_, _ = rand.Read(b)
-		raw = []byte("cv-vault-" + hex.EncodeToString(b))
-		err = writeFile(path, raw)
+		return "", nil
 	}
 	if err != nil {
 		return "", errDisk
 	}
 	d.hold = string(raw)
 	return d.hold, nil
+}
+
+// endPlaceholder leaves the vault without one.
+func (d *daemon) endPlaceholder() error {
+	d.holdMu.Lock()
+	defer d.holdMu.Unlock()
+	if err := os.Remove(d.placeholderFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	d.hold = ""
+	return nil
 }
 
 func writeFile(path string, body []byte) error {

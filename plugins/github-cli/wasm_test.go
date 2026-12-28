@@ -3,6 +3,7 @@ package githubcli_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -132,6 +133,10 @@ type fakeHost struct {
 	lastUser string
 	store    map[string]string
 	exports  map[string]string
+	// switched is what the daemon was told about "gh in Terminal"; broken
+	// is a store that cannot be read.
+	switched []bool
+	broken   bool
 }
 
 func newFakeHost() *fakeHost {
@@ -212,6 +217,13 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			}
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if h.broken {
+				out, err := protocol.NewErrorResponse(got.ID, protocol.Error{Code: protocol.CodeInternalError, Message: "store file is too large"})
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(out)
+			}
 			result := map[string]string{}
 			switch sp.Op {
 			case protocol.StoreGet:
@@ -254,6 +266,13 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 		}
 		h.mu.Lock()
 		h.calls[params.Call.Method]++
+		if params.Call.Method == "macSwitch" {
+			var p struct {
+				On bool `json:"on"`
+			}
+			_ = json.Unmarshal(params.Call.Params, &p)
+			h.switched = append(h.switched, p.On)
+		}
 		if params.Call.Method == "switch" || params.Call.Method == "logout" {
 			var p struct {
 				User string `json:"user"`
@@ -408,5 +427,36 @@ func TestGhOnMacSwitch(t *testing.T) {
 	assertContains(t, view, `"value":true`)
 	if !strings.Contains(host.exports["gh/prod/config.yml"], "http_unix_socket") || host.store["gh-on-mac-off"] != "" {
 		t.Fatalf("on again: exports %q store %q", host.exports, host.store)
+	}
+	// The daemon hears the state at the start, at each look and at each change.
+	if got := fmt.Sprint(host.switched); got != "[true true false true]" {
+		t.Fatalf("the daemon was told %s", got)
+	}
+}
+
+// The daemon is told that gh is off from the start when the vault's setting
+// says so, or when the setting cannot be read.
+func TestGhOffAtTheStart(t *testing.T) {
+	requireWasip1(t)
+	wasm := buildPluginWasm(t)
+	for name, set := range map[string]func(*fakeHost){
+		"switched off":       func(h *fakeHost) { h.store["gh-on-mac-off"] = "1" },
+		"unreadable setting": func(h *fakeHost) { h.broken = true },
+	} {
+		host := newFakeHost()
+		host.setSignedInOne()
+		set(host)
+		p, err := wasmhost.Load(context.Background(), wasm, wasmhost.Limits{Host: host.handle})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Close() })
+		start, _ := json.Marshal(protocol.StartParams{Vault: "prod", Channels: map[string]protocol.Channel{"api": {Address: "/tmp/cv/api.sock"}}})
+		if _, err := p.Call(context.Background(), protocol.MethodStart, start); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(host.switched); got != "[false]" || host.exports["gh/prod/config.yml"] != "" {
+			t.Errorf("%s: the daemon was told %s, config.yml %q", name, got, host.exports["gh/prod/config.yml"])
+		}
 	}
 }

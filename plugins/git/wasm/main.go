@@ -64,6 +64,10 @@ type hostView struct {
 		Prefix string `json:"prefix"`
 		Host   string `json:"host"`
 	} `json:"urls"`
+
+	// PasteAgain: the proxy deleted a stored token it could not tie to
+	// one host; the person sets it again.
+	PasteAgain bool `json:"pasteAgain"`
 }
 
 type keyView struct {
@@ -657,7 +661,7 @@ func keysTab() []any {
 		})
 	}
 	out := []any{
-		map[string]any{"text": map[string]any{"value": "Keys made in this vault. The private half never leaves the vault; git on your Mac signs through the agent.", "tone": "muted"}},
+		map[string]any{"text": map[string]any{"value": "Keys made in this vault. The private half never leaves the vault; git on your Mac signs through the agent, only with the key you set to sign commits.", "tone": "muted"}},
 		map[string]any{"table": map[string]any{
 			"id": "ssh-keys",
 			"columns": []any{
@@ -755,6 +759,9 @@ func signedInWith(h hostView) string {
 	}
 	if h.HasPaste {
 		return "pasted token"
+	}
+	if h.PasteAgain {
+		return "set the token again"
 	}
 	if h.Token == "paste" {
 		return "paste a token"

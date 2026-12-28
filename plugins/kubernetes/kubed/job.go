@@ -200,6 +200,8 @@ func (d *daemon) runAdd(ids []string) {
 }
 
 func (d *daemon) runImport(content, name string) {
-	result, err := d.importKubeconfig(content, name)
+	ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
+	defer cancel()
+	result, err := d.importKubeconfig(ctx, content, name)
 	d.jobs.finish("import", result, err)
 }

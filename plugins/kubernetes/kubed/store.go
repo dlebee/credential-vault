@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,9 +24,24 @@ type clusterMeta struct {
 	Group    string `json:"group"`
 	Host     string `json:"host"`
 	Server   string `json:"server"`
-	AAD      bool   `json:"aad"`
 	SourceID string `json:"sourceId,omitempty"`
-	LastUsed string `json:"lastUsed,omitempty"`
+	// SignIn is the plugin that signs in for a cluster whose kubeconfig
+	// has an exec entry, as that plugin claimed it. SignInExec is the
+	// entry that plugin gave for kubectl in the vault's shell. A cluster
+	// stored by a version that ran the command itself has neither until a
+	// plugin claims it.
+	SignIn     string      `json:"signIn,omitempty"`
+	SignInExec *signInExec `json:"signInExec,omitempty"`
+	// Insecure says the cluster's kubeconfig has insecure-skip-tls-verify:
+	// its server's certificate is not checked. It is read from the stored
+	// kubeconfig, never taken from the caller.
+	Insecure bool `json:"insecure,omitempty"`
+	// CertUnconfirmed is set when such a cluster is stored and cleared
+	// once the person has approved its address in a prompt that said the
+	// certificate is not checked. Until then kubed sends it nothing. A
+	// cluster stored before this was recorded does not have it.
+	CertUnconfirmed bool   `json:"certUnconfirmed,omitempty"`
+	LastUsed        string `json:"lastUsed,omitempty"`
 }
 
 type store struct {
@@ -78,7 +95,13 @@ func (s *store) load() error {
 		return fmt.Errorf("clusters.json: %w", err)
 	}
 	s.meta = doc.Clusters
-	for _, c := range s.meta {
+	for i, c := range s.meta {
+		// A cluster stored before this was recorded gets it from its file.
+		if raw, err := os.ReadFile(s.kubePath(c.Name)); err == nil {
+			if k, err := parseStoredKubeconfig(raw, c.Name); err == nil {
+				s.meta[i].Insecure = k.Insecure
+			}
+		}
 		if c.LastUsed == "" {
 			continue
 		}
@@ -143,9 +166,13 @@ func (s *store) get(name string) (clusterMeta, kubeFile, error) {
 	if err != nil {
 		return clusterMeta{}, kubeFile{}, fmt.Errorf("cluster %s credentials: %w", name, err)
 	}
-	parsed, err := parseKubeconfig(raw)
+	parsed, err := parseStoredKubeconfig(raw, name)
 	if err != nil {
 		return clusterMeta{}, kubeFile{}, fmt.Errorf("cluster %s kubeconfig: %w", name, err)
+	}
+	// Requests go only to the address the cluster was added with.
+	if meta.Server != "" && parsed.Server != meta.Server {
+		return clusterMeta{}, kubeFile{}, fmt.Errorf("cluster %s kubeconfig: %w", name, errImportAgain)
 	}
 	return meta, parsed, nil
 }
@@ -156,9 +183,26 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 		return err
 	}
 	meta.Name = name
-	if _, err := parseKubeconfig(raw); err != nil {
+	// What is stored is one context written from the fields kubed read
+	// and checked, not the file as it came.
+	parsed, err := parseKubeconfig(raw)
+	if err != nil {
 		return err
 	}
+	// A sign-in command is stored only with the plugin that claimed it.
+	if parsed.Exec == nil {
+		meta.SignIn, meta.SignInExec = "", nil
+	} else if meta.SignIn == "" {
+		return fmt.Errorf("cluster %s: %w", meta.Name, errNoSignIn)
+	}
+	if err := checkCA(parsed); err != nil {
+		return fmt.Errorf("cluster %s: %w", meta.Name, err)
+	}
+	if raw, err = renderKubeconfig(meta.Name, parsed); err != nil {
+		return err
+	}
+	meta.Insecure = parsed.Insecure
+	meta.CertUnconfirmed = parsed.Insecure
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.findLocked(meta.Name); exists {
@@ -173,6 +217,73 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 	}
 	s.meta = append(s.meta, meta)
 	return s.saveLocked()
+}
+
+// setSignIn records the plugin that claimed cluster name's sign-in, and
+// the exec entry it gave for kubectl in the vault's shell. k is the
+// cluster the provider was asked about: nothing is recorded when the
+// cluster was removed or replaced since (another address, certificate
+// authority or sign-in entry), the same test a fetched token has to pass
+// to be kept.
+func (s *store) setSignIn(name string, k kubeFile, plugin string, shell *signInExec) {
+	if plugin == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, c := range s.meta {
+		if c.Name != name {
+			continue
+		}
+		if c.SignIn == plugin && sameExec(c.SignInExec, shell) {
+			return
+		}
+		raw, err := os.ReadFile(s.kubePath(name))
+		if err != nil {
+			return
+		}
+		now, err := parseStoredKubeconfig(raw, name)
+		if err != nil || c.Server != "" && c.Server != now.Server || execKey(name, now) != execKey(name, k) {
+			return
+		}
+		s.meta[i].SignIn, s.meta[i].SignInExec = plugin, shell
+		_ = s.saveLocked()
+		return
+	}
+}
+
+func sameExec(a, b *signInExec) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.APIVersion == b.APIVersion && a.Command == b.Command && slices.Equal(a.Args, b.Args)
+}
+
+// errCertUnconfirmed is what a cluster answers while its kubeconfig turns
+// the check of the server's certificate off and nobody has approved that.
+var errCertUnconfirmed = errors.New("this cluster's kubeconfig turns the check of its server's certificate off, and that was not approved: remove it and add it again")
+
+// confirm records that the person approved names in a prompt that said
+// their server's certificate is not checked. It returns the names it
+// changed.
+func (s *store) confirm(names []string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	changed := []string{}
+	for i, c := range s.meta {
+		if want[c.Name] && c.CertUnconfirmed {
+			s.meta[i].CertUnconfirmed = false
+			changed = append(changed, c.Name)
+		}
+	}
+	if len(changed) == 0 {
+		return changed, nil
+	}
+	return changed, s.saveLocked()
 }
 
 func (s *store) remove(names []string) error {
@@ -252,6 +363,26 @@ func (s *store) names() map[string]bool {
 	return out
 }
 
+// unclaimed reports whether a stored cluster signs in with a command that
+// no plugin has claimed yet.
+func (s *store) unclaimed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.meta {
+		if c.SignIn != "" {
+			continue
+		}
+		raw, err := os.ReadFile(s.kubePath(c.Name))
+		if err != nil {
+			continue
+		}
+		if k, err := parseStoredKubeconfig(raw, c.Name); err == nil && k.Exec != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *store) sourceIDs() map[string]bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -298,5 +429,17 @@ func checkClusterName(name string) (string, error) {
 	if strings.TrimSpace(name) == "" || safe == "" {
 		return "", fmt.Errorf("cluster name is empty")
 	}
+	if onlyDots(safe) {
+		return "", errDotName
+	}
 	return safe, nil
+}
+
+// errDotName refuses a cluster name made only of dots. The name is the
+// first part of the cluster's path on the channel, and "." or ".." there
+// is read by a client as a step in the path, not as a name.
+var errDotName = errors.New("a cluster name cannot be only dots: give it another name")
+
+func onlyDots(name string) bool {
+	return name != "" && strings.Trim(name, ".") == ""
 }

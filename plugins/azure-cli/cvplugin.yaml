@@ -1,7 +1,7 @@
 manifest: 1
 id: azure-cli
 name: Azure CLI
-version: "0.2.0"
+version: "0.2.1"
 protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault
@@ -11,6 +11,7 @@ license: Apache-2.0
 
 runtimes:
   - libc
+  - shell                      # kubelogin asks az for its token through /bin/sh
   - python
   - certs
 
@@ -69,6 +70,7 @@ integrations:
       calls:
         - v1/cluster-list
         - v1/kubeconfig
+        - v1/kube-credential   # signs in to its AKS clusters, with kubelogin
     git:                       # Azure DevOps git, with az's Entra token
       name: cv/git
       calls:

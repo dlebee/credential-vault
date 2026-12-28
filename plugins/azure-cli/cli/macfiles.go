@@ -94,6 +94,9 @@ func (d *daemon) macSetup() (macFiles, error) {
 		}
 		subs = append(subs, s)
 	}
+	if err := id.needSecret(); err != nil {
+		return macFiles{}, err
+	}
 	tenant := def.HomeTenantID
 	if tenant == "" {
 		tenant = def.TenantID

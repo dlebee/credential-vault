@@ -53,7 +53,9 @@ A line with `op` is the app's own call. Unknown fields are `error invalid reques
 | `{"op":"status"}` | One JSON object (not `ok` / `error`): `vault`, `unlocked`, `tools`, `daemons`. |
 | `{"op":"daemon","plugin","name","sha256","size"}` then exactly `size` bytes | `ok` after the binary is installed at `<DaemonsDir>/<plugin>/<name>`. Same checksum rules as a tool. |
 | `{"op":"start","daemons":[{"plugin","name","channels"}]}` | `ok` after the supervisor starts (or adds) those daemons from the daemons directory. |
-| `{"op":"stop","plugin"}` | `ok` after that plugin's daemons are stopped. |
+| `{"op":"stop","plugin"}` | `ok` after that plugin's daemons are stopped. What the plugin stored stays: an update sends this. |
+| `{"op":"remove","plugin"}` | the plugin leaves the vault: its daemons are stopped, its data folder and its tool's sign-in in the shared home are deleted. The sign-in files are a fixed list for each official plugin id; a plugin with another id loses its data folder only. `ok`, then `{"removed":[ids]}`: what something was deleted of. An error when something could not be deleted. |
+| `{"op":"remove-others","plugins":[ids]}` | the same for every plugin that is not in `plugins`. |
 
 Tool names are `[a-z0-9-]{1,63}` and must not start or end with `-`. The file is written to `name.part` in the tools directory (mode `0700`), hashed, set to mode `0755`, and renamed into place. A bad checksum, a short body, or a size above the limit removes the partial and leaves an existing file of that name as it was. The reasons are `checksum mismatch`, `short tool body`, `tool too large`, `invalid checksum`, and `invalid tool name`.
 

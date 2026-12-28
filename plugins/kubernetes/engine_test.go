@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -66,14 +67,40 @@ type nopUnlock struct{}
 
 func (nopUnlock) Unlock(context.Context, []byte) error { return nil }
 
+// pluginMerge is what plugin.wasm's merge makes of the vaults' files.
+func pluginMerge(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	p := loadPlugin(t, buildPluginWasm(t), newFakeHost().handle)
+	enc := map[string]string{}
+	for vault, body := range files {
+		enc[vault] = base64.StdEncoding.EncodeToString(body)
+	}
+	params, err := json.Marshal(protocol.MergeParams{Files: enc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := p.Call(context.Background(), protocol.MethodMerge, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res protocol.MergeResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatal(err)
+	}
+	body, err := protocol.DecodeContent(res.ContentBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
 func TestEngineKubernetesFlow(t *testing.T) {
 	requireWasip1(t)
 	root := moduleRoot(t)
 	dist := t.TempDir()
 	runMakeDist(t, root, dist)
-	// Install the real dist, including the shared kube/config export. Core
-	// now merges after plugin.wasm returns, so this scenario can check that
-	// exports/kubernetes/kube/config lists every vault's contexts.
+	// Install the real dist, including the shared kube/config export, which
+	// lists every vault's contexts.
 
 	kubed := filepath.Join(t.TempDir(), "kubed")
 	build := exec.Command("go", "build", "-trimpath", "-o", kubed, "./kubed")
@@ -89,7 +116,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	if out, err := sb.CombinedOutput(); err != nil {
 		t.Fatalf("build standin: %v\n%s", err, out)
 	}
-	for _, name := range []string{"kubectl", "az", "doctl", "linode-cli"} {
+	for _, name := range []string{"kubectl"} {
 		if err := copyFile(filepath.Join(standinDir, name), standin, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -128,10 +155,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	t.Setenv("SSL_CERT_FILE", caFile)
 	t.Setenv("PATH", standinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	kubeconfig := aksKubeconfig(inetfake.AKSHost, inetfake.DefaultAKSToken, inet.CACertPEM())
-	if err := os.WriteFile(filepath.Join(standinDir, "kubeconfig.yaml"), []byte(kubeconfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	kubeconfig := tokenKubeconfig(inetfake.AKSHost, inetfake.DefaultAKSToken, inet.CACertPEM())
 
 	if err := hyper.SetGuest(func(g vmfake.GuestEnv) {
 		dir, err := os.MkdirTemp("", "cvg")
@@ -251,7 +275,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 		t.Fatalf("discover busy %s", view)
 	}
 	// Kubernetes alone: no plugin in the vault lists clusters, so the
-	// picker says so. Providers are covered by itest (Azure CLI plus
+	// picker says so. Providers are covered by itest (a cloud plugin plus
 	// Kubernetes) and the real-VM tier.
 	waitUntil(t, func() bool {
 		v, err := eng.PluginView(context.Background(), "prod", "kubernetes")
@@ -261,25 +285,25 @@ func TestEngineKubernetesFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	approve(1) // askHosts for aks-prod
+	approve(1) // askHosts for cloud-prod
 	prodFile := base64.StdEncoding.EncodeToString([]byte(kubeconfig))
 	if _, err := eng.PluginEvent(context.Background(), "prod", "kubernetes", protocol.UIParams{
 		Kind:          protocol.UIFile,
 		ID:            "import-kubeconfig",
-		Name:          "aks-prod.kubeconfig",
+		Name:          "cloud-prod.kubeconfig",
 		ContentBase64: &prodFile,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool {
 		v, err := eng.PluginView(context.Background(), "prod", "kubernetes")
-		return err == nil && strings.Contains(string(v), "aks-prod") && !strings.Contains(string(v), "Importing kubeconfig")
+		return err == nil && strings.Contains(string(v), "cloud-prod") && !strings.Contains(string(v), "Importing kubeconfig")
 	})
 	view, err = eng.PluginView(context.Background(), "prod", "kubernetes")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(view), "aks-prod") {
+	if !strings.Contains(string(view), "cloud-prod") {
 		t.Fatalf("after add %s", view)
 	}
 
@@ -288,7 +312,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("export missing: %v\nview %s", err, view)
 	}
-	if !strings.Contains(string(exported), "prod/aks-prod") {
+	if !strings.Contains(string(exported), "prod/cloud-prod") {
 		t.Fatalf("export names %s", exported)
 	}
 	if strings.Contains(string(exported), inetfake.DefaultAKSToken) {
@@ -297,7 +321,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 
 	addr, ca, cert, key := channelFiles(dataRoot, "prod")
 	cli := tlsClient(t, ca, cert, key)
-	resp, err := cli.Get(addr + "/aks-prod/api/v1/namespaces")
+	resp, err := cli.Get(addr + "/cloud-prod/api/v1/namespaces")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +334,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	if err := inet.SetCloseMidStream(inetfake.ServiceAKS, true); err != nil {
 		t.Fatal(err)
 	}
-	wresp, err := cli.Get(addr + "/aks-prod/api/v1/namespaces/" + inetfake.AKSNamespace + "/pods?watch=true")
+	wresp, err := cli.Get(addr + "/cloud-prod/api/v1/namespaces/" + inetfake.AKSNamespace + "/pods?watch=true")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +348,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	if err := inet.SetRejectTokens(inetfake.ServiceAKS, true); err != nil {
 		t.Fatal(err)
 	}
-	bad, err := cli.Get(addr + "/aks-prod/api/v1/namespaces")
+	bad, err := cli.Get(addr + "/cloud-prod/api/v1/namespaces")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +380,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	view, err = eng.PluginEvent(context.Background(), "dev", "kubernetes", protocol.UIParams{
 		Kind:          protocol.UIFile,
 		ID:            "import-kubeconfig",
-		Name:          "aks.kubeconfig",
+		Name:          "cloud.kubeconfig",
 		ContentBase64: &file,
 	})
 	if err != nil {
@@ -371,7 +395,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 			return false
 		}
 		shared, err := os.ReadFile(filepath.Join(dataRoot, "exports", "kubernetes", "kube", "config"))
-		return err == nil && strings.Contains(string(shared), "prod/aks-prod") && strings.Contains(string(shared), "dev/")
+		return err == nil && strings.Contains(string(shared), "prod/cloud-prod") && strings.Contains(string(shared), "dev/")
 	})
 	devExport, err := os.ReadFile(filepath.Join(dataRoot, "exports", "kubernetes", "kube", "dev.config"))
 	if err != nil {
@@ -384,15 +408,20 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(prodAgain), "prod/aks-prod") || !strings.Contains(string(devExport), "dev/") {
+	if !strings.Contains(string(prodAgain), "prod/cloud-prod") || !strings.Contains(string(devExport), "dev/") {
 		t.Fatalf("two vault exports prod=%s dev=%s", prodAgain, devExport)
 	}
 	shared, err := os.ReadFile(filepath.Join(dataRoot, "exports", "kubernetes", "kube", "config"))
 	if err != nil {
 		t.Fatalf("shared export missing: %v", err)
 	}
-	if !strings.Contains(string(shared), "prod/aks-prod") || !strings.Contains(string(shared), "dev/") {
+	if !strings.Contains(string(shared), "prod/cloud-prod") || !strings.Contains(string(shared), "dev/") {
 		t.Fatalf("shared export %s", shared)
+	}
+	// The app writes the shared file itself. It is the file the plugin's own
+	// merge, which earlier versions of the app call, makes of the same two.
+	if merged := pluginMerge(t, map[string][]byte{"prod": prodAgain, "dev": devExport}); string(merged) != string(shared) {
+		t.Fatalf("the app wrote\n%s\nthe plugin's merge makes\n%s", shared, merged)
 	}
 
 	// The shared kubeconfig lists a vault only while it is unlocked and its
@@ -419,7 +448,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 		d, _ := os.ReadFile(devPath)
 		t.Fatalf("after locking dev, shared:\n%s\ndev:\n%s", b, d)
 	}
-	if b, _ := os.ReadFile(sharedPath); !strings.Contains(string(b), "prod/aks-prod") {
+	if b, _ := os.ReadFile(sharedPath); !strings.Contains(string(b), "prod/cloud-prod") {
 		t.Fatalf("prod dropped from shared when dev locked:\n%s", b)
 	}
 	approve(1)
@@ -429,7 +458,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	// The fake vault keeps no plugin data across a lock (a real vault does,
 	// on its disk): import dev's cluster again. Its address is still allowed.
 	if _, err := eng.PluginEvent(context.Background(), "dev", "kubernetes", protocol.UIParams{
-		Kind: protocol.UIFile, ID: "import-kubeconfig", Name: "aks.kubeconfig", ContentBase64: &file,
+		Kind: protocol.UIFile, ID: "import-kubeconfig", Name: "cloud.kubeconfig", ContentBase64: &file,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +500,7 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	if !hasHost() {
 		t.Fatal("no rule for the cluster's address after adding it")
 	}
-	if _, err := eng.PluginEvent(context.Background(), "prod", "kubernetes", protocol.UIParams{Kind: protocol.UISelect, ID: "clusters", Rows: []string{"aks-prod"}}); err != nil {
+	if _, err := eng.PluginEvent(context.Background(), "prod", "kubernetes", protocol.UIParams{Kind: protocol.UISelect, ID: "clusters", Rows: []string{"cloud-prod"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := eng.PluginEvent(context.Background(), "prod", "kubernetes", protocol.UIParams{Kind: protocol.UIClick, ID: "remove-clusters"}); err != nil {
@@ -479,10 +508,66 @@ func TestEngineKubernetesFlow(t *testing.T) {
 	}
 	waitUntil(t, func() bool { return !hasHost() })
 
+	// A kubeconfig that turns the check of the server's certificate off:
+	// the approval of its address says so, and only then is it used.
+	unchecked := strings.Replace(kubeconfig, "    certificate-authority-data: "+base64.StdEncoding.EncodeToString(inet.CACertPEM())+"\n", "    insecure-skip-tls-verify: true\n", 1)
+	unchecked = strings.ReplaceAll(unchecked, ": cloud-prod\n", ": lab\n") // the names, not the address
+	if !strings.Contains(unchecked, "insecure-skip-tls-verify: true") || !strings.Contains(unchecked, "- name: lab\n") {
+		t.Fatalf("fixture:\n%s", unchecked)
+	}
+	uncheckedFile := base64.StdEncoding.EncodeToString([]byte(unchecked))
+	importUnchecked := func() {
+		t.Helper()
+		if _, err := eng.PluginEvent(context.Background(), "prod", "kubernetes", protocol.UIParams{
+			Kind: protocol.UIFile, ID: "import-kubeconfig", Name: "lab.kubeconfig", ContentBase64: &uncheckedFile,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, func() bool {
+			v, err := eng.PluginView(context.Background(), "prod", "kubernetes")
+			return err == nil && !strings.Contains(string(v), "Importing kubeconfig")
+		})
+	}
+	approve(1)
+	importUnchecked()
+	asked := bio.Requests()
+	if last := asked[len(asked)-1].Reason; !strings.Contains(last, "Server certificate NOT checked. Add cluster lab") {
+		t.Fatalf("the approval said %q", last)
+	}
+	resp, err = cli.Get(addr + "/lab/api/v1/namespaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the approved cluster answers %d %s", resp.StatusCode, body)
+	}
+	// The same file again: its address is allowed now, so the vault asks
+	// nothing and nothing would show the warning. The second cluster is
+	// taken out again and the tab says why.
+	prompts := len(bio.Requests())
+	importUnchecked()
+	view, err = eng.PluginView(context.Background(), "prod", "kubernetes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(view), "Not imported: lab-2: its server certificate is not checked, and its address is already allowed") || len(bio.Requests()) != prompts {
+		t.Fatalf("asked %d more times; view %s", len(bio.Requests())-prompts, view)
+	}
+	resp, err = cli.Get(addr + "/lab-2/api/v1/namespaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("the cluster that was taken out answers %d", resp.StatusCode)
+	}
+
 	if err := eng.Lock("prod"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cli.Get(addr + "/aks-prod/api/v1/namespaces"); err == nil {
+	if _, err := cli.Get(addr + "/cloud-prod/api/v1/namespaces"); err == nil {
 		t.Fatal("channel worked after lock")
 	}
 }
@@ -509,22 +594,22 @@ func dialInet(inet *inetfake.Internet) engine.DialContext {
 	}
 }
 
-func aksKubeconfig(host, token string, ca []byte) string {
+func tokenKubeconfig(host, token string, ca []byte) string {
 	return fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters:
-- name: aks-prod
+- name: cloud-prod
   cluster:
     certificate-authority-data: %s
     server: https://%s
 contexts:
-- name: aks-prod
+- name: cloud-prod
   context:
-    cluster: aks-prod
-    user: aks-prod
-current-context: aks-prod
+    cluster: cloud-prod
+    user: cloud-prod
+current-context: cloud-prod
 users:
-- name: aks-prod
+- name: cloud-prod
   user:
     token: %s
 `, base64.StdEncoding.EncodeToString(ca), host, token)

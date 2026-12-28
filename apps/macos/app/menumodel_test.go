@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,5 +108,60 @@ func TestBuildMenuShowsDisplayName(t *testing.T) {
 	}
 	if titles["prod"] != "Production" || titles["dev"] != "dev" {
 		t.Fatalf("titles %v", titles)
+	}
+}
+
+func TestCanShowBuddy(t *testing.T) {
+	for _, show := range []string{"", "always", "open"} {
+		if !CanShowBuddy(true, 1, show) {
+			t.Fatalf("show %q with a vault should offer the buddy", show)
+		}
+	}
+	if CanShowBuddy(true, 1, "never") {
+		t.Fatal("never must not offer the buddy")
+	}
+	if CanShowBuddy(false, 1, "always") {
+		t.Fatal("setup not done must not offer the buddy")
+	}
+	if CanShowBuddy(true, 0, "always") {
+		t.Fatal("no vault must not offer the buddy")
+	}
+}
+
+func TestWantBuddy(t *testing.T) {
+	cases := []struct {
+		done    bool
+		vaults  int
+		show    string
+		anyOpen bool
+		want    bool
+	}{
+		{true, 1, "always", false, true},
+		{true, 1, "", false, true},
+		{true, 1, "open", false, false},
+		{true, 1, "open", true, true},
+		{true, 1, "never", true, false},
+		{false, 1, "always", true, false},
+		{true, 0, "always", false, false},
+	}
+	for _, c := range cases {
+		if got := WantBuddy(c.done, c.vaults, c.show, c.anyOpen); got != c.want {
+			t.Fatalf("WantBuddy(%v, %d, %q, %v) = %v", c.done, c.vaults, c.show, c.anyOpen, got)
+		}
+	}
+}
+
+func TestMenuModelCarriesShowBuddy(t *testing.T) {
+	m := BuildMenu(nil, time.Now(), true)
+	if m.ShowBuddy {
+		t.Fatal("the entry is off until the caller sets it")
+	}
+	m.ShowBuddy = true
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"showBuddy":true`) {
+		t.Fatalf("model %s", raw)
 	}
 }

@@ -176,6 +176,7 @@ footer.app-foot .ver-block:hover { color: var(--ink); }
  * carry their own z-index; toasts (1000) stay on top. */
 .dialog-back { position: fixed; inset: 0; z-index: 900; background: rgba(5,7,9,.62); display: flex; justify-content: center; align-items: flex-start; padding-top: 120px; }
 .dialog { width: 460px; max-width: calc(100% - 32px); border-radius: 14px; background: var(--surface-raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow-1); padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+.update-asks { max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere; }
 .banner.reminder-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--ink); background: var(--surface); border-color: color-mix(in srgb, var(--tone, var(--danger)) 55%, var(--line)); }
 .banner a { color: inherit; }
 .setting-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); }

@@ -20,7 +20,7 @@ credential-vault keeps them sealed:
 
 - **Encrypted at rest with a key only your finger releases.** Each vault's disk key is wrapped by a Secure Enclave key marked biometry-only, with no password fallback. Copying the disk image, or reading it as root, gives nothing.
 - **Your Mac never holds the credential.** Tools on the host get stand-ins: a kubeconfig with no token in it, an `az` that runs inside the vault. The real secret never leaves the VM.
-- **Time-boxed unlocks.** One Touch ID opens a vault for a few minutes, then it locks and shuts down. Risky actions (writes, `exec`, reading secrets) can require a fresh touch every time.
+- **Time-boxed unlocks.** One Touch ID opens a vault for a few minutes, then it locks and shuts down. Inside that window your tools work without asking again.
 - **Many vaults, one finger, separate unlocks.** Unlocking your dev vault doesn't open production. Each vault has its own key, window and rules.
 - **Destroying is always allowed.** You can delete a vault without Touch ID. You can never *use* one without it.
 

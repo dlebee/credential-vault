@@ -71,6 +71,8 @@ type harness struct {
 	prompt *promptfake.Prompter
 	inet   *inetfake.Internet
 	dist   string
+	// disk, when set, is the vault's disk: one folder kept between boots.
+	disk string
 }
 
 var (
@@ -233,9 +235,14 @@ func (h *harness) guest(g vmfake.GuestEnv) {
 		return
 	}
 	defer os.RemoveAll(dir)
+	disk := h.disk
+	if disk == "" {
+		disk = filepath.Join(dir, "run")
+	}
 	sup, err := supervisor.New(supervisor.Config{
 		Vault:      g.Vault(),
 		Dir:        filepath.Join(dir, "run"),
+		DataDir:    filepath.Join(disk, "data"),
 		KillWait:   200 * time.Millisecond,
 		ListenWait: 3 * time.Second,
 	})

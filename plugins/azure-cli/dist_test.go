@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,11 @@ func TestSourceManifestParses(t *testing.T) {
 	}
 	if m.ID != "azure-cli" || m.Path != "plugins/azure-cli" {
 		t.Fatalf("manifest %+v", m)
+	}
+	// kubelogin's azurecli sign-in starts az through /bin/sh, which only the
+	// shell runtime brings into a vault.
+	if _, has := m.Tools["kubelogin"]; has && !slices.Contains(m.Runtimes, "shell") {
+		t.Errorf("kubelogin without the shell runtime: %v", m.Runtimes)
 	}
 }
 
@@ -110,7 +116,7 @@ func checkDist(t *testing.T, dist string) {
 	if err != nil {
 		t.Fatalf("manifest: %v", err)
 	}
-	if m.ID != "azure-cli" || m.Version != "0.2.0" || m.Protocol != "cv.plugin.v1" {
+	if m.ID != "azure-cli" || m.Version != "0.2.1" || m.Protocol != "cv.plugin.v1" {
 		t.Fatalf("manifest identity %+v", m)
 	}
 	if m.Author != "credential-vault" || m.Repository != "github.com/dlebee/credential-vault" || m.Path != "plugins/azure-cli" {

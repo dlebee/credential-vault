@@ -44,11 +44,7 @@ func run(args []string) int {
 	case "rest":
 		return rest(args[1:])
 	case "logout":
-		for _, dir := range azureDirs() {
-			_ = os.Remove(filepath.Join(dir, "session"))
-			_ = os.Remove(filepath.Join(dir, "token"))
-		}
-		return 0
+		return logout()
 	case "account":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "az: missing account subcommand")
@@ -61,6 +57,8 @@ func run(args []string) int {
 			return accountList()
 		case "get-access-token":
 			return accountToken(args[2:])
+		case "clear":
+			return logout()
 		default:
 			fmt.Fprintf(os.Stderr, "az: unknown account %s\n", args[1])
 			return 2
@@ -74,6 +72,14 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "az: unknown command %s\n", strings.Join(args, " "))
 		return 2
 	}
+}
+
+func logout() int {
+	for _, dir := range azureDirs() {
+		_ = os.Remove(filepath.Join(dir, "session"))
+		_ = os.Remove(filepath.Join(dir, "token"))
+	}
+	return 0
 }
 
 func login() int {

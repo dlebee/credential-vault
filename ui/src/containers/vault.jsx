@@ -399,19 +399,18 @@ export function VaultContainer({
       });
   }
 
-  // An update that adds hosts or tools takes two calls. The first changes
+  // An update that asks for something new takes two calls. The first changes
   // nothing and answers with what is new and a planId; the page shows it,
   // and the second call, with that planId, asks for approval and applies it.
   async function applyUpdate(plugin, planId) {
     const args = { vault: name, plugin };
     if (planId) args.planId = planId;
     const res = await bridge.call("plugin.update", args);
-    const hosts = asArray(pick(res, "newHosts", "NewHosts"));
-    const tools = asArray(pick(res, "newTools", "NewTools"));
     const updated = !!pick(res, "updated", "Updated");
     const shown = pick(res, "planId", "PlanID") || "";
-    if (!updated && shown && (hosts.length || tools.length)) {
-      setUpdateAsk({ plugin, hosts, tools, planId: shown });
+    // The bridge gives a planId only when there is something new to show.
+    if (!updated && shown) {
+      setUpdateAsk({ plugin, res, planId: shown });
       return;
     }
     await refreshVaults();
@@ -664,13 +663,7 @@ export function VaultContainer({
       {updateAsk ? (
         <ConfirmDialog
           title={"Update " + updateAsk.plugin + "?"}
-          body={
-            <>
-              <p>This update asks for:</p>
-              {updateAsk.hosts.length ? <p>New hosts: {updateAsk.hosts.join(", ")}</p> : null}
-              {updateAsk.tools.length ? <p>New tools: {updateAsk.tools.join(", ")}</p> : null}
-            </>
-          }
+          body={<UpdateAsks plugin={updateAsk.plugin} res={updateAsk.res} />}
           confirmLabel={withMethod("Update")}
           pending={screen.busy === "update"}
           touchId
@@ -679,6 +672,37 @@ export function VaultContainer({
         />
       ) : null}
     </>
+  );
+}
+
+// UpdateAsks lists what an update adds to the installed plugin, in the
+// install screen's words. The names are the plugin's own: the bridge has
+// already written out anything in them that would not show.
+function UpdateAsks({ plugin, res }) {
+  const list = (key) => asArray(res && res[key]);
+  const line = (label, items) => (items.length ? <p>{label + ": " + items.join(", ")}</p> : null);
+  const from = (s) => s.name + " from " + (s.source || "another source") + (s.url ? " (" + s.url + ")" : "");
+  // A new tool is shown with where it comes from when the bridge says it.
+  const sources = list("newToolSources");
+  const tool = (name) => {
+    const s = sources.find((t) => t && t.name === name);
+    return s ? from(s) : name;
+  };
+  return (
+    <div class="update-asks">
+      <p>This update asks for:</p>
+      {line("New hosts", list("newHosts"))}
+      {line("New tools", list("newTools").map(tool))}
+      {line("Tools from another source", list("newSources").map(from))}
+      {line("New runtimes, shared by the tools in the vault", list("newRuntimes"))}
+      {line("New daemons, which run in the vault", list("newDaemons"))}
+      {line("New local ports or sockets", list("newChannels"))}
+      {line("Local ports or sockets made easier to reach", list("openedChannels"))}
+      {line("New calls other plugins may answer for it", list("newAccepts"))}
+      {line("New calls it answers for other plugins", list("newProvides"))}
+      {line("New files it makes on your Mac", list("newExports").map((f) => "~/.cv/exports/" + plugin + "/" + f))}
+      {res && res.dynamic ? <p>May ask for your approval to reach more hosts later.</p> : null}
+    </div>
   );
 }
 

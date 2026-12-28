@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sync"
@@ -17,10 +18,14 @@ const (
 	defaultMaxOutput = 1 << 20
 )
 
-// Result is the captured output of one tool invocation.
+// Result is the captured output of one tool invocation. Stdout and Stderr
+// both hold the tool's two outputs together, in the order they were
+// written. Out is its standard output alone, for an answer that a line on
+// the other output must not be able to change.
 type Result struct {
 	Stdout   []byte
 	Stderr   []byte
+	Out      []byte
 	ExitCode int
 }
 
@@ -77,18 +82,20 @@ func (r ExecRunner) Start(ctx context.Context, bin string, args, env []string, s
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	buf := &cappedBuffer{limit: maxOut}
-	cmd.Stdout = buf
+	out := &cappedBuffer{limit: maxOut}
+	cmd.Stdout = io.MultiWriter(buf, out)
 	cmd.Stderr = buf
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, fmt.Errorf("runner: start %s: %w", bin, err)
 	}
-	return &execProcess{cmd: cmd, buf: buf, cancel: cancel, bin: bin, cctx: cctx}, nil
+	return &execProcess{cmd: cmd, buf: buf, out: out, cancel: cancel, bin: bin, cctx: cctx}, nil
 }
 
 type execProcess struct {
 	cmd    *exec.Cmd
 	buf    *cappedBuffer
+	out    *cappedBuffer // standard output alone
 	cancel context.CancelFunc
 	bin    string
 	cctx   context.Context
@@ -100,7 +107,7 @@ func (p *execProcess) Wait() (Result, error) {
 	defer p.cancel()
 	err := p.cmd.Wait()
 	out := p.buf.Bytes()
-	res := Result{Stdout: out, Stderr: out}
+	res := Result{Stdout: out, Stderr: out, Out: p.out.Bytes()}
 	if err == nil {
 		return res, nil
 	}
