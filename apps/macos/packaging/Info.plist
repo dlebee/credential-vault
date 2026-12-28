@@ -7,7 +7,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>Credential Vault</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.dlebee.credential-vault</string>
+	<string>io.github.dlebee.credential-vault.m6</string>
 	<key>CFBundleExecutable</key>
 	<string>CredentialVault</string>
 	<key>CFBundlePackageType</key>

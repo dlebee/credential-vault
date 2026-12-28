@@ -8,8 +8,6 @@ APP := $(OUT)/Credential Vault.app
 MACOS := $(APP)/Contents/MacOS
 RES := $(APP)/Contents/Resources
 VERSION ?= dev
-# Relying party for the iPhone passkey. Empty keeps registration off.
-PASSKEY_RP ?= dlebee.github.io
 # The vault images and native libraries read it too.
 ARCH ?= $(shell uname -m | sed s/x86_64/amd64/)
 export ARCH
@@ -51,7 +49,7 @@ bins: images ui
 	# for.
 	cd $(ROOT) && pins=$$(sh apps/macos/packaging/image-pins.sh apps/macos/images/out $(ARCH)) && \
 		pages=$$(sh apps/macos/packaging/page-pin.sh ui/dist) && \
-		CGO_ENABLED=1 GOOS=darwin GOARCH=$(ARCH) go build -tags production -ldflags "-X main.appVersion=$(VERSION) -X main.passkeyRP=$(PASSKEY_RP) -X github.com/dlebee/credential-vault/apps/bootsum.pinned=$$pins -X github.com/dlebee/credential-vault/apps/bootsum.pages=$$pages" -o "$(OUT)/CredentialVault" ./apps/macos/app
+		CGO_ENABLED=1 GOOS=darwin GOARCH=$(ARCH) go build -tags production -ldflags "-X main.appVersion=$(VERSION) -X github.com/dlebee/credential-vault/apps/bootsum.pinned=$$pins -X github.com/dlebee/credential-vault/apps/bootsum.pages=$$pages" -o "$(OUT)/CredentialVault" ./apps/macos/app
 	cd $(ROOT) && CGO_ENABLED=1 GOOS=darwin GOARCH=$(ARCH) go build -o "$(OUT)/cv" ./cmd/cv
 
 devplugins:
@@ -101,11 +99,6 @@ check:
 	sh ./check-pagepin.sh "$(MACOS)/CredentialVault" "$(RES)/ui"
 	sh "$(ROOT)/third_party/vz/check.sh"
 	sh ./check-entitlements.sh "$(MACOS)/CredentialVault" "$(MACOS)/cv" "$(APP)"
-	@if [ -n "$(PASSKEY_RP)" ]; then \
-		strings "$(MACOS)/CredentialVault" | grep -F "$(PASSKEY_RP)" >/dev/null || { \
-			echo "check: CredentialVault is missing passkeyRP $(PASSKEY_RP)" >&2; exit 1; \
-		}; \
-	fi
 
 # Documents Developer ID signing and notarization. Does not run them.
 release:
@@ -124,9 +117,6 @@ release:
 	@echo "The helper cv is signed with no entitlements. It does not run VMs."
 	@echo "The app needs entitlements.release.plist: virtualization for VMs,"
 	@echo "and executable memory for compiled plugins."
-	@echo "With a Developer ID provisioning profile that has Associated Domains,"
-	@echo "embed it as Contents/embedded.provisionprofile and sign with"
-	@echo "entitlements.passkey.plist so the iPhone passkey can enroll."
 	@echo "The sealer stores a CryptoKit blob in a file and needs no"
 	@echo "keychain-access-groups. Do not put that entitlement on an ad hoc"
 	@echo "build: macOS kills the process at launch."

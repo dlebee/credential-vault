@@ -10,21 +10,17 @@ provider behind `core/ports/passkey`.
 
 ## What it needs to work
 
-The Mac build links the method in and sets the relying party to
-`dlebee.github.io` (`PASSKEY_RP` in `apps/macos/packaging/Makefile`).
-A build without the signing pieces below reports the method as unavailable.
+A build without these reports the method as unavailable and shows nothing.
 
 1. A relying party domain, set at link time: `-ldflags "-X main.passkeyRP=<domain>"`
    on `apps/macos/app`. Empty keeps registration off.
 2. `https://<domain>/.well-known/apple-app-site-association` listing this
-   app's team id and bundle id under `webcredentials`. The production app
-   is `BJNLYJTA8W.io.github.dlebee.credential-vault`.
+   app's team id and bundle id under `webcredentials`.
 3. A Developer ID provisioning profile for the app id with the Associated
    Domains capability, embedded as `Contents/embedded.provisionprofile`.
 4. The entitlements `com.apple.application-identifier`,
    `com.apple.developer.team-identifier` and
-   `com.apple.developer.associated-domains = webcredentials:<domain>`
-   (`apps/macos/packaging/entitlements.passkey.plist`).
+   `com.apple.developer.associated-domains = webcredentials:<domain>`.
 5. A signed (and, for release, notarized) app. Apple documents these for
    Mac apps; it does not say that Developer ID builds are supported, and
    that has to be tried on a real signed build.

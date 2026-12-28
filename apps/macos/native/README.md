@@ -1,16 +1,13 @@
 # native
 
-macOS implementations of the core ports: Touch ID, the Secure Enclave
-sealer, the native secret and recovery prompts, security keys, and the
-iPhone passkey.
+macOS implementations of three core ports: Touch ID, the Secure Enclave
+sealer, and the native secret and recovery prompts.
 
 | Package | Constructor | Port |
 | --- | --- | --- |
 | `biometric` | `biometric.New()` | `core/ports/biometric.Approver` |
 | `sealer` | `sealer.New(approver)` | `core/ports/sealer.Sealer` |
 | `prompt` | `prompt.New()` | `core/ports/prompt.Prompter` |
-| `fido2` | `fido2.New()` | `core/ports/fido2.Token` |
-| `passkey` | `passkey.New()` | `core/ports/passkey.Passkey` |
 
 The app wires `engine.New` with those constructors. Build constraint for
 the native calls: `darwin && cgo`.
