@@ -10,19 +10,13 @@ import (
 var appVersion = "dev"
 
 // passkeyRP is the relying party domain the iPhone passkey method registers
-// passkeys for, set at link time with -ldflags "-X main.passkeyRP=<domain>".
-// The domain must serve /.well-known/apple-app-site-association listing this
-// app, and the app must be signed with a provisioning profile that has the
-// matching associated domain. Empty keeps registration off: the Unlock
-// methods page then says it is not set up in this build.
+// passkeys for. The Mac build sets it at link time with
+// -ldflags "-X main.passkeyRP=<domain>". The domain must serve
+// /.well-known/apple-app-site-association listing this app, and the app must
+// be signed with a provisioning profile that has the matching associated
+// domain. Empty keeps registration off: the Unlock methods page then says it
+// is not set up in this build.
 var passkeyRP = ""
-
-// moreMethods turns on the unlock methods that are not released yet: the
-// iPhone passkey. Off unless a build sets -ldflags "-X main.moreMethods=1".
-// Off, the app gives the core no port for it, so it is not offered anywhere
-// (setup, Unlock methods, another method, MCP) and no installation can come
-// to rely on one. The security key is not behind it any more.
-var moreMethods = ""
 
 // DefaultRoot is ~/.cv, or CV_ROOT when it is an absolute path (to run a
 // development build next to another copy's data). Tests pass their own root

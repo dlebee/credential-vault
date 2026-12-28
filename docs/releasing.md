@@ -41,7 +41,7 @@ git push origin macos/v0.7.0
 The `release-macos` workflow builds the app twice, side by side on macOS runners: for Apple Silicon (`arm64`) and for Intel (`amd64`). Each one:
 
 1. builds the vault images (kernel and initramfs, pinned downloads, no Docker), the UI and the engine with `make -C apps/macos/packaging app VERSION=<version>`, and checks that no plugins and no test hooks are in the bundle;
-2. signs it with the Developer ID, using the hardened runtime, a secure timestamp and `entitlements.release.plist` (virtualization, and the executable memory that compiled plugins need);
+2. signs it with the Developer ID, using the hardened runtime, a secure timestamp and `entitlements.release.plist` (virtualization, and the executable memory that compiled plugins need). The Mac build includes the iPhone passkey, registered for `dlebee.github.io`. To let that method enroll, embed a Developer ID provisioning profile as `Contents/embedded.provisionprofile` and sign with `entitlements.passkey.plist` (associated domains). Without the profile, the method stays in the build and reports unavailable;
 3. notarizes it with Apple (Apple ID and app-specific password) and staples the ticket;
 4. packs it in a DMG (the app next to an Applications shortcut, window from `packaging/macos/dmg`), then signs, notarizes and staples the DMG too.
 

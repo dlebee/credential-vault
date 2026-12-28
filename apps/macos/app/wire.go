@@ -319,13 +319,11 @@ func (a *App) Shutdown() error {
 	return first
 }
 
-// passkeyPort is the iPhone passkey port, or nil while moreMethods is off.
-// Only the iPhone passkey is still behind it.
-// It returns the interface, so off is a true nil.
+// passkeyPort is the iPhone passkey port. It is always on: the Mac build
+// offers it in setup, Unlock methods, another method and MCP. A build
+// without the relying party domain, or without the associated-domains
+// entitlement, reports it unavailable and does not enroll one.
 func passkeyPort() passkeyport.Passkey {
-	if moreMethods != "1" {
-		return nil
-	}
 	return passkey.New()
 }
 
