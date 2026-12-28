@@ -79,7 +79,7 @@ The official plugins are kubernetes, azure-cli, github-cli, git, digitalocean, l
 
 `minApp` in a manifest is one version number. The installer compares it with the version of the app that is running, whichever app that is, and an older app refuses the install or the update and says to update Credential Vault first. A development build skips the check.
 
-The Mac app and the Windows app count their versions separately (the Mac app is at 0.16, the Windows app at 0.3), and both pass their own number to the same check. So one `minApp` cannot ask for a Mac version and a Windows version at once: `minApp: "0.9.0"` means Mac app 0.9.0 or newer, and it also means that no Windows app before a Windows 0.9.0 installs that release. Git and Kubernetes carry `minApp: "0.9.0"` today. Check both apps' numbers before setting or raising it.
+The Mac app and the Windows app count their versions separately (the Mac app is at 0.16, the Windows app at 0.3), and both pass their own number to the same check. So one `minApp` cannot ask for a Mac version and a Windows version at once: `minApp: "0.9.0"` means Mac app 0.9.0 or newer, and it also means that no Windows app before a Windows 0.9.0 installs that release. No official plugin sets it today: Git and Kubernetes did (`0.9.0`), which kept them off the Windows app. Check both apps' numbers before setting it.
 
 ## Checking the published plugins
 
