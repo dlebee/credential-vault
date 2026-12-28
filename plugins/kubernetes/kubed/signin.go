@@ -82,14 +82,16 @@ type signIns struct {
 
 // problemNote is why a cluster's sign-in could not be had. A note a token
 // ask left stays until a token is really got: a check, which fetches none,
-// cannot tell that the sign-in works again.
+// cannot tell that the sign-in works again. A look at the status asks for
+// that token itself now and then, so the note does not wait for a request.
 type problemNote struct {
 	reason    string
 	fromToken bool
 }
 
 // recheckEvery is how often, at most, a look at the status asks a
-// cluster's provider again about a problem a check reported.
+// cluster's provider again about a remembered problem: a check for a
+// problem a check reported, a token for one a token ask left.
 const recheckEvery = time.Minute
 
 // ask finds the provider of k's sign-in. Only the plugins the supervisor
@@ -264,8 +266,11 @@ type signInProblem struct {
 // claimed yet, which is one stored by a version that ran the command
 // itself, and for one whose problem a check reported; and for each of those
 // at most once every recheckEvery, unless force. A problem a token ask left
-// is shown as it is and not asked about: it goes when a token is got.
-// Nothing is asked for a cluster without a problem.
+// goes only when a token is got, so for such a cluster the look starts a
+// token ask of its own (retrySignIn), with the same bound, and shows what
+// is remembered now: the answer does not wait for the provider, and the
+// next look shows how the ask ended. Nothing is asked for a cluster
+// without a problem.
 func (d *daemon) checkSignIns(ctx context.Context, force bool) []signInProblem {
 	var out []signInProblem
 	for _, c := range d.store.list() {
@@ -277,7 +282,11 @@ func (d *daemon) checkSignIns(ctx context.Context, force bool) []signInProblem {
 			continue
 		}
 		note := d.signIns.problem(c.Name)
-		if (meta.SignIn == "" || note.reason != "" && !note.fromToken) && d.signIns.due(c.Name, force) {
+		if note.fromToken && meta.SignIn != "" {
+			if d.signIns.due(c.Name, force) {
+				d.retrySignIn(c.Name, meta.SignIn, creds)
+			}
+		} else if (meta.SignIn == "" || note.reason != "" && !note.fromToken) && d.signIns.due(c.Name, force) {
 			got, err := d.signIns.ask(ctx, creds, true, meta.SignIn)
 			if err != nil {
 				reason := err.Error()
@@ -296,6 +305,22 @@ func (d *daemon) checkSignIns(ctx context.Context, force bool) []signInProblem {
 		}
 	}
 	return out
+}
+
+// retrySignIn asks, in the background, for the token of a cluster whose
+// last token ask failed, the way a request would: one ask per cluster at a
+// time, at most maxExecRuns across clusters. A token that comes back is
+// cached for the next request and the remembered problem goes; a refusal
+// replaces it with the new reason.
+func (d *daemon) retrySignIn(cluster, signedBy string, creds kubeFile) {
+	if d.proxy == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), signInTimeout)
+		defer cancel()
+		_, _ = d.proxy.authorize(ctx, cluster, signedBy, creds)
+	}()
 }
 
 // baseName is a command without its folders.

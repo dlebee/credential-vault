@@ -89,6 +89,7 @@ func (f *fakeProvider) Call(_ context.Context, to, call string, params, out any)
 	f.mu.Lock()
 	f.asked = append(f.asked, p)
 	f.rawAsked = append(f.rawAsked, string(raw))
+	refuseToken := f.RefuseToken
 	f.mu.Unlock()
 	if f.Err != nil {
 		return f.Err
@@ -102,8 +103,8 @@ func (f *fakeProvider) Call(_ context.Context, to, call string, params, out any)
 		ans = credentialAnswer{Mine: true, Refused: notCloudAddress}
 	case f.Problem != "" && !p.Check:
 		ans = credentialAnswer{Mine: true, Refused: f.Problem}
-	case f.RefuseToken != "" && !p.Check:
-		ans = credentialAnswer{Mine: true, Refused: f.RefuseToken}
+	case refuseToken != "" && !p.Check:
+		ans = credentialAnswer{Mine: true, Refused: refuseToken}
 	default:
 		shell := f.Shell
 		if shell == nil {
@@ -116,6 +117,13 @@ func (f *fakeProvider) Call(_ context.Context, to, call string, params, out any)
 	}
 	b, _ := json.Marshal(ans)
 	return json.Unmarshal(b, out)
+}
+
+// refuseTokens changes RefuseToken while the provider may be asked.
+func (f *fakeProvider) refuseTokens(why string) {
+	f.mu.Lock()
+	f.RefuseToken = why
+	f.mu.Unlock()
 }
 
 func (f *fakeProvider) issue() (token, expires string) {
@@ -359,68 +367,186 @@ func TestImportShowsTheProvidersReasonForRefusing(t *testing.T) {
 	}
 }
 
-// A provider that gives no token when the cluster is used, while its
-// check finds nothing wrong (its sign-in ran out): the request is answered
-// 502 with the provider's reason, the cluster's server gets nothing, and
-// the tab's status keeps showing the reason until a token is really got. A
-// clean check does not take it away, and the status asks nothing for it.
-func TestProviderRefusalAtUseAnswers502WithItsReason(t *testing.T) {
-	var seen seenRequests
+// tokenProblemLab is a daemon with one cluster, "lab", whose provider
+// refuses tokens with why while its checks pass (its sign-in ran out), and
+// a request that already failed. clock moves the time the looks go by.
+func tokenProblemLab(t *testing.T, why string) (d *daemon, front *httptest.Server, prov *fakeProvider, seen *seenRequests, clock *atomic.Int64) {
+	t.Helper()
+	seen = &seenRequests{}
 	upstream := seen.server(t)
-	prov := &fakeProvider{}
-	d, front := importDaemon(t, prov)
+	prov = &fakeProvider{Numbered: true}
+	d, front = importDaemon(t, prov)
+	clock = &atomic.Int64{}
+	clock.Store(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC).Unix())
+	d.signIns.now = func() time.Time { return time.Unix(clock.Load(), 0) }
 	if err := importFile(d, "lab", signInKubeconfig(clusterAddress(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
-	const why = "cloud-login could not get a token: sign in again from the Cloud CLI tab"
-	prov.RefuseToken = why
+	prov.refuseTokens(why)
 	if got := getStatus(t, front.URL+"/lab/api"); got != "502 "+why+"\n" {
 		t.Fatalf("%q", got)
 	}
 	if seen.all() != "" {
 		t.Fatalf("the cluster was sent %q", seen.all())
 	}
-	status := func() (text, level string) {
-		t.Helper()
-		res, rpcErr := d.status(context.Background())
-		if rpcErr != nil {
-			t.Fatal(rpcErr.Message)
-		}
-		m := res.(map[string]any)
-		return m["text"].(string), m["level"].(string)
+	return d, front, prov, seen, clock
+}
+
+func statusText(t *testing.T, d *daemon) (text, level string) {
+	t.Helper()
+	res, rpcErr := d.status(context.Background())
+	if rpcErr != nil {
+		t.Fatal(rpcErr.Message)
 	}
-	asked := len(prov.questions())
-	for i := 0; i < 3; i++ {
-		if text, level := status(); level != "warning" || !strings.HasSuffix(text, " · lab: "+why) {
-			t.Fatalf("look %d: status %q %s", i, text, level)
+	m := res.(map[string]any)
+	return m["text"].(string), m["level"].(string)
+}
+
+// waitAsks waits until the provider was asked for a token n times.
+func waitAsks(t *testing.T, prov *fakeProvider, n int) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); len(prov.ran()) < n; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the provider was asked for a token %d times, want %d", len(prov.ran()), n)
 		}
 	}
-	// Also a check that finds nothing wrong leaves it there.
-	d.checkSignIns(context.Background(), true)
+}
+
+// A provider that gives no token when the cluster is used, while its
+// check finds nothing wrong (its sign-in ran out): the request is answered
+// 502 with the provider's reason, the cluster's server gets nothing, and
+// the tab's status shows the reason. A clean check does not take it away.
+// Once the provider gives tokens again, the status clears by itself: a
+// look asks for the token, and no request from kubectl is needed.
+func TestProviderRefusalAtUseAnswers502WithItsReason(t *testing.T) {
+	const why = "cloud-login could not get a token: sign in again from the Cloud CLI tab"
+	d, front, prov, seen, clock := tokenProblemLab(t, why)
+	// The first look shows the reason and asks for a token again, which
+	// is refused again, now in other words.
+	if text, level := statusText(t, d); level != "warning" || !strings.HasSuffix(text, " · lab: "+why) {
+		t.Fatalf("status %q %s", text, level)
+	}
+	waitAsks(t, prov, 2)
+	const later = "cloud-login could not get a token (code 7): sign in again from the Cloud CLI tab"
+	prov.refuseTokens(later)
+	clock.Add(61)
+	statusText(t, d)
+	waitAsks(t, prov, 3)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if text, _ := statusText(t, d); strings.HasSuffix(text, " · lab: "+later) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the status does not show the newer reason")
+		}
+	}
+	// A check that finds nothing wrong leaves it there, and asks no token.
+	checks := len(prov.questions()) - len(prov.ran())
 	d.signIns.noteCheck("lab", "")
-	if text, level := status(); level != "warning" || !strings.HasSuffix(text, " · lab: "+why) {
+	if text, level := statusText(t, d); level != "warning" || !strings.HasSuffix(text, " · lab: "+later) {
 		t.Fatalf("after a clean check: status %q %s", text, level)
 	}
-	if n := len(prov.questions()); n != asked {
-		t.Fatalf("the status asked the provider %d times about a problem only a token can settle", n-asked)
+	if n := len(prov.questions()) - len(prov.ran()); n != checks {
+		t.Fatalf("the status made %d checks about a problem only a token can settle", n-checks)
 	}
-	// Signed in again in the provider's tab: still shown, until a request
-	// got its token.
-	prov.RefuseToken = ""
-	if text, _ := status(); !strings.HasSuffix(text, " · lab: "+why) {
-		t.Fatalf("before a token was got: status %q", text)
+
+	// Signed in again in the provider's tab. Nobody uses kubectl: the next
+	// look a minute later asks, and the one after it is clean.
+	prov.refuseTokens("")
+	clock.Add(61)
+	if text, _ := statusText(t, d); !strings.HasSuffix(text, " · lab: "+later) {
+		t.Fatalf("the look that starts the ask already shows its end: %q", text)
 	}
-	if got := getStatus(t, front.URL+"/lab/api"); !strings.HasPrefix(got, "200") {
-		t.Fatal(got)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if text, level := statusText(t, d); level == "ready" && !strings.Contains(text, "lab:") {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the status still shows the problem after the provider gave a token")
+		}
 	}
-	if text, level := status(); level != "ready" || strings.Contains(text, "lab:") {
-		t.Fatalf("status after a token was got %q %s", text, level)
+	if seen.all() != "" {
+		t.Fatalf("the cluster was sent %q before any request", seen.all())
+	}
+	// The token that look fetched is the one the next request uses.
+	asked := len(prov.ran())
+	if got := getStatus(t, front.URL+"/lab/api"); !strings.HasPrefix(got, "200") || seen.all() != "Bearer issued-token-number-1" {
+		t.Fatalf("%s, the cluster saw %q", got, seen.all())
 	}
 	// A cluster that works is not asked about for the status.
 	before := len(prov.questions())
-	status()
-	if n := len(prov.questions()); n != before {
-		t.Fatalf("the status asked the provider %d more times", n-before)
+	clock.Add(600)
+	statusText(t, d)
+	time.Sleep(50 * time.Millisecond)
+	if n := len(prov.questions()); n != before || len(prov.ran()) != asked {
+		t.Fatalf("the status asked the provider %d more times for a cluster without a problem", n-before)
+	}
+}
+
+// For a problem a token ask left, looks at the status ask for a token at
+// most once a minute for the cluster.
+func TestStatusAsksForATokenOnceAMinute(t *testing.T) {
+	const why = "cloud-login could not get a token: sign in again from the Cloud CLI tab"
+	d, _, prov, _, clock := tokenProblemLab(t, why)
+	for i := 0; i < 10; i++ {
+		statusText(t, d)
+	}
+	waitAsks(t, prov, 2) // the request, and one for all ten looks
+	time.Sleep(100 * time.Millisecond)
+	if n := len(prov.ran()); n != 2 {
+		t.Fatalf("ten looks in one minute asked for a token %d times, want 1", n-1)
+	}
+	clock.Add(59)
+	statusText(t, d)
+	time.Sleep(100 * time.Millisecond)
+	if n := len(prov.ran()); n != 2 {
+		t.Fatalf("asked again after 59 seconds: %d", n)
+	}
+	clock.Add(2)
+	for i := 0; i < 10; i++ {
+		statusText(t, d)
+	}
+	waitAsks(t, prov, 3)
+	time.Sleep(100 * time.Millisecond)
+	if n := len(prov.ran()); n != 3 {
+		t.Fatalf("looks in the second minute asked %d times, want 1", n-2)
+	}
+}
+
+// The status answer does not wait for the provider: with one that takes
+// long to give its token, the look returns at once with what is
+// remembered, a request that comes meanwhile shares that one ask, and a
+// later look shows the result.
+func TestStatusDoesNotWaitForASlowProvider(t *testing.T) {
+	const why = "cloud-login could not get a token: sign in again from the Cloud CLI tab"
+	d, front, prov, seen, clock := tokenProblemLab(t, why)
+	statusText(t, d)
+	waitAsks(t, prov, 2)
+	time.Sleep(50 * time.Millisecond) // that ask has ended
+	prov.refuseTokens("")
+	prov.hold = make(chan struct{})
+	clock.Add(61)
+	start := time.Now()
+	text, level := statusText(t, d)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("the status waited %s for the provider", took)
+	}
+	if level != "warning" || !strings.HasSuffix(text, " · lab: "+why) {
+		t.Fatalf("status while the provider is asked: %q %s", text, level)
+	}
+	waitAsks(t, prov, 3)
+	done := make(chan string, 1)
+	go func() { done <- getStatus(t, front.URL+"/lab/api") }()
+	time.Sleep(100 * time.Millisecond)
+	if n := len(prov.ran()); n != 3 {
+		t.Fatalf("a request beside the look's ask made the provider sign in again: %d asks", n)
+	}
+	close(prov.hold)
+	if got := <-done; !strings.HasPrefix(got, "200") || seen.all() != "Bearer issued-token-number-1" {
+		t.Fatalf("%s, the cluster saw %q", got, seen.all())
+	}
+	if text, level := statusText(t, d); level != "ready" || strings.Contains(text, "lab:") {
+		t.Fatalf("status after the token came: %q %s", text, level)
 	}
 }
 
