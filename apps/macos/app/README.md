@@ -90,8 +90,11 @@ make -C apps/macos/packaging app
   `wails://localhost/#/buddy`.
 - Menu bar item: SF Symbol `lock.fill` / `lock.open.fill`, soonest
   remaining time as `m:ss` when a vault is open, a count line, one
-  enabled row per vault with Unlock or Lock, Open, Settings…, Lock all,
-  Quit. Hidden when `general.menuBar` is off. Refreshed every 2 s.
+  enabled row per vault with Unlock or Lock, Open, Show vault buddy,
+  Settings…, Lock all, Quit. Show vault buddy is there once setup is done,
+  a vault exists and the buddy's Show setting is not Never; it shows the
+  panel even when no vault is open. Hidden when `general.menuBar` is off.
+  Refreshed every 2 s.
 - Main menu: app (About, Settings… ⌘,, Hide, Quit ⌘Q), Edit (Undo, Redo,
   Cut, Copy, Paste, Select All), Window (Minimize, Close ⌘W, Bring All
   to Front). Settings… sets the main window hash to `#/DSettings`.
@@ -139,8 +142,11 @@ shows Touch ID, and never opens a panel.
    `lock.open.fill` and the soonest `m:ss`. Unlock asks Touch ID.
    Lock locks that vault. **Show / Hide** menu bar icon takes effect
    within 2 s.
-7. Close the buddy by hand, wait for a reminder: the buddy comes
-   forward again (setup done, at least one vault).
+7. Right-click the buddy: nothing happens, and it stays. With the
+   buddy's Show setting on "Only while a vault is open" and every vault
+   locked, the buddy is hidden: **Show vault buddy** in the menu bar
+   item's menu brings it back, and so does a reminder (setup done, at
+   least one vault).
 8. Start at login: see the note below.
 
 ## Start at login

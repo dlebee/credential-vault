@@ -456,6 +456,9 @@ func (u *ui) openMenu() {
 		}
 	}
 	m.Add("Open Credential Vault").OnClick(func(*application.Context) { u.openMain() })
+	if there && CanShowBuddy(s.SetupDone, len(s.Vaults), s.Settings.Buddy.Show) {
+		m.Add("Show vault buddy").OnClick(func(*application.Context) { u.showBuddy() })
+	}
 	if there {
 		m.Add("Settings").OnClick(func(*application.Context) { u.js(true, "location.hash='#/DSettings'"); u.openMain() })
 	}
@@ -506,7 +509,7 @@ func (u *ui) refresh() {
 	u.setIcon(model.Icon)
 	g := s.Settings.General
 	show := 0
-	if s.SetupDone && len(s.Vaults) > 0 && (s.Settings.Buddy.Show != "never" && (s.Settings.Buddy.Show != "open" || model.AnyOpen)) {
+	if WantBuddy(s.SetupDone, len(s.Vaults), s.Settings.Buddy.Show, model.AnyOpen) {
 		show = 1
 	}
 	u.mu.Lock()

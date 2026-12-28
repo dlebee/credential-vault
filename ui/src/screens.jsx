@@ -1863,7 +1863,7 @@ function BuddyPreview({ now, keepOpenAdds, slim }) {
       <div class="buddy-preview-col">
         <div class="lbl">How it works</div>
         <div class="mut small">
-          <p>Floats above other apps where you put it, and comes back there. The arrow on top opens Credential Vault; right-click hides the buddy.</p>
+          <p>Floats above other apps where you put it, and comes back there. The arrow on top opens Credential Vault. When the buddy is not showing, <b>Show vault buddy</b> in the menu of the menu bar or tray icon brings it back.</p>
           <p>
             Each vault is a lock that empties with the time left. Press it to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. Unlock and Keep open ask for your approval.
           </p>
@@ -2069,10 +2069,9 @@ export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockA
         aria-label={preview ? undefined : "Vault buddy"}
         onPointerDown={onDragStart}
         onContextMenu={(e) => {
-          // Right-click hides the buddy; the menu bar and Settings show it again.
-          if (!onHide) return;
-          e.preventDefault();
-          onHide();
+          // A right-click does nothing: no browser menu, and the buddy stays.
+          // A two-finger tap on a trackpad is one, so it must not hide it.
+          if (!preview) e.preventDefault();
         }}
       >
         <button type="button" class="bud-ib bud-open" aria-label="Open Credential Vault" title="Open Credential Vault" onClick={() => onOpen && onOpen()}>
