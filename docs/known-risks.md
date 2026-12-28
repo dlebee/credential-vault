@@ -219,10 +219,3 @@ What's left:
 
 - **What:** while its vault is open, a plugin can open the throwaway browser on any https page, without a click of yours. The page can look like a provider's sign-in page. The box has its own network, not the vault's rules.
 - **Narrowed by:** the window's title is the app's: it names the plugin with its id and the host the box was opened at. The bar inside also shows the host of the current page, but a page can cover the bar. The title names where the box was opened, not where the page is now: after a redirect it still names the first host, over a page of another one. Check the host before you type a password, and do not take the title's host for the page's when the sign-in sent you on.
-
-## R23: An iPhone passkey follows the Apple Account
-
-- **What:** the iPhone passkey unlock method syncs through iCloud Keychain. Whoever controls that Apple Account, or a device signed in to it, can approve an unlock. The passkey is not bound to this Mac.
-- **When:** after the passkey is added as an unlock method.
-- **Narrowed by:** adding it asks for the current unlock rule first, and the add screen says that anyone who controls the Apple Account can approve. A passkey that later returns a different secret is refused. The recovery code still opens every vault.
-- **Not done:** a release without a Developer ID provisioning profile and the associated-domains entitlement cannot enroll a passkey. The method then reports unavailable.
