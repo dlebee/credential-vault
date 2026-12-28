@@ -32,8 +32,7 @@ That target:
    - `Contents/Resources/ui` — `ui/dist`
    - `Contents/Resources/images` — kernel and initramfs when present
    - `Contents/Resources/AppIcon.icns` — copied from `src/macos/app/icon`
-   - `Info.plist` with bundle id `io.github.dlebee.credential-vault.m6`
-     (distinct from the old app's `io.github.dlebee.credential-vault`)
+   - `Info.plist` with bundle id `io.github.dlebee.credential-vault`
 6. Ad hoc `codesign`: `cv` with no entitlements; `CredentialVault` and
    the bundle with `entitlements.plist`.
 7. `check-nofakes.sh` on both binaries: no `core/fakes` packages, no
@@ -101,7 +100,7 @@ not contact Apple.
 
 ## Decisions
 
-- Bundle id is new so this rewrite can sit next to the installed old app.
+- Bundle id stays `io.github.dlebee.credential-vault`, the same id as the earlier Swift app.
 - The helper lives in `Contents/MacOS/cv`, matching the rewrite contract.
   The old app put the helper in `Contents/Helpers/credential-vault.app`.
 - Icon files are copied from `src/`; `src/` is not modified.

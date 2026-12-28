@@ -7,7 +7,7 @@
 	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
 	<true/>
 	<key>com.apple.application-identifier</key>
-	<string>BJNLYJTA8W.io.github.dlebee.credential-vault.m6</string>
+	<string>BJNLYJTA8W.io.github.dlebee.credential-vault</string>
 	<key>com.apple.developer.team-identifier</key>
 	<string>BJNLYJTA8W</string>
 	<key>com.apple.developer.associated-domains</key>

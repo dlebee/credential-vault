@@ -18,7 +18,7 @@ A build without the signing pieces below reports the method as unavailable.
    on `apps/macos/app`. Empty keeps registration off.
 2. `https://<domain>/.well-known/apple-app-site-association` listing this
    app's team id and bundle id under `webcredentials`. The production app
-   is `BJNLYJTA8W.io.github.dlebee.credential-vault.m6`.
+   is `BJNLYJTA8W.io.github.dlebee.credential-vault`.
 3. A Developer ID provisioning profile for the app id with the Associated
    Domains capability, embedded as `Contents/embedded.provisionprofile`.
 4. The entitlements `com.apple.application-identifier`,
