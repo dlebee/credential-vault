@@ -1461,19 +1461,6 @@ describe("buddy dials", () => {
     }
   });
 
-  it("does not call onHide on a context menu event", async () => {
-    const { BuddyCard } = await import("../src/screens.jsx");
-    const { h, render } = await import("preact");
-    const root = document.createElement("div");
-    document.body.appendChild(root);
-    let hidden = 0;
-    render(h(BuddyCard, { vaults: [{ name: "git", state: "locked" }], now: 0, onHide: () => hidden++ }), root);
-    const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
-    root.querySelector(".buddy.bud").dispatchEvent(ev);
-    expect(ev.defaultPrevented).toBe(true);
-    expect(hidden).toBe(0);
-    root.remove();
-  });
 
   it("shows a vault open as soon as vault.changed says so, before unlock returns", async () => {
     const bridge = createFakeBridge();

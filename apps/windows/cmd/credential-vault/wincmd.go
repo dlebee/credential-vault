@@ -15,7 +15,6 @@ type WindowCommand struct {
 
 // buddyArgs is the number of arguments each of the buddy's commands takes.
 var buddyArgs = map[string]int{
-	"hideBuddy":   0, // the buddy's close button
 	"moveBuddy":   2, // dx:dy, drag by the buddy's header, in screen points
 	"buddySize":   2, // w:h, the card's size, so the panel fits it
 	"buddyBubble": 3, // w:h:pill width, the reminder bubble is out

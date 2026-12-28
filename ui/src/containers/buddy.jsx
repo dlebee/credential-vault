@@ -189,7 +189,6 @@ export function BuddyContainer({ vaults, listed, now, settings, reminder, onDism
       reminder={reminder}
       onDismissReminder={onDismissReminder}
       onOpen={openMainWindow}
-      onHide={() => postWin("hideBuddy")}
       onDragStart={startDrag}
       cardRef={cardRef}
       working={working}

@@ -341,8 +341,6 @@ func (u *ui) deliver(buddy bool, msg string) {
 	switch cmd.Name {
 	case "openMain":
 		u.openMain()
-	case "hideBuddy":
-		u.onMain(func() { u.buddy.Hide() })
 	case "moveBuddy":
 		u.placeBuddy(func(b box, screens []box) box {
 			to := b

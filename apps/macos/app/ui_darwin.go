@@ -274,8 +274,6 @@ func deliver(win application.Window, msg string) {
 	switch cmd.Name {
 	case "openMain":
 		openMain()
-	case "hideBuddy":
-		win.Hide()
 	case "moveBuddy":
 		C.cv_buddy_move(C.double(a[0]), C.double(a[1]))
 	case "buddySize":
