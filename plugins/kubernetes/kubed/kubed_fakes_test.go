@@ -16,7 +16,7 @@ import (
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
 )
 
-func TestProxyFakeAKS(t *testing.T) {
+func TestProxyFakeCluster(t *testing.T) {
 	inet, err := inetfake.Start(inetfake.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -35,20 +35,20 @@ func TestProxyFakeAKS(t *testing.T) {
 	kube := fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters:
-- name: aks-prod
+- name: cloud-prod
   cluster:
     certificate-authority-data: %s
     server: https://%s
 users:
-- name: aks-prod
+- name: cloud-prod
   user:
     token: %s
 contexts:
-- name: aks-prod
+- name: cloud-prod
   context:
-    cluster: aks-prod
-    user: aks-prod
-current-context: aks-prod
+    cluster: cloud-prod
+    user: cloud-prod
+current-context: cloud-prod
 `, base64.StdEncoding.EncodeToString(inet.CACertPEM()), inetfake.AKSHost, inetfake.DefaultAKSToken)
 
 	cfg, cancel, errc := startDaemon(t, "prod", &fakeRunner{bins: map[string]bool{"kubectl": true}})
@@ -57,13 +57,13 @@ current-context: aks-prod
 	defer conn.Close()
 	rpc(t, conn, 1, "importKubeconfig", map[string]any{
 		"contentBase64": encodeExport(kube),
-		"name":          "aks-prod",
+		"name":          "cloud-prod",
 	})
 	_ = waitNote(t, conn, "importDone")
 	approveUnchecked(t, conn)
 
 	client := unixHTTPClient(cfg.KubeSocket)
-	resp, err := client.Get("http://kubed/aks-prod/api/v1/namespaces")
+	resp, err := client.Get("http://kubed/cloud-prod/api/v1/namespaces")
 	if err != nil {
 		t.Fatal(err)
 	}

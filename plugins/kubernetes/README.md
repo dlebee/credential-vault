@@ -10,7 +10,7 @@ plugins/kubernetes/
 ├── Makefile
 ├── wasm/           plugin.wasm (Go, wasip1, Extism ABI)
 ├── kubed/          daemon
-├── testdata/standin  fake kubectl / az / doctl / linode-cli for tests
+├── testdata/standin  fake kubectl for tests
 └── dist/           release folder written by make
 ```
 
@@ -27,33 +27,51 @@ Every cluster of a vault is a path on the same channel address, and a cluster's 
 - **Upgrades.** The two sides are joined only after the cluster answers `101`. Any other answer is returned as a normal one and the connection is closed, so nothing written after the request reaches the cluster without its headers being stripped.
 - **The token.** An answer whose headers hold the bearer token `kubed` added answers 502 `the cluster's answer was refused: it contains the sign-in token the vault keeps for this cluster`. So does a JSON, YAML or text body of at most 64 KiB with a known length and no content encoding. Longer answers, streams (watch, logs), compressed and binary bodies are passed on unread. Tokens shorter than 16 characters are not looked for.
 
-**Add clusters** lists clusters from the other cloud tools in the same vault:
+**Add clusters** asks the other plugins in the same vault. `kubed` runs none of their tools: it calls them through the supervisor (`integrations.accepts` in `cvplugin.yaml`), and a plugin answers only the calls its own manifest declares under `integrations.provides.kubernetes`:
 
-- `az account list` and `az aks list`, then `az aks get-credentials`
-- `doctl kubernetes cluster list` and `doctl kubernetes cluster kubeconfig save`
-- `linode-cli lke clusters-list` and `linode-cli lke kubeconfig-view`
+| Call | Asked of | Answer |
+|---|---|---|
+| `v1/cluster-list` | every provider | `{signedIn, clusters:[{id,name,group,location,version}], errors, note}` |
+| `v1/kubeconfig` | the provider that listed the cluster, `{id}` | `{kubeconfig}` |
+| `v1/kube-credential` | providers that sign in for clusters | see **Sign-in commands** below |
 
 The picker groups by where the cluster lives. Group select-all is a button per group. Credentials are written `0600` under `CV_DATA_DIR` and are never exported. Each cluster API host is requested with `askHost` (dynamic rules, Touch ID per cluster). **Import kubeconfig** adds clusters from a file pick. **Remove** drops the selected rows.
 
-Two clusters that share a name (for example `aks-prod` in two Azure subscriptions) get unique stored names (`aks-prod`, `aks-prod-2`). Names are sanitised so `/` cannot become a second path segment on the channel. A name made only of dots (`.`, `..`) is refused at import and add (`a cluster name cannot be only dots: give it another name`): a client reads it as a step in the path, not as a name. A cluster stored under such a name by an earlier version is not served (404) and can be removed.
+Two clusters that share a name (for example `prod` in two accounts of one cloud) get unique stored names (`prod`, `prod-2`). Names are sanitised so `/` cannot become a second path segment on the channel. A name made only of dots (`.`, `..`) is refused at import and add (`a cluster name cannot be only dots: give it another name`): a client reads it as a step in the path, not as a name. A cluster stored under such a name by an earlier version is not served (404) and can be removed.
 
 **k9s** is an optional tool (`github:derailed/k9s`, checked against the release's `checksums.sha256`). The Use tab shows **Add k9s** until it is installed; the click asks Touch ID through `addTool`, and then the tab says to run `k9s` in the vault shell and offers **Remove k9s**, which takes it out of the vault through `removeTool` (Touch ID); kubectl and clusters stay. k9s reads the merged `~/.kube/config` kubed writes in the vault, so it sees the same clusters as kubectl. `status` reports `k9s: true` once it is on the path.
 
-The only exec credential `kubed` runs is `kubelogin get-token` for AKS, when kubelogin is installed (optional Azure CLI tool). A kubeconfig can come from someone else, so its `exec` entry is never run as written:
+### Sign-in commands
 
-- the command's name must be `kubelogin` and its first argument `get-token`; any other command (a shell, `az`, another cloud's helper) is refused;
-- `kubed` uses only `--login`, `--server-id`, `--client-id`, `--tenant-id` and `--environment` (and `-l`, `-t`, `-e`);
-- options a person's own file can hold that change nothing in what `kubed` runs are read and dropped, value included: `--cache-dir` and `--token-cache-dir` (where kubelogin keeps its own sign-ins; `kubelogin convert-kubeconfig` carries them over), `--subscription` / `-s` (which az account), `--redirect-url` and `--login-hint` (for a browser sign-in);
-- `--pop-enabled`, `--pop-claims` and `--legacy` are refused with their own message (`this kubeconfig asks kubelogin for a proof-of-possession token (--pop-enabled), which the vault cannot get: use a kubeconfig without it`): they ask for another kind of token, so dropping them would send the cluster something else than the file asks for;
-- any other option (a client secret or certificate, a user name or password, a token file, another authority, `--timeout`, ...) refuses that context, and the message names the option;
-- `--server-id` must be the AKS server application `6dae42f8-4368-4678-94ff-3960e28e3630` (the same in every Azure cloud), tenant and client must be GUIDs, and the environment one of the cloud names kubelogin knows;
-- `--login` must be `azurecli`, `devicecode` (what `az aks get-credentials` writes before az converts it) or `interactive` (what `kubelogin convert-kubeconfig -l interactive` writes). All three run as `azurecli`: the vault has az's sign-in and nobody can answer a device code or a browser from inside it. `spn`, `ropc`, `msi`, `azd`, `workloadidentity` and `azurepipelines` are refused;
-- the cluster's `server` must be an AKS API server address: `https`, port 443 or none, and a host name under `.azmk8s.io` (Azure public, private clusters included), `.cx.aks.containerservice.azure.us` (Azure US Government) or `.cx.prod.service.azk8s.cn` (Azure China), matched on a whole label. The Azure sign-in is a token any AKS cluster of that person would take, so it is never sent to another address. A file that asks for it with another address is refused: `this kubeconfig asks for an Azure sign-in, but its address is not an AKS address`;
-- `kubed` builds the arguments itself from those checked values and runs `kubelogin` by name with its own environment. The file's argument list, command path and `env` are not used.
+A kubeconfig user with an `exec` entry signs in by running a command. `kubed` never runs one, from any file. Such an entry is a sign-in the Kubernetes plugin cannot do itself: `kubed` hands it, as data, to the plugins in the vault that declare `v1/kube-credential`, and uses the token one of them gives. Which commands exist, what their options mean and which addresses a sign-in may go to is the provider plugin's knowledge (for AKS and `kubelogin`: the Azure CLI plugin, see its README).
 
-The check runs when a cluster is added or a kubeconfig imported (a refused cluster or context is not stored) and again before every run. A cluster stored by 0.14.0 with another command answers `this cluster's sign-in command is not supported: remove it and add it again` and runs nothing. One stored with a kubelogin sign-in and an address that is not AKS answers `this cluster asks for an Azure sign-in, but its address is not an AKS address: remove it`, and runs nothing either. The status line says when kubelogin is missing. Exec tokens are cached until `status.expirationTimestamp` is close, and a cached token is dropped when the cluster answers 401 or the cluster is removed. A cached token belongs to the cluster it was fetched for (its name, address, certificate authority and sign-in entry): a cluster that later takes the same name runs its own sign-in.
+The question holds the cluster's address, the command's base name and its arguments as the file wrote them. The file's `env` is not read at all, and the command's folder is not passed on:
 
-**Import kubeconfig** reads the file as YAML and stores one cluster per context, each with the cluster and the user that context names and nothing from the others. A context `kubed` cannot use is left out, and the others are still stored: an EKS, GKE or other sign-in command, a context whose cluster or user is not in the file or that names no user, an Azure sign-in for an address that is not AKS, a certificate authority that cannot be read, a name made only of dots. The job's result lists each one as `<context>: <reason>` in `failed`, as `addClusters` does for clusters from a provider, and the tab shows them in its error line: `Not imported: eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used; old: cluster "gone" is not in the file`. The list holds at most 20 contexts, then `and N more contexts`, and a context's name is cut to 63 characters. When no context can be used, nothing is stored and the message is the first one's reason (`context eks: ... (and 2 more contexts that cannot be used)`). A file that is not a kubeconfig, or that has two clusters or two users of one name that a context refers to, is refused whole. A file with no contexts is taken only when it has one cluster and at most one user. What is stored for a cluster, and what goes into the vault's own `~/.kube/config`, is written from the fields `kubed` read (server, CA, skip-verify, token, client certificate and key, the kubelogin entry above), not copied from the file: `auth-provider`, `tokenFile`, `proxy-url`, certificate paths and a raw `exec` do not reach kubectl in the vault's shell.
+```json
+{"server": "https://lab.example:443",
+ "exec": {"apiVersion": "client.authentication.k8s.io/v1beta1", "command": "some-login", "args": ["get-token", "--cluster", "lab"]},
+ "check": true}
+```
+
+With `check` the provider only says whether the sign-in is its own and acceptable, and fetches no token. A provider answers one of:
+
+| Answer | Meaning |
+|---|---|
+| `{"mine": false}` | not a sign-in of this plugin |
+| `{"mine": true, "refused": "<reason>"}` | its own, and why it gives no token; the reason is shown to the person |
+| `{"mine": true, "exec": {...}, "problem": "<reason>"}` | to a check: acceptable; `problem`, when there, says why a token cannot be had right now |
+| `{"mine": true, "token": "...", "expiresAt": "<RFC 3339>", "exec": {...}}` | the bearer token and when it ends |
+
+`exec` in an answer is the entry (`apiVersion`, `command`, `args`, no `env`) to write for kubectl in the vault's shell. `kubed` writes it into the vault's own `~/.kube/config` as the provider gave it, with `interactiveMode: Never`, and never runs it; the file's own entry is never written there. Plugins in one vault trust each other, and `kubed` asks only the plugins the supervisor lists as providers of the call.
+
+- **When a cluster is added or a file imported**, a context with an `exec` entry is accepted only when a provider says it is its own and acceptable (a check, no token). `kubed` records which plugin (`signIn` in `clusters.json`). When none claims it, that cluster or context is left out: `its sign-in command is not one a plugin in this vault can do: add or update the plugin that signs in for this cluster`. When its provider refuses it, the reason is the provider's.
+- **When the cluster is used**, `kubed` asks the recorded provider for the token and adds it to the request. A provider that refuses, cannot be reached or is no longer in the vault makes the request answer 502 with the reason (`no plugin in this vault can sign in for this cluster: update or add the plugin that signs in for it` when there is none), and the cluster is sent nothing.
+- **A cluster stored by an earlier version**, which ran the command itself, has no recorded provider. The providers in the vault are asked to claim it a few seconds after `kubed` starts, when the tab asks for the status, and at its first use; the one that answers is recorded. Until one does, it answers the 502 above and nothing is run, whatever its stored command is.
+- Tokens are cached until `expiresAt` is close, and a cached token is dropped when the cluster answers 401 or the cluster is removed. A cached token belongs to the cluster it was fetched for (its name, address, certificate authority and sign-in entry): a cluster that later takes the same name gets its own sign-in. One sign-in per cluster is asked for at a time, and at most four across all clusters.
+- The status line shows a cluster's sign-in problem in its provider's own words (`lab: <reason>`).
+
+
+**Import kubeconfig** reads the file as YAML and stores one cluster per context, each with the cluster and the user that context names and nothing from the others. A context `kubed` cannot use is left out, and the others are still stored: a sign-in command no plugin in the vault claims, or one its plugin refuses (with that plugin's reason), a context whose cluster or user is not in the file or that names no user, a certificate authority that cannot be read, a name made only of dots. The job's result lists each one as `<context>: <reason>` in `failed`, as `addClusters` does for clusters from a provider, and the tab shows them in its error line: `Not imported: eks: its sign-in command is not one a plugin in this vault can do: add or update the plugin that signs in for this cluster; old: cluster "gone" is not in the file`. The list is in the file's order and holds at most 20 contexts, then `and N more contexts`, and a context's name is cut to 63 characters. When no context can be used, nothing is stored and the message is the first one's reason (`context eks: ... (and 2 more contexts that cannot be used)`). A file that is not a kubeconfig, or that has two clusters or two users of one name that a context refers to, is refused whole. A file with no contexts is taken only when it has one cluster and at most one user. What is stored for a cluster, and what goes into the vault's own `~/.kube/config`, is written from the fields `kubed` read (server, CA, skip-verify, token, client certificate and key), not copied from the file: `auth-provider`, `tokenFile`, `proxy-url`, certificate paths and the file's own `exec` entry do not reach kubectl in the vault's shell. For a cluster that signs in with a command, the stored file keeps the entry's command and arguments (never its `env`) for the provider plugin, and the vault's `~/.kube/config` gets the entry that plugin gave back.
 
 Exports:
 
@@ -67,7 +85,7 @@ Control is newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
 
 | Method | Result |
 |---|---|
-| `status` | kubectl version, kubelogin and k9s presence, cluster count, status text |
+| `status` | kubectl version, k9s presence, cluster count, `signInProblems` (`[{cluster, reason}]`), status text |
 | `listClusters` | stored clusters without credentials |
 | `discover` | starts a job, returns `{started:true}`; notifies `discoverDone` |
 | `addClusters` | `{ids}` starts a job, returns `{started:true}`; notifies `addDone` with `{added:[{name,host}]}` |
@@ -86,19 +104,16 @@ The kubectl channel is `CV_CHANNEL_KUBECTL_SOCKET`. State lives in `CV_DATA_DIR`
 - Home: status, cluster table, Add clusters, Import kubeconfig, Remove, KUBECONFIG copy line (matches `DVault` and `kubernetes.json`)
 - Add: grouped picker, select all / clear / per-group select, submit with one approval by the person's unlock method; the button sets `approval` and the app names the method (matches `DK8sAdd`)
 - Busy: progress while discover, add, or import runs. The `ui` call returns this tree immediately; a later notify (or `jobStatus` on open) moves to the result.
-- Warning / error: kubectl missing, or kubelogin missing when an AKS cluster needs it
+- Warning / error: kubectl missing (with a fix button), or a cluster whose sign-in its provider plugin cannot do right now: the status line shows `<cluster>: <the provider's reason>` and `(and N more clusters)`. The fix is in that plugin's tab, which the reason names; this tab has no button for it
 
 ## Manifest
 
 Copied from `docs/rewrite/samples/manifests/kubernetes.cvplugin.yaml` with author `credential-vault`, both linux daemon assets, description, and license. No secret channel: this plugin does not take a typed token. Imported kubeconfig bytes travel in the `filePick` event because that is how the component set delivers a file; they are forwarded to `kubed` and never shown in a view or log.
 
-Network rules: each cluster's address is dynamic (approved per cluster). To find
-clusters, kubed runs `az`, `doctl` and `linode-cli` itself, so the plugin also lists
-their API hosts as static rules: `login.microsoftonline.com`, `management.azure.com`,
-`api.digitalocean.com` and `api.linode.com` (port 443). The owner chose this over
-asking the cloud plugins' daemons, so the Network tab credits these calls to
-Kubernetes. Sign-in itself still belongs to the Azure CLI, DigitalOcean and Linode
-plugins.
+Network rules: each cluster's address is dynamic (approved per cluster). The plugin has no
+static hosts. Listing clusters, fetching kubeconfigs and signing in are done by the provider
+plugins in the vault, through the integration calls below, so those calls are credited to
+them in the Network tab.
 
 ## Tests
 
@@ -109,12 +124,12 @@ go test -race -count=1 ./...
 go test -race -count=1 -tags fakes ./...
 ```
 
-- Daemon tests use unix sockets in `t.TempDir()`, a fake `Runner`, and `httptest` TLS upstreams (forward, strip forged headers, watch, mid-stream close, 401, kubelogin exec tokens, token refresh, name collisions, LastUsed debounce, files with several contexts, refused exec commands, files where only some contexts can be used, clusters waiting for the approval of an unchecked certificate, refused methods, redirects for a caller of the channel and for one behind a proxy that adds the cluster's path, upgrades with and without a 101, answers that hold the token, the kubeconfig CA as the only trusted one, the token cache across remove and re-add).
-- The daemon tests share one local CONNECT proxy (`upstream_test.go`, set as `HTTPS_PROXY` for the package): a test routes a name to a listener, so kubelogin tests reach their `httptest` upstream under an AKS address. A fakes-tagged daemon test routes the `core/fakes/internet` AKS host the same way. kubelogin and token-refresh tests keep `httptest` because they need to count exec runs and inject `expirationTimestamp`.
+- Daemon tests use unix sockets in `t.TempDir()`, a fake `Runner`, and `httptest` TLS upstreams (forward, strip forged headers, watch, mid-stream close, 401, sign-in tokens from a stand-in provider plugin, token refresh, name collisions, LastUsed debounce, files with several contexts, sign-in commands no provider claims or a provider refuses, clusters of an earlier version claimed at first use, at start and by the status, providers from before the call, files where only some contexts can be used, clusters waiting for the approval of an unchecked certificate, refused methods, redirects for a caller of the channel and for one behind a proxy that adds the cluster's path, upgrades with and without a 101, answers that hold the token, the kubeconfig CA as the only trusted one, the token cache across remove and re-add).
+- The daemon tests share one local CONNECT proxy (`upstream_test.go`, set as `HTTPS_PROXY` for the package): a test routes a name to a listener, so tests reach their `httptest` upstream under a name of its own. A fakes-tagged daemon test routes the `core/fakes/internet` cluster host the same way. Sign-in and token-refresh tests keep `httptest` and a stand-in provider (`fakeProvider` in `signin_test.go`, which plays the supervisor's provider list and one plugin's answers) because they need to count sign-ins and set when a token ends.
 - `plugin.wasm` is built in the test and run through `core/wasmhost` with a fake host. Every view, including busy, validates with `spec/components`. Slow actions return the busy tree; notify completes them. A finished job applied by `ui open` is not applied again by the later notify, and a stray `addDone` on the home screen makes no `askHost` call. Declining Touch ID for the first of two added clusters removes only that cluster and names it in the error.
 - Dist checks SHA256SUMS, manifest digests, and that no file contains `/Users/` or the home directory.
 - The normal `kubed` build is checked for test-only variable names.
-- The engine scenario (`-tags fakes`) installs the real `dist/` (including `kube/config`), unlocks, sees the busy view, adds a cluster from the stand-in `az`, talks to the fake AKS API through the Mac channel, writes both vaults' kubeconfigs, checks the shared `kube/config`, and locks.
+- The engine scenario (`-tags fakes`) installs the real `dist/` (including `kube/config`), unlocks, sees the busy view, imports a cluster, talks to the fake cluster API through the Mac channel, writes both vaults' kubeconfigs, checks the shared `kube/config`, and locks. The two plugins together, through the real supervisor relay (a provider hands a cluster over and a request gets its token through `v1/kube-credential`), are in `plugins/azure-cli/engine_test.go` and in `itest/`.
 
 ## Decisions
 
@@ -127,15 +142,15 @@ go test -race -count=1 -tags fakes ./...
 - TLS to the cluster uses the kubeconfig CA and, when the kubeconfig gives one, nothing else: the system's roots are trusted only for a kubeconfig with no `certificate-authority-data`, as kubectl does. CA data with no certificate `kubed` can read refuses the import or add (`the certificate authority in this kubeconfig cannot be read`, nothing stored); a cluster stored that way by an earlier version answers 502 `this cluster's certificate authority cannot be read: remove it and add it again` before any sign-in is run or request sent. `insecure-skip-tls-verify: true` is kept as the file says: that cluster's server is not checked at all, so its token goes to whoever answers at that address. The person is told before the address is approved: the plugin's words in the approval start with `Server certificate NOT checked` (`Server certificate NOT checked. Add cluster lab`, or `Server certificate NOT checked for 2 of 3. Add 3 clusters. Not checked: b, c`). The warning comes first and is under 60 characters because the app cuts a plugin's words from the end when a prompt is full of addresses. `kubed` reads the setting from the kubeconfig it stored (`certNotChecked` in the job result, `insecure` in `listClusters`), and the cluster table shows `server certificate not checked` in the Where column. The clusters the cloud tools hand over do not set it; an imported file can.
 - A cluster with `insecure-skip-tls-verify: true` is used only after that approval. The vault does not ask about an address it already allows (`askHosts` answers with the addresses it asked about and added), so a second cluster at an allowed address would get no approval and no warning. `kubed` therefore stores such a cluster as waiting (`certUnconfirmed` in `clusters.json` and `listClusters`): the proxy answers 502 `this cluster's kubeconfig turns the check of its server's certificate off, and that was not approved: remove it and add it again` before any sign-in is run or request sent, and the cluster is left out of the vault's own `~/.kube/config`. The tab calls `confirmClusters` only for clusters whose own address was in the answer of an `askHosts` call that carried the warning. For one whose address was not asked about: when no other cluster of the vault uses the address, the tab gives the plugin's own rule for it back (`dropHosts`, which removes only a rule this plugin asked for) and asks again, so the approval is shown after all (a rule left from before the plugin was removed and added again is the usual case); when another cluster uses the address, or a rule that is not the plugin's allows it, the cluster is taken out again and the tab says `Not imported: lab: its server certificate is not checked, and its address is already allowed, so nothing asked you about that. Remove the cluster or the rule that allows this address first, or use a kubeconfig that checks the certificate`. A cluster left waiting (the app closed before the approval) shows `server certificate not checked and not approved: remove it and add it again` in the table. Clusters stored before this was recorded are not waiting and keep working. Tests that use `httptest` set it in the canned kubeconfig because the fake certificate is not issued for the listen address.
 - Merge concatenates cluster, context, and user blocks from each vault file. Context names already include the vault.
-- Duplicate cluster names are uniquified rather than refused, so two subscriptions can both contribute `aks-prod`.
+- Duplicate cluster names are uniquified rather than refused, so two accounts can both contribute `prod`.
 
 ## Open issues
 
-- Fake internet hosts only the AKS API. DOKS and LKE kubeconfigs can be stored, but a request to those hosts is refused by the fake dialer.
-- kubelogin is an optional tool of the Azure CLI plugin. This tab reports when it is missing; installing it is the Azure tab's `addTool` action.
+- Fake internet hosts one cluster API. DOKS and LKE kubeconfigs can be stored, but a request to those hosts is refused by the fake dialer.
+- A cluster's sign-in problem is remembered from when it was added and from its last use, not asked for at every look: after `kubed` restarts (an unlock), the status line shows a problem again only once the cluster was used or its provider was asked. A cluster stored by an earlier version has no sign-in in the vault's own `~/.kube/config` until a provider claimed it (seconds after the start, when the provider plugin is in the vault).
 - A cluster that 0.14.0 imported from a file with several contexts holds the whole file. It keeps working only when a context with its name has the address recorded for it; otherwise it answers that it must be removed and the file imported again.
 - The approval's words are the plugin's own, and the app cuts them when a prompt is very full of addresses. An app-side flag per address in `askHosts` (shown by the app itself, and asked even for an allowed address) would be surer than the plugin's words and the ask-again step.
-- The kubelogin sign-in is accepted only for the three AKS address suffixes Microsoft documents. Microsoft documents no private-cluster zone name for Azure China; a cluster whose address is under another name is refused.
+- Which clusters a sign-in may be used for is each provider plugin's rule (Azure CLI: only AKS addresses, see its README). `kubed` uses a provider's token only for the cluster and address it asked for, and trusts the plugins the supervisor lists as providers, as all plugins of one vault trust each other.
 
 ## Tools
 

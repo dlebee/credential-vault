@@ -41,15 +41,16 @@ exports:
   - kube/{{vault}}.config      # one per vault
 
 networkRules:
-  # No hosts of its own. The cloud plugins bring theirs (Azure CLI,
-  # DigitalOcean, Linode), and rules apply to the whole vault, so kubed
-  # can run az, doctl and linode-cli to find clusters.
+  # No hosts of its own. The cloud plugins bring theirs, and each asks
+  # its own cloud for clusters and sign-ins: kubed runs none of their
+  # tools.
   dynamic: true                # each added cluster's address; one Touch ID per add
 
 integrations:
   accepts:                     # plugins that list clusters plug in here
     - v1/cluster-list
     - v1/kubeconfig
+    - v1/kube-credential       # a provider signs in for its own clusters; kubed runs no sign-in command
 
 assets:
   plugin.wasm: "sha256:…"

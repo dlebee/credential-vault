@@ -71,14 +71,14 @@ func routeUpstream(t *testing.T, hostPort string, dial func() (net.Conn, error))
 	t.Cleanup(func() { testRoutes.Delete(hostPort) })
 }
 
-var aksNames atomic.Int32
+var clusterNames atomic.Int32
 
-// aksAddress gives srv an AKS API server address of its own and returns
+// clusterAddress gives srv a cluster address with a name of its own and returns
 // it. The server's certificate is not for that name, so the kubeconfig
 // needs insecure-skip-tls-verify.
-func aksAddress(t *testing.T, srv *httptest.Server) string {
+func clusterAddress(t *testing.T, srv *httptest.Server) string {
 	t.Helper()
-	host := fmt.Sprintf("test-dns-%d.hcp.eastus.azmk8s.io", aksNames.Add(1))
+	host := fmt.Sprintf("test-%d.clusters.example", clusterNames.Add(1))
 	addr := srv.Listener.Addr().String()
 	routeUpstream(t, host+":443", func() (net.Conn, error) { return net.Dial("tcp", addr) })
 	return "https://" + host + ":443"

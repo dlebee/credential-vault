@@ -47,7 +47,7 @@ func TestPluginWasm(t *testing.T) {
 		Params: discoverNotify(),
 	})
 	mustTree(t, view, "add")
-	if !strings.Contains(string(view), "Azure · Subscription A") || !strings.Contains(string(view), "1 listed cluster already in prod") {
+	if !strings.Contains(string(view), "Cloud · Account A") || !strings.Contains(string(view), "1 listed cluster already in prod") {
 		t.Fatalf("picker groups %s", view)
 	}
 
@@ -57,7 +57,7 @@ func TestPluginWasm(t *testing.T) {
 	}
 
 	h.resetCalls()
-	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	picked, err := protocol.NewStringsValue([]string{"cloud-cli|sub-a:rg-prod:cloud-prod"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,18 +68,18 @@ func TestPluginWasm(t *testing.T) {
 	if !strings.Contains(string(view), "Adding 1 cluster") {
 		t.Fatalf("add busy %s", view)
 	}
-	if got := h.lastParams("addClusters"); !strings.Contains(got, "azure-cli|sub-a:rg-prod:aks-prod") {
+	if got := h.lastParams("addClusters"); !strings.Contains(got, "cloud-cli|sub-a:rg-prod:cloud-prod") {
 		t.Fatalf("addClusters params %s", got)
 	}
 
-	h.addCluster("aks-prod", "Azure · Subscription A · eastus", "1.29.7")
+	h.addCluster("cloud-prod", "Cloud · Account A · eastus", "1.29.7")
 	view = uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"cloud-prod","host":"cloud-prod.example.com"}]}}`),
 	})
 	mustTree(t, view, "after add")
-	if !strings.Contains(string(view), "aks-prod") {
+	if !strings.Contains(string(view), "cloud-prod") {
 		t.Fatalf("cluster missing %s", view)
 	}
 	if h.askCount() != 1 {
@@ -122,10 +122,10 @@ func TestPluginWasm(t *testing.T) {
 	h.mu.Lock()
 	promptsBefore := h.prompts
 	h.mu.Unlock()
-	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "clusters", Rows: []string{"aks-prod"}})
+	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "clusters", Rows: []string{"cloud-prod"}})
 	view = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "remove-clusters"})
 	mustTree(t, view, "remove")
-	if got := h.lastParams("removeClusters"); !strings.Contains(got, "aks-prod") {
+	if got := h.lastParams("removeClusters"); !strings.Contains(got, "cloud-prod") {
 		t.Fatalf("removeClusters params %s calls %v", got, h.methods())
 	}
 	if !h.called("exportConfig") {
@@ -135,7 +135,7 @@ func TestPluginWasm(t *testing.T) {
 	h.mu.Lock()
 	dropped, prompts := strings.Join(h.dropped, ","), h.prompts
 	h.mu.Unlock()
-	if dropped != "aks-prod.example.com:443" {
+	if dropped != "cloud-prod.example.com:443" {
 		t.Fatalf("dropHosts %q", dropped)
 	}
 	if prompts != promptsBefore {
@@ -146,7 +146,7 @@ func TestPluginWasm(t *testing.T) {
 	mustTree(t, view, "cancel")
 
 	merge, _ := json.Marshal(protocol.MergeParams{Files: map[string]string{
-		"prod": base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nclusters:\n- name: prod/aks-prod\n  cluster:\n    server: https://127.0.0.1:1/aks-prod\ncontexts:\n- name: prod/aks-prod\n  context:\n    cluster: prod/aks-prod\n    user: prod/aks-prod\nusers:\n- name: prod/aks-prod\n  user:\n    client-certificate: /tmp/c.pem\ncurrent-context: prod/aks-prod\n")),
+		"prod": base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nclusters:\n- name: prod/cloud-prod\n  cluster:\n    server: https://127.0.0.1:1/cloud-prod\ncontexts:\n- name: prod/cloud-prod\n  context:\n    cluster: prod/cloud-prod\n    user: prod/cloud-prod\nusers:\n- name: prod/cloud-prod\n  user:\n    client-certificate: /tmp/c.pem\ncurrent-context: prod/cloud-prod\n")),
 		"dev":  base64.StdEncoding.EncodeToString([]byte("apiVersion: v1\nkind: Config\nclusters:\n- name: dev/doks-lab\n  cluster:\n    server: https://127.0.0.1:2/doks-lab\ncontexts:\n- name: dev/doks-lab\n  context:\n    cluster: dev/doks-lab\n    user: dev/doks-lab\nusers:\n- name: dev/doks-lab\n  user:\n    client-certificate: /tmp/c.pem\ncurrent-context: dev/doks-lab\n")),
 	}})
 	merged, err := p.Call(context.Background(), protocol.MethodMerge, merge)
@@ -161,7 +161,7 @@ func TestPluginWasm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), "prod/aks-prod") || !strings.Contains(string(body), "dev/doks-lab") {
+	if !strings.Contains(string(body), "prod/cloud-prod") || !strings.Contains(string(body), "dev/doks-lab") {
 		t.Fatalf("merged %s", body)
 	}
 
@@ -179,7 +179,7 @@ func TestPluginWasmJobAppliedOnce(t *testing.T) {
 
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
-	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	picked, err := protocol.NewStringsValue([]string{"cloud-cli|sub-a:rg-prod:cloud-prod"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,12 +187,12 @@ func TestPluginWasmJobAppliedOnce(t *testing.T) {
 	_ = picked
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
 
-	h.addCluster("aks-prod", "Azure · Subscription A · eastus", "1.29.7")
+	h.addCluster("cloud-prod", "Cloud · Account A · eastus", "1.29.7")
 	h.setJobStatus(map[string]any{
 		"busy": false,
 		"kind": "add",
 		"result": map[string]any{
-			"added": []map[string]string{{"name": "aks-prod", "host": "aks-prod.example.com"}},
+			"added": []map[string]string{{"name": "cloud-prod", "host": "cloud-prod.example.com"}},
 		},
 	})
 	h.resetCalls()
@@ -206,7 +206,7 @@ func TestPluginWasmJobAppliedOnce(t *testing.T) {
 	view = uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"cloud-prod","host":"cloud-prod.example.com"}]}}`),
 	})
 	mustTree(t, view, "notify after open")
 	if h.askCount() != 1 {
@@ -215,7 +215,7 @@ func TestPluginWasmJobAppliedOnce(t *testing.T) {
 	if h.called("removeClusters") {
 		t.Fatalf("removeClusters after open+notify: %v", h.methods())
 	}
-	if !strings.Contains(string(view), "aks-prod") {
+	if !strings.Contains(string(view), "cloud-prod") {
 		t.Fatalf("cluster missing after open+notify %s", view)
 	}
 }
@@ -232,7 +232,7 @@ func TestPluginWasmStrayAddDone(t *testing.T) {
 	view := uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"cloud-prod","host":"cloud-prod.example.com"}]}}`),
 	})
 	mustTree(t, view, "stray addDone")
 	if h.askCount() != 0 {
@@ -252,22 +252,22 @@ func TestPluginWasmAskHostDeclined(t *testing.T) {
 	startPlugin(t, p)
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
-	picked, err := protocol.NewStringsValue([]string{"azure-cli|sub-a:rg-prod:aks-prod"})
+	picked, err := protocol.NewStringsValue([]string{"cloud-cli|sub-a:rg-prod:cloud-prod"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0"}})
 	_ = picked
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
-	h.addCluster("aks-prod", "Azure", "1.29")
+	h.addCluster("cloud-prod", "Cloud", "1.29")
 	h.resetCalls()
 	view := uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"aks-prod","host":"aks-prod.example.com"}]}}`),
+		Params: json.RawMessage(`{"kind":"add","result":{"added":[{"name":"cloud-prod","host":"cloud-prod.example.com"}]}}`),
 	})
 	mustTree(t, view, "askHost declined")
-	if got := h.lastParams("removeClusters"); !strings.Contains(got, "aks-prod") {
+	if got := h.lastParams("removeClusters"); !strings.Contains(got, "cloud-prod") {
 		t.Fatalf("declined remove %s calls %v", got, h.methods())
 	}
 	if !strings.Contains(string(view), "declined") && !strings.Contains(string(view), "askHost") {
@@ -283,31 +283,31 @@ func TestPluginWasmAskHostsPartial(t *testing.T) {
 	wasm := buildPluginWasm(t)
 	h := newFakeHost()
 	h.declineAsk = true
-	h.partialAdded = []string{"aks-prod.example.com:443"}
+	h.partialAdded = []string{"cloud-prod.example.com:443"}
 	p := loadPlugin(t, wasm, h.handle)
 	startPlugin(t, p)
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0", "c1"}})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
-	h.addCluster("aks-prod", "Azure · Subscription A", "1.29")
-	h.addCluster("aks-staging", "Azure · Subscription B", "1.39")
+	h.addCluster("cloud-prod", "Cloud · Account A", "1.29")
+	h.addCluster("cloud-staging", "Cloud · Account B", "1.39")
 	h.resetCalls()
 
 	view := uiCall(t, p, protocol.UIParams{
 		Kind: protocol.UINotify,
 		Name: "addDone",
 		Params: json.RawMessage(`{"kind":"add","result":{"added":[
-			{"name":"aks-prod","host":"AKS-prod.example.com"},
-			{"name":"aks-staging","host":"aks-staging.example.com"}
+			{"name":"cloud-prod","host":"CLOUD-prod.example.com"},
+			{"name":"cloud-staging","host":"cloud-staging.example.com"}
 		]}}`),
 	})
 	mustTree(t, view, "partly approved")
 	got := strings.Join(h.allParams("removeClusters"), " ")
-	if strings.Contains(got, "aks-prod") || !strings.Contains(got, "aks-staging") {
-		t.Fatalf("removeClusters %q, want only aks-staging", got)
+	if strings.Contains(got, "cloud-prod") || !strings.Contains(got, "cloud-staging") {
+		t.Fatalf("removeClusters %q, want only cloud-staging", got)
 	}
-	if !strings.Contains(string(view), "dropped aks-staging") {
+	if !strings.Contains(string(view), "dropped cloud-staging") {
 		t.Fatalf("partial decline not shown %s", view)
 	}
 }
@@ -318,26 +318,26 @@ func TestPluginWasmAskHostsOnePrompt(t *testing.T) {
 	requireWasip1(t)
 	wasm := buildPluginWasm(t)
 	h := newFakeHost()
-	h.declineHosts = map[string]bool{"aks-prod.example.com": true}
+	h.declineHosts = map[string]bool{"cloud-prod.example.com": true}
 	p := loadPlugin(t, wasm, h.handle)
 	startPlugin(t, p)
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UINotify, Name: "discoverDone", Params: discoverNotify()})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{"c0", "c1"}})
 	_ = uiCall(t, p, protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
-	if got := h.lastParams("addClusters"); !strings.Contains(got, "aks-staging") || !strings.Contains(got, "aks-prod") {
+	if got := h.lastParams("addClusters"); !strings.Contains(got, "cloud-staging") || !strings.Contains(got, "cloud-prod") {
 		t.Fatalf("addClusters params %s", got)
 	}
-	h.addCluster("aks-prod", "Azure · Subscription A", "1.29")
-	h.addCluster("aks-staging", "Azure · Subscription B", "1.39")
+	h.addCluster("cloud-prod", "Cloud · Account A", "1.29")
+	h.addCluster("cloud-staging", "Cloud · Account B", "1.39")
 	h.resetCalls()
 
 	view := uiCall(t, p, protocol.UIParams{
 		Kind: protocol.UINotify,
 		Name: "addDone",
 		Params: json.RawMessage(`{"kind":"add","result":{"added":[
-			{"name":"aks-prod","host":"aks-prod.example.com"},
-			{"name":"aks-staging","host":"aks-staging.example.com"}
+			{"name":"cloud-prod","host":"cloud-prod.example.com"},
+			{"name":"cloud-staging","host":"cloud-staging.example.com"}
 		]}}`),
 	})
 	mustTree(t, view, "one prompt declined")
@@ -348,7 +348,7 @@ func TestPluginWasmAskHostsOnePrompt(t *testing.T) {
 		t.Fatalf("prompts %d, hosts asked %v", prompts, h.askHosts())
 	}
 	got := strings.Join(h.allParams("removeClusters"), " ")
-	if !strings.Contains(got, "aks-prod") || !strings.Contains(got, "aks-staging") {
+	if !strings.Contains(got, "cloud-prod") || !strings.Contains(got, "cloud-staging") {
 		t.Fatalf("declined clusters not removed %s calls %v", got, h.methods())
 	}
 	if !strings.Contains(string(view), "dropped") {
@@ -366,6 +366,7 @@ func TestPluginWasmStatusViews(t *testing.T) {
 		err    error
 		want   string
 		click  string
+		noFix  bool
 	}{
 		{
 			name:   "kubectl missing",
@@ -374,10 +375,12 @@ func TestPluginWasmStatusViews(t *testing.T) {
 			click:  "fix-kubectl",
 		},
 		{
-			name:   "kubelogin missing",
-			status: map[string]any{"text": "kubectl 1.39.2 · kubelogin missing · 1 clusters in prod", "level": "warning"},
-			want:   "kubelogin missing",
-			click:  "fix-kubelogin",
+			// A cluster's sign-in is another plugin's: the line shows that
+			// plugin's reason as kubed gave it, and offers no fix of its own.
+			name:   "sign-in problem",
+			status: map[string]any{"text": "kubectl 1.39.2 · 1 clusters in prod · cloud-prod: cloud-login is missing: add it from the Cloud CLI tab", "level": "warning"},
+			want:   "cloud-prod: cloud-login is missing: add it from the Cloud CLI tab",
+			noFix:  true,
 		},
 		{
 			name: "daemon error",
@@ -396,6 +399,9 @@ func TestPluginWasmStatusViews(t *testing.T) {
 			mustTree(t, view, tc.name)
 			if !strings.Contains(string(view), tc.want) {
 				t.Fatalf("%s view %s", tc.name, view)
+			}
+			if tc.noFix && strings.Contains(string(view), "fixId") {
+				t.Fatalf("%s offers a fix button: %s", tc.name, view)
 			}
 			if tc.click != "" {
 				h.resetCalls()
@@ -764,7 +770,7 @@ func (h *fakeHost) exportNames() []string {
 }
 
 func discoverNotify() json.RawMessage {
-	return json.RawMessage(`{"kind":"discover","result":{"clusters":[{"id":"azure-cli|sub-a:rg-prod:aks-prod","name":"aks-prod","group":"Azure · Subscription A","where":"Azure · Subscription A · eastus","version":"1.29.7","region":"eastus","inVault":false},{"id":"azure-cli|sub-b:rg-staging:aks-staging","name":"aks-staging","group":"Azure · Subscription B","where":"Azure · Subscription B · eastus","version":"1.39.0","region":"eastus","inVault":false},{"id":"do:doks-lab","name":"doks-lab","group":"DigitalOcean · nyc1","where":"DigitalOcean · nyc1","version":"1.30.2","region":"nyc1","inVault":true}],"notes":["Linode isn't signed in, so its clusters can't be listed."]}}`)
+	return json.RawMessage(`{"kind":"discover","result":{"clusters":[{"id":"cloud-cli|sub-a:rg-prod:cloud-prod","name":"cloud-prod","group":"Cloud · Account A","where":"Cloud · Account A · eastus","version":"1.29.7","region":"eastus","inVault":false},{"id":"cloud-cli|sub-b:rg-staging:cloud-staging","name":"cloud-staging","group":"Cloud · Account B","where":"Cloud · Account B · eastus","version":"1.39.0","region":"eastus","inVault":false},{"id":"do:doks-lab","name":"doks-lab","group":"DigitalOcean · nyc1","where":"DigitalOcean · nyc1","version":"1.30.2","region":"nyc1","inVault":true}],"notes":["Linode isn't signed in, so its clusters can't be listed."]}}`)
 }
 
 func loadPlugin(t *testing.T, wasm []byte, host wasmhost.HostHandler) *wasmhost.Plugin {
@@ -909,7 +915,7 @@ func TestPluginWasmAddErrorSurvivesRefresh(t *testing.T) {
 	_ = uiCall(t, p, protocol.UIParams{
 		Kind:   protocol.UINotify,
 		Name:   "addDone",
-		Params: json.RawMessage(`{"kind":"add","error":"no cluster was added: aks-prod: kubeconfig has no cluster server"}`),
+		Params: json.RawMessage(`{"kind":"add","error":"no cluster was added: cloud-prod: kubeconfig has no cluster server"}`),
 	})
 	view := uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen})
 	if !strings.Contains(string(view), "kubeconfig has no cluster server") {
@@ -1055,7 +1061,7 @@ func TestPluginWasmImportNamesTheContextsLeftOut(t *testing.T) {
 	requireWasip1(t)
 	h := newFakeHost()
 	view := importDoneWith(t, h, `{"added":[{"name":"do","host":"do.example.com"}],"failed":[
-		"eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used",
+		"eks: its sign-in command is not one a plugin in this vault can do: add or update the plugin that signs in for this cluster",
 		"old: cluster \"gone\" is not in the file"]}`)
 	if got := h.askHosts(); len(got) != 1 || got[0] != "do.example.com" {
 		t.Fatalf("asked for %v", got)
@@ -1064,7 +1070,7 @@ func TestPluginWasmImportNamesTheContextsLeftOut(t *testing.T) {
 		t.Fatalf("a cluster was taken out: %v", h.allParams("removeClusters"))
 	}
 	for _, want := range []string{
-		"Not imported: eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used; old: cluster",
+		"Not imported: eks: its sign-in command is not one a plugin in this vault can do: add or update the plugin that signs in for this cluster; old: cluster",
 		`"tone":"error"`,
 	} {
 		if !strings.Contains(view, want) {

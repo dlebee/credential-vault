@@ -75,26 +75,6 @@ func doRequest(t *testing.T, c *http.Client, method, url string) (*http.Response
 	return resp, string(b)
 }
 
-// issuingRunner is a vault whose kubelogin gives a new token at each run.
-type issuingRunner struct {
-	recordRunner
-	n    atomic.Int32
-	hold chan struct{} // when set, a run waits for it
-}
-
-func (r *issuingRunner) Run(ctx context.Context, name string, args, env []string, stdin []byte) ([]byte, []byte, error) {
-	_, _, _ = r.recordRunner.Run(ctx, name, args, env, stdin)
-	if r.hold != nil {
-		<-r.hold
-	}
-	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	return []byte(fmt.Sprintf(`{"status":{"token":"issued-token-number-%d","expirationTimestamp":%q}}`, r.n.Add(1), exp)), nil, nil
-}
-
-func aksKubeconfig(server string) string {
-	return execKubeconfig(server, "kubelogin", "get-token", "--login", "azurecli", "--server-id", aksServerID)
-}
-
 func removeByRPC(t *testing.T, d *daemon, names ...string) {
 	t.Helper()
 	params, _ := json.Marshal(map[string]any{"names": names})
@@ -109,31 +89,31 @@ func removeByRPC(t *testing.T, d *daemon, names ...string) {
 func TestCachedTokenIsNotSentToANewClusterOfTheSameName(t *testing.T) {
 	var firstSeen, secondSeen seenRequests
 	first, second := firstSeen.server(t), secondSeen.server(t)
-	run := &issuingRunner{}
+	run := &fakeProvider{Numbered: true}
 	d, front := importDaemon(t, run)
 
-	if err := importFile(d, "aks", aksKubeconfig(aksAddress(t, first))); err != nil {
+	if err := importFile(d, "signed", signInKubeconfig(clusterAddress(t, first))); err != nil {
 		t.Fatal(err)
 	}
-	if got := getStatus(t, front.URL+"/aks/api"); !strings.HasPrefix(got, "200") {
+	if got := getStatus(t, front.URL+"/signed/api"); !strings.HasPrefix(got, "200") {
 		t.Fatal(got)
 	}
 	// Removed in the store only: the cache entry is still there, and it
 	// is not this cluster's.
-	if err := d.store.remove([]string{"aks"}); err != nil {
+	if err := d.store.remove([]string{"signed"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := importFile(d, "aks", aksKubeconfig(aksAddress(t, second))); err != nil {
+	if err := importFile(d, "signed", signInKubeconfig(clusterAddress(t, second))); err != nil {
 		t.Fatal(err)
 	}
-	if got := getStatus(t, front.URL+"/aks/api"); !strings.HasPrefix(got, "200") {
+	if got := getStatus(t, front.URL+"/signed/api"); !strings.HasPrefix(got, "200") {
 		t.Fatal(got)
 	}
 	if firstSeen.all() != "Bearer issued-token-number-1" || secondSeen.all() != "Bearer issued-token-number-2" {
 		t.Fatalf("first cluster was sent %q, second %q", firstSeen.all(), secondSeen.all())
 	}
 	if n := len(run.ran()); n != 2 {
-		t.Fatalf("kubelogin ran %d times, want once per cluster", n)
+		t.Fatalf("the provider was asked %d times, want once per cluster", n)
 	}
 }
 
@@ -143,48 +123,48 @@ func TestCachedTokenIsNotSentToANewClusterOfTheSameName(t *testing.T) {
 func TestRemoveDropsTheCachedToken(t *testing.T) {
 	var seen seenRequests
 	upstream := seen.server(t)
-	run := &issuingRunner{}
+	run := &fakeProvider{Numbered: true}
 	d, front := importDaemon(t, run)
-	kube := aksKubeconfig(aksAddress(t, upstream))
+	kube := signInKubeconfig(clusterAddress(t, upstream))
 
-	if err := importFile(d, "aks", kube); err != nil {
+	if err := importFile(d, "signed", kube); err != nil {
 		t.Fatal(err)
 	}
-	getStatus(t, front.URL+"/aks/api")
-	getStatus(t, front.URL+"/aks/api")
+	getStatus(t, front.URL+"/signed/api")
+	getStatus(t, front.URL+"/signed/api")
 	if n := len(run.ran()); n != 1 {
-		t.Fatalf("kubelogin ran %d times for two requests, want 1", n)
+		t.Fatalf("the provider was asked %d times for two requests, want 1", n)
 	}
-	removeByRPC(t, d, "aks")
-	if err := importFile(d, "aks", kube); err != nil {
+	removeByRPC(t, d, "signed")
+	if err := importFile(d, "signed", kube); err != nil {
 		t.Fatal(err)
 	}
-	getStatus(t, front.URL+"/aks/api")
+	getStatus(t, front.URL+"/signed/api")
 	if n := len(run.ran()); n != 2 {
-		t.Fatalf("kubelogin ran %d times, want 2: the removed cluster's token was kept", n)
+		t.Fatalf("the provider was asked %d times, want 2: the removed cluster's token was kept", n)
 	}
 
 	// A sign-in that is running while its cluster is removed.
 	run.hold = make(chan struct{})
-	removeByRPC(t, d, "aks")
-	if err := importFile(d, "aks", kube); err != nil {
+	removeByRPC(t, d, "signed")
+	if err := importFile(d, "signed", kube); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan string, 1)
-	go func() { done <- getStatus(t, front.URL+"/aks/api") }()
+	go func() { done <- getStatus(t, front.URL+"/signed/api") }()
 	for len(run.ran()) < 3 {
 		time.Sleep(5 * time.Millisecond)
 	}
-	removeByRPC(t, d, "aks")
+	removeByRPC(t, d, "signed")
 	close(run.hold)
 	<-done
 	run.hold = nil
-	if err := importFile(d, "aks", kube); err != nil {
+	if err := importFile(d, "signed", kube); err != nil {
 		t.Fatal(err)
 	}
-	getStatus(t, front.URL+"/aks/api")
+	getStatus(t, front.URL+"/signed/api")
 	if n := len(run.ran()); n != 4 {
-		t.Fatalf("kubelogin ran %d times, want 4: a token fetched for the removed cluster was kept", n)
+		t.Fatalf("the provider was asked %d times, want 4: a token fetched for the removed cluster was kept", n)
 	}
 }
 
@@ -258,7 +238,7 @@ func TestOnlyTheKubeconfigCAIsTrustedForItsCluster(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	if err := importFile(d, "pinned", caKubeconfig(srv.URL, prodToken, clusterPEM)); err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +271,7 @@ func TestUnreadableCAIsRefused(t *testing.T) {
 	var seen seenRequests
 	upstream := seen.server(t)
 	routeLocal(t, upstream)
-	run := &recordRunner{}
+	run := &fakeProvider{}
 	d, front := importDaemon(t, run)
 	notACert := []byte("-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n")
 
@@ -309,13 +289,13 @@ func TestUnreadableCAIsRefused(t *testing.T) {
 		t.Fatalf("stored %v", got)
 	}
 
-	// Stored by an earlier version, with a token and with an AKS sign-in.
+	// Stored by an earlier version, with a token and with a sign-in command.
 	writeStored(t, d.store, clusterMeta{Name: "old", Server: upstream.URL}, caKubeconfig(upstream.URL, prodToken, notACert))
-	aks := aksAddress(t, upstream)
-	withCA := strings.Replace(aksKubeconfig(aks), "    insecure-skip-tls-verify: true\n",
+	signed := clusterAddress(t, upstream)
+	withCA := strings.Replace(signInKubeconfig(signed), "    insecure-skip-tls-verify: true\n",
 		"    insecure-skip-tls-verify: true\n    certificate-authority-data: "+base64.StdEncoding.EncodeToString(notACert)+"\n", 1)
-	writeStored(t, d.store, clusterMeta{Name: "old-aks", Server: aks}, withCA)
-	for _, path := range []string{"/old/api", "/old-aks/api"} {
+	writeStored(t, d.store, clusterMeta{Name: "old-signed", Server: signed}, withCA)
+	for _, path := range []string{"/old/api", "/old-signed/api"} {
 		got := getStatus(t, front.URL+path)
 		if !strings.HasPrefix(got, "502") || !strings.Contains(got, "certificate authority cannot be read: remove it and add it again") {
 			t.Fatalf("%s: %s", path, got)
@@ -525,7 +505,7 @@ func TestRedirectFromAPathWithDotsIsRefused(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer upstream.Close()
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	if err := importFile(d, "lab", sampleKubeconfig(upstream.URL, prodToken, pemCert(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +547,7 @@ func TestRedirectCannotLeaveItsCluster(t *testing.T) {
 		}
 	}))
 	defer other.Close()
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	if err := importFile(d, "prod", sampleKubeconfig(prod.URL, prodToken, pemCert(t, prod))); err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +601,7 @@ func TestRedirectInsideTheClusterIsFollowed(t *testing.T) {
 		_, _ = io.WriteString(w, "the page")
 	}))
 	defer upstream.Close()
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	if err := importFile(d, "lab", sampleKubeconfig(upstream.URL, prodToken, pemCert(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +670,7 @@ func TestRedirectIsFollowedThroughAProxyThatAddsTheClustersPath(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	if err := importFile(d, "lab", sampleKubeconfig(upstream.URL, prodToken, pemCert(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +739,7 @@ func TestNoRawPipeWithoutSwitchingProtocols(t *testing.T) {
 	routeLocal(t, upstream)
 	_, _, certPEM, keyPEM := testCert(t, "vault-admin", nil, nil)
 	b64 := base64.StdEncoding.EncodeToString
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	err := importFile(d, "k", "clusters:\n- name: c\n  cluster:\n    insecure-skip-tls-verify: true\n    server: "+upstream.URL+
 		"\nusers:\n- name: u\n  user:\n    client-certificate-data: "+b64(certPEM)+"\n    client-key-data: "+b64(keyPEM)+"\n")
 	if err != nil {
@@ -811,7 +791,7 @@ func TestUpgradeIsJoinedAfterSwitchingProtocols(t *testing.T) {
 	}))
 	defer upstream.Close()
 	routeLocal(t, upstream)
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	if err := importFile(d, "lab", sampleKubeconfig(upstream.URL, prodToken, pemCert(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
@@ -846,16 +826,16 @@ func TestOtherMethodsAreRefused(t *testing.T) {
 	var seen seenPaths
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen.add(r) }))
 	defer upstream.Close()
-	run := &issuingRunner{}
+	run := &fakeProvider{Numbered: true}
 	d, front := importDaemon(t, run)
 	if err := importFile(d, "lab", sampleKubeconfig(upstream.URL, prodToken, pemCert(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
-	if err := importFile(d, "aks", aksKubeconfig(aksAddress(t, upstream))); err != nil {
+	if err := importFile(d, "signed", signInKubeconfig(clusterAddress(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range []string{http.MethodTrace, "PROPFIND", "TRACK", "get"} {
-		for _, cluster := range []string{"lab", "aks", "no-such-cluster"} {
+		for _, cluster := range []string{"lab", "signed", "no-such-cluster"} {
 			resp, _ := doRequest(t, noFollow, method, front.URL+"/"+cluster+"/api")
 			if resp.StatusCode != http.StatusMethodNotAllowed {
 				t.Fatalf("%s %s: %d", method, cluster, resp.StatusCode)
@@ -917,16 +897,16 @@ func TestAnswerHoldingTheTokenIsRefused(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	run := &issuingRunner{}
+	run := &fakeProvider{Numbered: true}
 	d, front := importDaemon(t, run)
 	if err := importFile(d, "lab", sampleKubeconfig(upstream.URL, prodToken, pemCert(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
 	// An exec token is looked for the same way.
-	if err := importFile(d, "aks", aksKubeconfig(aksAddress(t, upstream))); err != nil {
+	if err := importFile(d, "signed", signInKubeconfig(clusterAddress(t, upstream))); err != nil {
 		t.Fatal(err)
 	}
-	for _, cluster := range []string{"lab", "aks"} {
+	for _, cluster := range []string{"lab", "signed"} {
 		for _, path := range []string{"/header", "/challenge", "/body", "/text"} {
 			resp, body := doRequest(t, noFollow, http.MethodGet, front.URL+"/"+cluster+path)
 			if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "it contains the sign-in token") {
@@ -980,7 +960,7 @@ func TestClusterNameOfOnlyDotsIsRefused(t *testing.T) {
 	var seen seenPaths
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen.add(r) }))
 	defer upstream.Close()
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	kube := sampleKubeconfig(upstream.URL, prodToken, pemCert(t, upstream))
 
 	for _, name := range []string{".", "..", "...", " .. "} {
@@ -1058,10 +1038,10 @@ func TestClusterNameOfOnlyDotsIsRefused(t *testing.T) {
 func TestAddedClusterSaysWhenItsCertificateIsNotChecked(t *testing.T) {
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer upstream.Close()
-	d, _ := importDaemon(t, &recordRunner{})
+	d, _ := importDaemon(t, &fakeProvider{})
 	added := func(name, kube string) string {
 		t.Helper()
-		res, err := d.importKubeconfig(base64.StdEncoding.EncodeToString([]byte(kube)), name)
+		res, err := d.importKubeconfig(context.Background(), base64.StdEncoding.EncodeToString([]byte(kube)), name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1117,7 +1097,7 @@ func TestUncheckedCertificateClusterWaitsForApproval(t *testing.T) {
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen.add(r) }))
 	defer upstream.Close()
 	routeLocal(t, upstream)
-	run := &issuingRunner{}
+	run := &fakeProvider{Numbered: true}
 	home := t.TempDir()
 	data := filepath.Join(home, ".cv", "data", "kubernetes", "kubed")
 	st, err := openStore(data, time.Now)
@@ -1125,7 +1105,7 @@ func TestUncheckedCertificateClusterWaitsForApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.home = homeKubeFor(home, data, "v")
-	d := &daemon{cfg: config{Vault: "v"}, store: st, run: run, proxy: &proxy{store: st, run: run, now: time.Now}}
+	d := newTestDaemon(st, run)
 	front := httptest.NewServer(d.proxy)
 	defer front.Close()
 	homeFile := func() string {
@@ -1137,16 +1117,16 @@ func TestUncheckedCertificateClusterWaitsForApproval(t *testing.T) {
 	unchecked := strings.Replace(caKubeconfig(upstream.URL, prodToken, nil), "    server:", "    insecure-skip-tls-verify: true\n    server:", 1)
 	imported := func(name, kube string) {
 		t.Helper()
-		if _, err := d.importKubeconfig(base64.StdEncoding.EncodeToString([]byte(kube)), name); err != nil {
+		if _, err := d.importKubeconfig(context.Background(), base64.StdEncoding.EncodeToString([]byte(kube)), name); err != nil {
 			t.Fatal(err)
 		}
 	}
 	imported("checked", caKubeconfig(upstream.URL, otherToken, ca))
 	imported("lab", unchecked)
-	imported("aks", aksKubeconfig(aksAddress(t, upstream))) // this fixture has the check off too
+	imported("signed", signInKubeconfig(clusterAddress(t, upstream))) // this fixture has the check off too
 
 	const refusal = "turns the check of its server's certificate off, and that was not approved"
-	for _, name := range []string{"lab", "aks"} {
+	for _, name := range []string{"lab", "signed"} {
 		if got := getStatus(t, front.URL+"/"+name+"/api"); !strings.HasPrefix(got, "502") || !strings.Contains(got, refusal) {
 			t.Fatalf("%s before approval: %s", name, got)
 		}
@@ -1163,7 +1143,7 @@ func TestUncheckedCertificateClusterWaitsForApproval(t *testing.T) {
 	if seen.all() != "" || len(run.ran()) != 0 {
 		t.Fatalf("before approval the cluster saw:\n%s\nand kubed ran %v", seen.all(), run.ran())
 	}
-	if got := homeFile(); !strings.Contains(got, "v/checked") || strings.Contains(got, "v/lab") || strings.Contains(got, "v/aks") || strings.Contains(got, prodToken) {
+	if got := homeFile(); !strings.Contains(got, "v/checked") || strings.Contains(got, "v/lab") || strings.Contains(got, "v/signed") || strings.Contains(got, prodToken) {
 		t.Fatalf("the vault's kubeconfig before approval:\n%s", got)
 	}
 	// A cluster whose certificate is checked needs nothing more.
@@ -1193,10 +1173,10 @@ func TestUncheckedCertificateClusterWaitsForApproval(t *testing.T) {
 	if got := getStatus(t, front.URL+"/lab/api"); !strings.HasPrefix(got, "200") || !strings.Contains(seen.all(), `GET /api auth="Bearer `+prodToken+`"`) {
 		t.Fatalf("lab after approval: %s, the cluster saw:\n%s", got, seen.all())
 	}
-	if got := getStatus(t, front.URL+"/aks/api"); !strings.HasPrefix(got, "502") || len(run.ran()) != 0 {
-		t.Fatalf("aks, not approved: %s, ran %v", got, run.ran())
+	if got := getStatus(t, front.URL+"/signed/api"); !strings.HasPrefix(got, "502") || len(run.ran()) != 0 {
+		t.Fatalf("signed, not approved: %s, ran %v", got, run.ran())
 	}
-	if got := homeFile(); !strings.Contains(got, "v/lab") || strings.Contains(got, "v/aks") {
+	if got := homeFile(); !strings.Contains(got, "v/lab") || strings.Contains(got, "v/signed") {
 		t.Fatalf("the vault's kubeconfig after lab's approval:\n%s", got)
 	}
 
@@ -1213,7 +1193,7 @@ func TestAddedUncheckedCertificateClusterWaitsForApproval(t *testing.T) {
 	var seen seenPaths
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen.add(r) }))
 	defer upstream.Close()
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	kube := strings.Replace(caKubeconfig(upstream.URL, prodToken, nil), "    server:", "    insecure-skip-tls-verify: true\n    server:", 1)
 	d.integ = dotIntegrations{kube: kube}
 	found := discover(context.Background(), d.integ, "", d.store.sourceIDs())

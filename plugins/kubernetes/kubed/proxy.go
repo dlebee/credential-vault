@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,10 +29,12 @@ type cachedExec struct {
 }
 
 type proxy struct {
-	store  *store
-	run    Runner
-	now    func() time.Time
-	tokens sync.Map // execKey -> cachedExec
+	store *store
+	// signIns reaches the plugins that sign in for clusters whose
+	// kubeconfig has an exec entry. kubed runs no such command itself.
+	signIns *signIns
+	now     func() time.Time
+	tokens  sync.Map // execKey -> cachedExec
 
 	// trMu guards trs: one upstream transport per cluster, kept across
 	// requests so connections are reused. Each upstream connection leaves
@@ -42,21 +43,21 @@ type proxy struct {
 	trMu sync.Mutex
 	trs  map[string]clusterTransport
 
-	// flightMu guards flights: at most one exec credential run per
-	// cluster at a time; requests that arrive meanwhile wait for it. It
-	// is also held to put a token in the cache and to forget a cluster.
+	// flightMu guards flights: at most one sign-in per cluster at a
+	// time; requests that arrive meanwhile wait for it. It is also held
+	// to put a token in the cache and to forget a cluster.
 	flightMu sync.Mutex
 	flights  map[string]*tokenFlight
-	// execSlots caps exec credential runs across all clusters. Each run
-	// is kubelogin plus az (a Python process of about 100 MB): 22
-	// clusters at once ran a 2 GB vault out of memory, and the kernel
-	// killed kubed (20 Dec 2026).
+	// execSlots caps sign-ins across all clusters. A provider plugin runs
+	// its own tools for each one, and those can be large (a Python
+	// process of about 100 MB): 22 clusters at once ran a 2 GB vault out
+	// of memory, and the kernel killed kubed (20 Dec 2026).
 	execOnce  sync.Once
 	execSlots chan struct{}
 }
 
-// maxExecRuns is how many exec credential commands run at once; the rest
-// wait their turn.
+// maxExecRuns is how many sign-ins are asked of provider plugins at once;
+// the rest wait their turn.
 const maxExecRuns = 4
 
 type tokenFlight struct {
@@ -134,7 +135,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	auth, err := p.authorize(r.Context(), name, creds)
+	auth, err := p.authorize(r.Context(), name, meta.SignIn, creds)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -579,7 +580,7 @@ func (c *prefixConn) Read(p []byte) (int, error) {
 }
 
 // transport is the cluster's upstream transport, made once and reused
-// while its TLS settings stay the same. It speaks HTTP/2 to the API
+// while its TLS settings stay the same. It uses HTTP/2 to the API
 // server, so every request and watch for one cluster shares a connection.
 // Upgrades (exec, port-forward) do not use it: serveUpgrade dials its own
 // HTTP/1.1 connection.
@@ -688,7 +689,10 @@ func (p *proxy) clock() time.Time {
 	return time.Now()
 }
 
-func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (string, error) {
+// authorize returns the bearer token to add for cluster, if any. A
+// cluster that signs in with a command gets its token from the provider
+// plugin that claimed it (signedBy, empty when none has yet).
+func (p *proxy) authorize(ctx context.Context, cluster, signedBy string, creds kubeFile) (string, error) {
 	if creds.Token != "" {
 		return creds.Token, nil
 	}
@@ -704,9 +708,9 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 			return cached.token, nil
 		}
 	}
-	// One run per cluster: a client that opens many connections at once
-	// (a cluster watcher's first lists) would otherwise start kubelogin
-	// and az once per request.
+	// One sign-in per cluster: a client that opens many connections at
+	// once (a cluster watcher's first lists) would otherwise have the
+	// provider plugin run its tools once per request.
 	p.flightMu.Lock()
 	if f, ok := p.flights[key]; ok {
 		p.flightMu.Unlock()
@@ -729,7 +733,7 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 	go func() {
 		p.execOnce.Do(func() { p.execSlots = make(chan struct{}, maxExecRuns) })
 		p.execSlots <- struct{}{}
-		f.token, f.err = p.runExec(context.Background(), cluster, creds)
+		f.token, f.err = p.fetchToken(context.Background(), cluster, signedBy, creds)
 		<-p.execSlots
 		p.flightMu.Lock()
 		delete(p.flights, key)
@@ -744,58 +748,42 @@ func (p *proxy) authorize(ctx context.Context, cluster string, creds kubeFile) (
 	}
 }
 
-// runExec gets the cluster's token from kubelogin and caches it. The
-// arguments are kubed's own, built from the checked values of the stored
-// exec entry; an entry kubed does not accept is not run.
-func (p *proxy) runExec(ctx context.Context, cluster string, creds kubeFile) (token string, err error) {
-	args, err := kubeloginArgs(creds.Exec)
-	if err != nil {
-		log.Printf("token for %s: sign-in command refused: %v", cluster, err)
-		return "", errExecAtUse
-	}
-	if !isAKSServer(creds.Server) {
-		log.Printf("token for %s: sign-in refused: the address is not an AKS address", cluster)
-		return "", errNotAKSAtUse
-	}
+// signInTimeout bounds one question to a provider plugin.
+const signInTimeout = 2 * time.Minute
+
+// fetchToken asks the provider plugin for the cluster's token and caches
+// it. kubed runs nothing itself: the stored exec entry and the cluster's
+// address go to the provider as data, and the token that comes back is
+// kept only for this cluster at this address. With no provider recorded
+// (a cluster stored by a version that ran the command itself), every
+// provider in the vault is asked, and the one that answers is recorded.
+func (p *proxy) fetchToken(ctx context.Context, cluster, signedBy string, creds kubeFile) (token string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
+	defer cancel()
 	start := time.Now()
-	defer func() {
-		// Never the token: the cluster, the tool, how long, and the error.
-		if err != nil {
-			log.Printf("token for %s: %s failed after %s: %v", cluster, kubeloginCommand, time.Since(start).Round(time.Millisecond), err)
-		} else {
-			log.Printf("token for %s: %s took %s", cluster, kubeloginCommand, time.Since(start).Round(time.Millisecond))
-		}
-	}()
-	if !kubeloginPresent(p.run) {
-		return "", fmt.Errorf("kubelogin is missing: add it from the Azure CLI tab")
-	}
-	// A nil env keeps kubed's own: nothing from the kubeconfig is added.
-	stdout, _, err := p.run.Run(ctx, kubeloginCommand, args, nil, nil)
+	got, err := p.signIns.ask(ctx, creds, false, signedBy)
+	took := time.Since(start).Round(time.Millisecond)
 	if err != nil {
-		return "", fmt.Errorf("exec credential: %w", err)
+		// Never the token: the cluster, how long, and the reason.
+		log.Printf("token for %s: no sign-in after %s: %v", cluster, took, err)
+		p.signIns.note(cluster, err.Error())
+		return "", err
 	}
-	var doc struct {
-		Status struct {
-			Token               string `json:"token"`
-			ExpirationTimestamp string `json:"expirationTimestamp"`
-		} `json:"status"`
+	log.Printf("token for %s: %s answered in %s", cluster, got.Plugin, took)
+	p.signIns.note(cluster, "")
+	if p.store != nil {
+		p.store.setSignIn(cluster, creds, got.Plugin, got.Answer.Exec)
 	}
-	if err := json.Unmarshal(stdout, &doc); err != nil {
-		return "", fmt.Errorf("exec credential reply: %w", err)
-	}
-	if doc.Status.Token == "" {
-		return "", fmt.Errorf("exec credential returned no token")
-	}
-	cached := cachedExec{token: doc.Status.Token}
-	if doc.Status.ExpirationTimestamp != "" {
-		if exp, err := time.Parse(time.RFC3339, doc.Status.ExpirationTimestamp); err == nil {
+	cached := cachedExec{token: got.Answer.Token}
+	if got.Answer.ExpiresAt != "" {
+		if exp, err := time.Parse(time.RFC3339, got.Answer.ExpiresAt); err == nil {
 			cached.exp = exp
-		} else if exp, err := time.Parse(time.RFC3339Nano, doc.Status.ExpirationTimestamp); err == nil {
+		} else if exp, err := time.Parse(time.RFC3339Nano, got.Answer.ExpiresAt); err == nil {
 			cached.exp = exp
 		}
 	}
 	p.cacheToken(cluster, creds, cached)
-	return doc.Status.Token, nil
+	return got.Answer.Token, nil
 }
 
 // execKey names the cache entry of a cluster's exec token: the cluster's

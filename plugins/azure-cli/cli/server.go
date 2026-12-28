@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -266,7 +267,23 @@ func serveControlConn(conn net.Conn, d *daemon) {
 	}()
 	in := bufio.NewScanner(conn)
 	in.Buffer(make([]byte, 0, 64*1024), maxControlLine)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for in.Scan() {
+		// A cluster sign-in runs kubelogin and az, which takes seconds, and
+		// the Kubernetes plugin asks for several clusters at once: each is
+		// answered on its own, so one does not hold up the next call.
+		if bytes.Contains(in.Bytes(), []byte(callKubeCredential)) {
+			line := append([]byte(nil), in.Bytes()...)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if reply := d.handleRPC(line); reply != nil {
+					_ = cc.writeLine(reply)
+				}
+			}()
+			continue
+		}
 		reply := d.handleRPC(in.Bytes())
 		if reply == nil {
 			continue
@@ -409,6 +426,12 @@ func (d *daemon) dispatch(ctx context.Context, req rpcRequest) (any, *rpcError) 
 			return nil, &rpcError{Code: codeInternal, Message: err.Error()}
 		}
 		return kc, nil
+	case callKubeCredential:
+		var params kubeCredentialParams
+		if err := json.Unmarshal(req.Params, &params); err != nil || params.Exec.Command == "" || params.Server == "" {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "server and exec are required"}
+		}
+		return d.kubeCredential(ctx, params), nil
 	case "uninstall":
 		// The plugin is being removed from the vault: sign out of Azure,
 		// with every account.

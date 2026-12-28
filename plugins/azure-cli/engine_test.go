@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -23,12 +24,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/egress"
 	"github.com/dlebee/credential-vault/core/engine"
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
+	toolfake "github.com/dlebee/credential-vault/core/fakes/toolsrc"
 	vmfake "github.com/dlebee/credential-vault/core/fakes/vm"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -48,9 +51,38 @@ type azLab struct {
 	bio  *biofake.Approver
 	root string // the data folder; the home folder is home in it
 	src  installer.Source
+	// bin is the one folder on PATH: az, and what a test adds to it.
+	bin     string
+	standin string // the stand-in az, which is also the stand-in kubelogin
+	inet    *inetfake.Internet
 }
 
-func newAZLab(t *testing.T) azLab {
+// kubeParts is the Kubernetes plugin of this repository, built for a lab
+// that holds both plugins.
+type kubeParts struct {
+	dist  string // its release folder
+	kubed string // its daemon, for this machine
+}
+
+// buildKubernetes builds the Kubernetes plugin next to this one. Call it
+// before newAZLab, which leaves only az on PATH.
+func buildKubernetes(t *testing.T) kubeParts {
+	t.Helper()
+	requireWasip1(t)
+	root := filepath.Join(moduleRoot(t), "..", "kubernetes")
+	k := kubeParts{dist: t.TempDir(), kubed: filepath.Join(t.TempDir(), "kubed")}
+	runMakeDist(t, root, k.dist)
+	build := exec.Command("go", "build", "-trimpath", "-o", k.kubed, "./kubed")
+	build.Dir = root
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build kubed: %v\n%s", err, out)
+	}
+	return k
+}
+
+// newAZLab makes the lab. With kube, the Kubernetes plugin can be
+// installed in it too, and kubectl is a stand-in on PATH.
+func newAZLab(t *testing.T, kube ...kubeParts) azLab {
 	t.Helper()
 	requireWasip1(t)
 	rootPlugin := moduleRoot(t)
@@ -76,8 +108,22 @@ func newAZLab(t *testing.T) azLab {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
+	sources := &toolsrc.Resolver{}
+	if len(kube) > 0 {
+		kubectl := "#!/bin/sh\necho '{\"clientVersion\":{\"gitVersion\":\"v1.39.2\"}}'\n"
+		if err := os.WriteFile(filepath.Join(binDir, "kubectl"), []byte(kubectl), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		kubeSrv, err := toolfake.NewKubernetes([]toolfake.KubeBinary{{Version: "1.39.2", Arch: runtime.GOARCH, Body: []byte("kubectl-standin")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(kubeSrv.Close)
+		sources.KubeBase = kubeSrv.URL
+	}
 
 	gh := startToolGitHub(t)
+	sources.GitHubAPI = gh.URL
 	root, err := os.MkdirTemp("/tmp", "cva")
 	if err != nil {
 		t.Fatal(err)
@@ -167,12 +213,13 @@ func newAZLab(t *testing.T) azLab {
 		DialContext: dial,
 		Resolver:    pubDNS{},
 		Arch:        runtime.GOARCH,
-		Sources: &toolsrc.Resolver{
-			GitHubAPI: gh.URL,
-		},
+		Sources:     sources,
 		DaemonFile: func(plugin, daemonName, installed string) (string, error) {
 			if plugin == "azure-cli" && daemonName == "cli" {
 				return cliBin, nil
+			}
+			if plugin == "kubernetes" && daemonName == "kubed" && len(kube) > 0 {
+				return kube[0].kubed, nil
 			}
 			return installed, nil
 		},
@@ -186,7 +233,7 @@ func newAZLab(t *testing.T) azLab {
 	if err := eng.Setup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return azLab{eng: eng, bio: bio, root: root, src: installer.Source{
+	return azLab{eng: eng, bio: bio, root: root, bin: binDir, standin: standin, inet: inet, src: installer.Source{
 		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/azure-cli"},
 		Folder: &releases.LocalFolder{Dir: dist},
 	}}
@@ -290,6 +337,182 @@ func TestEngineSwitchReachesTheOtherVault(t *testing.T) {
 			t.Fatal("switched off in prod, dev still answers az")
 		}
 	}
+}
+
+// Azure CLI and Kubernetes in one vault, through the real supervisor: the
+// Kubernetes plugin lists and takes an AKS cluster from Azure CLI, with
+// the kubeconfig az writes (a kubelogin sign-in). A request on the
+// Kubernetes channel then gets its token from Azure CLI, which runs
+// kubelogin itself; the Kubernetes plugin runs no sign-in command.
+func TestEngineAzureSignsInForItsClusterInKubernetes(t *testing.T) {
+	kube := buildKubernetes(t)
+	l := newAZLab(t, kube)
+	ctx := context.Background()
+	// What az aks get-credentials writes for the cluster the fake hosts.
+	kubeconfig := fmt.Sprintf(`apiVersion: v1
+clusters:
+- cluster:
+    certificate-authority-data: %s
+    server: https://%s:443
+  name: aks-prod
+contexts:
+- context:
+    cluster: aks-prod
+    user: clusterUser_rg-prod_aks-prod
+  name: aks-prod
+current-context: aks-prod
+kind: Config
+preferences: {}
+users:
+- name: clusterUser_rg-prod_aks-prod
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      args:
+      - get-token
+      - --login
+      - devicecode
+      - --server-id
+      - 6dae42f8-4368-4678-94ff-3960e28e3630
+      command: kubelogin
+      env: null
+`, base64.StdEncoding.EncodeToString(l.inet.CACertPEM()), inetfake.AKSHost)
+	if err := os.WriteFile(filepath.Join(l.bin, "aks-kubeconfig.yaml"), []byte(kubeconfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	l.addVault(t, "prod")
+	plan, err := l.eng.Plan(ctx, installer.Source{
+		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/kubernetes"},
+		Folder: &releases.LocalFolder{Dir: kube.dist},
+	}, "prod", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveN(t, l.bio, 1)
+	if err := l.eng.Install(ctx, plan, installer.Choices{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	kubeEvent := func(ev protocol.UIParams) string {
+		t.Helper()
+		v, err := l.eng.PluginEvent(ctx, "prod", "kubernetes", ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(v)
+	}
+	var view string
+	waitView := func(what string, ok func(v string) bool) {
+		t.Helper()
+		azWait(t, what, func() bool {
+			v, err := l.eng.PluginView(ctx, "prod", "kubernetes")
+			view = string(v)
+			return err == nil && ok(view)
+		})
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("last Kubernetes view: %s", view)
+		}
+	})
+
+	// Azure CLI lists the cluster and hands over its kubeconfig. kubelogin
+	// is not in the vault yet: the cluster is still taken.
+	kubeEvent(protocol.UIParams{Kind: protocol.UIClick, ID: "add-clusters"})
+	waitView("the cluster in the picker", func(v string) bool { return strings.Contains(v, "aks-prod") })
+	at := strings.Index(view, `"cluster":"aks-prod"`)
+	id := strings.Index(view[at:], `"id":"`)
+	if id < 0 {
+		t.Fatalf("the picker's row has no id: %s", view)
+	}
+	row := view[at+id+len(`"id":"`):]
+	row = row[:strings.Index(row, `"`)]
+	kubeEvent(protocol.UIParams{Kind: protocol.UISelect, ID: "add-table", Rows: []string{row}})
+	approveN(t, l.bio, 1) // the cluster's address
+	kubeEvent(protocol.UIParams{Kind: protocol.UIClick, ID: "add-picked"})
+	waitView("the cluster in the vault", func(v string) bool {
+		return strings.Contains(v, `"cluster":"aks-prod"`) && !strings.Contains(v, "Adding 1 cluster") && strings.Contains(v, "clusters in prod")
+	})
+
+	// Without kubelogin the status line gives Azure CLI's own reason, and
+	// so does a request; the cluster is sent nothing.
+	const missing = "kubelogin is missing: add it from the Azure CLI tab"
+	if view = kubeEvent(protocol.UIParams{Kind: protocol.UIOpen}); !strings.Contains(view, "aks-prod: "+missing) {
+		t.Fatalf("the status line does not give the provider's reason: %s", view)
+	}
+	cli, addr := kubeChannel(t, l.root, "prod")
+	get := func() (int, string) {
+		t.Helper()
+		resp, err := cli.Get(addr + "/aks-prod/api/v1/namespaces")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	if code, body := get(); code != http.StatusBadGateway || strings.TrimSpace(body) != missing {
+		t.Fatalf("without kubelogin: %d %s", code, body)
+	}
+
+	// kubelogin added: the request gets its token through Azure CLI, which
+	// ran kubelogin, which asked az. The fake cluster takes only that token.
+	if err := copyFileMode(l.standin, filepath.Join(l.bin, "kubelogin")); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(); code != http.StatusOK || !strings.Contains(body, "default") {
+		t.Fatalf("with kubelogin: %d %s", code, body)
+	}
+	if view = kubeEvent(protocol.UIParams{Kind: protocol.UIOpen}); strings.Contains(view, "kubelogin") {
+		t.Fatalf("the status line still names a problem: %s", view)
+	}
+	// The token is kept in the vault: not in what the Mac gets.
+	exported, _ := os.ReadFile(filepath.Join(l.root, "exports", "kubernetes", "kube", "prod.config"))
+	if !strings.Contains(string(exported), "prod/aks-prod") || strings.Contains(string(exported), inetfake.DefaultAKSToken) || strings.Contains(string(exported), "kubelogin") {
+		t.Fatalf("the kubeconfig for the Mac:\n%s", exported)
+	}
+
+	// Each call between the two plugins is in the audit log, the sign-in
+	// among them.
+	azWait(t, "the audit entries", func() bool {
+		entries, err := l.eng.Audit("prod", audit.Filter{})
+		if err != nil {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, e := range entries {
+			if e.Kind == "integration.call" && e.Plugin == "kubernetes" && e.Fields["to"] == "azure-cli" {
+				seen[e.Fields["call"]] = true
+			}
+		}
+		return seen["cv/kubernetes/v1/cluster-list"] && seen["cv/kubernetes/v1/kubeconfig"] && seen["cv/kubernetes/v1/kube-credential"]
+	})
+}
+
+// kubeChannel is a client for the Kubernetes plugin's channel on the Mac.
+func kubeChannel(t *testing.T, root, vault string) (*http.Client, string) {
+	t.Helper()
+	base := filepath.Join(root, "channels", vault, "kubernetes", "kubectl")
+	port, err := os.ReadFile(filepath.Join(base, "port"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := os.ReadFile(filepath.Join(base, "ca.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		t.Fatal("the channel's certificate cannot be read")
+	}
+	pair, err := tls.LoadX509KeyPair(filepath.Join(base, "cert.pem"), filepath.Join(base, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Client{
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}},
+		Timeout:   20 * time.Second,
+	}, "https://127.0.0.1:" + strings.TrimSpace(string(port))
 }
 
 func TestEngineAzureCLIFlow(t *testing.T) {

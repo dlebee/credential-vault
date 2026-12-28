@@ -70,6 +70,7 @@ integrations:
       calls:
         - v1/cluster-list
         - v1/kubeconfig
+        - v1/kube-credential   # signs in to its AKS clusters, with kubelogin
     git:                       # Azure DevOps git, with az's Entra token
       name: cv/git
       calls:

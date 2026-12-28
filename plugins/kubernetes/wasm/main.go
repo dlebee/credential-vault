@@ -314,7 +314,7 @@ func handleClick(id string) error {
 			return err
 		}
 		return writeExport()
-	case "fix-kubectl", "fix-kubelogin":
+	case "fix-kubectl":
 		return refresh()
 	default:
 		// Source chips: from-all, or from-<plugin id> asks only that plugin.
@@ -936,9 +936,6 @@ func homeView() map[string]any {
 	st := map[string]any{"level": level, "text": status}
 	if level == "error" {
 		st["fixId"] = "fix-kubectl"
-	} else if strings.Contains(status, "kubelogin missing") {
-		st["fixId"] = "fix-kubelogin"
-		st["level"] = "warning"
 	}
 	rows := clusterRows()
 	tableRows := make([]any, 0, len(rows))

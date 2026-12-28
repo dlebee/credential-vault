@@ -23,7 +23,8 @@ type kubeFile struct {
 }
 
 // execCred is a user's exec entry as the file wrote it. kubed never runs
-// it as written: see kubeloginArgs. The file's env is not read at all.
+// it: it goes, as data, to the plugin in the vault that signs in for the
+// cluster (see signIns). The file's env is not read at all.
 type execCred struct {
 	APIVersion string
 	Command    string
@@ -250,6 +251,8 @@ func checkCA(k kubeFile) error {
 type namedKube struct {
 	Name string
 	File kubeFile
+	// At is the context's place in the file.
+	At int
 }
 
 // refusedContext is a context of an imported file that kubed cannot use,
@@ -258,6 +261,9 @@ type refusedContext struct {
 	What string // "context", or "cluster" when its name is the trouble
 	Name string
 	Err  error
+	// At is the context's place in the file: the list is shown in the
+	// file's order.
+	At int
 }
 
 // sameNameError is a file with two clusters or two users of one name:
@@ -269,11 +275,11 @@ func (e sameNameError) Error() string { return string(e) }
 
 // parseKubeconfigContexts splits a kubeconfig into one entry per context,
 // each with its own cluster and user. A context kubed cannot use (its
-// cluster or user is missing, its sign-in command is one kubed does not
-// run, its certificate authority cannot be read) is returned in refused
-// with the reason, and the others are still returned. A file that is not
-// a kubeconfig, or that names two clusters or two users alike, is refused
-// whole.
+// cluster or user is missing, its certificate authority cannot be read)
+// is returned in refused with the reason, and the others are still
+// returned. A file that is not a kubeconfig, or that names two clusters
+// or two users alike, is refused whole. A context's sign-in command is
+// not looked at here: the caller asks the plugins in the vault about it.
 func parseKubeconfigContexts(raw []byte) (parts []namedKube, refused []refusedContext, err error) {
 	doc, err := readKubeDoc(raw)
 	if err != nil {
@@ -282,9 +288,6 @@ func parseKubeconfigContexts(raw []byte) (parts []namedKube, refused []refusedCo
 	if len(doc.Contexts) == 0 {
 		one, err := doc.only()
 		if err != nil {
-			return nil, nil, err
-		}
-		if err := checkExec(one); err != nil {
 			return nil, nil, err
 		}
 		if err := checkCA(one); err != nil {
@@ -299,29 +302,36 @@ func parseKubeconfigContexts(raw []byte) (parts []namedKube, refused []refusedCo
 			return nil, nil, fmt.Errorf("context %s: %w", c.Name, err)
 		}
 		if err == nil {
-			err = checkExec(k)
-		}
-		if err == nil {
 			err = checkCA(k)
 		}
 		if err != nil {
-			refused = append(refused, refusedContext{What: "context", Name: c.Name, Err: err})
+			refused = append(refused, refusedContext{What: "context", Name: c.Name, Err: err, At: i})
 			continue
 		}
-		parts = append(parts, namedKube{Name: sanitizeClusterName(c.Name), File: k})
+		parts = append(parts, namedKube{Name: sanitizeClusterName(c.Name), File: k, At: i})
 	}
 	return parts, refused, nil
 }
 
-// renderKubeconfig writes k as a kubeconfig with one context called name.
-// Only what kubed read and checked is written: nothing else from the file
-// the cluster came from is kept.
+// renderKubeconfig writes k as the kubeconfig kubed stores, with one
+// context called name. Only what kubed read and checked is written:
+// nothing else from the file the cluster came from is kept. An exec entry
+// is kept as it was read, for the plugin that signs in; kubed does not run
+// it, and this file is never given to kubectl.
 func renderKubeconfig(name string, k kubeFile) ([]byte, error) {
+	user := userEntry(k)
+	if k.Exec != nil {
+		ex := map[string]any{"command": k.Exec.Command, "args": k.Exec.Args}
+		if k.Exec.APIVersion != "" {
+			ex["apiVersion"] = k.Exec.APIVersion
+		}
+		user["exec"] = ex
+	}
 	return yaml.Marshal(map[string]any{
 		"apiVersion":      "v1",
 		"kind":            "Config",
 		"clusters":        []map[string]any{{"name": name, "cluster": clusterEntry(k)}},
-		"users":           []map[string]any{{"name": name, "user": userEntry(k)}},
+		"users":           []map[string]any{{"name": name, "user": user}},
 		"contexts":        []map[string]any{{"name": name, "context": map[string]any{"cluster": name, "user": name}}},
 		"current-context": name,
 	})
@@ -339,9 +349,8 @@ func clusterEntry(k kubeFile) map[string]any {
 	return c
 }
 
-// userEntry is a kubeconfig user made from the fields kubed read. The
-// exec entry is the one kubed itself would run, or none: it is left out
-// when kubed would refuse to run it.
+// userEntry is a kubeconfig user made from the fields kubed read, without
+// any sign-in command.
 func userEntry(k kubeFile) map[string]any {
 	u := map[string]any{}
 	if k.Token != "" {
@@ -353,15 +362,23 @@ func userEntry(k kubeFile) map[string]any {
 	if len(k.KeyData) > 0 {
 		u["client-key-data"] = base64.StdEncoding.EncodeToString(k.KeyData)
 	}
-	if k.Exec != nil && checkExec(k) == nil {
-		if args, err := kubeloginArgs(k.Exec); err == nil {
-			u["exec"] = map[string]any{
-				"apiVersion":         execAPIVersion(k.Exec),
-				"command":            kubeloginCommand,
-				"args":               args,
-				"interactiveMode":    "Never",
-				"provideClusterInfo": false,
-			}
+	return u
+}
+
+// shellUserEntry is the user written for kubectl in the vault's shell.
+// For a cluster that signs in with a command, the exec entry is the one
+// the plugin that claimed the sign-in gave, written as given, or none
+// while no plugin has claimed it. The entry of the file the cluster came
+// from is never written there.
+func shellUserEntry(k kubeFile, m clusterMeta) map[string]any {
+	u := userEntry(k)
+	if k.Exec != nil && m.SignIn != "" && m.SignInExec != nil {
+		u["exec"] = map[string]any{
+			"apiVersion":         m.SignInExec.APIVersion,
+			"command":            m.SignInExec.Command,
+			"args":               m.SignInExec.Args,
+			"interactiveMode":    "Never",
+			"provideClusterInfo": false,
 		}
 	}
 	return u

@@ -36,7 +36,15 @@ type config struct {
 	Runner        Runner
 	// Integrations reaches provider plugins. Nil uses CV_INTEGRATION_SOCKET.
 	Integrations integrator
+	// ClaimAfter is when, counted from the start, kubed asks the provider
+	// plugins to claim stored clusters whose sign-in nobody has claimed
+	// yet. Empty asks only when such a cluster is used or the tab is
+	// opened.
+	ClaimAfter []time.Duration
 }
+
+// claimAfter gives the provider plugins time to start beside kubed.
+var claimAfter = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second}
 
 func configFromEnv(getenv func(string) string) (config, error) {
 	cfg := config{
@@ -47,6 +55,7 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		Now:           time.Now,
 		Runner:        execRunner{},
 		Integrations:  socketIntegrator{path: strings.TrimSpace(getenv("CV_INTEGRATION_SOCKET"))},
+		ClaimAfter:    claimAfter,
 	}
 	if cfg.Vault == "" {
 		return config{}, errors.New("CV_VAULT is empty")
@@ -65,12 +74,13 @@ func configFromEnv(getenv func(string) string) (config, error) {
 }
 
 type daemon struct {
-	cfg   config
-	store *store
-	proxy *proxy
-	run   Runner
-	jobs  jobHub
-	integ integrator
+	cfg     config
+	store   *store
+	proxy   *proxy
+	run     Runner
+	jobs    jobHub
+	integ   integrator
+	signIns *signIns
 
 	// found is the last discovery's clusters by id: only a cluster a
 	// provider listed can be fetched.
@@ -97,16 +107,20 @@ func serve(ctx context.Context, cfg config) error {
 	}
 	st.home = homeKubeFor(os.Getenv("HOME"), cfg.DataDir, cfg.Vault)
 	st.writeHome() // clusters already in the vault, at every start
+	integ := cfg.Integrations
+	if integ == nil {
+		integ = socketIntegrator{}
+	}
+	signs := &signIns{integ: integ}
 	d := &daemon{
-		cfg:   cfg,
-		store: st,
-		run:   cfg.Runner,
-		proxy: &proxy{store: st, run: cfg.Runner, now: cfg.Now},
-		integ: cfg.Integrations,
+		cfg:     cfg,
+		store:   st,
+		run:     cfg.Runner,
+		proxy:   &proxy{store: st, signIns: signs, now: cfg.Now},
+		integ:   integ,
+		signIns: signs,
 	}
-	if d.integ == nil {
-		d.integ = socketIntegrator{}
-	}
+	go d.claimStored(ctx, cfg.ClaimAfter)
 
 	if err := removeStaleSocket(cfg.ControlSocket); err != nil {
 		return fmt.Errorf("control socket: %w", err)
@@ -179,6 +193,28 @@ func serve(ctx context.Context, cfg config) error {
 			return err
 		}
 		return errors.New("server stopped")
+	}
+}
+
+// claimStored asks the provider plugins, a few times after the start, to
+// claim stored clusters whose sign-in command nobody has claimed: clusters
+// kept from a version that ran the command itself. Once claimed, kubectl
+// in the vault's shell has their sign-in again. No token is fetched.
+func (d *daemon) claimStored(ctx context.Context, after []time.Duration) {
+	var waited time.Duration
+	for _, at := range after {
+		if !d.store.unclaimed() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(at - waited):
+		}
+		waited = at
+		cctx, cancel := context.WithTimeout(ctx, jobTimeout)
+		d.checkSignIns(cctx)
+		cancel()
 	}
 }
 
@@ -358,14 +394,6 @@ func (d *daemon) status(ctx context.Context) (any, *rpcError) {
 	ver, err := kubectlVersion(ctx, d.run)
 	missingKubectl := err != nil
 	clusters := d.store.list()
-	needLogin := false
-	for _, c := range clusters {
-		if c.AAD {
-			needLogin = true
-			break
-		}
-	}
-	login := kubeloginPresent(d.run)
 	_, k9sErr := d.run.Look("k9s")
 	text := "kubectl"
 	levelHint := "ready"
@@ -376,25 +404,31 @@ func (d *daemon) status(ctx context.Context) (any, *rpcError) {
 	} else {
 		text = "kubectl " + ver
 	}
-	if login {
-		text += " · kubelogin"
-	} else if needLogin {
-		text += " · kubelogin missing"
+	text += fmt.Sprintf(" · %d clusters in %s", len(clusters), d.cfg.Vault)
+	// A cluster whose sign-in is another plugin's shows that plugin's own
+	// reason when it cannot be had.
+	problems := d.checkSignIns(ctx)
+	if len(problems) > 0 {
+		text += " · " + problems[0].Cluster + ": " + problems[0].Reason
+		if more := len(problems) - 1; more > 0 {
+			text += fmt.Sprintf(" (and %d more cluster%s)", more, plural(more))
+		}
 		if levelHint == "ready" {
 			levelHint = "warning"
 		}
 	}
-	text += fmt.Sprintf(" · %d clusters in %s", len(clusters), d.cfg.Vault)
+	if problems == nil {
+		problems = []signInProblem{}
+	}
 	return map[string]any{
-		"vault":           d.cfg.Vault,
-		"kubectl":         ver,
-		"kubectlMissing":  missingKubectl,
-		"kubelogin":       login,
-		"kubeloginNeeded": needLogin && !login,
-		"k9s":             k9sErr == nil,
-		"clusters":        len(clusters),
-		"text":            text,
-		"level":           levelHint,
+		"vault":          d.cfg.Vault,
+		"kubectl":        ver,
+		"kubectlMissing": missingKubectl,
+		"k9s":            k9sErr == nil,
+		"clusters":       len(clusters),
+		"signInProblems": problems,
+		"text":           text,
+		"level":          levelHint,
 	}, nil
 }
 
@@ -425,15 +459,18 @@ func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
 			failed = append(failed, item.Name+": "+err.Error())
 			continue
 		}
-		if err := checkExec(parsed); err != nil {
-			failed = append(failed, item.Name+": "+err.Error())
-			continue
-		}
 		if err := checkCA(parsed); err != nil {
 			failed = append(failed, item.Name+": "+err.Error())
 			continue
 		}
 		host, err := askHostFromServer(parsed.Server)
+		if err != nil {
+			failed = append(failed, item.Name+": "+err.Error())
+			continue
+		}
+		// A sign-in command is accepted only when a plugin in the vault
+		// says it is its own; kubed keeps which one.
+		signed, err := d.claim(ctx, parsed)
 		if err != nil {
 			failed = append(failed, item.Name+": "+err.Error())
 			continue
@@ -453,12 +490,13 @@ func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
 			Group:    item.Group,
 			Host:     host,
 			Server:   parsed.Server,
-			AAD:      kubeconfigNeedsKubelogin(parsed),
 			SourceID: item.ID,
 		}
+		meta.SignIn, meta.SignInExec = signed.Plugin, signed.Answer.Exec
 		if err := d.store.put(meta, raw); err != nil {
 			return nil, err
 		}
+		d.signIns.note(name, signed.Answer.Problem)
 		// via: the plugin whose integration listed it, for the rule.
 		via, _, _ := strings.Cut(item.ID, "|")
 		added = append(added, addedEntry(name, host, via, parsed))
@@ -476,7 +514,7 @@ func (d *daemon) addClusters(ctx context.Context, ids []string) (any, error) {
 // kubed cannot use is left out and reported by name with its reason in
 // "failed"; the others still go in. When no context can be used, nothing
 // is stored and the error says why the first one was refused.
-func (d *daemon) importKubeconfig(content, override string) (any, error) {
+func (d *daemon) importKubeconfig(ctx context.Context, content, override string) (any, error) {
 	raw, err := base64.StdEncoding.DecodeString(content)
 	if err != nil {
 		return nil, fmt.Errorf("contentBase64 is invalid")
@@ -493,6 +531,7 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 	type ready struct {
 		name, host string
 		file       kubeFile
+		signed     signedBy
 	}
 	var good []ready
 	for _, part := range parts {
@@ -505,11 +544,19 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 			_, err = checkClusterName(name)
 		}
 		if err != nil {
-			refused = append(refused, refusedContext{What: "cluster", Name: name, Err: err})
+			refused = append(refused, refusedContext{What: "cluster", Name: name, Err: err, At: part.At})
 			continue
 		}
-		good = append(good, ready{name: name, host: host, file: part.File})
+		// A sign-in command is accepted only when a plugin in the vault
+		// says it is its own; kubed keeps which one.
+		signed, err := d.claim(ctx, part.File)
+		if err != nil {
+			refused = append(refused, refusedContext{What: "context", Name: name, Err: err, At: part.At})
+			continue
+		}
+		good = append(good, ready{name: name, host: host, file: part.File, signed: signed})
 	}
+	sort.SliceStable(refused, func(i, j int) bool { return refused[i].At < refused[j].At })
 	if len(good) == 0 && len(refused) > 0 {
 		first := refused[0]
 		msg := fmt.Sprintf("%s %s: %v", first.What, shownName(first.Name), first.Err)
@@ -535,14 +582,24 @@ func (d *daemon) importKubeconfig(content, override string) (any, error) {
 			Group:   "Imported",
 			Host:    g.host,
 			Server:  g.file.Server,
-			AAD:     kubeconfigNeedsKubelogin(g.file),
 		}
+		meta.SignIn, meta.SignInExec = g.signed.Plugin, g.signed.Answer.Exec
 		if err := d.store.put(meta, raw); err != nil {
 			return nil, err
 		}
+		d.signIns.note(name, g.signed.Answer.Problem)
 		added = append(added, addedEntry(name, g.host, "", g.file))
 	}
 	return map[string]any{"added": added, "failed": failedContexts(refused)}, nil
+}
+
+// claim asks the plugins in the vault whose sign-in k's exec entry is.
+// A kubeconfig without one needs nobody. No token is fetched.
+func (d *daemon) claim(ctx context.Context, k kubeFile) (signedBy, error) {
+	if k.Exec == nil {
+		return signedBy{}, nil
+	}
+	return d.signIns.ask(ctx, k, true, "")
 }
 
 // maxFailedShown keeps the list of refused contexts short enough to read

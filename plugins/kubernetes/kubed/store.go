@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,8 +24,14 @@ type clusterMeta struct {
 	Group    string `json:"group"`
 	Host     string `json:"host"`
 	Server   string `json:"server"`
-	AAD      bool   `json:"aad"`
 	SourceID string `json:"sourceId,omitempty"`
+	// SignIn is the plugin that signs in for a cluster whose kubeconfig
+	// has an exec entry, as that plugin claimed it. SignInExec is the
+	// entry that plugin gave for kubectl in the vault's shell. A cluster
+	// stored by a version that ran the command itself has neither until a
+	// plugin claims it.
+	SignIn     string      `json:"signIn,omitempty"`
+	SignInExec *signInExec `json:"signInExec,omitempty"`
 	// Insecure says the cluster's kubeconfig has insecure-skip-tls-verify:
 	// its server's certificate is not checked. It is read from the stored
 	// kubeconfig, never taken from the caller.
@@ -182,8 +189,11 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := checkExec(parsed); err != nil {
-		return fmt.Errorf("cluster %s: %w", meta.Name, err)
+	// A sign-in command is stored only with the plugin that claimed it.
+	if parsed.Exec == nil {
+		meta.SignIn, meta.SignInExec = "", nil
+	} else if meta.SignIn == "" {
+		return fmt.Errorf("cluster %s: %w", meta.Name, errNoSignIn)
 	}
 	if err := checkCA(parsed); err != nil {
 		return fmt.Errorf("cluster %s: %w", meta.Name, err)
@@ -207,6 +217,38 @@ func (s *store) put(meta clusterMeta, raw []byte) error {
 	}
 	s.meta = append(s.meta, meta)
 	return s.saveLocked()
+}
+
+// setSignIn records the plugin that claimed cluster name's sign-in, and
+// the exec entry it gave for kubectl in the vault's shell. Nothing is
+// recorded when the cluster was removed or replaced since k was read.
+func (s *store) setSignIn(name string, k kubeFile, plugin string, shell *signInExec) {
+	if plugin == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, c := range s.meta {
+		if c.Name != name {
+			continue
+		}
+		if c.Server != "" && c.Server != k.Server {
+			return
+		}
+		if c.SignIn == plugin && sameExec(c.SignInExec, shell) {
+			return
+		}
+		s.meta[i].SignIn, s.meta[i].SignInExec = plugin, shell
+		_ = s.saveLocked()
+		return
+	}
+}
+
+func sameExec(a, b *signInExec) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.APIVersion == b.APIVersion && a.Command == b.Command && slices.Equal(a.Args, b.Args)
 }
 
 // errCertUnconfirmed is what a cluster answers while its kubeconfig turns
@@ -311,6 +353,26 @@ func (s *store) names() map[string]bool {
 		out[c.Name] = true
 	}
 	return out
+}
+
+// unclaimed reports whether a stored cluster signs in with a command that
+// no plugin has claimed yet.
+func (s *store) unclaimed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.meta {
+		if c.SignIn != "" {
+			continue
+		}
+		raw, err := os.ReadFile(s.kubePath(c.Name))
+		if err != nil {
+			continue
+		}
+		if k, err := parseStoredKubeconfig(raw, c.Name); err == nil && k.Exec != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *store) sourceIDs() map[string]bool {

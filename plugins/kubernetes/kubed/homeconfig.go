@@ -83,7 +83,7 @@ func (s *store) writeHomeKubeconfigLocked() error {
 			id = h.vault + "/" + name
 		}
 		clusters = append(clusters, map[string]any{"name": id, "cluster": clusterEntry(k)})
-		users = append(users, map[string]any{"name": id, "user": userEntry(k)})
+		users = append(users, map[string]any{"name": id, "user": shellUserEntry(k, m)})
 		contexts = append(contexts, map[string]any{"name": id, "context": map[string]any{"cluster": id, "user": id}})
 	}
 	if len(contexts) == 0 {

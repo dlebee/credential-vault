@@ -1,0 +1,276 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+)
+
+// A kubeconfig user with an exec entry signs in with a command. kubed
+// never runs one. It hands the entry and the cluster's address, as data,
+// to the plugins in the vault that sign in for clusters, and one of them
+// may answer that the sign-in is its own and give the token. Which
+// commands exist, and what each needs, is those plugins' knowledge.
+const callKubeCredential = "v1/kube-credential"
+
+// signInExec is an exec entry as it goes to a provider plugin (the
+// command's base name and the arguments as the file wrote them, never its
+// env), and as a provider gives one back for kubectl in the vault's shell.
+type signInExec struct {
+	APIVersion string   `json:"apiVersion,omitempty"`
+	Command    string   `json:"command"`
+	Args       []string `json:"args"`
+}
+
+// credentialParams is the question. With Check the provider only says
+// whether the sign-in is its own and acceptable, and fetches no token.
+type credentialParams struct {
+	Server string     `json:"server"`
+	Exec   signInExec `json:"exec"`
+	Check  bool       `json:"check,omitempty"`
+}
+
+// credentialAnswer is a provider's answer. Mine false: not its sign-in.
+// Mine with Refused: its own, and why it gives no token. Otherwise Token
+// and ExpiresAt (none for a Check), and Exec: the entry to write for
+// kubectl in the vault's shell. Problem comes with a Check: acceptable,
+// but a token cannot be had right now, and why.
+type credentialAnswer struct {
+	Mine      bool        `json:"mine"`
+	Refused   string      `json:"refused,omitempty"`
+	Problem   string      `json:"problem,omitempty"`
+	Token     string      `json:"token,omitempty"`
+	ExpiresAt string      `json:"expiresAt,omitempty"`
+	Exec      *signInExec `json:"exec,omitempty"`
+}
+
+// signedBy is the provider that claimed a cluster's sign-in, with its
+// answer.
+type signedBy struct {
+	Plugin string
+	Title  string
+	Answer credentialAnswer
+}
+
+var (
+	// errNoSignIn refuses a kubeconfig whose sign-in command no plugin in
+	// the vault claims.
+	errNoSignIn = errors.New("its sign-in command is not one a plugin in this vault can do: add or update the plugin that signs in for this cluster")
+	// errNoSignInAtUse is what a stored cluster answers then.
+	errNoSignInAtUse = errors.New("no plugin in this vault can sign in for this cluster: update or add the plugin that signs in for it")
+)
+
+// refusedSignIn is a provider's own reason for giving no token.
+type refusedSignIn string
+
+func (r refusedSignIn) Error() string { return string(r) }
+
+// signIns asks provider plugins for cluster sign-ins and remembers, per
+// cluster, the last reason one could not be had, for the tab's status.
+type signIns struct {
+	integ integrator
+
+	mu       sync.Mutex
+	problems map[string]string
+}
+
+// ask finds the provider of k's sign-in. Only the plugins the supervisor
+// lists as providers of the call are asked; with only set, that one alone.
+// A provider that gives a token comes before one that refuses, and a
+// refusal before one that could not be reached.
+func (s *signIns) ask(ctx context.Context, k kubeFile, check bool, only string) (signedBy, error) {
+	none := errNoSignIn
+	if !check {
+		none = errNoSignInAtUse
+	}
+	if s == nil || s.integ == nil || k.Exec == nil {
+		return signedBy{}, none
+	}
+	provs, err := s.integ.Providers(ctx, callKubeCredential)
+	if err != nil {
+		return signedBy{}, fmt.Errorf("could not ask the other plugins for this cluster's sign-in: %s", oneLine(err.Error()))
+	}
+	params := credentialParams{
+		Server: k.Server,
+		Exec:   signInExec{APIVersion: k.Exec.APIVersion, Command: baseName(k.Exec.Command), Args: append([]string{}, k.Exec.Args...)},
+		Check:  check,
+	}
+	var refused, failed error
+	for _, p := range provs {
+		if only != "" && p.Plugin != only {
+			continue
+		}
+		title := p.Title
+		if title == "" {
+			title = p.Plugin
+		}
+		var ans credentialAnswer
+		if err := s.integ.Call(ctx, p.Plugin, callKubeCredential, params, &ans); err != nil {
+			if failed == nil {
+				failed = fmt.Errorf("%s did not answer for this cluster's sign-in: %s", title, oneLine(err.Error()))
+			}
+			continue
+		}
+		if !ans.Mine {
+			continue
+		}
+		if ans.Refused != "" {
+			if refused == nil {
+				refused = refusedSignIn(oneLine(ans.Refused))
+			}
+			continue
+		}
+		if !check && !usableToken(ans.Token) {
+			if failed == nil {
+				failed = fmt.Errorf("%s gave no token for this cluster", title)
+			}
+			continue
+		}
+		ans.Problem = oneLine(ans.Problem)
+		ans.Exec = shellExec(ans.Exec)
+		return signedBy{Plugin: p.Plugin, Title: title, Answer: ans}, nil
+	}
+	switch {
+	case refused != nil:
+		return signedBy{}, refused
+	case failed != nil:
+		return signedBy{}, failed
+	}
+	return signedBy{}, none
+}
+
+// note remembers why cluster's sign-in could not be had; an empty reason
+// forgets it.
+func (s *signIns) note(cluster, reason string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if reason == "" {
+		delete(s.problems, cluster)
+		return
+	}
+	if s.problems == nil {
+		s.problems = map[string]string{}
+	}
+	s.problems[cluster] = reason
+}
+
+func (s *signIns) problem(cluster string) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.problems[cluster]
+}
+
+// signInProblem is one cluster whose sign-in cannot be had, for the
+// status line.
+type signInProblem struct {
+	Cluster string `json:"cluster"`
+	Reason  string `json:"reason"`
+}
+
+// checkSignIns looks at the stored clusters that sign in through a
+// provider plugin and returns those with a problem. A provider is asked
+// again only for a cluster nobody has claimed yet (one stored by a
+// version that ran the command itself) and for one whose last sign-in had
+// a problem; nothing is asked for the others, and no token is fetched.
+func (d *daemon) checkSignIns(ctx context.Context) []signInProblem {
+	var out []signInProblem
+	for _, c := range d.store.list() {
+		if c.CertUnconfirmed {
+			continue
+		}
+		meta, creds, err := d.store.get(c.Name)
+		if err != nil || creds.Exec == nil {
+			continue
+		}
+		if meta.SignIn != "" && d.signIns.problem(c.Name) == "" {
+			continue
+		}
+		got, err := d.signIns.ask(ctx, creds, true, meta.SignIn)
+		reason := ""
+		if err != nil {
+			reason = err.Error()
+			if errors.Is(err, errNoSignIn) {
+				reason = errNoSignInAtUse.Error()
+			}
+		} else {
+			reason = got.Answer.Problem
+			d.store.setSignIn(c.Name, creds, got.Plugin, got.Answer.Exec)
+		}
+		d.signIns.note(c.Name, reason)
+		if reason != "" {
+			out = append(out, signInProblem{Cluster: c.Name, Reason: reason})
+		}
+	}
+	return out
+}
+
+// baseName is a command without its folders.
+func baseName(command string) string {
+	if i := strings.LastIndexAny(command, `/\`); i >= 0 {
+		return command[i+1:]
+	}
+	return command
+}
+
+// maxReason keeps a provider's reason short enough for a status line.
+const maxReason = 240
+
+// oneLine is s as one short line of printable text: what a provider says
+// is shown to the person and written to the log.
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+	if r := []rune(s); len(r) > maxReason {
+		s = string(r[:maxReason]) + "…"
+	}
+	return s
+}
+
+// usableToken reports whether t can be a bearer token: not empty, of a
+// sane length, and with nothing that could break out of a header.
+func usableToken(t string) bool {
+	if t == "" || len(t) > 64<<10 {
+		return false
+	}
+	for i := 0; i < len(t); i++ {
+		if t[i] <= 0x20 || t[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// shellExec is a provider's exec entry for kubectl in the vault's shell,
+// or nil when it gave none that can be written. kubed keeps it as the
+// provider gave it and never runs it.
+func shellExec(e *signInExec) *signInExec {
+	if e == nil || e.Command == "" || len(e.Command) > 256 || len(e.Args) > 64 || hasControl(e.Command) || hasControl(e.APIVersion) {
+		return nil
+	}
+	for _, a := range e.Args {
+		if len(a) > 1024 || hasControl(a) {
+			return nil
+		}
+	}
+	out := &signInExec{APIVersion: e.APIVersion, Command: e.Command, Args: append([]string{}, e.Args...)}
+	if out.APIVersion == "" || len(out.APIVersion) > 64 {
+		out.APIVersion = "client.authentication.k8s.io/v1beta1"
+	}
+	return out
+}
+
+func hasControl(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}

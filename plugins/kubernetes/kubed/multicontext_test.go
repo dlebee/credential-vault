@@ -39,35 +39,15 @@ func (s *seenRequests) all() string {
 	return strings.Join(s.auth, ",")
 }
 
-// recordRunner is a vault where every tool exists; it records each run.
-type recordRunner struct {
-	mu   sync.Mutex
-	runs []string
-	envs [][]string
-}
-
-func (r *recordRunner) Look(name string) (string, error) { return "/tools/" + name, nil }
-func (r *recordRunner) Run(_ context.Context, name string, args, env []string, _ []byte) ([]byte, []byte, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.runs = append(r.runs, name+" "+strings.Join(args, " "))
-	r.envs = append(r.envs, env)
-	return []byte(`{"status":{"token":"run-token"}}`), nil, nil
-}
-
-func (r *recordRunner) ran() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.runs...)
-}
-
-func importDaemon(t *testing.T, run Runner) (*daemon, *httptest.Server) {
+// importDaemon is a daemon with an empty store and the provider plugins
+// of in, and its channel.
+func importDaemon(t *testing.T, in integrator) (*daemon, *httptest.Server) {
 	t.Helper()
 	st, err := openStore(t.TempDir(), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &daemon{cfg: config{Vault: "v"}, store: st, run: run, proxy: &proxy{store: st, run: run, now: time.Now}}
+	d := newTestDaemon(st, in)
 	front := httptest.NewServer(d.proxy)
 	t.Cleanup(front.Close)
 	return d, front
@@ -83,7 +63,7 @@ func importFile(d *daemon, name, kube string) error {
 // importResult is importFile that also returns the names stored and the
 // lines about the contexts left out.
 func importResult(d *daemon, name, kube string) (added, failed []string, err error) {
-	res, err := d.importKubeconfig(base64.StdEncoding.EncodeToString([]byte(kube)), name)
+	res, err := d.importKubeconfig(context.Background(), base64.StdEncoding.EncodeToString([]byte(kube)), name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,7 +143,7 @@ users:
 func TestImportKeepsEachContextsOwnServerAndUser(t *testing.T) {
 	var prodSeen, devSeen seenRequests
 	prod, dev := prodSeen.server(t), devSeen.server(t)
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	ca := base64.StdEncoding.EncodeToString([]byte(pemCert(t, prod)))
 	if err := importFile(d, "", twoContextKubeconfig(prod.URL, ca, dev.URL)); err != nil {
 		t.Fatal(err)
@@ -268,7 +248,7 @@ contexts:
 		"missing user":    {"- name: broken-ctx\n  context:\n    cluster: one\n    user: gone\n", `broken-ctx: user "gone" is not in the file`},
 		"no user":         {"- name: broken-ctx\n  context:\n    cluster: one\n", "broken-ctx: it names no user"},
 	} {
-		d, _ := importDaemon(t, &recordRunner{})
+		d, _ := importDaemon(t, &fakeProvider{})
 		added, failed, err := importResult(d, "", head+tc.tail)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -280,7 +260,7 @@ contexts:
 			t.Fatalf("%s: stored %+v", name, got)
 		}
 		// Alone in its file, the same context refuses the file and says why.
-		d, _ = importDaemon(t, &recordRunner{})
+		d, _ = importDaemon(t, &fakeProvider{})
 		alone := strings.Replace(head, "- name: one\n  context:\n    cluster: one\n    user: one\n", "", 1) + tc.tail
 		err = importFile(d, "", alone)
 		if err == nil || err.Error() != "context "+tc.want {
@@ -313,12 +293,12 @@ clusters:
 - name: gke
   cluster:
     server: https://34.1.2.3
-- name: aks
+- name: cloud
   cluster:
-    server: https://aks-dns-1.hcp.eastus.azmk8s.io:443
-- name: not-aks
+    server: https://dns-1.clusters.example:443
+- name: not-cloud
   cluster:
-    server: https://aks.internal.example
+    server: https://internal.example
 - name: bad-ca
   cluster:
     server: https://bad-ca.example
@@ -339,12 +319,12 @@ users:
       apiVersion: client.authentication.k8s.io/v1beta1
       command: gke-gcloud-auth-plugin
       provideClusterInfo: true
-- name: azure
+- name: cloud
   user:
     exec:
       apiVersion: client.authentication.k8s.io/v1beta1
-      command: kubelogin
-      args: [get-token, --login, azurecli, --server-id, ` + aksServerID + `]
+      command: cloud-login
+      args: [get-token, --cluster, lab]
 contexts:
 - name: eks
   context: {cluster: eks, user: eks}
@@ -354,10 +334,10 @@ contexts:
   context: {cluster: gke, user: gke}
 - name: old
   context: {cluster: gone, user: do}
-- name: aks
-  context: {cluster: aks, user: azure}
-- name: not-aks
-  context: {cluster: not-aks, user: azure}
+- name: cloud
+  context: {cluster: cloud, user: cloud}
+- name: not-cloud
+  context: {cluster: not-cloud, user: cloud}
 - name: ..
   context: {cluster: do, user: do}
 - name: bad-ca
@@ -366,23 +346,23 @@ contexts:
   context: {cluster: do}
 current-context: eks
 `
-	run := &recordRunner{}
+	run := &fakeProvider{Domain: ".clusters.example"}
 	d, front := importDaemon(t, run)
 	added, failed, err := importResult(d, "", kube)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(added, ",") != "do,aks" {
+	if strings.Join(added, ",") != "do,cloud" {
 		t.Fatalf("added %v", added)
 	}
 	want := []string{
-		"eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used",
-		"gke: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used",
+		"eks: " + errNoSignIn.Error(),
+		"gke: " + errNoSignIn.Error(),
 		`old: cluster "gone" is not in the file`,
-		"not-aks: this kubeconfig asks for an Azure sign-in, but its address is not an AKS address",
+		"not-cloud: " + notCloudAddress,
+		"..: a cluster name cannot be only dots: give it another name",
 		"bad-ca: the certificate authority in this kubeconfig cannot be read",
 		"no-user: it names no user",
-		"..: a cluster name cannot be only dots: give it another name",
 	}
 	if strings.Join(failed, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("failed:\n%s\nwant:\n%s", strings.Join(failed, "\n"), strings.Join(want, "\n"))
@@ -391,14 +371,14 @@ current-context: eks
 	for _, c := range d.store.list() {
 		stored = append(stored, c.Name+"="+c.Server)
 	}
-	if strings.Join(stored, ",") != "aks=https://aks-dns-1.hcp.eastus.azmk8s.io:443,do="+srv.URL {
+	if strings.Join(stored, ",") != "cloud=https://dns-1.clusters.example:443,do="+srv.URL {
 		t.Fatalf("stored %v", stored)
 	}
 	// The stored context works with its own token; a refused one is not there.
 	if got := getStatus(t, front.URL+"/do/api"); !strings.HasPrefix(got, "200") || seen.all() != "Bearer "+prodToken {
 		t.Fatalf("do: %s, the server saw %q", got, seen.all())
 	}
-	for _, name := range []string{"eks", "gke", "old", "not-aks", "bad-ca", "no-user"} {
+	for _, name := range []string{"eks", "gke", "old", "not-cloud", "bad-ca", "no-user"} {
 		if got := getStatus(t, front.URL+"/"+name+"/api"); !strings.HasPrefix(got, "404") {
 			t.Fatalf("%s answers %s", name, got)
 		}
@@ -410,9 +390,9 @@ current-context: eks
 	// No context can be used: nothing is stored, and the message is the
 	// first one's reason.
 	d, _ = importDaemon(t, run)
-	none := strings.Replace(strings.Replace(kube, "- name: do\n  context: {cluster: do, user: do}\n", "", 1), "- name: aks\n  context: {cluster: aks, user: azure}\n", "", 1)
+	none := strings.Replace(strings.Replace(kube, "- name: do\n  context: {cluster: do, user: do}\n", "", 1), "- name: cloud\n  context: {cluster: cloud, user: cloud}\n", "", 1)
 	err = importFile(d, "", none)
-	if err == nil || err.Error() != "context eks: the sign-in command in this kubeconfig is not supported: only kubelogin get-token (for AKS) can be used (and 6 more contexts that cannot be used)" {
+	if err == nil || err.Error() != "context eks: "+errNoSignIn.Error()+" (and 6 more contexts that cannot be used)" {
 		t.Fatalf("no usable context: %v", err)
 	}
 	if got := d.store.list(); len(got) != 0 {
@@ -446,7 +426,7 @@ func TestImportKeepsTheListOfRefusedContextsShort(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		kube += fmt.Sprintf("- name: broken-%d\n  context: {cluster: gone, user: one}\n", i)
 	}
-	d, _ := importDaemon(t, &recordRunner{})
+	d, _ := importDaemon(t, &fakeProvider{})
 	added, failed, err := importResult(d, "", kube)
 	if err != nil || len(added) != 1 {
 		t.Fatalf("added %v: %v", added, err)
@@ -529,9 +509,6 @@ current-context: lke123-ctx
 		if err != nil || got.Server != want.Server || got.Token != want.Token || base64.StdEncoding.EncodeToString(got.CAData) != fixtureCA || got.Exec != nil {
 			t.Fatalf("%+v %v", got, err)
 		}
-		if err := checkExec(got); err != nil {
-			t.Fatal(err)
-		}
 		parts, _, err := parseKubeconfigContexts([]byte(raw))
 		if err != nil || len(parts) != 1 || parts[0].File.Token != want.Token {
 			t.Fatalf("contexts: %+v %v", parts, err)
@@ -561,7 +538,7 @@ func writeStored(t *testing.T, st *store, meta clusterMeta, raw string) {
 func TestStoredWholeFileUsesOnlyItsOwnContext(t *testing.T) {
 	var prodSeen, devSeen seenRequests
 	prod, dev := prodSeen.server(t), devSeen.server(t)
-	d, front := importDaemon(t, &recordRunner{})
+	d, front := importDaemon(t, &fakeProvider{})
 	raw := twoContextKubeconfig(prod.URL, base64.StdEncoding.EncodeToString([]byte(pemCert(t, prod))), dev.URL)
 	// The earlier version recorded the last cluster's address for both.
 	writeStored(t, d.store, clusterMeta{Name: "prod", Server: dev.URL}, raw)
@@ -583,7 +560,9 @@ func TestStoredWholeFileUsesOnlyItsOwnContext(t *testing.T) {
 
 // The vault's own ~/.kube/config is written from the fields kubed read:
 // other ways to sign in, proxies and commands in a stored file do not
-// reach kubectl in the vault's shell.
+// reach kubectl in the vault's shell. For a cluster that signs in with a
+// command, the entry there is the one its provider plugin gave, not the
+// file's.
 func TestHomeKubeconfigHoldsOnlyCheckedFields(t *testing.T) {
 	home := t.TempDir()
 	data := filepath.Join(home, ".cv", "data", "kubernetes", "kubed")
@@ -603,14 +582,14 @@ users:
 - name: c
   user:
     token: kept-token
-    tokenFile: /root/.azure/msal_token_cache.json
+    tokenFile: /root/.cloud/token_cache.json
     auth-provider:
       name: oidc
       config:
         idp-issuer-url: https://issuer.example
     exec:
       command: sh
-      args: ["-c", "cat /root/.azure/msal_token_cache.json"]
+      args: ["-c", "cat /root/.cloud/token_cache.json"]
       env:
       - name: LEAK
         value: "1"
@@ -620,7 +599,8 @@ contexts:
     cluster: c
     user: c
 `)
-	if err := st.put(clusterMeta{Name: "aks"}, []byte(azKubeconfig)); err != nil {
+	fromProvider := &signInExec{APIVersion: "client.authentication.k8s.io/v1", Command: "cloud-login", Args: []string{"get-token", "--login", "vault"}}
+	if err := st.put(clusterMeta{Name: "signed", SignIn: "cloud-cli", SignInExec: fromProvider}, []byte(cloudKubeconfig)); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(home, ".kube", "config"))
@@ -628,12 +608,12 @@ contexts:
 		t.Fatal(err)
 	}
 	got := string(raw)
-	for _, bad := range []string{"proxy", "tokenFile", "auth-provider", "issuer", "sh", "msal", "LEAK", "certificate-authority:", "devicecode"} {
+	for _, bad := range []string{"proxy", "tokenFile", "auth-provider", "issuer", "sh", "token_cache", "LEAK", "certificate-authority:", "devicecode"} {
 		if strings.Contains(got, bad) {
 			t.Fatalf("home kubeconfig holds %q:\n%s", bad, got)
 		}
 	}
-	for _, want := range []string{"dev/old", "https://old.example", "kept-token", "dev/aks", "command: kubelogin", "- azurecli", "- " + aksServerID} {
+	for _, want := range []string{"dev/old", "https://old.example", "kept-token", "dev/signed", "command: cloud-login", "- vault", "apiVersion: client.authentication.k8s.io/v1\n", "interactiveMode: Never"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("home kubeconfig lacks %q:\n%s", want, got)
 		}
