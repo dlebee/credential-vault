@@ -141,3 +141,6 @@ func (k kubeHookup) refresh() error {
 // otherOwner is always "": ~/.kube/config is a file the app makes here, not
 // a link that names its folder.
 func (k kubeHookup) otherOwner() string { return "" }
+
+// linkDest is never asked for: there is no other copy to take over from.
+func (k kubeHookup) linkDest() (string, error) { return "", errors.New("not a link") }

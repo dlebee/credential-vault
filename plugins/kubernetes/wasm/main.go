@@ -1448,7 +1448,7 @@ func macLines() []any {
 	case "on":
 		hint = "On: " + file + " is the shared kubeconfig, so plain kubectl sees the clusters of every unlocked vault. Your own file is kept as " + orig + " and comes back unchanged when you turn this off. A KUBECONFIG set in your shell still wins."
 	case "other":
-		hint = file + " is in use by another Credential Vault on this computer (its data is in " + string(pdk.GetVar(varMacOwner)) + "). Turn this off there first, then turn it on here."
+		hint = file + " is in use by another Credential Vault on this computer (its data is in " + string(pdk.GetVar(varMacOwner)) + "). Turn this on to use this one instead. Your own file stays kept as " + orig + " and comes back when the switch goes off."
 	case "conflict":
 		hint = orig + " is still there from an earlier switch, and " + file + " has been replaced since. Put your file back by hand, then turn this on again."
 	}
@@ -1457,7 +1457,7 @@ func macLines() []any {
 		"label":    "kubectl on this Mac uses the shared kubeconfig",
 		"value":    state == "on",
 		"hint":     hint,
-		"disabled": state == "conflict" || state == "other",
+		"disabled": state == "conflict",
 	}}}
 }
 

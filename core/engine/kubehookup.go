@@ -89,7 +89,7 @@ func (k kubeHookup) on() error {
 	case "on":
 		return nil
 	case "other":
-		return fmt.Errorf("%s is in use by another Credential Vault on this computer (its data is in %s): turn this off there first", k.path, k.otherOwner())
+		return k.takeOver()
 	case "conflict":
 		return fmt.Errorf("%s is still there from an earlier switch: move it back to %s yourself first", k.aside(), k.path)
 	}
@@ -115,6 +115,27 @@ func (k kubeHookup) on() error {
 		if had {
 			_ = k.rename(k.aside(), k.path)
 		}
+		return err
+	}
+	return nil
+}
+
+// takeOver moves ~/.kube/config from another copy of the app to this one.
+// The person's own file is already set aside by that copy and stays where
+// it is: it comes back when this copy's switch goes off.
+func (k kubeHookup) takeOver() error {
+	theirs, err := k.linkDest()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(k.target), 0o700); err != nil {
+		return err
+	}
+	if err := k.unlink(); err != nil {
+		return err
+	}
+	if err := k.link(); err != nil {
+		_ = k.home(func() error { return os.Symlink(theirs, k.path) })
 		return err
 	}
 	return nil

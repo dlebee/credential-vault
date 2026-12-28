@@ -30,6 +30,9 @@ func (k kubeHookup) otherOwner() string {
 	return root
 }
 
+// linkDest is where ~/.kube/config points.
+func (k kubeHookup) linkDest() (string, error) { return os.Readlink(k.path) }
+
 func (k kubeHookup) link() error   { return os.Symlink(k.target, k.path) }
 func (k kubeHookup) unlink() error { return os.Remove(k.path) }
 

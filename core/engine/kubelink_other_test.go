@@ -5,7 +5,6 @@ package engine
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -36,19 +35,40 @@ func TestKubeHookupSeesAnotherCopyOfTheApp(t *testing.T) {
 	if got := second.otherOwner(); got != filepath.Join(home, ".cv") {
 		t.Fatalf("owner %q", got)
 	}
-	if err := second.on(); err == nil || !strings.Contains(err.Error(), filepath.Join(home, ".cv")) {
-		t.Fatalf("on while another copy has it: %v", err)
-	}
+	// Off in the copy that does not have it changes nothing.
 	if err := second.off(); err != nil {
 		t.Fatal(err)
 	}
 	if first.state() != "on" {
-		t.Fatal("the second copy took the first one's link away")
+		t.Fatal("off in the second copy took the first one's link away")
 	}
-	// A link of the person's own is not another copy of the app.
+	// On takes it over. The person's file stays set aside, once.
+	if err := second.on(); err != nil {
+		t.Fatal(err)
+	}
+	if second.state() != "on" || first.state() != "other" {
+		t.Fatalf("after taking over: second %s, first %s", second.state(), first.state())
+	}
+	if raw, _ := os.ReadFile(first.aside()); string(raw) != "mine" {
+		t.Fatalf("the person's file after taking over: %q", raw)
+	}
+	// And back, then off: the person's own file returns, and nobody has it.
+	if err := first.on(); err != nil {
+		t.Fatal(err)
+	}
 	if err := first.off(); err != nil {
 		t.Fatal(err)
 	}
+	if raw, _ := os.ReadFile(first.path); string(raw) != "mine" {
+		t.Fatalf("after off: %q", raw)
+	}
+	if fi, err := os.Lstat(first.path); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("after off the file is still a link: %v", err)
+	}
+	if first.state() != "off" || second.state() != "off" {
+		t.Fatalf("after off: first %s, second %s", first.state(), second.state())
+	}
+	// A link of the person's own is not another copy of the app.
 	mine := filepath.Join(home, "kube.yaml")
 	_ = os.WriteFile(mine, []byte("mine"), 0o600)
 	_ = os.Remove(first.path)

@@ -93,7 +93,7 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	if m.ID == "kubernetes" {
-		if p.Op == "on" && e.kubeHookupFor(home).state() == "off" {
+		if st := e.kubeHookupFor(home).state(); p.Op == "on" && (st == "off" || st == "other") {
 			if err := e.approveHookup(ctx, vault, plugin, m, "kubectl", "~/.kube/config"); err != nil {
 				return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 			}
