@@ -16,8 +16,8 @@ import (
 	"syscall"
 )
 
-// pluginIDs are the seven shipped plugins, in catalog order.
-var pluginIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler"}
+// pluginIDs are the shipped plugins, in catalog order.
+var pluginIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler", "ssh"}
 
 // pluginBuild is the host-side output of one plugin: a release folder and
 // the darwin daemons the fake VM runs in-process.
@@ -209,6 +209,12 @@ func buildOnePlugin(repo, srcRoot, cache, id string) (pluginBuild, error) {
 		}
 		daemons["proxy"] = p
 		a, err := goBuild(dir, hostDir, "agent", "./agent", true)
+		if err != nil {
+			return pluginBuild{}, err
+		}
+		daemons["agent"] = a
+	case "ssh":
+		a, err := goBuild(dir, hostDir, "agent", "./agent", false)
 		if err != nil {
 			return pluginBuild{}, err
 		}

@@ -677,6 +677,9 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 	if err := e.wranglerHookupDrop(ctx, vault); err != nil {
 		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: wrangler's settings: %w", vault, err))
 	}
+	if err := e.sshHookupDrop(vault); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: ssh's settings: %w", vault, err))
+	}
 	return failed
 }
 
@@ -695,8 +698,8 @@ func (e *Engine) macSwitches(vault string) []string {
 }
 
 // switchesOffIfLast does for a destroyed vault what Remove does for each of
-// its plugins in ids. Wrangler's switch is tied to one vault and has its own
-// (wranglerHookupDrop).
+// its plugins in ids. The switches of Wrangler and SSH are tied to a
+// vault and have their own (wranglerHookupDrop, sshHookupDrop).
 func (e *Engine) switchesOffIfLast(vault string, ids []string) {
 	for _, id := range ids {
 		switch id {
@@ -737,10 +740,14 @@ func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 	for _, v := range list {
 		e.switchesOffIfLast(v.Name, switches[v.Name])
 	}
-	if v := e.wranglerVault(); v != "" {
-		return e.wranglerHookupDrop(ctx, v)
+	var failed error
+	for _, v := range e.sshVaults() {
+		failed = errors.Join(failed, e.sshHookupDrop(v))
 	}
-	return nil
+	if v := e.wranglerVault(); v != "" {
+		failed = errors.Join(failed, e.wranglerHookupDrop(ctx, v))
+	}
+	return failed
 }
 
 // Recover asks for the recovery code in a native prompt, then sets up method

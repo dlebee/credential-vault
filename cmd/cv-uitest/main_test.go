@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -444,10 +445,17 @@ func captureSeedState(t *testing.T, h *harness) map[string]any {
 	}
 }
 
+// sshKeyRE is the SSH plugin's seeded key, a new one for each seed.
+var sshKeyRE = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]{43}|ssh-ed25519 [A-Za-z0-9+/=]+`)
+
 func normalizeViews(views map[string]string, root string) map[string]string {
 	out := make(map[string]string, len(views))
 	for k, v := range views {
-		out[k] = strings.ReplaceAll(v, root, "$ROOT")
+		v = strings.ReplaceAll(v, root, "$ROOT")
+		if strings.HasSuffix(k, "/ssh") {
+			v = sshKeyRE.ReplaceAllString(v, "$$KEY")
+		}
+		out[k] = v
 	}
 	return out
 }

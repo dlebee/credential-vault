@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/dlebee/credential-vault/apps/windows/link"
 	"github.com/dlebee/credential-vault/apps/windows/place"
-	"github.com/dlebee/credential-vault/core/sockend"
 )
 
 // defaultRoot is this person's folder in the service's.
@@ -108,28 +106,9 @@ func agentPipe(sock string) (string, func(), error) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	name := `\\.\pipe\cv-agent-` + hex.EncodeToString(b)
-	ln, err := link.Listen(name, u.User.Sid.String())
+	pipe, err := link.Relay(name, u.User.Sid.String(), sock)
 	if err != nil {
 		return "", nil, fmt.Errorf("the agent's pipe: %w", err)
 	}
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer c.Close()
-				a, err := net.Dial("unix", sock)
-				if err != nil {
-					return
-				}
-				a = sockend.Conn(a)
-				defer a.Close()
-				go func() { _, _ = io.Copy(a, c); _ = a.Close() }()
-				_, _ = io.Copy(c, a)
-			}()
-		}
-	}()
-	return name, func() { _ = ln.Close() }, nil
+	return name, func() { _ = pipe.Close() }, nil
 }

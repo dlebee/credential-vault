@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,17 +40,23 @@ import (
 //
 // wrangler: two environment settings send wrangler to one vault's channel
 // (wranglerhookup.go).
+//
+// ssh: the servers the person chose log in through the vault's agent, with a
+// config of the app's own that ~/.ssh/config includes (sshhookup.go).
 
 const (
 	hookupBegin = "# >>> credential-vault: git through your vaults (the app adds and removes this block)"
 	hookupEnd   = "# <<< credential-vault"
 )
 
-// macHookupParams is the macHookup request: op get, on or off.
+// macHookupParams is the macHookup request: op get, on or off, and for
+// ssh sync.
 type macHookupParams struct {
 	Op string `json:"op"`
 	// Token is the placeholder wrangler sends (wrangler, op on).
 	Token string `json:"token,omitempty"`
+	// Hosts are the servers of the vault's keys (ssh, op on and sync).
+	Hosts []sshHost `json:"hosts,omitempty"`
 }
 
 // hookupHome is the home folder whose ~/.gitconfig is edited. Tests set HOME.
@@ -81,7 +88,7 @@ func (e *Engine) homeHookupState(path, include, home string) (state string, err 
 }
 
 func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
-	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli" && m.ID != "wrangler") || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli" && m.ID != "wrangler" && m.ID != sshPlugin) || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
 	}
 	var p macHookupParams
@@ -109,6 +116,11 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		return e.wranglerMacHookup(ctx, vault, plugin, home, p, req, func() error {
 			return e.approveHookup(ctx, vault, plugin, m, "wrangler", wranglerHookupFile)
 		})
+	}
+	if m.ID == sshPlugin {
+		return e.sshMacHookup(vault, home, p, req,
+			func(reason string) error { return e.approveUse(ctx, vault, reason) },
+			func(w switchWord) (bool, error) { return e.tellSwitch(ctx, vault, sshPlugin, sshDaemon, w) })
 	}
 	path := filepath.Join(home, ".gitconfig")
 	include := filepath.Join(e.root, "exports", "git", "config")
@@ -147,14 +159,19 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 // approveHookup asks the person, with the app's own Touch ID prompt, to
 // let plugin's exports be used by tool on this Mac. Only Approved passes.
 func (e *Engine) approveHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, tool, file string) error {
-	if e.approver == nil {
-		return errors.New("Use on " + device.This + " needs an approval, and no approver is set")
-	}
 	name := m.Name
 	if name == "" {
 		name = plugin
 	}
-	reason := fmt.Sprintf("Let plugin %s (%s) be used by %s on "+device.This+": the app adds it to %s.", name, plugin, tool, file)
+	return e.approveUse(ctx, vault, fmt.Sprintf("Let plugin %s (%s) be used by %s on "+device.This+": the app adds it to %s.", name, plugin, tool, file))
+}
+
+// approveUse asks the person for a "Use on this Mac" switch. Only Approved
+// passes.
+func (e *Engine) approveUse(ctx context.Context, vault, reason string) error {
+	if e.approver == nil {
+		return errors.New("Use on " + device.This + " needs an approval, and no approver is set")
+	}
 	res, err := e.approver.Approve(ctx, biometric.Request{Vault: vault, Reason: reason})
 	if err != nil {
 		return err
@@ -222,17 +239,29 @@ func gitHookupOff(path string) error {
 	})
 }
 
-// writeKeepingMode replaces path atomically, keeping its mode (0644 new).
+// writeKeepingMode replaces path atomically, keeping its mode (0644 new), and
+// on Windows its access rights.
 func writeKeepingMode(path, text string) error {
-	mode := os.FileMode(0o644)
-	if fi, err := os.Stat(path); err == nil {
-		mode = fi.Mode().Perm()
-	}
 	tmp := path + ".cv-tmp"
-	if err := os.WriteFile(tmp, []byte(text), mode); err != nil {
+	_ = os.Remove(tmp)
+	var f *os.File
+	fi, err := os.Stat(path)
+	if err == nil {
+		f, err = createLike(path, tmp, fi.Mode().Perm())
+	} else {
+		f, err = os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	}
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.WriteString(text)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // quoteGitPath quotes a path for a git config value when it has spaces.
@@ -256,4 +285,67 @@ func (e *Engine) auditHookup(vault, plugin, op, path string) {
 		return
 	}
 	_, _ = log.Append(audit.Entry{Vault: vault, Plugin: plugin, Kind: "mac.hookup." + op, Fields: map[string]string{"file": path}})
+}
+
+// macSwitchCall tells a daemon whether its switch is on (tellSwitch).
+const macSwitchCall = "macSwitch"
+
+// switchWord is what the app tells a daemon about its switch.
+type switchWord struct {
+	On  bool   `json:"on"`
+	ID  string `json:"id,omitempty"`  // of the approval
+	New bool   `json:"new,omitempty"` // the person approved it just now
+}
+
+// tellSwitch gives a plugin's daemon the state of its switch, and returns the
+// one the daemon has now.
+func (e *Engine) tellSwitch(ctx context.Context, vault, plugin, daemon string, word switchWord) (bool, error) {
+	sess := e.session(vault)
+	if sess == nil {
+		return false, errors.New("vault is locked")
+	}
+	call, err := protocol.NewRequest(protocol.NumberID(1), macSwitchCall, word)
+	if err != nil {
+		return false, err
+	}
+	resp, err := sess.control.Call(ctx, plugin, daemon, call)
+	if err != nil {
+		return false, err
+	}
+	if resp.Error != nil {
+		return false, errors.New(resp.Error.Message)
+	}
+	var now struct {
+		On bool `json:"on"`
+	}
+	err = json.Unmarshal(resp.Result, &now)
+	return now.On, err
+}
+
+// hookupWrite puts a file there in one step, unless it is there already.
+func hookupWrite(path string, body []byte) error {
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, body) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	_ = os.Remove(tmp)
+	if err := os.WriteFile(tmp, body, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// hookupRemove takes a file away that may not be there.
+func hookupRemove(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

@@ -151,7 +151,7 @@ func (h *harness) seedAllPlugins() error {
 	if err := h.unlockVault("prod"); err != nil {
 		return err
 	}
-	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "wrangler", "git", "kubernetes"}
+	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "wrangler", "ssh", "git", "kubernetes"}
 	for _, id := range order {
 		if err := h.installPlugin("prod", id, nil); err != nil {
 			return err
@@ -170,6 +170,9 @@ func (h *harness) seedAllPlugins() error {
 		return err
 	}
 	if err := h.signInWrangler(); err != nil {
+		return err
+	}
+	if err := h.makeSSHKey(); err != nil {
 		return err
 	}
 	return h.addLabCluster()
@@ -249,6 +252,28 @@ func (h *harness) signInWrangler() error {
 		}
 	}
 	return errors.New("cv-uitest: wrangler did not sign in")
+}
+
+func (h *harness) makeSSHKey() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	name, err := protocol.NewStringValue("work")
+	if err != nil {
+		return err
+	}
+	view, err := h.Engine.PluginEvent(ctx, "prod", "ssh", protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-make",
+		Values: map[string]protocol.UIValue{"ssh-make-name": name}})
+	if err == nil && !strings.Contains(string(view), "made here") {
+		err = errors.New("no key was made")
+	}
+	if err != nil {
+		return fmt.Errorf("cv-uitest: ssh key: %w", err)
+	}
+	// The new key is selected, which a snapshot does not keep.
+	if _, err := h.Engine.PluginEvent(ctx, "prod", "ssh", protocol.UIParams{Kind: protocol.UISelect, ID: "ssh-keys", Rows: []string{}}); err != nil {
+		return fmt.Errorf("cv-uitest: ssh key: %w", err)
+	}
+	return nil
 }
 
 func (h *harness) signInToken(plugin, clickID, token string) error {

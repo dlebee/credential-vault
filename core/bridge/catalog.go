@@ -20,7 +20,7 @@ const OfficialRepository = "github.com/dlebee/credential-vault"
 
 // OfficialCatalog is the built-in list of plugins this app supports.
 // Hello is omitted: it is a development plugin and is never listed.
-// The seven ids below are reserved for OfficialRepository even before the
+// The ids below are reserved for OfficialRepository even before the
 // first install; the installer refuses the same id from any other repository.
 type OfficialCatalog struct{}
 
@@ -34,6 +34,7 @@ func (OfficialCatalog) List() []CatalogEntry {
 		{ID: "digitalocean", Name: "DigitalOcean", Description: "doctl, your account and DOKS clusters", Repository: "github.com/dlebee/credential-vault", Path: "plugins/digitalocean", Official: true},
 		{ID: "linode", Name: "Linode", Description: "linode-cli, your account and LKE clusters", Repository: "github.com/dlebee/credential-vault", Path: "plugins/linode", Official: true},
 		{ID: "wrangler", Name: "Wrangler", Description: "Cloudflare's wrangler on your computer; its login stays in the vault", Repository: "github.com/dlebee/credential-vault", Path: "plugins/wrangler", Official: true},
+		{ID: "ssh", Name: "SSH", Description: "SSH keys that stay in the vault, for ssh, git and scp on your computer", Repository: "github.com/dlebee/credential-vault", Path: "plugins/ssh", Official: true},
 	}
 }
 

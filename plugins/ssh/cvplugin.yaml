@@ -1,0 +1,26 @@
+manifest: 1
+id: ssh
+name: SSH
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/ssh
+description: Logs ssh, git and scp on your computer in with keys that stay in the vault
+
+daemons:
+  agent:                       # keeps the keys, signs logins with them
+    channels:
+      agent:                   # an SSH agent, for the servers you choose
+        type: unix             # only this user can open it
+      secret:                  # a key you bring in, from the app's own prompt
+        type: unix
+
+networkRules:
+  # Nothing: ssh on the computer makes the connections.
+  dynamic: false
+
+assets:
+  plugin.wasm: "sha256:…"
+  agent-linux-arm64: "sha256:…"
+  agent-linux-amd64: "sha256:…"

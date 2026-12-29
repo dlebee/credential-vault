@@ -149,6 +149,7 @@ What's left:
   - the local token is not the git host's credential, which stays in the vault;
   - any account on the Mac can connect to a loopback port, so what a connection can cost before it is let in is bounded: a refused http client is read for at most 64 KiB and 2 seconds, with 16 refusals answered at once on a channel and the rest closed without an answer; a plain tcp channel holds at most 32 connections that have sent nothing, the oldest closed to make room, and each is closed after 10 seconds of silence.
 - **What's left:**
+  - on Windows, `ssh` reaches the SSH plugin's agent through a named pipe with a fixed name. While the app is not running, another account's program can take that name. It learns which servers you log in to and makes those logins fail; it gets no key and no login;
   - an update that changes a channel's definition (for example its TLS setting) closes that channel and binds it again on the same port; for that moment the port is free;
   - on a plain tcp channel the tool has to speak first: a protocol where the server speaks first is cut after 10 seconds.
 - **Future work:** TLS for the git channel.
@@ -212,6 +213,7 @@ What's left:
   - GitHub: runner registration tokens, deploy keys, SSH keys added to the account;
   - Azure: the list in R11;
   - Cloudflare: registry passwords for container images, and other keys wrangler can create.
+  - SSH: any login on a server that knows one of the vault's keys, and what can be done there. A program running as you can ask the vault's agent directly, for every key in the vault, not only for the servers you chose. The agent signs logins and nothing else; a program that does not say which server a login is for (`session-bind`, which OpenSSH 8.9 and later send) is served without that check.
 - **Why it is not refused:** this is what the sign-in is for. Refusing or confirming such requests would break everyday work, and the same thing can usually be asked for in more than one way.
 - **Narrowed by:** short windows; signing in to a vault with an account that can do only what that vault is for; the service's own audit log, which names what was created.
 
