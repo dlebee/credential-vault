@@ -193,3 +193,11 @@ export function repoParts(repository, path) {
   const [owner, name] = repo.split("/");
   return { owner: owner || "", repo: name || "", path: path || "" };
 }
+
+// byError puts plugins that failed for the same reason together, so that a
+// reason they share, such as GitHub's limit, is said once.
+export function byError(failed) {
+  const out = new Map();
+  for (const f of failed) out.set(f.error, [...(out.get(f.error) || []), f.name || f.plugin]);
+  return [...out].map(([error, names]) => ({ error, names }));
+}

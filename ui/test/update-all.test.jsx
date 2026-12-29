@@ -89,4 +89,14 @@ describe("update all", () => {
     await waitFor(() => text(root).includes("Not updated"));
     expect(text(root)).toContain("Updated GitHub CLI. Not updated: Git (disk full)");
   });
+
+  it("says a reason that plugins share once", async () => {
+    const { root, button } = await page({ newer: ["git", "github-cli"], batchFails: { git: "GitHub is limiting requests.", "github-cli": "GitHub is limiting requests." } });
+    button().click();
+    await waitFor(dialog);
+    press(/^Update/);
+    await waitFor(() => text(root).includes("Not updated"));
+    expect(text(root)).toMatch(/Not updated: (Git, GitHub CLI|GitHub CLI, Git) \(GitHub is limiting requests\.\)/);
+    expect(text(root).split("GitHub is limiting requests").length).toBe(2);
+  });
 });

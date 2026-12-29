@@ -30,10 +30,11 @@ func (e *RateLimitError) Error() string {
 		at := e.Reset.Add(time.Minute - time.Nanosecond).Truncate(time.Minute)
 		msg += "after " + at.Local().Format("3:04 PM")
 	}
+	msg += "."
 	if e.openVault {
-		msg += ", or open a vault that is signed in to GitHub"
+		msg += " To use your own, higher limit, add the GitHub CLI plugin to a vault and sign in there. It works while that vault is open and the plugin's \"gh in Terminal\" switch is on."
 	}
-	return msg + "."
+	return msg
 }
 
 // rateLimit returns the error for a rate-limited response, or nil when the

@@ -20,6 +20,7 @@ import {
   vaultLabel,
   vaultName,
   vaultState, vaultLockingSoon,
+  byError,
   formatMSS,
   remainingMs,
 } from "./format.js";
@@ -652,7 +653,7 @@ export function PluginsScreen({
                 text={
                   (batchNote.updated.length ? "Updated " + batchNote.updated.join(", ") + ". " : "") +
                   "Not updated: " +
-                  batchNote.failed.map((f) => (f.name || f.plugin) + " (" + f.error + ")").join(", ")
+                  byError(batchNote.failed).map((f) => f.names.join(", ") + " (" + f.error + ")").join(", ")
                 }
                 onDismiss={onDismissBatch}
               />

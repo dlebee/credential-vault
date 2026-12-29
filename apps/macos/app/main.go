@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/dlebee/credential-vault/apps/bootsum"
 )
@@ -24,7 +27,16 @@ func main() {
 	}
 }
 
+// openInBrowser opens url in the default browser. It needs no running app.
+func openInBrowser(url string) error {
+	return exec.Command("/usr/bin/open", url).Run()
+}
+
 func run() error {
+	// Before anything is opened or made in the data folder.
+	if err := refuseWrongMac(unix.SysctlUint32, stopNoticeWith, openInBrowser); err != nil {
+		return err
+	}
 	root, err := DefaultRoot()
 	if err != nil {
 		return err

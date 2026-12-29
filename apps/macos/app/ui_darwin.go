@@ -9,18 +9,24 @@ package main
 #include <CoreFoundation/CoreFoundation.h>
 #include "webview_darwin.h"
 
-// cv_stop_notice shows one alert with an OK button and returns when it is
-// closed, or after five minutes. It needs no running app: it is for a start that is refused
-// before any window exists.
-static void cv_stop_notice(const char *title, const char *text) {
+// cv_stop_notice shows one alert and returns when it is closed, or after
+// five minutes. It has an OK button, or, when button is not NULL, that
+// button and Quit. It returns 1 only when button was pressed. It needs no
+// running app: it is for a start that is refused before any window exists.
+static int cv_stop_notice(const char *title, const char *text, const char *button) {
+	int pressed = 0;
 	CFStringRef t = CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8);
 	CFStringRef m = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+	CFStringRef b = button != NULL ? CFStringCreateWithCString(NULL, button, kCFStringEncodingUTF8) : NULL;
 	if (t != NULL && m != NULL) {
-		CFOptionFlags answer = 0;
-		CFUserNotificationDisplayAlert(300, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL, t, m, NULL, NULL, NULL, &answer);
+		CFOptionFlags answer = kCFUserNotificationCancelResponse;
+		SInt32 err = CFUserNotificationDisplayAlert(300, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL, t, m, b, b != NULL ? CFSTR("Quit") : NULL, NULL, &answer);
+		pressed = b != NULL && err == 0 && (answer & 3) == kCFUserNotificationDefaultResponse;
 	}
+	if (b != NULL) CFRelease(b);
 	if (t != NULL) CFRelease(t);
 	if (m != NULL) CFRelease(m);
+	return pressed;
 }
 */
 import "C"
@@ -79,7 +85,17 @@ func stopNotice(title, text string) {
 	ct, cm := C.CString(title), C.CString(text)
 	defer C.free(unsafe.Pointer(ct))
 	defer C.free(unsafe.Pointer(cm))
-	C.cv_stop_notice(ct, cm)
+	C.cv_stop_notice(ct, cm, nil)
+}
+
+// stopNoticeWith is stopNotice with a button of its own beside Quit. It
+// reports whether that button was pressed.
+func stopNoticeWith(title, text, button string) bool {
+	ct, cm, cb := C.CString(title), C.CString(text), C.CString(button)
+	defer C.free(unsafe.Pointer(ct))
+	defer C.free(unsafe.Pointer(cm))
+	defer C.free(unsafe.Pointer(cb))
+	return C.cv_stop_notice(ct, cm, cb) == 1
 }
 
 // installGuards adds our web view rules to Wails' windows.
