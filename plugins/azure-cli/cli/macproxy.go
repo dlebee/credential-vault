@@ -506,19 +506,30 @@ func (t echoTokens) inHeader(h http.Header) bool {
 	return false
 }
 
-// begun is how many bytes at the end of b could be the start of a token
-// that the next bytes complete.
-func (t echoTokens) begun(b []byte) int {
-	most := 0
+// tokenByte reports whether c is a character bearer tokens are made of
+// (RFC 6750, b64token).
+func tokenByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~+/=", c) >= 0
+}
+
+// headerByte reports whether c can be in a header, as every token is.
+func headerByte(c byte) bool { return c == '\t' || c >= ' ' && c != 0x7f }
+
+// waits is how many bytes at the end of b wait for the next ones: the
+// characters there that a token could be made of, up to one less than the
+// longest token. With a token that has any other character, all count that
+// can be in a header, so a line still goes on at its end.
+func (t echoTokens) waits(b []byte) int {
+	longest, usual := 0, true
 	for _, tok := range t {
-		for n := min(len(tok)-1, len(b)); n > most; n-- {
-			if bytes.HasSuffix(b, tok[:n]) {
-				most = n
-				break
-			}
-		}
+		longest = max(longest, len(tok))
+		usual = usual && !slices.ContainsFunc(tok, func(c byte) bool { return !tokenByte(c) })
 	}
-	return most
+	most, n := min(longest-1, len(b)), 0
+	for n < most && (tokenByte(b[len(b)-1-n]) || !usual && headerByte(b[len(b)-1-n])) {
+		n++
+	}
+	return n
 }
 
 // checkEcho keeps an answer that holds a token the proxy added to its
@@ -593,9 +604,9 @@ func gunzipSmall(enc string, b []byte) ([]byte, error) {
 }
 
 // echoScan passes a body on as it arrives and searches it for the tokens.
-// Bytes at the end that could be the start of a token wait for the next
-// ones, so no token passes even when it comes in pieces; everything else
-// goes on at once. On a match it stops and fails, which ends the answer
+// Characters at the end that a token could be made of wait for the next
+// ones (waits), so no token passes even when it comes in pieces; everything
+// else, such as a line with its newline, goes on at once. On a match it stops and fails, which ends the answer
 // broken, not complete.
 type echoScan struct {
 	src    io.ReadCloser
@@ -626,12 +637,14 @@ func (s *echoScan) Read(p []byte) (int, error) {
 			_ = s.src.Close()
 			return 0, errEcho
 		}
-		s.held = s.tokens.begun(s.buf)
+		s.held = s.tokens.waits(s.buf)
 		if err != nil {
-			s.held, s.err = 0, err
 			if err == io.EOF {
 				s.atEnd()
+			} else { // broken off: what waits is not passed on
+				s.buf = s.buf[:len(s.buf)-s.held]
 			}
+			s.held, s.err = 0, err
 		}
 	}
 }

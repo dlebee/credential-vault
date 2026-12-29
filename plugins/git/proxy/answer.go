@@ -72,19 +72,51 @@ func (c *sent) carries(s string) bool {
 	return false
 }
 
-// begun is how many bytes at the end of b are the beginning of a form of
-// the credential that the next bytes could complete.
-func (c *sent) begun(b []byte) int {
-	most := 0
-	for _, secret := range c.secrets {
-		for n := min(len(secret)-1, len(b)); n > most; n-- {
-			if bytes.HasSuffix(b, []byte(secret[:n])) {
-				most = n
-				break
-			}
+// credentialByte reports whether c is a character that tokens and base64
+// are made of (RFC 6750, b64token).
+func credentialByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~+/=", c) >= 0
+}
+
+// usualForm reports whether secret is made of such characters alone, after
+// the scheme of an Authorization value.
+func usualForm(secret string) bool {
+	for _, scheme := range authSchemes {
+		if rest, ok := strings.CutPrefix(secret, scheme); ok {
+			secret = rest
+			break
 		}
 	}
-	return most
+	return !strings.ContainsFunc(secret, func(r rune) bool { return r > 0x7f || !credentialByte(byte(r)) })
+}
+
+// authSchemes are how the Authorization values the proxy adds begin.
+var authSchemes = []string{"Basic ", "Bearer "}
+
+// waits is how many bytes at the end of b wait for the next ones: the
+// characters there that a credential could be made of, with the scheme in
+// front of them, up to one less than the longest form. A pasted token may
+// have any other character; then every byte counts.
+func (c *sent) waits(b []byte) int {
+	longest, usual := 0, true
+	for _, secret := range c.secrets {
+		longest = max(longest, len(secret))
+		usual = usual && usualForm(secret)
+	}
+	most := min(longest-1, len(b))
+	if !usual {
+		return max(most, 0)
+	}
+	n := 0
+	for n < most && credentialByte(b[len(b)-1-n]) {
+		n++
+	}
+	for _, scheme := range authSchemes {
+		if bytes.HasSuffix(b[:len(b)-n], []byte(scheme)) {
+			return min(n+len(scheme), most)
+		}
+	}
+	return n
 }
 
 // carriesAny reports whether any name or text value in v, a decoded JSON
@@ -195,10 +227,10 @@ func readableAnswer(h http.Header) bool {
 }
 
 // scanBody passes a body on as it arrives and searches it for the
-// credential. Bytes at the end that are the beginning of one of its forms
-// wait for the next ones (usually there are none), so a credential that
-// comes in pieces is found before its first byte is passed on; everything
-// else goes on at once. On a match it closes the upstream body and
+// credential. Characters at the end that a credential could be made of
+// wait for the next ones (waits), so a credential that comes in pieces is
+// found before its first byte is passed on; everything else, such as a
+// progress line with its line end, goes on at once. On a match it closes the upstream body and
 // fails the read: the Mac gets a cut-off answer, never a complete one,
 // and never the credential.
 type scanBody struct {
@@ -223,9 +255,12 @@ func (s *scanBody) Read(p []byte) (int, error) {
 		}
 		if err != nil {
 			s.out, s.err = len(s.win), err
+			if err != io.EOF { // broken off: what waits is not passed on
+				s.out -= s.c.waits(s.win)
+			}
 			break
 		}
-		s.out = len(s.win) - s.c.begun(s.win)
+		s.out = len(s.win) - s.c.waits(s.win)
 	}
 	if s.out > 0 {
 		n := copy(p, s.win[:s.out])

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1074,8 +1076,8 @@ func echoCases(t *testing.T, tok string, get func(path string, change func(*http
 	}
 }
 
-// The scanner passes everything on at once except bytes that could begin
-// a token, and never the token, however the bytes are cut.
+// The scanner passes everything on at once except characters at the end that
+// a token could be made of, and never the token, however the bytes are cut.
 func TestEchoScan(t *testing.T) {
 	const tok = "tok-0123456789"
 	scan := func(src io.Reader) (string, error) {
@@ -1105,5 +1107,108 @@ func TestEchoScan(t *testing.T) {
 	p := make([]byte, 64)
 	if n, err := s.Read(p); err != nil || string(p[:n]) != "a line\n" {
 		t.Errorf("first read %q %v", p[:n], err)
+	}
+}
+
+// An answer's last characters wait whatever they are, and a
+// token with unusual characters is found wherever it is cut.
+func TestPiecesOfAnAnswer(t *testing.T) {
+	const edge = 32 << 10
+	// The body is read in steps of 32 KiB.
+	pieces := func(tok, text string) (sizes []int) {
+		t.Helper()
+		resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(text)), ContentLength: -1}
+		if err := checkEcho(resp, newEchoTokens(tok)); err != nil {
+			t.Fatal(err)
+		}
+		p, got := make([]byte, edge), ""
+		for {
+			n, err := resp.Body.Read(p)
+			got, sizes = got+string(p[:n]), append(sizes, n)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got != text {
+			t.Fatalf("%d bytes of %d", len(got), len(text))
+		}
+		return sizes
+	}
+	const tok = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJsYWIiOnRydWV9.not-a_real-signature"
+	for n := 1; n < len(tok); n++ {
+		text := strings.Repeat("!", edge-n) + tok[:n] + strings.Repeat("!", edge)
+		if a, b := pieces(tok, text), pieces(strings.Repeat("Z", len(tok)), text); !slices.Equal(a, b) {
+			t.Fatalf("%d characters: pieces of %v and of %v", n, a, b)
+		}
+	}
+	for _, tok := range []string{tok, "pass word!with:others"} {
+		for cut := range len(tok) {
+			src := io.MultiReader(strings.NewReader("before\n"+tok[:cut]), strings.NewReader(tok[cut:]+" after"))
+			out, err := io.ReadAll(&echoScan{src: io.NopCloser(src), tokens: newEchoTokens(tok), atEnd: func() {}})
+			if err != errEcho || !strings.HasPrefix("before\n", string(out)) {
+				t.Fatalf("%q cut at %d: passed on %q, %v", tok, cut, out, err)
+			}
+		}
+	}
+	// A body that breaks off does not end with what was waiting.
+	src := io.MultiReader(strings.NewReader("a line\nabc"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	out, err := io.ReadAll(&echoScan{src: io.NopCloser(src), tokens: newEchoTokens(tok), atEnd: func() {}})
+	if string(out) != "a line\n" || err != io.ErrUnexpectedEOF {
+		t.Errorf("broken off: %q %v", out, err)
+	}
+}
+
+// Answers full of text that looks like the token arrive byte for byte,
+// however they are cut.
+func TestAnswersThatLookLikeTheToken(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 7))
+	text := func(prefix string, n int) string {
+		const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+		b := []byte(prefix)
+		for len(b) < n {
+			b = append(b, chars[r.IntN(len(chars))])
+		}
+		return string(b)
+	}
+	for i := range 60 {
+		prefix := []string{"eyJ0eXAiOiJKV1QiLCJhbGci", ""}[i%2]
+		tok := text(prefix, []int{40, 93, 481}[i%3])
+		var b bytes.Buffer
+		for range 30 {
+			raw := make([]byte, r.IntN(600))
+			for j := range raw {
+				raw[j] = byte(r.Uint32())
+			}
+			changed := []byte(tok)
+			changed[r.IntN(len(tok))] = '-'
+			b.WriteString([]string{
+				text(prefix, len(tok)),
+				string(changed),
+				tok[:1+r.IntN(len(tok)-1)] + "!",
+				base64.StdEncoding.EncodeToString(raw),
+				string(raw),
+				`{"token":"` + text(prefix, len(tok)) + `"}`,
+			}[r.IntN(6)])
+			b.WriteString([]string{"", "\n", " ", ","}[r.IntN(4)])
+		}
+		b.WriteString(tok[:len(tok)-1])
+		want := b.Bytes()
+		scan := func(answer []byte) ([]byte, error) {
+			var parts []io.Reader
+			for len(answer) > 0 {
+				n := min(1+r.IntN(90), len(answer))
+				parts, answer = append(parts, bytes.NewReader(answer[:n])), answer[n:]
+			}
+			return io.ReadAll(&echoScan{src: io.NopCloser(io.MultiReader(parts...)), tokens: newEchoTokens(tok), atEnd: func() {}})
+		}
+		if got, err := scan(want); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("answer %d: %d of %d bytes, %v", i, len(got), len(want), err)
+		}
+		if got, err := scan([]byte("before " + tok + " after")); !errors.Is(err, errEcho) || strings.Contains(string(got), tok) {
+			t.Fatalf("answer %d: the token itself: %q %v", i, got, err)
+		}
 	}
 }
