@@ -53,8 +53,8 @@ export class ControlAPI {
   }
 
   /** An administrator's invite: the kvo login line and the one-time code. */
-  async kevasoInvite(): Promise<{ line: string; code: string }> {
-    return this.post("/__test/kevaso/invite", {});
+  async kevasoInvite(admin = false): Promise<{ line: string; code: string }> {
+    return this.post("/__test/kevaso/invite", { admin });
   }
 
   async approveEntra(): Promise<void> {

@@ -40,12 +40,15 @@ Stand-in contexts stay in sync with the vault. When a context is added inside th
 | Linode | linode-cli 5.71.0, 20 hashed wheels (libc, python, certs) | api.linode.com | an API token typed into the app's own prompt from its tab (no device code) | LKE |
 | SSH | nothing; `ssh`, `git` and `scp` stay on the computer | none | an SSH key pasted into the app's own prompt, or one made in the vault | |
 | Kevaso | nothing; `kvo` stays on the computer | each cluster's exact address, approved with Touch ID; an IPv4 address is possible | the `kvo login` line and a one-time invite code, typed into the app's own prompt | |
+| Kevaso Admin | nothing; `kvoadm` stays on the computer | as for Kevaso | as for Kevaso, with an administrator's invite | |
 
 **Linode.** Its tab shows the account (`linode-cli account view`) or a **Sign in with a token…** button: the app asks for the token in its own prompt and hands it to the plugin's daemon in the vault, which stores it for `linode-cli`; the tab's page never sees it. The Kubernetes plugin's cluster picker gets the LKE clusters from the Linode daemon (`v1/cluster-list`), and adding one asks that daemon for the cluster's kubeconfig (`v1/kubeconfig`, from `linode-cli lke kubeconfig-view <id>`): a call between the two plugins inside the vault, declared in both manifests, so the kubeconfig (it holds the cluster's token) never reaches the Mac. The Kubernetes plugin stores it like any other cluster. A token without the `lke` scope signs in for everything else and lists no clusters. LKE API servers are `<id>.<region>.linodelke.net`, two labels under the domain, so a wildcard would cover every customer's cluster: each cluster's exact host is approved with Touch ID instead. The app runs only the commands its tab needs; nothing on the Mac can send others to `linode-cli`.
 
 **SSH.** The vault is an SSH agent for the servers chosen in its tab: the private keys stay in it, and `ssh` on the computer asks it to sign a login. It signs logins and nothing else, and nothing for a server that asks through agent forwarding. Any other agent, and every server that was not chosen, is left as it was. See `plugins/ssh/README.md`.
 
 **Kevaso.** The vault signs in to a cluster the way `kvo login` does, without a browser: it takes the cluster's CA only with the fingerprint in the line, and trusts nothing else for it. Its switch gives kvo a proxied context per cluster, in a file of the app's own (`~/.kevaso/config.d/credential-vault-VAULT-kevaso.yaml`): the vault's socket and no credential. An administrator's invite is not taken. See `plugins/kevaso/README.md`.
+
+**Kevaso Admin.** The same sign-in for administrators, and for nobody else. Its switch sends `kvoadm` in one cluster's folder through the vault, with a file of the app's own (`~/.kevaso/clusters.d/credential-vault-VAULT.yaml`), and goes off each time the vault locks. What kvoadm does over SSH does not go through it. See `plugins/kevaso-admin/README.md`.
 
 **Removing a cluster** deletes its context (and its cluster and user entries when nothing else uses them) and drops its approved address when no other cluster in the kubeconfig uses that address.
 

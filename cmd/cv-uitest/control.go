@@ -290,7 +290,18 @@ func (h *harness) handleKevasoInvite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	writeJSON(w, map[string]any{"line": h.Kevaso.Login(kevasoAddr), "code": h.Kevaso.Invite("dev", false)})
+	var body struct {
+		Admin bool `json:"admin"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	user := "dev"
+	if body.Admin {
+		user = "root"
+	}
+	writeJSON(w, map[string]any{"line": h.Kevaso.Login(kevasoAddr), "code": h.Kevaso.Invite(user, body.Admin)})
 }
 
 func (h *harness) handleEntraApprove(w http.ResponseWriter, r *http.Request) {

@@ -178,7 +178,7 @@ A wrong recovery code is shown as
 - `plugin.update` asks Touch ID when the update asks for anything new, and only after the page was told what is new.
   A plugin that is already current returns `{updated: false}`.
 - Hello is not in the catalog.
-- The catalog ids (`kubernetes`, `azure-cli`, `github-cli`, `git`, `digitalocean`, `linode`, `wrangler`, `ssh`, `kevaso`) belong to `OfficialRepository` (`github.com/dlebee/credential-vault`). The installer refuses those ids from any other repository, including a development folder whose manifest names a different repository.
+- The catalog ids (`kubernetes`, `azure-cli`, `github-cli`, `git`, `digitalocean`, `linode`, `wrangler`, `ssh`, `kevaso`, `kevaso-admin`) belong to `OfficialRepository` (`github.com/dlebee/credential-vault`). The installer refuses those ids from any other repository, including a development folder whose manifest names a different repository.
 - Activity ticks are produced by the bridge. The engine event channel
   does not carry them.
 - Standard library only. The test WebSocket is a small RFC 6455

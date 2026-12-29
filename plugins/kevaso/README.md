@@ -75,7 +75,7 @@ Limits:
 
 - It needs a kvo that knows proxied contexts: Kevaso v0.1.0-rc.30 or later. An older one does not see them.
 - kvo looks for `config.d` next to its config. With `KVO_CONFIG` set to a file somewhere else it does not see the vault's contexts.
-- `kvo users`, `kvo login` and `kvo plugin token` do not work with a proxied context, and neither does `kvoadm`: this sign-in is a plain user's.
+- `kvo users`, `kvo login` and `kvo plugin token` do not work with a proxied context, and neither does `kvoadm`: this sign-in is a plain user's (see [Kevaso Admin](../kevaso-admin/README.md)).
 - macOS may ask once whether Credential Vault may find devices on your local network. The app needs that for a cluster there.
 - What your user may create passes, a token for a service account among it (`…/serviceaccounts/NAME/token`, good for up to 90 days). It works without the vault and stays after a sign-out (R21 in [docs/known-risks.md](../../docs/known-risks.md)).
 - While the app asks for the invite code, any program running as you could send one of its own first. The tab shows which user the vault is signed in as.

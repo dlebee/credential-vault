@@ -36,6 +36,7 @@ func (OfficialCatalog) List() []CatalogEntry {
 		{ID: "wrangler", Name: "Wrangler", Description: "Cloudflare's wrangler on your computer; its login stays in the vault", Repository: "github.com/dlebee/credential-vault", Path: "plugins/wrangler", Official: true},
 		{ID: "ssh", Name: "SSH", Description: "SSH keys that stay in the vault, for ssh, git and scp on your computer", Repository: "github.com/dlebee/credential-vault", Path: "plugins/ssh", Official: true},
 		{ID: "kevaso", Name: "Kevaso", Description: "kvo on your computer; its sign-ins stay in the vault", Repository: "github.com/dlebee/credential-vault", Path: "plugins/kevaso", Official: true},
+		{ID: "kevaso-admin", Name: "Kevaso Admin", Description: "kvoadm on your computer; its administrator sign-ins stay in the vault", Repository: "github.com/dlebee/credential-vault", Path: "plugins/kevaso-admin", Official: true},
 	}
 }
 

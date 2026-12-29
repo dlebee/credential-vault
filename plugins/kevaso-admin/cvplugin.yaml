@@ -1,0 +1,30 @@
+manifest: 1
+id: kevaso-admin
+name: Kevaso Admin
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/kevaso-admin
+description: kvoadm on your computer, signed in as an administrator of your Kevaso clusters; the sign-in stays in the vault
+
+runtimes:
+  - certs
+
+daemons:
+  kvod:                        # signs in, keeps the sign-ins, answers kvoadm
+    channels:
+      kvoadm:                  # kvoadm's API calls and streams: the vault adds the sign-in
+        type: unix             # only this user can open it
+        http: true             # locked: kvoadm gets "vault <name> is locked", not a dropped connection
+      secret:                  # the invite code, from the app's own prompt
+        type: unix
+
+networkRules:
+  # No hosts of its own.
+  dynamic: true                # each cluster's address; one approval per sign-in
+
+assets:
+  plugin.wasm: "sha256:…"
+  kvod-linux-arm64: "sha256:…"
+  kvod-linux-amd64: "sha256:…"

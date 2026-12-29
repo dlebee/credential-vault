@@ -17,7 +17,7 @@ import (
 )
 
 // pluginIDs are the shipped plugins, in catalog order.
-var pluginIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler", "ssh", "kevaso"}
+var pluginIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler", "ssh", "kevaso", "kevaso-admin"}
 
 // pluginBuild is the host-side output of one plugin: a release folder and
 // the darwin daemons the fake VM runs in-process.
@@ -219,7 +219,7 @@ func buildOnePlugin(repo, srcRoot, cache, id string) (pluginBuild, error) {
 			return pluginBuild{}, err
 		}
 		daemons["agent"] = a
-	case "kevaso":
+	case "kevaso", "kevaso-admin":
 		p, err := goBuild(dir, hostDir, "kvod", "./kvod", false)
 		if err != nil {
 			return pluginBuild{}, err

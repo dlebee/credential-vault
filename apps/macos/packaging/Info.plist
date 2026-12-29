@@ -25,6 +25,6 @@
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>A vault with the Kevaso plugin reaches the clusters on your own network that you approved.</string>
+	<string>A vault with the Kevaso or Kevaso Admin plugin reaches the clusters on your own network that you approved.</string>
 </dict>
 </plist>

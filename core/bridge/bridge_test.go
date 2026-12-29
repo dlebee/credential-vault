@@ -173,7 +173,7 @@ func TestStubListCreateAndSettings(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 	plugins := got["result"].(map[string]any)["plugins"].([]any)
-	if len(plugins) != 9 {
+	if len(plugins) != 10 {
 		t.Fatalf("catalog %d", len(plugins))
 	}
 	for _, p := range plugins {
