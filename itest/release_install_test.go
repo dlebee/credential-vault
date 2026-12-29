@@ -48,7 +48,7 @@ import (
 const officialRepoID int64 = 1501389013
 
 // officialIDs is core/bridge OfficialCatalog, in install order.
-var officialIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler"}
+var officialIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler", "ssh"}
 
 // officialViewText is a control each signed-out tab shows right after
 // install: the first-step button of that plugin.
@@ -60,6 +60,7 @@ var officialViewText = map[string]string{
 	"digitalocean": `"do-sign-in"`,
 	"linode":       `"linode-signin"`,
 	"wrangler":     `"wrangler-sign-in"`,
+	"ssh":          `"ssh-bring-open"`,
 }
 
 // The plugins under test come from their releases, so TestMain does not

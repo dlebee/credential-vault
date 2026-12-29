@@ -189,6 +189,11 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 				return fmt.Errorf("engine: wrangler's settings: %w", err)
 			}
 		}
+		if m.ID == sshPlugin && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.sshHookupDrop(vault); err != nil {
+				return fmt.Errorf("engine: ssh's settings: %w", err)
+			}
+		}
 	}
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)

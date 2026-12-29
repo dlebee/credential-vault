@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -64,11 +65,15 @@ var (
 	pOpenClipboard   = user32.NewProc("OpenClipboard")
 	pEmptyClipboard  = user32.NewProc("EmptyClipboard")
 	pSetClipboard    = user32.NewProc("SetClipboardData")
+	pGetClipboard    = user32.NewProc("GetClipboardData")
+	pSetWindowLong   = user32.NewProc("SetWindowLongPtrW")
+	pCallWindowProc  = user32.NewProc("CallWindowProcW")
 	pCloseClipboard  = user32.NewProc("CloseClipboard")
 	pRegisterFormat  = user32.NewProc("RegisterClipboardFormatW")
 	pGlobalAlloc     = kernel.NewProc("GlobalAlloc")
 	pGlobalLock      = kernel.NewProc("GlobalLock")
 	pGlobalUnlock    = kernel.NewProc("GlobalUnlock")
+	pGlobalSize      = kernel.NewProc("GlobalSize")
 	pModule          = kernel.NewProc("GetModuleHandleW")
 	pCreateFont      = gdi32.NewProc("CreateFontW")
 	pSelectObject    = gdi32.NewProc("SelectObject")
@@ -96,6 +101,8 @@ const (
 	wmCancelled  = wmApp + 1
 	wmRun        = wmApp + 2
 	emLimitText  = 0x00C5
+	emReplaceSel = 0x00C2
+	wmPaste      = 0x0302
 	bmGetCheck   = 0x00F0
 	bmClick      = 0x00F5
 	wsChild      = 0x40000000
@@ -637,6 +644,9 @@ func (d *dialog) layout(inst uintptr, w int32) int32 {
 				style |= esPassword
 			}
 			edit(c, x, wide, d.px(fieldHeight), (d.px(fieldHeight)-line)/2, style)
+			if c.secret {
+				keepLines(c.hwnd)
+			}
 			y += d.px(12)
 		case kCode:
 			edit(c, x, wide, d.px(44), (d.px(44)-line)/2, wsTabStop|esAutoH|esReadOnly|esCenter)
@@ -839,6 +849,69 @@ func wndProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 	}
 	r, _, _ := pDefWindowProc.Call(h, uintptr(msg), wp, lp)
 	return r
+}
+
+// keepLines makes a field of one line take a paste of several, such as a
+// private key. Windows' own cuts it at the first line end that has a carriage
+// return.
+func keepLines(h uintptr) {
+	was, _, _ := pSetWindowLong.Call(h, ^uintptr(3), pasteProc) // GWLP_WNDPROC, -4
+	if was != 0 {
+		editProc.Store(was)
+	}
+}
+
+// editProc is Windows' own procedure for text fields, the same for all.
+var editProc atomic.Uintptr
+
+var pasteProc = syscall.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
+	if uint32(msg) == wmPaste {
+		if text := pastedLines(h); text != nil {
+			_, _, _ = pSendMessage.Call(h, emReplaceSel, 0, uintptr(unsafe.Pointer(&text[0])))
+			clear(text)
+			return 0
+		}
+	}
+	r, _, _ := pCallWindowProc.Call(editProc.Load(), h, msg, wp, lp)
+	return r
+})
+
+// pastedLines is the clipboard's text without carriage returns when it has
+// more than one line, or nil.
+func pastedLines(h uintptr) []uint16 {
+	if ok, _, _ := pOpenClipboard.Call(h); ok == 0 {
+		return nil
+	}
+	defer pCloseClipboard.Call()
+	m, _, _ := pGetClipboard.Call(13)
+	if m == 0 {
+		return nil
+	}
+	p, _, _ := pGlobalLock.Call(m)
+	if p == 0 {
+		return nil
+	}
+	defer pGlobalUnlock.Call(m)
+	size, _, _ := pGlobalSize.Call(m)
+	all := unsafe.Slice(*(**uint16)(unsafe.Pointer(&p)), size/2)
+	if end := slices.Index(all, 0); end >= 0 {
+		all = all[:end]
+	}
+	for len(all) > 0 && (all[len(all)-1] == '\r' || all[len(all)-1] == '\n') {
+		all = all[:len(all)-1]
+	}
+	if len(all) > maxTyped || !slices.Contains(all, '\r') {
+		return nil
+	}
+	out := make([]uint16, 0, len(all)+1)
+	for i, c := range all {
+		if c != '\r' {
+			out = append(out, c)
+		} else if i+1 < len(all) && all[i+1] != '\n' {
+			out = append(out, '\n')
+		}
+	}
+	return append(out, 0)
 }
 
 // copyText puts s on the clipboard, and asks Windows to keep it out of the

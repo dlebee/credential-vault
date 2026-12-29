@@ -121,6 +121,10 @@ type Config struct {
 	// WranglerEnv sets the person's CLOUDFLARE_API_BASE_URL and
 	// CLOUDFLARE_API_TOKEN (Windows). Empty values take the app's out again.
 	WranglerEnv func(ctx context.Context, base, token string) error
+	// AgentPipe opens or closes the named pipe name, for the person alone, in
+	// front of an SSH agent's socket. Windows' ssh reaches an agent only
+	// through a pipe. Nil means ssh uses the socket.
+	AgentPipe func(name, socket string, open bool) error
 	// DaemonFile, when set, replaces the daemon binary pushed into the vault.
 	// Tests pass a host-built daemon. The real app leaves this nil and pushes
 	// the linux asset the installer stored.
@@ -172,6 +176,8 @@ type Engine struct {
 	asUser       func(func() error) error
 	azPath       func(context.Context) error
 	wranglerEnv  func(ctx context.Context, base, token string) error
+	sshMu        sync.Mutex // ssh's settings and the records of its switch
+	agentPipe    func(name, socket string, open bool) error
 	clock        vaults.Clock
 	sources      *toolsrc.Resolver
 
@@ -321,6 +327,7 @@ func New(cfg Config) (*Engine, error) {
 		asUser:       cfg.AsUser,
 		azPath:       cfg.AzPath,
 		wranglerEnv:  cfg.WranglerEnv,
+		agentPipe:    cfg.AgentPipe,
 		arch:         arch,
 		approver:     keys.Approver(cfg.Approver),
 		baseApprover: cfg.Approver,

@@ -1,5 +1,3 @@
-//go:build !windows
-
 package engine
 
 import (
@@ -20,8 +18,9 @@ const (
 	rcMadeLine = " [new line]"
 )
 
-// rcBlock is one marked line the app adds at the end of the person's shell
-// file and takes out again, leaving the file exactly what it was.
+// rcBlock is one marked line the app adds to a file of the person's, their
+// shell file for one, and takes out again, leaving the file exactly what it
+// was.
 type rcBlock struct {
 	file  string // ~/.zshrc
 	begin string // the marker, one per hookup
@@ -29,6 +28,9 @@ type rcBlock struct {
 	// ours is in the block when it belongs to this app's data folder.
 	// Another copy of the app, with its own folder, may have a block too.
 	ours string
+	// top puts the block first in the file instead of last (~/.ssh/config,
+	// where the first setting wins), and makes a new file private.
+	top bool
 }
 
 // state is on when our block is in the person's file, else off.
@@ -99,6 +101,18 @@ func (b rcBlock) add() error {
 	}
 	raw, err := os.ReadFile(b.file)
 	begin := b.begin
+	if b.top && errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(b.file), 0o700); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(b.file); err != nil {
+			begin += rcMadeFile // else a link that led nowhere: the person's
+		}
+		return os.WriteFile(b.file, []byte(begin+"\n"+b.line+"\n"+rcEnd+"\n"), 0o600)
+	}
+	if b.top && err == nil {
+		return writeThroughLink(b.file, begin+"\n"+b.line+"\n"+rcEnd+"\n"+string(raw))
+	}
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		begin += rcMadeFile
@@ -181,13 +195,3 @@ func writeThroughLink(path, text string) error {
 	}
 	return writeKeepingMode(real, text)
 }
-
-// shellPath is path for a line of the shell file, through $HOME when it can.
-func shellPath(path, home string) string {
-	if t := tildePath(path, home); strings.HasPrefix(t, "~/") {
-		return `"$HOME"/` + shellQuote(strings.TrimPrefix(t, "~/"))
-	}
-	return shellQuote(path)
-}
-
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

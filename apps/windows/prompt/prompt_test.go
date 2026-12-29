@@ -204,6 +204,33 @@ func TestSecret(t *testing.T) {
 	}
 }
 
+// A private key has many lines, and Windows' own field takes the first only.
+func TestPasteOfManyLines(t *testing.T) {
+	ctx, w := ask(t)
+	req := port.Request{Vault: "prod", Plugin: "SSH", Reason: "Paste the private key.", Label: "Private key"}
+	lines := "-----BEGIN X-----\n" + strings.Repeat(strings.Repeat("A", 70)+"\n", 50) + "-----END X-----"
+	for in, want := range map[string]string{
+		strings.ReplaceAll(lines, "\n", "\r\n") + "\r\n": lines,
+		lines + "\n":   lines + "\n",
+		"one line\r\n": "one line",
+		"just a token": "just a token",
+	} {
+		person(t, func(d *dialog) {
+			d.copyText(in)
+			for _, c := range d.items {
+				if c.kind == kField {
+					_, _, _ = pSendMessage.Call(c.hwnd, wmPaste, 0, 0)
+				}
+			}
+			d.copyText("")
+			click(d, "Save")
+		})
+		if got, err := w.AskSecret(ctx, req); err != nil || string(got) != want {
+			t.Fatalf("pasted %d characters, got %d: %v", len(in), len(got), err)
+		}
+	}
+}
+
 func TestDarkApproval(t *testing.T) {
 	ctx, w := ask(t)
 	r := port.ConfirmRequest{Vault: "prod", Reason: "Unlock prod for Claude Code: run kubectl get pods in the payments namespace.", Method: "security key"}

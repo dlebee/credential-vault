@@ -116,6 +116,7 @@ type app struct {
 	lock     *os.File
 	ghStop   func()
 	box      *loginbox.Box
+	pipes    agentPipes
 
 	mu      sync.Mutex
 	receive func([]byte)
@@ -259,6 +260,7 @@ func start(cfg Config) (_ *app, err error) {
 		AsUser:         a.asPerson,
 		AzPath:         a.desk.azPath,
 		WranglerEnv:    a.desk.wranglerEnv,
+		AgentPipe:      a.agentPipe,
 		MaxUnlock:      maxUnlock,
 		ReminderLead:   lead,
 		AppVersion:     cfg.Version,
@@ -372,6 +374,7 @@ func (a *app) shutdown() {
 		if a.eng != nil {
 			_ = a.eng.Close()
 		}
+		a.pipes.close()
 		if a.lock != nil {
 			_ = a.lock.Close()
 		}

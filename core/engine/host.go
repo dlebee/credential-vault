@@ -220,6 +220,10 @@ func (e *Engine) hostDaemon(ctx context.Context, vault, plugin string, req proto
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
 	}
+	if plugin == sshPlugin && params.Call.Method == macSwitchCall {
+		// Only the app says this, after the person's approval (tellSwitch).
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "the switch is the app's")
+	}
 	sess := e.session(vault)
 	if sess == nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, "vault is locked")

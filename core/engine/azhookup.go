@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -215,3 +216,13 @@ func (e *Engine) azHookupOffIfLast(vault string) {
 		e.auditHookup(vault, "azure-cli", "off", a.profile)
 	}
 }
+
+// shellPath is path for a line of the shell file, through $HOME when it can.
+func shellPath(path, home string) string {
+	if t := tildePath(path, home); strings.HasPrefix(t, "~/") {
+		return `"$HOME"/` + shellQuote(strings.TrimPrefix(t, "~/"))
+	}
+	return shellQuote(path)
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
