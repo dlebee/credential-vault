@@ -125,6 +125,9 @@ type Config struct {
 	// front of an SSH agent's socket. Windows' ssh reaches an agent only
 	// through a pipe. Nil means ssh uses the socket.
 	AgentPipe func(name, socket string, open bool) error
+	// SystemSSH is Windows' own ssh, with forward slashes, for a git that
+	// brings another one. Empty when it is not there.
+	SystemSSH string
 	// DaemonFile, when set, replaces the daemon binary pushed into the vault.
 	// Tests pass a host-built daemon. The real app leaves this nil and pushes
 	// the linux asset the installer stored.
@@ -178,6 +181,7 @@ type Engine struct {
 	wranglerEnv  func(ctx context.Context, base, token string) error
 	sshMu        sync.Mutex // ssh's settings and the records of its switch
 	agentPipe    func(name, socket string, open bool) error
+	systemSSH    string
 	clock        vaults.Clock
 	sources      *toolsrc.Resolver
 
@@ -328,6 +332,7 @@ func New(cfg Config) (*Engine, error) {
 		azPath:       cfg.AzPath,
 		wranglerEnv:  cfg.WranglerEnv,
 		agentPipe:    cfg.AgentPipe,
+		systemSSH:    cfg.SystemSSH,
 		arch:         arch,
 		approver:     keys.Approver(cfg.Approver),
 		baseApprover: cfg.Approver,

@@ -6,6 +6,7 @@
 package winsec
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -97,48 +98,194 @@ func Hide(path string) error {
 	return protect(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;"+me.String()+")")
 }
 
-// CopyAccess gives to the access rights of from: its own list, and whether it
-// also takes those of its folder.
-func CopyAccess(from, to string) error {
-	sd, err := windows.GetNamedSecurityInfo(from, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+// CreateLike makes the new file path with the access rights of the file old:
+// the same entries, and taking those of its folder only when old does. Nobody
+// else can open it before it is closed.
+func CreateLike(old, path string) (*os.File, error) {
+	want, protected, err := accessList(old)
 	if err != nil {
-		return fmt.Errorf("winsec: security of %s: %w", from, err)
+		return nil, err
+	}
+	f, err := CreatePrivate(path)
+	if err != nil {
+		return nil, err
+	}
+	set := func(more windows.SECURITY_INFORMATION) (same bool, err error) {
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|more, nil, nil, want, nil); err != nil {
+			return false, fmt.Errorf("winsec: access list of %s: %w", path, err)
+		}
+		got, _, err := accessList(path)
+		return err == nil && sameEntries(want, got), err
+	}
+	same := false
+	if !protected {
+		same, err = set(windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	}
+	// A file that was moved here still has the entries of its old folder.
+	// They stay, and none of this folder's come in.
+	if err == nil && !same {
+		same, err = set(windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	}
+	if err == nil && !same {
+		err = fmt.Errorf("winsec: %s did not take the access rights of %s", path, old)
+	}
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return f, nil
+}
+
+// accessList is the access list of path, and whether it is kept from taking
+// the entries of its folder.
+func accessList(path string) (*windows.ACL, bool, error) {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, false, fmt.Errorf("winsec: security of %s: %w", path, err)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return fmt.Errorf("winsec: access list of %s: %w", from, err)
+		return nil, false, fmt.Errorf("winsec: access list of %s: %w", path, err)
 	}
 	control, _, err := sd.Control()
 	if err != nil {
-		return fmt.Errorf("winsec: access list of %s: %w", from, err)
+		return nil, false, fmt.Errorf("winsec: access list of %s: %w", path, err)
 	}
-	what := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
-	if control&windows.SE_DACL_PROTECTED != 0 {
-		what = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	return dacl, control&windows.SE_DACL_PROTECTED != 0, nil
+}
+
+// sameEntries compares two access lists, whether or not an entry came from
+// the folder. A list that is not there lets everyone in; an empty one nobody.
+func sameEntries(a, b *windows.ACL) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
-	if err := windows.SetNamedSecurityInfo(to, windows.SE_FILE_OBJECT, what, nil, nil, dacl, nil); err != nil {
-		return fmt.Errorf("winsec: access list of %s: %w", to, err)
+	if a.AceCount != b.AceCount {
+		return false
+	}
+	entry := func(l *windows.ACL, i uint32) []byte {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(l, i, &ace) != nil {
+			return nil
+		}
+		raw := bytes.Clone(unsafe.Slice((*byte)(unsafe.Pointer(ace)), ace.Header.AceSize))
+		raw[1] &^= windows.INHERITED_ACE // AceFlags
+		return raw
+	}
+	for i := range uint32(a.AceCount) {
+		if x := entry(a, i); x == nil || !bytes.Equal(x, entry(b, i)) {
+			return false
+		}
+	}
+	return true
+}
+
+// person is the user this thread acts as: the person, when a service works on
+// their files with their rights.
+func person() (*windows.SID, error) {
+	me, err := windows.GetCurrentThreadEffectiveToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("winsec: current user: %w", err)
+	}
+	return me.User.Sid, nil
+}
+
+// personOnly is what a new file or folder is made with to be for the person,
+// Administrators and SYSTEM only.
+func personOnly(flags string) (*windows.SecurityAttributes, error) {
+	me, err := person()
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(A;%[1]s;FA;;;SY)(A;%[1]s;FA;;;BA)(A;%[1]s;FA;;;%[2]s)", flags, me))
+	if err != nil {
+		return nil, fmt.Errorf("winsec: descriptor: %w", err)
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	return sa, nil
+}
+
+// CreatePrivate makes the new file path, for the person only from the start.
+// Nobody else can open it before it is closed.
+func CreatePrivate(path string) (*os.File, error) {
+	sa, err := personOnly("")
+	if err != nil {
+		return nil, err
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_WRITE, 0, sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "create", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// PersonDir makes the folder dir for the person only. One that is there must
+// be so already: a folder that others could change, or a link, may hold what
+// they put there, or lead elsewhere.
+func PersonDir(dir string) error {
+	sa, err := personOnly("OICI")
+	if err != nil {
+		return err
+	}
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	err = windows.CreateDirectory(p, sa)
+	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return checkPersonDir(dir)
+	}
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: dir, Err: err}
 	}
 	return nil
 }
 
-// OwnerOnly gives access to a file, or a folder and what is in it, only to
-// the user this thread acts as, Administrators and SYSTEM. That user is the
-// person when a service works on their files with their rights.
-func OwnerOnly(path string) error {
-	info, err := os.Lstat(path)
+// ErrOpenDir means a folder is there that is not for the person only.
+var ErrOpenDir = errors.New("others may have changed this folder")
+
+func checkPersonDir(dir string) error {
+	if err := checkPlainDir(dir); err != nil {
+		return err
+	}
+	me, err := person()
 	if err != nil {
 		return err
 	}
-	me, err := windows.GetCurrentThreadEffectiveToken().GetTokenUser()
+	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return fmt.Errorf("winsec: current user: %w", err)
+		return fmt.Errorf("winsec: security of %s: %w", dir, err)
 	}
-	inside := ""
-	if info.IsDir() {
-		inside = "OICI"
+	ours := func(sid *windows.SID) bool {
+		return sid.Equals(me) || sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
 	}
-	return protect(path, fmt.Sprintf("D:P(A;%[1]s;FA;;;SY)(A;%[1]s;FA;;;BA)(A;%[1]s;FA;;;%[2]s)", inside, me.User.Sid))
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return fmt.Errorf("winsec: owner of %s: %w", dir, err)
+	}
+	dacl, protected, err := accessList(dir)
+	if err != nil {
+		return err
+	}
+	if !ours(owner) || !protected || dacl == nil {
+		return fmt.Errorf("%w: %s", ErrOpenDir, dir)
+	}
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return fmt.Errorf("winsec: access list of %s: %w", dir, err)
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !ours((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+			return fmt.Errorf("%w: %s", ErrOpenDir, dir)
+		}
+	}
+	return nil
 }
 
 func makeDir(dir, more string) error {

@@ -261,6 +261,7 @@ func start(cfg Config) (_ *app, err error) {
 		AzPath:         a.desk.azPath,
 		WranglerEnv:    a.desk.wranglerEnv,
 		AgentPipe:      a.agentPipe,
+		SystemSSH:      systemSSH(),
 		MaxUnlock:      maxUnlock,
 		ReminderLead:   lead,
 		AppVersion:     cfg.Version,

@@ -5,7 +5,12 @@ package host
 import (
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/dlebee/credential-vault/apps/windows/link"
 )
@@ -60,4 +65,17 @@ func (p *agentPipes) close() {
 		_ = c.Close()
 	}
 	p.open = nil
+}
+
+// systemSSH is the ssh that comes with Windows, or "" when it is not there.
+func systemSSH() string {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return ""
+	}
+	bin := filepath.Join(dir, "OpenSSH", "ssh.exe")
+	if fi, err := os.Stat(bin); err != nil || !fi.Mode().IsRegular() || strings.Contains(bin, " ") {
+		return ""
+	}
+	return filepath.ToSlash(bin)
 }

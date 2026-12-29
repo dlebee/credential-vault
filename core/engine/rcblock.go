@@ -199,12 +199,10 @@ func writeThroughLink(path, text string) error {
 // writeNewPrivate makes a file only the person can open. It goes through a
 // link that leads nowhere yet.
 func writeNewPrivate(path, text string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
+	f, err := createPrivate(path)
 	if err != nil {
 		return err
 	}
-	if err = ownerOnly(path); err == nil {
-		_, err = f.WriteString(text)
-	}
+	_, err = f.WriteString(text)
 	return errors.Join(err, f.Close())
 }

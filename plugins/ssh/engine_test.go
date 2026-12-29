@@ -297,7 +297,7 @@ func TestTabOnWindows(t *testing.T) {
 	h := newEngineHarness(t)
 	t.Setenv("HOME", t.TempDir())
 	_ = h.eng.Close()
-	h.pipe = func(string, string, bool) error { return nil }
+	h.pipe, h.ssh = func(string, string, bool) error { return nil }, "D:/Windows/System32/OpenSSH/ssh.exe"
 	h.start()
 	ctx := context.Background()
 	h.install(ctx)
@@ -316,7 +316,7 @@ func TestTabOnWindows(t *testing.T) {
 	off, on := event(protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-make", Values: map[string]protocol.UIValue{"ssh-make-name": name}}), true
 	h.approve(1)
 	for _, v := range []string{off, event(protocol.UIParams{Kind: protocol.UIToggle, ID: "ssh-terminal", On: &on})} {
-		if strings.Contains(v, "ssh, git") || !strings.Contains(v, "ssh and scp") || !strings.Contains(v, "git config --global core.sshCommand C:/Windows/System32/OpenSSH/ssh.exe") {
+		if strings.Contains(v, "ssh, git") || !strings.Contains(v, "ssh and scp") || !strings.Contains(v, "git config --global core.sshCommand D:/Windows/System32/OpenSSH/ssh.exe") {
 			t.Fatalf("the tab: %s", v)
 		}
 	}
@@ -338,6 +338,7 @@ type engineHarness struct {
 	daemon string
 	start  func()
 	pipe   func(name, socket string, open bool) error // Windows, for start
+	ssh    string                                     // the same
 	disks  string                                     // each vault's disk outlives a lock
 }
 
@@ -455,6 +456,7 @@ func newEngineHarness(t *testing.T) *engineHarness {
 			Prompt:      pr,
 			DialContext: h.dial,
 			AgentPipe:   h.pipe,
+			SystemSSH:   h.ssh,
 			Resolver:    pubDNS{},
 			Arch:        runtime.GOARCH,
 			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads

@@ -242,26 +242,19 @@ func gitHookupOff(path string) error {
 // writeKeepingMode replaces path atomically, keeping its mode (0644 new), and
 // on Windows its access rights.
 func writeKeepingMode(path, text string) error {
-	mode, access := os.FileMode(0o644), func(string) error { return nil }
-	if fi, err := os.Stat(path); err == nil {
-		mode, access = fi.Mode().Perm(), func(tmp string) error { return copyAccess(path, tmp) }
-	}
-	return writeWithAccess(path, text, mode, access)
-}
-
-// writeWithAccess writes path in one step. access sets the rights of the new
-// file while it is still empty.
-func writeWithAccess(path, text string, mode os.FileMode, access func(tmp string) error) error {
 	tmp := path + ".cv-tmp"
 	_ = os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	var f *os.File
+	fi, err := os.Stat(path)
+	if err == nil {
+		f, err = createLike(path, tmp, fi.Mode().Perm())
+	} else {
+		f, err = os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	}
 	if err != nil {
 		return err
 	}
-	err = access(tmp)
-	if err == nil {
-		_, err = f.WriteString(text)
-	}
+	_, err = f.WriteString(text)
 	if err = errors.Join(err, f.Close()); err == nil {
 		err = os.Rename(tmp, path)
 	}

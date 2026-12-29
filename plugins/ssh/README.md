@@ -43,7 +43,7 @@ Match originalhost "github.com"
 
 A program that does not read `~/.ssh/config` can use the agent with the `SSH_AUTH_SOCK=…` line in the tab. It is offered every key of the vault.
 
-On Windows the agent is a named pipe, for your account only, and the app's config is in `~/.ssh/credential-vault-…`. Git for Windows brings an `ssh` of its own that cannot use a named pipe, so git does not use these keys until you set `core.sshCommand` to `C:/Windows/System32/OpenSSH/ssh.exe`. The tab has the command to copy.
+On Windows the agent is a named pipe, for your account only, and the app's config is in `~/.ssh/credential-vault-…`. Git for Windows brings an `ssh` of its own that cannot use a named pipe, so git does not use these keys until you set `core.sshCommand` to the `ssh.exe` of Windows. The tab has the command to copy.
 
 ## What the agent signs
 

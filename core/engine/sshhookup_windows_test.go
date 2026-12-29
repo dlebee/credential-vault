@@ -193,6 +193,82 @@ func TestSSHHookupKeepsAccessRights(t *testing.T) {
 			}
 		})
 	}
+	t.Run("moved here", func(t *testing.T) {
+		// It has entries of a folder it is no longer in.
+		r := newSSHRig(t)
+		dir, from := filepath.Dir(r.config()), t.TempDir()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		icacls(dir, "/grant", users+":(OI)(CI)(M)")
+		icacls(from, "/inheritance:r", "/grant:r", "*"+me.User.Sid.String()+":(OI)(CI)(F)")
+		if err := errors.Join(os.WriteFile(filepath.Join(from, "config"), []byte("Host other\r\n"), 0o600), os.Rename(filepath.Join(from, "config"), r.config())); err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range []string{"on", "off"} {
+			r.want(r.call("work", op, testHost(t, "one", "key")), `"state":"`+op+`"`)
+			if err := winsec.CheckPrivate(r.config()); err != nil {
+				t.Fatalf("%s: %v", op, err)
+			}
+		}
+	})
+	t.Run("held open", func(t *testing.T) {
+		// Whoever has a file of the open folder still open writes to that one,
+		// not to the one ssh reads.
+		r := newSSHRig(t)
+		if err := os.MkdirAll(filepath.Dir(r.config()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		icacls(filepath.Dir(r.config()), "/grant", users+":(OI)(CI)(M)")
+		one, ours := testHost(t, "one", "key"), r.e.sshDir(r.home)
+		r.want(r.call("work", "on", one), `"state":"on"`)
+		icacls(ours, "/reset", "/T")
+		p, err := windows.UTF16PtrFromString(filepath.Join(ours, "config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := windows.CreateFile(p, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.want(r.call("work", "sync", one), `"state":"on"`)
+		_, _ = windows.Write(held, []byte("Host *\n"))
+		_ = windows.CloseHandle(held)
+		if got := r.read(filepath.Join(ours, "config")); !strings.HasPrefix(got, "# Written by") {
+			t.Fatalf("the app's config:\n%s", got)
+		}
+	})
+	t.Run("a link for the app's folder", func(t *testing.T) {
+		r := newSSHRig(t)
+		if err := os.MkdirAll(filepath.Dir(r.config()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := t.TempDir()
+		if err := os.WriteFile(filepath.Join(target, "config"), []byte("mine"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := r.e.sshDir(r.home)
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("mklink: %v %s", err, out)
+		}
+		t.Cleanup(func() { _ = os.Remove(link) })
+		r.want(r.call("work", "on", testHost(t, "one", "key")), "is a link or not a folder")
+		if got := files(target); len(got) != 1 || r.read(filepath.Join(target, "config")) != "mine" {
+			t.Fatalf("where the link leads: %v", got)
+		}
+	})
+	t.Run("something else in the app's folder", func(t *testing.T) {
+		r := newSSHRig(t)
+		notes := filepath.Join(r.e.sshDir(r.home), "notes.txt")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(notes), 0o700), os.WriteFile(notes, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		icacls(filepath.Dir(notes), "/grant", users+":(OI)(CI)(M)")
+		r.want(r.call("work", "on", testHost(t, "one", "key")), "notes.txt in it is not the app's")
+		if _, err := os.Stat(notes); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("no config yet", func(t *testing.T) {
 		r := newSSHRig(t)
 		if err := os.MkdirAll(filepath.Dir(r.config()), 0o700); err != nil {

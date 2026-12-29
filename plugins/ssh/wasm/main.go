@@ -71,6 +71,7 @@ type hookup struct {
 	State string `json:"state"` // on or off
 	File  string `json:"file"`
 	Agent string `json:"agent"`
+	SSH   string `json:"ssh"` // Windows' own, when it is there
 }
 
 type tree = map[string]any
@@ -475,9 +476,11 @@ func macSection(st status) []any {
 	}
 	in := []any{tree{"switch": tree{"id": switchID, "label": "Use these keys for ssh in Terminal", "value": h.State == "on", "hint": hint}}}
 	if windows {
-		in = append(in,
-			text("Git for Windows brings an ssh of its own that cannot use these keys. This line makes git use the ssh of Windows, for every server."),
-			tree{"copyLine": tree{"value": "git config --global core.sshCommand C:/Windows/System32/OpenSSH/ssh.exe", "label": "For git"}})
+		in = append(in, text("Git for Windows brings an ssh of its own that cannot use these keys."))
+		if h.SSH != "" {
+			in = append(in, text("This line makes git use the ssh of Windows, for every server."),
+				tree{"copyLine": tree{"value": "git config --global core.sshCommand " + h.SSH, "label": "For git"}})
+		}
 	}
 	if h.State == "on" {
 		in = append(in,

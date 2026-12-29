@@ -241,7 +241,11 @@ func (e *Engine) sshApply(home string, on map[string][]sshHost) error {
 	dir, block := e.sshDir(home), e.sshBlock(home)
 	if len(on) == 0 {
 		return e.inHome(func() error {
-			err := errors.Join(block.remove(), os.RemoveAll(filepath.Join(dir, "keys")), hookupRemove(filepath.Join(dir, "config")))
+			err := block.remove()
+			if fi, no := os.Lstat(dir); no != nil || !fi.IsDir() {
+				return err // a link there is not the app's, nor what it leads to
+			}
+			err = errors.Join(err, os.RemoveAll(filepath.Join(dir, "keys")), hookupRemove(filepath.Join(dir, "config")))
 			_ = os.Remove(dir) // only when nothing else is in it
 			return err
 		})
@@ -259,7 +263,7 @@ func (e *Engine) sshApply(home string, on map[string][]sshHost) error {
 	return e.inHome(func() error {
 		// ssh takes no config that others can change, and what is made in the
 		// folder has the folder's rights on Windows.
-		if err := errors.Join(os.MkdirAll(dir, 0o700), ownerOnly(dir)); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(dir), 0o700), privateDir(dir, "config", "keys")); err != nil {
 			return err
 		}
 		for path, public := range keep {
@@ -417,7 +421,7 @@ func (e *Engine) sshMacHookup(vault, home string, p macHookupParams, req protoco
 			return fail(err)
 		}
 	}
-	return marshalResp(req.ID, map[string]any{"state": state, "file": file, "agent": e.sshAgent(vault)}, 0, "")
+	return marshalResp(req.ID, map[string]any{"state": state, "file": file, "agent": e.sshAgent(vault), "ssh": e.systemSSH}, 0, "")
 }
 
 // sshTell gives the daemon the state of the switch, and opens or closes the
