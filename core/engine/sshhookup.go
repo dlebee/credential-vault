@@ -263,7 +263,7 @@ func (e *Engine) sshApply(home string, on map[string][]sshHost) error {
 	return e.inHome(func() error {
 		// ssh takes no config that others can change, and what is made in the
 		// folder has the folder's rights on Windows.
-		if err := errors.Join(os.MkdirAll(filepath.Dir(dir), 0o700), privateDir(dir, "config", "keys")); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(dir), 0o700), privateDir(dir, "config", "config.tmp", "keys")); err != nil {
 			return err
 		}
 		for path, public := range keep {

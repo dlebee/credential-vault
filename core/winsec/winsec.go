@@ -106,36 +106,39 @@ func CreateLike(old, path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := CreatePrivate(path)
-	if err != nil {
-		return nil, err
-	}
-	set := func(more windows.SECURITY_INFORMATION) (same bool, err error) {
-		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|more, nil, nil, want, nil); err != nil {
-			return false, fmt.Errorf("winsec: access list of %s: %w", path, err)
+	try := func(more windows.SECURITY_INFORMATION) (*os.File, error) {
+		f, err := CreatePrivate(path)
+		if err != nil {
+			return nil, err
 		}
-		got, _, err := accessList(path)
-		return err == nil && sameEntries(want, got), err
+		err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|more, nil, nil, want, nil)
+		var got *windows.ACL
+		if err == nil {
+			got, _, err = accessList(path)
+		}
+		if err == nil && !sameEntries(want, got) {
+			err = errOtherRights
+		}
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return nil, fmt.Errorf("winsec: access list of %s: %w", path, err)
+		}
+		return f, nil
 	}
-	same := false
 	if !protected {
-		same, err = set(windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+		f, err := try(windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+		if !errors.Is(err, errOtherRights) {
+			return f, err
+		}
+		// A file that was moved here still has the entries of its old folder.
+		// They stay, and none of this folder's come in: not even for a moment,
+		// so this is another new file.
 	}
-	// A file that was moved here still has the entries of its old folder.
-	// They stay, and none of this folder's come in.
-	if err == nil && !same {
-		same, err = set(windows.PROTECTED_DACL_SECURITY_INFORMATION)
-	}
-	if err == nil && !same {
-		err = fmt.Errorf("winsec: %s did not take the access rights of %s", path, old)
-	}
-	if err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return nil, err
-	}
-	return f, nil
+	return try(windows.PROTECTED_DACL_SECURITY_INFORMATION)
 }
+
+var errOtherRights = errors.New("it did not take the rights of the old file")
 
 // accessList is the access list of path, and whether it is kept from taking
 // the entries of its folder.
