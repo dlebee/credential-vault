@@ -1,6 +1,6 @@
 import { withMethod } from "../authname.js";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { asArray, pick, pluginId, pluginName, vaultName, vaultState } from "../format.js";
+import { asArray, byError, pick, pluginId, pluginName, vaultName, vaultState } from "../format.js";
 import { href, resolveSelectedPlugin } from "../routes.js";
 import { go } from "./util.js";
 import {
@@ -731,8 +731,8 @@ function BatchAsks({ updates, failed }) {
           {addsAnything(u) ? <UpdateAsks plugin={u.plugin} res={u} /> : null}
         </div>
       ))}
-      {failed.map((f) => (
-        <p key={f.plugin} class="mut">{(f.name || f.plugin) + " is left out: " + f.error}</p>
+      {byError(failed).map((f) => (
+        <p key={f.error} class="mut">{f.names.join(", ") + (f.names.length > 1 ? " are" : " is") + " left out: " + f.error}</p>
       ))}
     </div>
   );

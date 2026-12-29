@@ -130,7 +130,7 @@ func TestRateLimitedWithNoVault(t *testing.T) {
 	if !errors.As(err, &limit) || *asked != 1 {
 		t.Fatalf("asked %d: %v", *asked, err)
 	}
-	if got := limit.Error(); !strings.Contains(got, "Try again after ") || !strings.HasSuffix(got, "M, or open a vault that is signed in to GitHub.") {
+	if got := limit.Error(); !strings.Contains(got, "Try again after ") || !strings.Contains(got, "M. To use your own, higher limit, add the GitHub CLI plugin to a vault") {
 		t.Fatal(got)
 	}
 }
