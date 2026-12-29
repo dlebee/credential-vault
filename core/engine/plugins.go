@@ -245,6 +245,11 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 				return fmt.Errorf("engine: kvo's contexts: %w", err)
 			}
 		}
+		if m.ID == kevasoAdminPlugin && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.kevasoAdminHookupDrop(vault); err != nil {
+				return fmt.Errorf("engine: kvoadm's settings: %w", err)
+			}
+		}
 	}
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)

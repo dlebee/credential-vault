@@ -6,16 +6,16 @@ import (
 	"strings"
 )
 
-// AddressPlugin is the one plugin that may ask for an IP address. A Kevaso
-// cluster is normally reached at its hosts' addresses and pins its own CA, so
-// there is no name to ask for. The engine calls AskAddresses only for the
-// official plugin of this id.
+// AddressPlugin reports whether plugin may ask for an IP address: only the two
+// Kevaso plugins may. A Kevaso cluster is normally reached at its hosts'
+// addresses and pins its own CA, so there is no name to ask for. The engine
+// calls AskAddresses only for the official plugins of these ids.
 //
 // Such a rule is one IPv4 address and one port, in plain dotted form. It
 // never matches a name, and a name rule never matches an address. Everything
 // else that adds rules (manifests, variables, other plugins, the person, a
 // paired app) still refuses addresses with ErrIP.
-const AddressPlugin = "kevaso"
+func AddressPlugin(plugin string) bool { return plugin == "kevaso" || plugin == "kevaso-admin" }
 
 // exactAddress reports whether host is an IPv4 address a rule may name:
 // plain dotted form, and not loopback, link-local, multicast, reserved or
@@ -57,22 +57,41 @@ func parseAskAddress(host string) (string, error) {
 	return parseAsk(host)
 }
 
-// addressClaims reports whether r may stand: only AddressPlugin, by asking,
+// addressClaims reports whether r may stand: only an AddressPlugin, by asking,
 // brings a rule for an address.
 func addressClaims(r storedRule) bool {
 	for _, src := range r.Sources {
-		if src.Plugin != AddressPlugin || src.Kind != Asked {
+		if !AddressPlugin(src.Plugin) || src.Kind != Asked {
 			return false
 		}
 	}
 	return true
 }
 
+// onlyTheOthers reports whether rule is there because the other Kevaso plugin
+// asked for it, and plugin, a Kevaso plugin too, did not. It then asks like the
+// first one: the person approves each sign-in, and signing out of one does not
+// close the address for the other.
+func (st *fileState) onlyTheOthers(plugin, rule string) bool {
+	i := st.index(rule)
+	if i < 0 || !AddressPlugin(plugin) {
+		return false
+	}
+	other := false
+	for _, src := range st.Rules[i].Sources {
+		if src.Plugin == plugin {
+			return false
+		}
+		other = other || AddressPlugin(src.Plugin) && src.Kind == Asked
+	}
+	return other
+}
+
 // AskAddresses is AskMany for hosts that may be IPv4 addresses. Every address
 // is named in the approval like any other host. The caller makes sure that it
-// is the official AddressPlugin that asks.
-func (s *Store) AskAddresses(ctx context.Context, vault, daemon string, hosts []string, reason string) ([]string, error) {
-	return s.askMany(ctx, vault, AddressPlugin, daemon, hosts, reason, nil, parseAskAddress)
+// is an official AddressPlugin that asks.
+func (s *Store) AskAddresses(ctx context.Context, vault, plugin, daemon string, hosts []string, reason string) ([]string, error) {
+	return s.askMany(ctx, vault, plugin, daemon, hosts, reason, nil, parseAskAddress)
 }
 
 // matches reports whether the stored rule covers host and port.

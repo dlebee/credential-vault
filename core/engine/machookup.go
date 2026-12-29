@@ -46,6 +46,9 @@ import (
 //
 // kevaso: the vault's clusters become contexts in kvo's own config, beside
 // the person's (kevasohookup.go).
+//
+// kevaso-admin: a cluster's folder goes through the vault in kvoadm, until the
+// vault locks (kevasoadminhookup.go).
 
 const (
 	hookupBegin = "# >>> credential-vault: git through your vaults (the app adds and removes this block)"
@@ -63,6 +66,10 @@ type macHookupParams struct {
 	// Clusters are the clusters the vault is signed in to (kevaso, op on
 	// and sync).
 	Clusters []string `json:"clusters,omitempty"`
+	// Cluster is the one cluster to switch, and Dir its folder on the
+	// computer (kevaso-admin, op on and off; Dir for on).
+	Cluster string `json:"cluster,omitempty"`
+	Dir     string `json:"dir,omitempty"`
 }
 
 // hookupHome is the home folder whose ~/.gitconfig is edited. Tests set HOME.
@@ -94,7 +101,7 @@ func (e *Engine) homeHookupState(path, include, home string) (state string, err 
 }
 
 func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
-	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli" && m.ID != "wrangler" && m.ID != sshPlugin && m.ID != kevasoPlugin) || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli" && m.ID != "wrangler" && m.ID != sshPlugin && m.ID != kevasoPlugin && m.ID != kevasoAdminPlugin) || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
 	}
 	var p macHookupParams
@@ -132,6 +139,20 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		return e.kevasoMacHookup(vault, home, p, req,
 			func(reason string) error { return e.approveUse(ctx, vault, reason) },
 			func(on bool) error { return e.kevasoTell(ctx, vault, on) })
+	}
+	if m.ID == kevasoAdminPlugin {
+		sess := e.session(vault)
+		if sess == nil {
+			return marshalResp(req.ID, nil, protocol.CodeInternalError, "vault is locked")
+		}
+		return e.kevasoAdminMacHookup(vault, home, p, req, kevasoAdminVault{
+			approve: func(reason string) error { return e.approveUse(ctx, vault, reason) },
+			cas:     func() (map[string]string, error) { return e.kevasoAdminCAs(ctx, sess) },
+			tell: func(w switchWord) (bool, error) {
+				return e.tellSwitch(ctx, vault, kevasoAdminPlugin, kevasoDaemon, w)
+			},
+			open: func() bool { return e.session(vault) == sess },
+		})
 	}
 	path := filepath.Join(home, ".gitconfig")
 	include := filepath.Join(e.root, "exports", "git", "config")
@@ -306,6 +327,8 @@ type switchWord struct {
 	On  bool   `json:"on"`
 	ID  string `json:"id,omitempty"`  // of the approval
 	New bool   `json:"new,omitempty"` // the person approved it just now
+	// Clusters are what Kevaso Admin's is on for, each with its CA.
+	Clusters map[string]string `json:"clusters,omitempty"`
 }
 
 // tellSwitch gives a plugin's daemon the state of its switch, and returns the

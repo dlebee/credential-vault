@@ -1187,7 +1187,7 @@ func (s *Store) askMany(ctx context.Context, vault, plugin, daemon string, hosts
 				continue
 			}
 			dec := st.decide(plugin, daemon, d.host, d.port)
-			if dec.Allow {
+			if dec.Allow && !st.onlyTheOthers(plugin, d.canon) {
 				continue
 			}
 			if dec.Rule != nil && dec.Rule.Blocked {

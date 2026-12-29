@@ -180,20 +180,22 @@ type Engine struct {
 	box          loginbox.Box
 	// secrets is the password manager the secure prompt takes references
 	// to. Nil when there is none.
-	secrets     secretbridge.Bridge
-	daemonFile  func(plugin, daemon, installedPath string) (string, error)
-	helper      string
-	home        func() (string, error)
-	asUser      func(func() error) error
-	azPath      func(context.Context) error
-	wranglerEnv func(ctx context.Context, base, token string) error
-	sshMu       sync.Mutex // ssh's settings and the records of its switch
-	agentPipe   func(name, socket string, open bool) error
-	systemSSH   string
-	kevasoMu    sync.Mutex      // kvo's contexts and the records of its switch
-	kevasoOffs  map[string]bool // vaults it was switched off for since the app started
-	clock       vaults.Clock
-	sources     *toolsrc.Resolver
+	secrets       secretbridge.Bridge
+	daemonFile    func(plugin, daemon, installedPath string) (string, error)
+	helper        string
+	home          func() (string, error)
+	asUser        func(func() error) error
+	azPath        func(context.Context) error
+	wranglerEnv   func(ctx context.Context, base, token string) error
+	sshMu         sync.Mutex // ssh's settings and the records of its switch
+	agentPipe     func(name, socket string, open bool) error
+	systemSSH     string
+	kevasoMu      sync.Mutex      // kvo's contexts and the records of its switch
+	kevasoOffs    map[string]bool // vaults it was switched off for since the app started
+	kevasoAdminMu sync.Mutex      // kvoadm's files and the records of its switch
+	kevasoAdminOn map[string]bool // vaults it was approved for since they opened
+	clock         vaults.Clock
+	sources       *toolsrc.Resolver
 
 	vaults    *vaults.Manager
 	rules     *rules.Store
@@ -487,6 +489,10 @@ func New(cfg Config) (*Engine, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
+	// The app did not get to lock these: it crashed, or the computer stopped.
+	for _, v := range e.kevasoAdminVaults() {
+		e.kevasoAdminLocked(v)
+	}
 	wctx, stopWatch := context.WithCancel(ctx)
 	e.stopWatch = stopWatch
 	go e.watchVaults(wctx)

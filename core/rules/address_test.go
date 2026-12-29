@@ -16,11 +16,13 @@ import (
 
 const sum = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-func kevasoManifest(t *testing.T) *manifest.Manifest {
+func kevasoManifest(t *testing.T) *manifest.Manifest { return addressManifest(t, "kevaso", "Kevaso") }
+
+func addressManifest(t *testing.T, id, name string) *manifest.Manifest {
 	t.Helper()
 	m, err := manifest.Parse([]byte(`manifest: 1
-id: kevaso
-name: Kevaso
+id: ` + id + `
+name: ` + name + `
 version: "0.1.0"
 protocol: cv.plugin.v1
 author: credential-vault
@@ -48,7 +50,7 @@ func TestAskAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask := func(hosts ...string) ([]string, error) {
-		return h.s.AskAddresses(ctx, "prod", "kvod", hosts, "Sign in to a cluster")
+		return h.s.AskAddresses(ctx, "prod", "kevaso", "kvod", hosts, "Sign in to a cluster")
 	}
 	allowed := func(host string, port int) rules.Decision {
 		t.Helper()
@@ -156,5 +158,42 @@ func TestAskAddresses(t *testing.T) {
 	}
 	if got, err := h.s.DropAsked("prod", "kevaso", []string{"10.1.2.3:6443"}); err != nil || len(got) != 1 || allowed("10.1.2.3", 6443).Allow {
 		t.Fatalf("drop: %v %v", got, err)
+	}
+}
+
+// Two Kevaso plugins in one vault, signed in to one cluster: each asks, and
+// each lets go of the address for itself.
+func TestAskAddressesOfBothPlugins(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.installSamples(t)
+	if err := errors.Join(h.s.ApplyInstall("prod", kevasoManifest(t), nil), h.s.ApplyInstall("prod", addressManifest(t, "kevaso-admin", "Kevaso Admin"), nil)); err != nil {
+		t.Fatal(err)
+	}
+	hosts := []string{"10.1.2.3:6443", "cp.example.com:6443"}
+	for i, plugin := range []string{"kevaso", "kevaso-admin", "kevaso-admin", "kevaso"} {
+		if i < 2 {
+			if err := h.bio.Script(biometric.Approved); err != nil {
+				t.Fatal(err)
+			}
+		}
+		added, err := h.s.AskAddresses(ctx, "prod", plugin, "kvod", hosts, "Sign in to a cluster")
+		if err != nil || len(added) != []int{2, 2, 0, 0}[i] {
+			t.Fatalf("%d, %s: %v %v", i, plugin, added, err)
+		}
+	}
+	if n := len(h.bio.Requests()); n != 2 {
+		t.Fatalf("%d prompts", n)
+	}
+	open := func() bool {
+		d, err := h.s.Allowed("prod", "kevaso-admin", "kvod", "10.1.2.3", 6443)
+		return err == nil && d.Allow
+	}
+	if _, err := h.s.DropAsked("prod", "kevaso", hosts); err != nil || !open() {
+		t.Fatalf("the other plugin's sign-out closed the address: %v", err)
+	}
+	if _, err := h.s.DropAsked("prod", "kevaso-admin", hosts); err != nil || open() {
+		t.Fatalf("still open: %v", err)
 	}
 }

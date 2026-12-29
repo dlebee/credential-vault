@@ -683,6 +683,9 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 	if err := e.kevasoHookupDrop(vault); err != nil {
 		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: kvo's contexts: %w", vault, err))
 	}
+	if err := e.kevasoAdminHookupDrop(vault); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: kvoadm's settings: %w", vault, err))
+	}
 	return failed
 }
 
@@ -701,9 +704,9 @@ func (e *Engine) macSwitches(vault string) []string {
 }
 
 // switchesOffIfLast does for a destroyed vault what Remove does for each of
-// its plugins in ids. The switches of Wrangler, SSH and Kevaso are tied to a
-// vault and have their own (wranglerHookupDrop, sshHookupDrop,
-// kevasoHookupDrop).
+// its plugins in ids. The switches of Wrangler, SSH, Kevaso and Kevaso Admin
+// are tied to a vault and have their own (wranglerHookupDrop, sshHookupDrop,
+// kevasoHookupDrop, kevasoAdminHookupDrop).
 func (e *Engine) switchesOffIfLast(vault string, ids []string) {
 	for _, id := range ids {
 		switch id {
@@ -750,6 +753,9 @@ func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 	}
 	for _, v := range e.kevasoVaults() {
 		failed = errors.Join(failed, e.kevasoHookupDrop(v))
+	}
+	for _, v := range e.kevasoAdminVaults() {
+		failed = errors.Join(failed, e.kevasoAdminHookupDrop(v))
 	}
 	if v := e.wranglerVault(); v != "" {
 		failed = errors.Join(failed, e.wranglerHookupDrop(ctx, v))
@@ -1165,6 +1171,7 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	_ = sess.control.Close()
 	late.Stop()
 	e.stopMachine(vault, sess.machine)
+	e.kevasoAdminLocked(vault)
 	if before != nil {
 		<-before
 	}

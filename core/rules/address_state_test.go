@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// A rules file in which anything but the Kevaso plugin's own ask brings an
+// A rules file in which anything but a Kevaso plugin's own ask brings an
 // address does not load.
 func TestAddressRuleClaims(t *testing.T) {
 	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
@@ -14,7 +14,8 @@ func TestAddressRuleClaims(t *testing.T) {
 		src source
 		ok  bool
 	}{
-		{source{Plugin: AddressPlugin, Kind: Asked}, true},
+		{source{Plugin: "kevaso", Kind: Asked}, true},
+		{source{Plugin: "kevaso-admin", Kind: Asked}, true},
 		{source{Plugin: "git", Kind: Asked}, false},
 		{source{Kind: Manual}, false},
 	} {

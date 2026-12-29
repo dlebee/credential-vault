@@ -221,7 +221,7 @@ func (e *Engine) hostDaemon(ctx context.Context, vault, plugin string, req proto
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
 	}
-	if (plugin == sshPlugin || plugin == kevasoPlugin) && params.Call.Method == macSwitchCall {
+	if (plugin == sshPlugin || plugin == kevasoPlugin || plugin == kevasoAdminPlugin) && params.Call.Method == macSwitchCall {
 		// Only the app says this, after the person's approval (tellSwitch).
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "the switch is the app's")
 	}
@@ -811,8 +811,8 @@ func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req prot
 	}
 	var added []string
 	var err error
-	if plugin == rules.AddressPlugin && e.officialRun(e.plugin(vault, plugin)) {
-		added, err = e.rules.AskAddresses(ctx, vault, daemon, params.Hosts, params.Reason)
+	if rules.AddressPlugin(plugin) && e.officialRun(e.plugin(vault, plugin)) {
+		added, err = e.rules.AskAddresses(ctx, vault, plugin, daemon, params.Hosts, params.Reason)
 	} else {
 		added, err = e.rules.AskMany(ctx, vault, plugin, daemon, params.Hosts, params.Reason, params.Via)
 	}

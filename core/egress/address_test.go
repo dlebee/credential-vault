@@ -39,7 +39,7 @@ func TestAddressRule(t *testing.T) {
 	}
 	h.id = Identity{Vault: "prod", Plugin: "kevaso", Daemon: "kvod"}
 	hosts := []string{"192.168.1.20:6443", "100.64.1.2:6443", "8.8.4.4:6443"}
-	if _, err := h.store.AskAddresses(context.Background(), "prod", "kvod", hosts, "test"); err != nil {
+	if _, err := h.store.AskAddresses(context.Background(), "prod", "kevaso", "kvod", hosts, "test"); err != nil {
 		t.Fatal(err)
 	}
 	for _, target := range hosts {
