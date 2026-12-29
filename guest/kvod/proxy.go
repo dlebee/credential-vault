@@ -1,4 +1,4 @@
-package main
+package kvod
 
 import (
 	"context"
@@ -12,10 +12,10 @@ import (
 	"time"
 )
 
-// The kvo channel lets kvo on the computer use this vault's sign-ins. It is
-// the proxy of kvo's proxied contexts (Kevaso ADR 0016): plain HTTP/1.1 on a
-// Unix socket only the person's user can open, with /clusters/NAME in front of
-// the API's own path. The request goes to that cluster with its access token.
+// The tool's channel lets kvo or kvoadm on the computer use this vault's
+// sign-ins. It is a proxy as Kevaso's ADR 0016 has it: plain HTTP/1.1 on a Unix
+// socket only the person's user can open, with /clusters/NAME in front of the
+// API's own path. The request goes to that cluster with its access token.
 //
 // What passes is what kvo and tools like it use a cluster for. The paths that
 // give out sign-ins are not among them: /renew signs a 30-day certificate for
@@ -90,7 +90,7 @@ func refuse(w http.ResponseWriter, reason, msg string) {
 
 func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !methods[r.Method] {
-		refuse(w, proxyRefused, "this method is not used by kvo")
+		refuse(w, proxyRefused, "this method is not used by "+d.Tool)
 		return
 	}
 	rest, ok := strings.CutPrefix(r.URL.Path, "/clusters/")
@@ -110,7 +110,7 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, end := d.track(r.Context(), name)
 	defer end()
 	if !d.mac.isOn(ctx) {
-		refuse(w, proxyOff, "kvo is switched off for vault "+d.vault+": switch it on in the vault's Kevaso tab")
+		refuse(w, proxyOff, d.Tool+" is switched off for vault "+d.vault+": switch it on in the vault's "+d.Tab+" tab")
 		return
 	}
 	c := d.cluster(name)
@@ -156,7 +156,7 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return refusal("the cluster refused the sign-in for a moment: try again")
 			}
 			if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != http.StatusNotModified {
-				return refusal("the cluster sent a redirect, which kvo has no use for")
+				return refusal("the cluster sent a redirect, which " + d.Tool + " has no use for")
 			}
 			resp.Header.Del("Set-Cookie")
 			if found.inHeader(resp.Header) {
@@ -188,7 +188,7 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *daemon) endedText(name string) string {
-	return "the sign-in to " + name + " has ended. Sign in again with a new invite code, in vault " + d.vault + "'s Kevaso tab"
+	return "the sign-in to " + name + " has ended. Sign in again with a new invite code, in vault " + d.vault + "'s " + d.Tab + " tab"
 }
 
 // live is a request that is being answered.
@@ -224,8 +224,8 @@ func (d *daemon) cut(cluster string) {
 	}
 }
 
-// serveKvo serves the kvo channel until ctx ends.
-func (d *daemon) serveKvo(ctx context.Context, ln net.Listener) error {
+// serveTool serves the tool's channel until ctx ends.
+func (d *daemon) serveTool(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{Handler: d, ReadHeaderTimeout: 30 * time.Second, ErrorLog: quiet}
 	stop := context.AfterFunc(ctx, func() { d.cut(""); _ = srv.Close() })
 	defer stop()

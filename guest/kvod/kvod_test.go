@@ -1,6 +1,6 @@
 //go:build fakes
 
-package main
+package kvod
 
 import (
 	"bufio"
@@ -24,12 +24,13 @@ import (
 )
 
 type lab struct {
-	t     *testing.T
-	kev   *kevaso.Server
-	d     *daemon
-	dir   string
-	stop  func()
-	front *httptest.Server // the kvo channel, as the app passes it on
+	t      *testing.T
+	plugin Plugin
+	kev    *kevaso.Server
+	d      *daemon
+	dir    string
+	stop   func()
+	front  *httptest.Server // the kvo channel, as the app passes it on
 }
 
 func newLab(t *testing.T) *lab {
@@ -44,7 +45,7 @@ func newLab(t *testing.T) *lab {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	l := &lab{t: t, kev: kev, dir: dir}
+	l := &lab{t: t, plugin: Plugin{Tool: "kvo", Tab: "Kevaso"}, kev: kev, dir: dir}
 	l.start()
 	return l
 }
@@ -55,7 +56,7 @@ func (l *lab) start() {
 	for k, f := range map[string]string{"CV_CONTROL_SOCKET": "control", "CV_CHANNEL_KVO_SOCKET": "kvo", "CV_CHANNEL_SECRET_SOCKET": "secret"} {
 		env[k] = filepath.Join(l.dir, f)
 	}
-	d, err := newDaemon(func(k string) string { return env[k] })
+	d, err := newDaemon(l.plugin, func(k string) string { return env[k] })
 	if err != nil {
 		l.t.Fatal(err)
 	}

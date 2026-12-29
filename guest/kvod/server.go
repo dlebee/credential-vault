@@ -1,4 +1,4 @@
-package main
+package kvod
 
 import (
 	"bufio"
@@ -37,11 +37,12 @@ const (
 var quiet = log.New(io.Discard, "", 0)
 
 type daemon struct {
-	vault                string
-	control, kvo, secret string // sockets
-	dir                  string // the clusters' files
-	proxy                func(*http.Request) (*url.URL, error)
-	mac                  *macSwitch
+	Plugin
+	vault                 string
+	control, tool, secret string // sockets
+	dir                   string // the clusters' files
+	proxy                 func(*http.Request) (*url.URL, error)
+	mac                   *macSwitch
 
 	renewing sync.WaitGroup // sign-ins whose answer must reach the disk
 	signMu   sync.Mutex     // one sign-in or sign-out at a time
@@ -57,9 +58,9 @@ type daemon struct {
 	checked  time.Time
 }
 
-func newDaemon(getenv func(string) string) (*daemon, error) {
+func newDaemon(p Plugin, getenv func(string) string) (*daemon, error) {
 	env := func(k string) string { return strings.TrimSpace(getenv(k)) }
-	d := &daemon{vault: env("CV_VAULT"), control: env("CV_CONTROL_SOCKET"), kvo: env("CV_CHANNEL_KVO_SOCKET"), secret: env("CV_CHANNEL_SECRET_SOCKET"),
+	d := &daemon{Plugin: p, vault: env("CV_VAULT"), control: env("CV_CONTROL_SOCKET"), tool: env("CV_CHANNEL_" + strings.ToUpper(p.Tool) + "_SOCKET"), secret: env("CV_CHANNEL_SECRET_SOCKET"),
 		proxy:    http.ProxyFromEnvironment, // the vault's egress
 		clusters: map[string]*cluster{}, lives: map[*live]struct{}{}, conns: map[*controlConn]struct{}{}}
 	data := env("CV_DATA_DIR")
@@ -289,7 +290,7 @@ func (d *daemon) serve(ctx context.Context) error {
 	}
 	var wg sync.WaitGroup
 	errc := make(chan error, 3)
-	for _, s := range []service{{d.control, d.serveControl}, {d.kvo, d.serveKvo}, {d.secret, d.serveSecret}} {
+	for _, s := range []service{{d.control, d.serveControl}, {d.tool, d.serveTool}, {d.secret, d.serveSecret}} {
 		if s.path == "" {
 			continue
 		}

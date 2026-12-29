@@ -9,7 +9,7 @@ plugins/kevaso/
 ├── cvplugin.yaml
 ├── Makefile
 ├── wasm/        plugin.wasm (Go, wasip1, Extism ABI)
-├── kvod/        daemon
+├── kvod/        daemon; its code is guest/kvod, shared with Kevaso Admin
 └── dist/        release folder, gitignored
 ```
 
@@ -49,7 +49,7 @@ Choose one with `kvo ctx work/home`. Your own config is not touched, and the cur
 
 Whether the switch is on is the app's to say. Its record carries a MAC, so one that another program wrote reads as off, and the app itself tells the daemon: `plugin.wasm` cannot. Switching off reaches the daemon first, whatever happens to the files.
 
-The socket is in a folder that only your user can open. There is no port and no certificate: a port would be open to every account of the computer. What the daemon does with a request (`kvod/proxy.go`):
+The socket is in a folder that only your user can open. There is no port and no certificate: a port would be open to every account of the computer. What the daemon does with a request (`guest/kvod/proxy.go`):
 
 | Request | Answer |
 |---|---|
@@ -98,8 +98,8 @@ Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`. The invite code comes on 
 ## Tests
 
 ```
-cd plugins/kevaso
-go test -race -tags fakes ./...
+go test -race -tags fakes ./guest/kvod
+cd plugins/kevaso && go test -race -tags fakes ./...
 ```
 
 The cluster is `core/fakes/kevaso`. `CV_KVO=<path to a kvo with proxied contexts>` also runs the real kvo against it, here and in `itest/vm` `TestHostKvoThroughVault` through a real vault.

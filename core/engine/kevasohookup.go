@@ -22,7 +22,7 @@ import (
 // Kevaso's "Use on this Mac" hookup: every cluster the vault is signed in to
 // becomes a proxied context of kvo, named <vault>/<cluster>. Such a context
 // has no credential, only the socket of the vault's kvo channel (Kevaso ADR
-// 0016). The vault puts the sign-in in (plugins/kevaso/kvod/proxy.go).
+// 0016). The vault puts the sign-in in (guest/kvod/proxy.go).
 //
 // The contexts are in a file of the app's own, one per vault and plugin, in
 // the folder where kvo looks for those of other programs: ~/.kevaso/config.d. The
