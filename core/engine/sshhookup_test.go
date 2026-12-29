@@ -128,7 +128,11 @@ func testHost(t *testing.T, host, key string) sshHost {
 // settings is what ssh itself makes of the config for host.
 func (r *sshRig) settings(host string) map[string][]string {
 	r.t.Helper()
-	bin, err := exec.LookPath("ssh")
+	name := "ssh"
+	if runtime.GOOS == "windows" { // not the one of Git for Windows, which takes no C:/ path
+		name = filepath.Join(os.Getenv("SystemRoot"), "System32", "OpenSSH", "ssh.exe")
+	}
+	bin, err := exec.LookPath(name)
 	if err != nil {
 		r.t.Skip("no ssh")
 	}

@@ -33,6 +33,12 @@ func TestSSHHookupWithWindowsOpenSSH(t *testing.T) {
 		t.Skip("Windows' OpenSSH Client is not installed")
 	}
 	r := newSSHRig(t)
+	short, err := os.MkdirTemp("", "cv") // a socket's path has at most 108 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(short) })
+	r.e.root = short
 	keyring := agent.NewKeyring()
 	var keys []ssh.PublicKey
 	for range 7 { // more than a server lets a client try
@@ -153,17 +159,33 @@ func TestSSHHookupKeepsAccessRights(t *testing.T) {
 			if set != nil {
 				icacls(append([]string{r.config()}, set...)...)
 			}
-			before := rights(r.config())
+			before, ours := rights(r.config()), r.e.sshDir(r.home)
 			for range 2 {
-				r.want(r.call("work", "on", testHost(t, "one", "key")), `"state":"on"`)
+				one := testHost(t, "one", "key")
+				r.want(r.call("work", "on", one), `"state":"on"`)
 				if got := rights(r.config()); got != before {
 					t.Fatalf("on: %s, was %s", got, before)
 				}
-				for _, f := range files(r.e.sshDir(r.home)) {
-					if err := winsec.CheckPrivate(filepath.Join(r.e.sshDir(r.home), f)); err != nil {
-						t.Fatal(err)
+				private := func(when string) {
+					t.Helper()
+					made := files(ours)
+					if len(made) != 2 {
+						t.Fatalf("%s: %v", when, made)
+					}
+					for _, f := range made {
+						if err := winsec.CheckPrivate(filepath.Join(ours, f)); err != nil {
+							t.Fatalf("%s: %v", when, err)
+						}
 					}
 				}
+				private("on")
+				// As an earlier build left it: open to whoever the folder lets in.
+				icacls(ours, "/reset", "/T")
+				if winsec.CheckPrivate(filepath.Join(ours, "config")) == nil {
+					t.Fatal("the folder lets nobody in: this tests nothing")
+				}
+				r.want(r.call("work", "sync", one), `"state":"on"`)
+				private("after an earlier build")
 				r.want(r.call("work", "off"), `"state":"off"`)
 				if got := rights(r.config()); got != before || r.read(r.config()) != "Host other\r\n" {
 					t.Fatalf("off: %s, was %s", got, before)
