@@ -126,6 +126,36 @@ type updateArgs struct {
 	PlanID string `json:"planId"`
 }
 
+// updateAllArgs is plugin.updateAll's. PlanID is empty on the first call,
+// which only reads, and then the planId of the list it answered with.
+type updateAllArgs struct {
+	Vault  string `json:"vault"`
+	PlanID string `json:"planId"`
+}
+
+// updateAllResult is plugin.updateAll's answer. The first call changes
+// nothing: Updates is what would be updated and what each adds, and PlanID
+// names that list. The second call answers with those that were updated.
+// Failed is every plugin that could not be.
+type updateAllResult struct {
+	PlanID  string         `json:"planId"`
+	Updates []pluginUpdate `json:"updates"`
+	Failed  []updateFailed `json:"failed"`
+}
+
+type pluginUpdate struct {
+	Plugin string `json:"plugin"`
+	Name   string `json:"name"`
+	From   string `json:"from"`
+	updateResult
+}
+
+type updateFailed struct {
+	Plugin string `json:"plugin"`
+	Name   string `json:"name"`
+	Error  string `json:"error"`
+}
+
 type viewArgs struct {
 	Vault  string `json:"vault"`
 	Plugin string `json:"plugin"`

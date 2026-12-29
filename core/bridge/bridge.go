@@ -131,7 +131,9 @@ type Bridge struct {
 	tr    Transport
 	plans map[string]installer.InstallPlan
 	// shown are updates the page was told about and may still apply.
-	shown  map[string]shownUpdate
+	shown map[string]shownUpdate
+	// batch is the list of updates plugin.updateAll last showed.
+	batch  shownBatch
 	shells map[string]*engine.Shell
 	closed bool
 	cancel context.CancelFunc
@@ -415,7 +417,7 @@ func waitsOnUser(cmd string) bool {
 		"vault.destroy", "vault.destroyAll",
 		"vault.recover", "vault.newRecoveryCode", "vault.configure", "vault.setShells",
 		"unlock.adopt", "unlock.add", "securitykey.add", "unlock.remove", "unlock.primary",
-		"plugin.install", "plugin.remove", "plugin.update",
+		"plugin.install", "plugin.remove", "plugin.update", "plugin.updateAll",
 		"rules.unblock", "rules.add", "settings.catalog", "state.trust",
 		"mcp.setEnabled", "mcp.pair", "mcp.reveal", "mcp.installClaudeDesktop",
 		"system.setFileLimit":

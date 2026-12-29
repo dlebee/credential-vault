@@ -72,6 +72,9 @@ type Core interface {
 	Install(ctx context.Context, plan installer.InstallPlan, choices installer.Choices, reason string) error
 	// NewestVersion is the newest released version of an installed plugin,
 	// "" when it came from a folder.
+	// UpdateAll applies several updates of one vault with one approval. It
+	// answers with an error, or nil, for each plan.
+	UpdateAll(ctx context.Context, plans []installer.InstallPlan) ([]error, error)
 	NewestVersion(ctx context.Context, vault, id string) (string, error)
 	Update(ctx context.Context, vault, id string) (installer.Update, error)
 	Remove(ctx context.Context, vault, id, reason string) error

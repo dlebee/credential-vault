@@ -25,16 +25,16 @@ type stubCore struct {
 	vaults         []engine.Vault
 	// logDamage is, by vault, why its activity log takes no entries;
 	// restarted lists the vaults RestartLog was called for.
-	logDamage map[string]string
-	restarted []string
-	setup          bool
-	created        engine.Created
-	unlocks        int
-	events         chan engine.Event
-	approveErr     error
-	unlockHold     <-chan struct{}
-	recoverHold    <-chan struct{}
-	planHold       bool
+	logDamage   map[string]string
+	restarted   []string
+	setup       bool
+	created     engine.Created
+	unlocks     int
+	events      chan engine.Event
+	approveErr  error
+	unlockHold  <-chan struct{}
+	recoverHold <-chan struct{}
+	planHold    bool
 	// planPrompt makes Plan "ask the person" (waiting.Notify) and wait
 	// for the channel to close, as a plugin call that prompts does.
 	planPrompt <-chan struct{}
@@ -56,6 +56,11 @@ type stubCore struct {
 	update    installer.Update
 	updateErr error
 	applied   []installer.InstallPlan
+	// batchErr is what UpdateAll answers, batchFail its error by plugin.
+	batchErr  error
+	batchFail map[string]error
+	// updates, when set, is what Update answers by plugin.
+	updates map[string]installer.Update
 	// plan, when its ID is set, is what Plan answers.
 	plan installer.InstallPlan
 }
@@ -175,14 +180,30 @@ func (s *stubCore) NewestVersion(context.Context, string, string) (string, error
 	s.newestReads++
 	return s.newest, s.newestErr
 }
-func (s *stubCore) Update(context.Context, string, string) (installer.Update, error) {
+func (s *stubCore) Update(_ context.Context, _, id string) (installer.Update, error) {
 	if s.updateHold != nil {
 		s.updateStarted <- struct{}{}
 		<-s.updateHold
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.updates != nil {
+		return s.updates[id], nil
+	}
 	return s.update, s.updateErr
+}
+func (s *stubCore) UpdateAll(_ context.Context, plans []installer.InstallPlan) ([]error, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.batchErr != nil {
+		return nil, s.batchErr
+	}
+	s.applied = append(s.applied, plans...)
+	failed := make([]error, len(plans))
+	for i, p := range plans {
+		failed[i] = s.batchFail[p.ID]
+	}
+	return failed, nil
 }
 func (s *stubCore) Approve(context.Context, string, string) error {
 	return s.approveErr

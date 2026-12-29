@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -161,6 +162,42 @@ func TestLoginBoxTitleAndLabelKeepTheID(t *testing.T) {
 		req := loginbox.TokenRequest{URL: "https://example.com/", Title: title, Label: label, Key: strings.Repeat("A", 43) + "="}
 		if err := req.Validate(); err != nil {
 			t.Errorf("%q (%s): %v", c.name, c.id, err)
+		}
+	}
+}
+
+// One approval of several updates names each and says what they add
+// together. When that is too long, names go before counts.
+func TestUpdateAllApproval(t *testing.T) {
+	plan := func(id string) installer.InstallPlan {
+		return installer.InstallPlan{ID: id, Vault: "prod", Version: "0.2.0", Replaces: "0.1.0"}
+	}
+	a, b := plan("git"), plan("linode")
+	if got, want := updateAllText([]installer.InstallPlan{a, b}), "Update 2 plugins in vault prod: git 0.2.0, linode 0.2.0"; got != want {
+		t.Errorf("approval says %q, want %q", got, want)
+	}
+	if got, want := updateAllText([]installer.InstallPlan{a}), installText(a, installer.Choices{}); got != want {
+		t.Errorf("approval says %q, want %q", got, want)
+	}
+	a.NewHosts, a.NewHostNames, a.NewTools = 1, []string{"a.example:443"}, 1
+	b.NewTools, b.InstalledChanged = 1, true
+	a.Diff, b.Diff = installer.UpdateDiff{NewDaemons: []string{"relay"}}, installer.UpdateDiff{NewDaemons: []string{"relay"}, DynamicOn: true}
+	want := "Update 2 plugins in vault prod: git 0.2.0, linode 0.2.0. Together: 1 installed copy was changed on " + device.This +
+		", new address a.example:443, 2 new tools. It also adds 2 programs in the vault and may ask for more addresses later"
+	if got := updateAllText([]installer.InstallPlan{a, b}); got != want {
+		t.Errorf("approval says %q, want %q", got, want)
+	}
+	var many []installer.InstallPlan
+	for i := range 40 {
+		p := a
+		p.ID = strings.Repeat("p", 30) + strconv.Itoa(i)
+		many = append(many, p)
+		got := updateAllText(many)
+		if n := utf8.RuneCountInString(got); n > biometric.MaxReasonLen {
+			t.Fatalf("%d updates: %d characters: %q", i+1, n, got)
+		}
+		if i > 0 && (!strings.Contains(got, strconv.Itoa(i+1)+" new tools") || !strings.Contains(got, strconv.Itoa(i+1)+" programs")) {
+			t.Fatalf("a count is missing: %q", got)
 		}
 	}
 }

@@ -1082,8 +1082,8 @@ describe("screens", () => {
     bridge.state.updateAsks = asks;
     const { root } = await mount("#/DVault/prod", bridge);
     const button = (where) => [...root.querySelectorAll(where + "button")].find((b) => b.textContent.startsWith("Update"));
-    await waitFor(() => button(""));
-    button("").click();
+    await waitFor(() => button(".plugin-box "));
+    button(".plugin-box ").click();
     await waitFor(() => text(root).includes("This update asks for:"));
     expect(text(root.querySelector("[role=dialog]"))).toContain(want);
     expect(bridge.state.updated || []).toHaveLength(0);

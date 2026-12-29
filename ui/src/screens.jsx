@@ -595,6 +595,9 @@ export function PluginsScreen({
   onCheckUpdate,
   onDismissCheck,
   updating,
+  onUpdateAll,
+  batchNote,
+  onDismissBatch,
   now,
   onKeep,
   onLock,
@@ -633,7 +636,30 @@ export function PluginsScreen({
               <a href={href("DCatalog", name)} class="btn q s">
                 + Add plugin
               </a>
+              {plugins.length > 1 ? (
+                <button type="button" class="btn q s" onClick={onUpdateAll} disabled={!!updating}>
+                  {updating && updating.vault === name && updating.looking ? "Checking…" : "Update all"}
+                </button>
+              ) : null}
+              {batchNote && !batchNote.failed.length ? (
+                <span class="mut batch-note" role="status">
+                  {batchNote.updated.length ? "Updated " + batchNote.updated.join(", ") : "All plugins are up to date"}
+                </span>
+              ) : null}
             </div>
+            {batchNote && batchNote.failed.length ? (
+              <ErrorBox
+                text={
+                  (batchNote.updated.length ? "Updated " + batchNote.updated.join(", ") + ". " : "") +
+                  "Not updated: " +
+                  batchNote.failed.map((f) => (f.name || f.plugin) + " (" + f.error + ")").join(", ")
+                }
+                onDismiss={onDismissBatch}
+              />
+            ) : null}
+            {updating && updating.vault === name && updating.all && !updating.looking ? (
+              <InstallProgress progress={updating.progress} fallback="Getting the new versions…" bar />
+            ) : null}
             {rec ? (
               <section class="plugin-box">
                 <div class="plugin-head">

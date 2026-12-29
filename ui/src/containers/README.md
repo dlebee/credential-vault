@@ -44,6 +44,8 @@ Unit tests mount `App` with `test/fake-bridge.js`. They do not open a window.
   off, and the footer waits only while the prompt is up. **Update** is there
   only when `plugin.checkUpdate` says a newer release is out. Until then
   "Check for updates" asks again at once and says what it found.
+- **Update all** (`plugin.updateAll`) shows every update in one list first, and
+  then applies that list with one approval.
 - Pairing asks for a name, then says the code is in a native window. The
   pairing code never appears in the page.
 

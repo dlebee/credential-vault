@@ -58,7 +58,10 @@ func (s *tinyCore) AddSecurityKey(context.Context, string) error             { r
 func (s *tinyCore) Configure(context.Context, string, vaults.ConfigureOpts) error {
 	return nil
 }
-func (s *tinyCore) SetUnlockLimits(time.Duration, time.Duration) error          { return nil }
+func (s *tinyCore) SetUnlockLimits(time.Duration, time.Duration) error { return nil }
+func (*tinyCore) UpdateAll(context.Context, []installer.InstallPlan) ([]error, error) {
+	return nil, nil
+}
 func (*tinyCore) NewestVersion(context.Context, string, string) (string, error) { return "", nil }
 func (s *tinyCore) Update(context.Context, string, string) (installer.Update, error) {
 	return installer.Update{}, nil
