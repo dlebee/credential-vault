@@ -464,11 +464,21 @@ func macSection(st status) []any {
 		return nil
 	}
 	vault := string(pdk.GetVar(varVault))
-	hint := "Off: nothing can log in with these keys. On adds one line to " + h.File + ", so ssh, git and scp use them for the servers above."
+	// Git for Windows has an ssh of its own that cannot use a named pipe.
+	windows, programs := strings.HasPrefix(h.Agent, "//./pipe/"), "ssh, git and scp"
+	if windows {
+		programs = "ssh and scp"
+	}
+	hint := "Off: nothing can log in with these keys. On adds one line to " + h.File + ", so " + programs + " use them for the servers above."
 	if h.State == "on" {
-		hint = "ssh, git and scp log in to the servers above through this vault. While " + vault + " is locked, those logins fail."
+		hint = programs + " log in to the servers above through this vault. While " + vault + " is locked, those logins fail."
 	}
 	in := []any{tree{"switch": tree{"id": switchID, "label": "Use these keys for ssh in Terminal", "value": h.State == "on", "hint": hint}}}
+	if windows {
+		in = append(in,
+			text("Git for Windows brings an ssh of its own that cannot use these keys. This line makes git use the ssh of Windows, for every server."),
+			tree{"copyLine": tree{"value": "git config --global core.sshCommand C:/Windows/System32/OpenSSH/ssh.exe", "label": "For git"}})
+	}
 	if h.State == "on" {
 		in = append(in,
 			text("If your own ssh config names a key file for one of these servers, ssh may still log in with that file."),

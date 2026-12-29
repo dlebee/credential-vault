@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/dlebee/credential-vault/apps/windows/link"
+	"github.com/dlebee/credential-vault/core/winsec"
 )
 
 // Windows' own ssh logs in through the config and the pipe of the switch, and
@@ -111,6 +112,76 @@ func TestSSHHookupWithWindowsOpenSSH(t *testing.T) {
 	if pipe != nil || r.read(r.config()) != before {
 		t.Fatalf("left behind: pipe %v, config\n%s", pipe != nil, r.read(r.config()))
 	}
+}
+
+// A person's config keeps its own access rights when the switch goes on and
+// off, also in a folder that lets others in. ssh takes no config that others
+// can change, so what the app makes there is for the person only.
+func TestSSHHookupKeepsAccessRights(t *testing.T) {
+	const users = "*S-1-5-32-545"
+	me, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	icacls := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("icacls", args...).CombinedOutput(); err != nil {
+			t.Fatalf("icacls %v: %v %s", args, err, out)
+		}
+	}
+	rights := func(path string) string {
+		t.Helper()
+		sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sd.String()
+	}
+	for name, set := range map[string][]string{
+		"private":         {"/inheritance:r", "/grant:r", "*" + me.User.Sid.String() + ":(F)"},
+		"folder's":        nil,
+		"folder's + more": {"/grant", "*S-1-5-19:(R)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSSHRig(t)
+			dir := filepath.Dir(r.config())
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			icacls(dir, "/grant", users+":(OI)(CI)(M)")
+			r.write("Host other\r\n")
+			if set != nil {
+				icacls(append([]string{r.config()}, set...)...)
+			}
+			before := rights(r.config())
+			for range 2 {
+				r.want(r.call("work", "on", testHost(t, "one", "key")), `"state":"on"`)
+				if got := rights(r.config()); got != before {
+					t.Fatalf("on: %s, was %s", got, before)
+				}
+				for _, f := range files(r.e.sshDir(r.home)) {
+					if err := winsec.CheckPrivate(filepath.Join(r.e.sshDir(r.home), f)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.want(r.call("work", "off"), `"state":"off"`)
+				if got := rights(r.config()); got != before || r.read(r.config()) != "Host other\r\n" {
+					t.Fatalf("off: %s, was %s", got, before)
+				}
+			}
+		})
+	}
+	t.Run("no config yet", func(t *testing.T) {
+		r := newSSHRig(t)
+		if err := os.MkdirAll(filepath.Dir(r.config()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		icacls(filepath.Dir(r.config()), "/grant", users+":(OI)(CI)(M)")
+		r.want(r.call("work", "on", testHost(t, "one", "key")), `"state":"on"`)
+		if err := winsec.CheckPrivate(r.config()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // echoServer lets key in, and says what it was asked to run.

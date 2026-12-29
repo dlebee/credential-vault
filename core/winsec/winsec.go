@@ -97,6 +97,50 @@ func Hide(path string) error {
 	return protect(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;"+me.String()+")")
 }
 
+// CopyAccess gives to the access rights of from: its own list, and whether it
+// also takes those of its folder.
+func CopyAccess(from, to string) error {
+	sd, err := windows.GetNamedSecurityInfo(from, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("winsec: security of %s: %w", from, err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return fmt.Errorf("winsec: access list of %s: %w", from, err)
+	}
+	control, _, err := sd.Control()
+	if err != nil {
+		return fmt.Errorf("winsec: access list of %s: %w", from, err)
+	}
+	what := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	if control&windows.SE_DACL_PROTECTED != 0 {
+		what = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
+	if err := windows.SetNamedSecurityInfo(to, windows.SE_FILE_OBJECT, what, nil, nil, dacl, nil); err != nil {
+		return fmt.Errorf("winsec: access list of %s: %w", to, err)
+	}
+	return nil
+}
+
+// OwnerOnly gives access to a file, or a folder and what is in it, only to
+// the user this thread acts as, Administrators and SYSTEM. That user is the
+// person when a service works on their files with their rights.
+func OwnerOnly(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	me, err := windows.GetCurrentThreadEffectiveToken().GetTokenUser()
+	if err != nil {
+		return fmt.Errorf("winsec: current user: %w", err)
+	}
+	inside := ""
+	if info.IsDir() {
+		inside = "OICI"
+	}
+	return protect(path, fmt.Sprintf("D:P(A;%[1]s;FA;;;SY)(A;%[1]s;FA;;;BA)(A;%[1]s;FA;;;%[2]s)", inside, me.User.Sid))
+}
+
 func makeDir(dir, more string) error {
 	if !filepath.IsAbs(dir) {
 		return errors.New("winsec: folder must be an absolute path")

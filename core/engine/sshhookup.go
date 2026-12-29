@@ -257,6 +257,11 @@ func (e *Engine) sshApply(home string, on map[string][]sshHost) error {
 		}
 	}
 	return e.inHome(func() error {
+		// ssh takes no config that others can change, and what is made in the
+		// folder has the folder's rights on Windows.
+		if err := errors.Join(os.MkdirAll(dir, 0o700), ownerOnly(dir)); err != nil {
+			return err
+		}
 		for path, public := range keep {
 			if err := hookupWrite(path, []byte(public)); err != nil {
 				return err
@@ -358,7 +363,11 @@ func (e *Engine) sshMacHookup(vault, home string, p macHookupParams, req protoco
 			}
 		}
 		if !on {
-			if err := approve(fmt.Sprintf("Let ssh, git and other programs on "+device.This+" log in with the SSH keys of vault %s while it is open, also keys you add later: the app adds one line to %s.", vault, file)); err != nil {
+			programs := "ssh, git"
+			if e.agentPipe != nil {
+				programs = "ssh" // Git for Windows has an ssh of its own
+			}
+			if err := approve(fmt.Sprintf("Let "+programs+" and other programs on "+device.This+" log in with the SSH keys of vault %s while it is open, also keys you add later: the app adds one line to %s.", vault, file)); err != nil {
 				return fail(err)
 			}
 		}

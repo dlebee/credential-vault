@@ -64,32 +64,13 @@ func TestEngineFlow(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	h.approve(1)
-	if err := h.eng.Setup(ctx); err != nil {
-		t.Fatal(err)
-	}
-	h.approve(1)
-	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
-		t.Fatal(err)
-	}
+	h.install(ctx)
 	unlock := func() {
 		t.Helper()
 		h.approve(1)
 		if err := h.eng.Unlock(ctx, "prod", "unlock prod", 0); err != nil {
 			t.Fatal(err)
 		}
-	}
-	unlock()
-	plan, err := h.eng.Plan(ctx, installer.Source{
-		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/ssh"},
-		Folder: &releases.LocalFolder{Dir: h.dist},
-	}, "prod", nil)
-	if err != nil {
-		t.Fatalf("plan: %v", err)
-	}
-	h.approve(1)
-	if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add SSH to vault prod."); err != nil {
-		t.Fatalf("install: %v", err)
 	}
 
 	var secrets []string
@@ -309,6 +290,43 @@ func TestEngineFlow(t *testing.T) {
 	}
 }
 
+// Git for Windows does not use the agent by itself, so on Windows neither the
+// tab nor the approval says that git does, and the tab has the setting.
+func TestTabOnWindows(t *testing.T) {
+	requireWasip1(t)
+	h := newEngineHarness(t)
+	t.Setenv("HOME", t.TempDir())
+	_ = h.eng.Close()
+	h.pipe = func(string, string, bool) error { return nil }
+	h.start()
+	ctx := context.Background()
+	h.install(ctx)
+	event := func(ev protocol.UIParams) string {
+		t.Helper()
+		v, err := h.eng.PluginEvent(ctx, "prod", "ssh", ev)
+		if err != nil || strings.Contains(string(v), `"level":"error"`) {
+			t.Fatalf("%v: %s", err, v)
+		}
+		return string(v)
+	}
+	name, err := protocol.NewStringValue("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, on := event(protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-make", Values: map[string]protocol.UIValue{"ssh-make-name": name}}), true
+	h.approve(1)
+	for _, v := range []string{off, event(protocol.UIParams{Kind: protocol.UIToggle, ID: "ssh-terminal", On: &on})} {
+		if strings.Contains(v, "ssh, git") || !strings.Contains(v, "ssh and scp") || !strings.Contains(v, "git config --global core.sshCommand C:/Windows/System32/OpenSSH/ssh.exe") {
+			t.Fatalf("the tab: %s", v)
+		}
+	}
+	for _, r := range h.bio.Requests() {
+		if strings.Contains(r.Reason, "git") {
+			t.Fatalf("the approval: %s", r.Reason)
+		}
+	}
+}
+
 type engineHarness struct {
 	t      *testing.T
 	root   string
@@ -319,7 +337,37 @@ type engineHarness struct {
 	dist   string
 	daemon string
 	start  func()
-	disks  string // each vault's disk outlives a lock
+	pipe   func(name, socket string, open bool) error // Windows, for start
+	disks  string                                     // each vault's disk outlives a lock
+}
+
+// install makes and opens the vault prod and adds the plugin to it.
+func (h *engineHarness) install(ctx context.Context) {
+	t := h.t
+	t.Helper()
+	h.approve(1)
+	if err := h.eng.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(1)
+	if err := h.eng.Unlock(ctx, "prod", "unlock prod", 0); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := h.eng.Plan(ctx, installer.Source{
+		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/ssh"},
+		Folder: &releases.LocalFolder{Dir: h.dist},
+	}, "prod", nil)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	h.approve(1)
+	if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add SSH to vault prod."); err != nil {
+		t.Fatalf("install: %v", err)
+	}
 }
 
 // noSecret looks for the key in what the app shows and keeps.
@@ -406,6 +454,7 @@ func newEngineHarness(t *testing.T) *engineHarness {
 			Hypervisor:  hyper,
 			Prompt:      pr,
 			DialContext: h.dial,
+			AgentPipe:   h.pipe,
 			Resolver:    pubDNS{},
 			Arch:        runtime.GOARCH,
 			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads

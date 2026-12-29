@@ -239,17 +239,36 @@ func gitHookupOff(path string) error {
 	})
 }
 
-// writeKeepingMode replaces path atomically, keeping its mode (0644 new).
+// writeKeepingMode replaces path atomically, keeping its mode (0644 new), and
+// on Windows its access rights.
 func writeKeepingMode(path, text string) error {
-	mode := os.FileMode(0o644)
+	mode, access := os.FileMode(0o644), func(string) error { return nil }
 	if fi, err := os.Stat(path); err == nil {
-		mode = fi.Mode().Perm()
+		mode, access = fi.Mode().Perm(), func(tmp string) error { return copyAccess(path, tmp) }
 	}
+	return writeWithAccess(path, text, mode, access)
+}
+
+// writeWithAccess writes path in one step. access sets the rights of the new
+// file while it is still empty.
+func writeWithAccess(path, text string, mode os.FileMode, access func(tmp string) error) error {
 	tmp := path + ".cv-tmp"
-	if err := os.WriteFile(tmp, []byte(text), mode); err != nil {
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	err = access(tmp)
+	if err == nil {
+		_, err = f.WriteString(text)
+	}
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // quoteGitPath quotes a path for a git config value when it has spaces.
