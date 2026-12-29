@@ -151,3 +151,45 @@ func TestUpdateKeepsPluginRunning(t *testing.T) {
 		})
 	}
 }
+
+// Several updates take one approval. One whose download fails is left out
+// of it and keeps running, as does all of them when it is refused.
+func TestUpdateAll(t *testing.T) {
+	for _, c := range []struct {
+		name, extra, want string
+		answer            []biometric.Result
+		refused, failed   bool
+	}{
+		{name: "approved", answer: []biometric.Result{biometric.Approved}, want: "0.2.0"},
+		{name: "cancelled", answer: []biometric.Result{biometric.Cancelled}, want: "0.1.0", refused: true},
+		{name: "download fails", want: "0.1.0", failed: true,
+			extra: "\ntools:\n  helper:\n    version: \"1.0.0\"\n    url: \"https://127.0.0.1:1/helper\"\n    sha256: \"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, func(cfg *engine.Config) { cfg.Sources = nil })
+			h.createAndUnlock()
+			dir := copyDir(t, h.dist)
+			if err := h.installHello(dir); err != nil {
+				t.Fatal(err)
+			}
+			publishHello(t, dir, "0.2.0", c.extra)
+			up, err := h.eng.Update(context.Background(), "prod", "hello")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.answer) > 0 {
+				if err := h.bio.Script(c.answer...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			failed, err := h.eng.UpdateAll(context.Background(), []installer.InstallPlan{up.Plan})
+			if errors.Is(err, installer.ErrNotApproved) != c.refused || (err != nil) != c.refused {
+				t.Fatalf("err = %v", err)
+			}
+			if !c.refused && (len(failed) != 1 || (failed[0] != nil) != c.failed) {
+				t.Fatalf("failed = %v", failed)
+			}
+			helloRuns(t, h, c.want)
+		})
+	}
+}

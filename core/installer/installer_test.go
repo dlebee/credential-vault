@@ -1616,3 +1616,56 @@ func TestUpdateStopsWhenInstalledCopyChangesAfterPlan(t *testing.T) {
 		t.Fatalf("installed = %+v, %v", recs, err)
 	}
 }
+
+// ApplyAll asks once for all of its updates and writes nothing without that.
+// One that can't be written does not stop the others.
+func TestApplyAll(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, false)
+	h.publishVersions(t, map[string]map[string][]byte{
+		"v0.1.0": helloFiles(t, "0.1.0", ""), "v0.2.0": helloFiles(t, "0.2.0", ""),
+	})
+	src := installer.Source{Repo: portreleases.Repo{Owner: "acme", Name: "cv-hello"}, Client: h.rel, Tag: "v0.1.0"}
+	ctx := context.Background()
+	var ups []installer.InstallPlan
+	for _, vault := range []string{"prod", "dev"} {
+		plan, err := h.ins.Plan(ctx, src, vault, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.ins.ApplyAll(ctx, []installer.InstallPlan{plan}, "Add", nil); err == nil {
+			t.Fatal("an install went in as an update")
+		}
+		if err := h.bio.Script(biometric.Approved); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.ins.Apply(ctx, plan, installer.Choices{}, "Add Hello"); err != nil {
+			t.Fatal(err)
+		}
+		up, err := h.ins.Update(ctx, vault, "hello")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ups = append(ups, up.Plan)
+	}
+	none := func(int, func() error) { t.Error("written without approval") }
+	for _, bad := range [][]installer.InstallPlan{nil, ups, {ups[0], ups[0]}, {{ID: "hello", Vault: "prod"}}} {
+		if err := h.ins.ApplyAll(ctx, bad, "Update", none); err == nil || errors.Is(err, installer.ErrNotApproved) {
+			t.Fatalf("%d plans: %v", len(bad), err)
+		}
+	}
+	if err := h.bio.Script(biometric.Cancelled, biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ins.ApplyAll(ctx, ups[:1], "Update", none); !errors.Is(err, installer.ErrNotApproved) {
+		t.Fatalf("cancelled: %v", err)
+	}
+	var first, again error
+	if err := h.ins.ApplyAll(ctx, ups[:1], "Update", func(_ int, write func() error) { first, again = write(), write() }); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := h.ins.Installed("prod")
+	if first != nil || !errors.Is(again, installer.ErrUsed) || err != nil || len(recs) != 1 || recs[0].Version != "0.2.0" {
+		t.Fatalf("wrote %v, then %v; installed %+v, %v", first, again, recs, err)
+	}
+}

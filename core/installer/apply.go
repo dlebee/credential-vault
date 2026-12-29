@@ -66,6 +66,46 @@ func (ins *Installer) Apply(ctx context.Context, plan InstallPlan, choices Choic
 	return ins.commit(ctx, plan, lock, vars, false)
 }
 
+// ApplyAll installs several update plans of one vault with one approval.
+// reason is the sentence the dialog shows and covers all of them; without
+// that approval nothing is written. Each plan is then written by itself:
+// apply is called for each in order, and write writes that plan. One that
+// fails leaves its installed version and does not stop the next.
+func (ins *Installer) ApplyAll(ctx context.Context, plans []InstallPlan, reason string, apply func(i int, write func() error)) error {
+	if err := ins.ready(); err != nil {
+		return err
+	}
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
+	if len(plans) == 0 {
+		return fmt.Errorf("installer: nothing to update")
+	}
+	seen := map[string]bool{}
+	for _, plan := range plans {
+		switch {
+		case plan.body == nil || plan.body.ins != ins || plan.body.manifest == nil:
+			return fmt.Errorf("installer: plan is not from this installer")
+		case plan.body.replaces == "":
+			return fmt.Errorf("installer: %s is not an update", plan.ID)
+		case plan.Vault != plans[0].Vault:
+			return fmt.Errorf("installer: updates of more than one vault")
+		case seen[plan.ID]:
+			return fmt.Errorf("installer: %s is there twice", plan.ID)
+		}
+		seen[plan.ID] = true
+	}
+	if err := ins.approve(ctx, plans[0].Vault, reason); err != nil {
+		return err
+	}
+	for i, plan := range plans {
+		apply(i, func() error {
+			return ins.commit(ctx, plan, plan.body.lock, copyVars(plan.body.vars), false)
+		})
+	}
+	return nil
+}
+
 // prepareApply resolves optional tools and checks that the choices still
 // match the plan. It does not prompt.
 func (ins *Installer) prepareApply(ctx context.Context, plan InstallPlan, choices Choices) (resolver.Lock, map[string][]string, error) {

@@ -461,6 +461,26 @@ export function createFakeBridge(overrides = {}) {
         }
         return { ...asks, updated: true };
       }
+      case "plugin.updateAll": {
+        // As the bridge: the first call shows a list, the second applies it.
+        const plugs = (state.plugins[args.vault] || []).filter((p) => (state.newer || []).includes(p.ID));
+        const list = (updated) =>
+          plugs.map((p) => ({ plugin: p.ID, name: p.Name, from: p.Version, version: "9.9.9", updated, ...(state.batchAsks || {})[p.ID] }));
+        if (!args.planId) {
+          state.batchPlan = plugs.length ? "batch-1" : "";
+          return { planId: state.batchPlan, updates: list(false), failed: [] };
+        }
+        if (args.planId !== state.batchPlan) throw new Error("unknown plan");
+        state.batchPlan = "";
+        const bad = state.batchFails || {};
+        const res = {
+          planId: "",
+          updates: list(true).filter((u) => !bad[u.plugin]),
+          failed: plugs.filter((p) => bad[p.ID]).map((p) => ({ plugin: p.ID, name: p.Name, error: bad[p.ID] })),
+        };
+        state.newer = Object.keys(bad);
+        return res;
+      }
       case "plugin.view":
         return { view: state.views[args.plugin] || { stack: [{ text: { value: "plugin is not running" } }] } };
       case "plugin.event": {

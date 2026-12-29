@@ -315,6 +315,10 @@ main.page { padding: 14px 20px; gap: 10px; }
 
 .plugin-tabs { gap: 6px; }
 .plugin-tabs > .btn { align-self: center; }
+.batch-note { align-self: center; font-size: 12px; }
+.batch-asks { display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
+.batch-asks p { margin: 0; }
+.batch-asks .update-asks { padding-left: 12px; font-size: 13px; }
 .empty-plugins { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 40px 20px; text-align: center; }
 .empty-plugins svg { width: 40px; height: 40px; color: var(--accent); }
 .empty-plugins h2 { font-size: 17px; line-height: 23px; }

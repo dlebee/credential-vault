@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,6 +152,26 @@ func listOf(parts []string) string {
 		return strings.Join(parts, "")
 	}
 	return strings.Join(parts[:last], ", ") + " and " + parts[last]
+}
+
+// And is what d and more add together, without the kinds of channels: two
+// plugins may each have a channel of the same name.
+func (d UpdateDiff) And(more UpdateDiff) UpdateDiff {
+	return UpdateDiff{
+		NewHosts:       slices.Concat(d.NewHosts, more.NewHosts),
+		NewTools:       slices.Concat(d.NewTools, more.NewTools),
+		ChangedTools:   slices.Concat(d.ChangedTools, more.ChangedTools),
+		NewToolSources: slices.Concat(d.NewToolSources, more.NewToolSources),
+		NewDaemons:     slices.Concat(d.NewDaemons, more.NewDaemons),
+		NewExports:     slices.Concat(d.NewExports, more.NewExports),
+		NewChannels:    slices.Concat(d.NewChannels, more.NewChannels),
+		OpenedChannels: slices.Concat(d.OpenedChannels, more.OpenedChannels),
+		NewSources:     slices.Concat(d.NewSources, more.NewSources),
+		NewRuntimes:    slices.Concat(d.NewRuntimes, more.NewRuntimes),
+		NewAccepts:     slices.Concat(d.NewAccepts, more.NewAccepts),
+		NewProvides:    slices.Concat(d.NewProvides, more.NewProvides),
+		DynamicOn:      d.DynamicOn || more.DynamicOn,
+	}
 }
 
 // Asks reports whether the update asks for something the installed

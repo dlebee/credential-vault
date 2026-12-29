@@ -19,6 +19,7 @@ const TOUCH_CMDS = new Set([
   "plugin.install",
   "plugin.remove",
   "plugin.update",
+  "plugin.updateAll",
   "rules.unblock",
   "rules.add",
   "settings.catalog",

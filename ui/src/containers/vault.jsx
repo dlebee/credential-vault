@@ -72,7 +72,8 @@ export function VaultContainer({
       setRemoving(!!data && data.phase === "removing");
       const run = updatingRef.current;
       // A download names no plugin; the other phases do.
-      if (!run || !data || (data.plugin && (data.vault !== run.vault || data.plugin !== run.plugin))) return;
+      // An update of all of them has no plugin of its own.
+      if (!run || !data || (data.plugin && (data.vault !== run.vault || (!run.all && data.plugin !== run.plugin)))) return;
       markUpdating({ ...run, progress: data.phase !== "done" ? data : null });
       askForUpdate(data.phase === "approve");
     });
@@ -92,6 +93,10 @@ export function VaultContainer({
     if (onTouchId) onTouchId(on);
   }
   const [updateAsk, setUpdateAsk] = useState(null);
+  // batchAsk is the list "Update all" found ({ updates, failed, planId });
+  // batchNote what came of the last one, with the vault it was for.
+  const [batchAsk, setBatchAsk] = useState(null);
+  const [batchNote, setBatchNote] = useState(null);
   // The throwaway login box: one at a time, for one vault and plugin.
   const [box, setBox] = useState({ available: false, open: false });
   useEffect(() => {
@@ -417,6 +422,33 @@ export function VaultContainer({
     if (selectedPlugin) loadView(name, selectedPlugin);
   }
 
+  // Update all takes two calls: the first only reads and answers with a list,
+  // which the page shows; the second applies that list with one approval.
+  function runUpdateAll(planId) {
+    if (updatingRef.current) return Promise.resolve();
+    markUpdating({ vault: name, plugin: "", all: true, looking: !planId, progress: null });
+    setBatchNote(null);
+    setBatchAsk(null);
+    return screen
+      .run("update", async () => {
+        const res = await bridge.call("plugin.updateAll", planId ? { vault: name, planId } : { vault: name });
+        const updates = asArray(pick(res, "updates", "Updates"));
+        const failed = asArray(pick(res, "failed", "Failed"));
+        const shown = pick(res, "planId", "PlanID") || "";
+        if (!planId && shown) {
+          setBatchAsk({ vault: name, updates, failed, planId: shown });
+          return;
+        }
+        setBatchNote({ vault: name, updated: updates.map((u) => u.name || u.plugin), failed });
+        await refreshVaults();
+        if (selectedRef.current) loadView(name, selectedRef.current);
+      })
+      .finally(() => {
+        askForUpdate(false);
+        markUpdating(null);
+      });
+  }
+
   let page = null;
   if (route.screen === "DVaultSettings") {
     page = (
@@ -577,6 +609,9 @@ export function VaultContainer({
         onCheckUpdate={checkUpdateNow}
         onDismissCheck={() => setUpdateCheck(null)}
         updating={updating}
+        onUpdateAll={() => runUpdateAll("")}
+        batchNote={batchNote && batchNote.vault === name ? batchNote : null}
+        onDismissBatch={() => setBatchNote(null)}
         onRemove={(plugin) => setConfirm({ kind: "remove", plugin })}
         now={now}
         onKeep={onKeep}
@@ -671,8 +706,40 @@ export function VaultContainer({
           onConfirm={() => runUpdate(updateAsk.plugin, () => setUpdateAsk(null), updateAsk.planId)}
         />
       ) : null}
+      {batchAsk && batchAsk.vault === name ? (
+        <ConfirmDialog
+          title={batchAsk.updates.length === 1 ? "Update 1 plugin?" : "Update " + batchAsk.updates.length + " plugins?"}
+          body={<BatchAsks updates={batchAsk.updates} failed={batchAsk.failed} />}
+          confirmLabel={withMethod("Update")}
+          onClose={() => setBatchAsk(null)}
+          onConfirm={() => runUpdateAll(batchAsk.planId)}
+        />
+      ) : null}
     </>
   );
+}
+
+// BatchAsks lists the updates one approval will cover, each with what it adds.
+function BatchAsks({ updates, failed }) {
+  return (
+    <div class="batch-asks">
+      {updates.map((u) => (
+        <div key={u.plugin}>
+          <p>
+            <b>{u.name || u.plugin}</b> <span class="mono">{u.from + " → " + u.version}</span>
+          </p>
+          {addsAnything(u) ? <UpdateAsks plugin={u.plugin} res={u} /> : null}
+        </div>
+      ))}
+      {failed.map((f) => (
+        <p key={f.plugin} class="mut">{(f.name || f.plugin) + " is left out: " + f.error}</p>
+      ))}
+    </div>
+  );
+}
+
+function addsAnything(res) {
+  return !!res.dynamic || Object.keys(res).some((k) => Array.isArray(res[k]) && res[k].length > 0);
 }
 
 // UpdateAsks lists what an update adds to the installed plugin, in the

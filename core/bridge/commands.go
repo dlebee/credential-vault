@@ -124,6 +124,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.pluginCheckUpdate(ctx, args)
 	case "plugin.update":
 		return b.pluginUpdate(ctx, args)
+	case "plugin.updateAll":
+		return b.pluginUpdateAll(ctx, args)
 	case "plugin.view":
 		return b.pluginView(ctx, args)
 	case "plugin.event":

@@ -64,6 +64,52 @@ func (e *Engine) Install(ctx context.Context, plan installer.InstallPlan, choice
 	if err := e.installer.Apply(ctx, plan, choices, reason); err != nil {
 		return err
 	}
+	return e.startInstalled(ctx, plan)
+}
+
+// UpdateAll applies several updates of one vault with one approval, which
+// names them all. Each is downloaded and checked first; one that can't be
+// is left out of the approval. The answer has an error, or nil, for each
+// plan. The error beside it means nothing was updated.
+func (e *Engine) UpdateAll(ctx context.Context, plans []installer.InstallPlan) ([]error, error) {
+	if e == nil {
+		return nil, errors.New("engine: nil engine")
+	}
+	failed := make([]error, len(plans))
+	var ready []installer.InstallPlan
+	var at []int
+	for i, plan := range plans {
+		defer e.installProgress(plan, "done", "", 0, 0)
+		if m, lock := plan.Locked(); m != nil {
+			if err := e.prefetch(ctx, m, lock); err != nil {
+				failed[i] = fmt.Errorf("engine: download: %w", err)
+				continue
+			}
+		}
+		ready, at = append(ready, plan), append(at, i)
+	}
+	if len(ready) == 0 {
+		return failed, nil
+	}
+	e.installProgress(ready[0], "approve", "", 0, 0)
+	err := e.installer.ApplyAll(ctx, ready, updateAllText(ready), func(i int, write func() error) {
+		// The prompt is over from the first one on.
+		e.installProgress(ready[i], "transfer", "", 0, 0)
+		if err := write(); err != nil {
+			failed[at[i]] = err
+			return
+		}
+		failed[at[i]] = e.startInstalled(ctx, ready[i])
+	})
+	if err != nil {
+		return nil, err
+	}
+	return failed, nil
+}
+
+// startInstalled puts a plan that was just written into its vault, when
+// that is open, and starts it.
+func (e *Engine) startInstalled(ctx context.Context, plan installer.InstallPlan) error {
 	e.installProgress(plan, "transfer", "", 0, 0)
 	if plan.Replaces != "" && e.isOpen(plan.Vault) {
 		// Only now is the new version the installed one. Whatever failed
@@ -325,6 +371,67 @@ func updateText(plan installer.InstallPlan, label string) string {
 		}
 		if also != "" {
 			text += ". " + also
+		}
+		if utf8.RuneCountInString(text) <= biometric.MaxReasonLen {
+			break
+		}
+	}
+	return text
+}
+
+// updateAllText is the approval sentence of several updates at once: each
+// plugin by its id with its new version, then what they add together, as
+// updateText says it for one. When that is longer than an approval may be,
+// addresses are counted, then the versions and last the names are left out;
+// the counts stay.
+func updateAllText(plans []installer.InstallPlan) string {
+	if len(plans) == 1 {
+		return installText(plans[0], installer.Choices{})
+	}
+	var ids, versions, hosts []string
+	var all installer.UpdateDiff
+	newHosts, newTools, changed := 0, 0, 0
+	for _, plan := range plans {
+		ids = append(ids, plan.ID)
+		versions = append(versions, plan.ID+" "+plan.Version)
+		hosts = append(hosts, plan.NewHostNames...)
+		newHosts, newTools = newHosts+plan.NewHosts, newTools+plan.NewTools
+		all = all.And(plan.Diff)
+		if plan.InstalledChanged {
+			changed++
+		}
+	}
+	var text string
+	for _, step := range []struct {
+		names []string
+		named int
+		also  string
+	}{
+		{versions, namedAddresses, all.Also()},
+		{versions, 0, all.Also()},
+		{versions, 0, all.AlsoShort()},
+		{ids, 0, all.AlsoShort()},
+		{nil, 0, all.AlsoShort()},
+	} {
+		text = fmt.Sprintf("Update %d plugins in vault %s", len(plans), plans[0].Vault)
+		if len(step.names) > 0 {
+			text += ": " + strings.Join(step.names, ", ")
+		}
+		var adds []string
+		if changed > 0 {
+			adds = append(adds, countOf(changed, "installed copy was", "installed copies were")+" changed on "+device.This)
+		}
+		if newHosts > 0 {
+			adds = append(adds, newAddresses(newHosts, hosts, step.named))
+		}
+		if newTools > 0 {
+			adds = append(adds, countOf(newTools, "new tool", "new tools"))
+		}
+		if len(adds) > 0 {
+			text += ". Together: " + strings.Join(adds, ", ")
+		}
+		if step.also != "" {
+			text += ". " + step.also
 		}
 		if utf8.RuneCountInString(text) <= biometric.MaxReasonLen {
 			break
