@@ -5,17 +5,21 @@ import (
 	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/cgi"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -292,8 +296,8 @@ func TestUnreadEncodingIsRefused(t *testing.T) {
 }
 
 // A pack of several megabytes is passed on while it arrives: the caller
-// has the first part before the git host sends the last, and gets every
-// byte.
+// has the first part, but for the few characters that may wait at its end,
+// before the git host sends the last, and gets every byte.
 func TestLargeAnswerStreamsWhileItArrives(t *testing.T) {
 	part := make([]byte, 1<<20)
 	_, _ = rand.Read(part)
@@ -318,8 +322,8 @@ func TestLargeAnswerStreamsWhileItArrives(t *testing.T) {
 	defer resp.Body.Close()
 	sum := sha256.New()
 	// All but the last part arrives while the git host is still waiting
-	// to send the last part.
-	early := (parts - 1) * len(part)
+	// to send the last part. Its last characters may wait for more.
+	early := (parts-1)*len(part) - len(lfsTestAuth)
 	got := make(chan error, 1)
 	go func() {
 		_, err := io.CopyN(sum, resp.Body, int64(early))
@@ -536,7 +540,8 @@ func TestShortProgressLineIsPassedOnAtOnce(t *testing.T) {
 }
 
 // Text full of beginnings of the token, never the whole of it, passes
-// unchanged however it is cut, and only a beginning at the very end waits.
+// unchanged however it is cut. What waits is the characters at the end that a
+// credential could be made of.
 func TestTokenBeginningsPassUnchanged(t *testing.T) {
 	c := testSent()
 	var text []byte
@@ -559,11 +564,13 @@ func TestTokenBeginningsPassUnchanged(t *testing.T) {
 			t.Fatalf("pieces of %d: err %v, %d bytes of %d", size, err, len(out), len(text))
 		}
 	}
-	if n := c.begun([]byte("pack data")); n != 0 {
-		t.Fatalf("%d bytes of plain data wait", n)
-	}
-	if n := c.begun([]byte("xx" + lfsTestToken[:5])); n != 5 {
-		t.Fatalf("%d bytes wait for a beginning of 5", n)
+	for text, want := range map[string]int{
+		"pack data\n": 0, "0013\x02Counting: 1\r": 0, "a line. Basic ": 6, "a line, Basic abc": 9, "a line, abc": 3,
+		strings.Repeat("x", 1000): len(lfsTestAuth) - 1,
+	} {
+		if n := c.waits([]byte(text)); n != want {
+			t.Errorf("%q: %d bytes wait, want %d", text[:min(len(text), 30)], n, want)
+		}
 	}
 	// Through the proxy, as one text answer longer than the part read first.
 	long := strings.Repeat(string(text), maxAnswerCheck/len(text)+2)
@@ -574,5 +581,124 @@ func TestTokenBeginningsPassUnchanged(t *testing.T) {
 	resp, body := lfsDo(t, cfg, http.MethodGet, px.URL+answerRepo+"info/lfs/locks", "")
 	if resp.StatusCode != 200 || body != long {
 		t.Fatalf("status %d, %d bytes of %d", resp.StatusCode, len(body), len(long))
+	}
+}
+
+// An answer's last characters wait whatever they are, and a
+// pasted token with unusual characters is found wherever it is cut.
+func TestPiecesOfAnAnswer(t *testing.T) {
+	const edge = 32 << 10
+	// The body is read in steps of 32 KiB.
+	pieces := func(c *sent, text string) (sizes []int) {
+		t.Helper()
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader(text)), ContentLength: -1}
+		c.checkBody(resp)
+		p, got := make([]byte, edge), ""
+		for {
+			n, err := resp.Body.Read(p)
+			got, sizes = got+string(p[:n]), append(sizes, n)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got != text {
+			t.Fatalf("%d bytes of %d", len(got), len(text))
+		}
+		return sizes
+	}
+	with := func(token string, bearer bool) *sent {
+		auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+		if bearer {
+			auth = "Bearer " + token
+		}
+		return newSent(lfsTestHost, "x-access-token", token, auth)
+	}
+	for _, bearer := range []bool{false, true} {
+		one, other := with(lfsTestToken, bearer), with(strings.Repeat("Z", len(lfsTestToken)), bearer)
+		for _, secret := range one.secrets {
+			for n := 1; n < len(secret); n++ {
+				if one.carries(secret[:n]) {
+					break // one form holds another whole
+				}
+				text := strings.Repeat("!", edge-n) + secret[:n] + strings.Repeat("!", edge)
+				if a, b := pieces(one, text), pieces(other, text); !slices.Equal(a, b) {
+					t.Fatalf("%d characters: pieces of %v and of %v", n, a, b)
+				}
+			}
+		}
+	}
+	for _, token := range []string{"pass word!with:others", "pässwörd-0123456789", "Basic Bearer 0123456789"} {
+		for _, bearer := range []bool{false, true} {
+			c := with(token, bearer)
+			for _, secret := range c.secrets {
+				for cut := range len(secret) {
+					out, err, _ := scan(c, []byte("before\n"+secret[:cut]), []byte(secret[cut:]+" after"))
+					if !errors.Is(err, errTokenInAnswer) || !strings.HasPrefix("before\n", string(out)) {
+						t.Fatalf("%q cut at %d: passed on %q, %v", secret, cut, out, err)
+					}
+				}
+			}
+		}
+	}
+	// A body that breaks off does not end with what was waiting.
+	src := io.MultiReader(strings.NewReader("a line\nabc"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	out, err := io.ReadAll(&scanBody{src: io.NopCloser(src), c: testSent(), buf: make([]byte, 64)})
+	if string(out) != "a line\n" || err != io.ErrUnexpectedEOF {
+		t.Errorf("broken off: %q %v", out, err)
+	}
+}
+
+// Answers full of text that looks like the token arrive byte for byte,
+// however they are cut.
+func TestAnswersThatLookLikeTheToken(t *testing.T) {
+	r := mathrand.New(mathrand.NewPCG(7, 7))
+	text := func(prefix string, n int) string {
+		const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+		b := []byte(prefix)
+		for len(b) < n {
+			b = append(b, chars[r.IntN(len(chars))])
+		}
+		return string(b)
+	}
+	for i := range 60 {
+		prefix := []string{"ghp_", ""}[i%2]
+		tok := text(prefix, []int{40, 93, 481}[i%3])
+		var b bytes.Buffer
+		for range 30 {
+			raw := make([]byte, r.IntN(600))
+			for j := range raw {
+				raw[j] = byte(r.Uint32())
+			}
+			changed := []byte(tok)
+			changed[r.IntN(len(tok))] = '-'
+			b.WriteString([]string{
+				text(prefix, len(tok)),
+				string(changed),
+				tok[:1+r.IntN(len(tok)-1)] + "!",
+				base64.StdEncoding.EncodeToString(raw),
+				string(raw),
+				`{"token":"` + text(prefix, len(tok)) + `"}`,
+			}[r.IntN(6)])
+			b.WriteString([]string{"", "\n", " ", ","}[r.IntN(4)])
+		}
+		b.WriteString(tok[:len(tok)-1])
+		want := b.Bytes()
+		scan := func(answer []byte) ([]byte, error) {
+			var parts []io.Reader
+			for len(answer) > 0 {
+				n := min(1+r.IntN(90), len(answer))
+				parts, answer = append(parts, bytes.NewReader(answer[:n])), answer[n:]
+			}
+			return io.ReadAll(&scanBody{src: io.NopCloser(io.MultiReader(parts...)), c: newSent(lfsTestHost, "me", tok, "Bearer "+tok), buf: make([]byte, 32<<10)})
+		}
+		if got, err := scan(want); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("answer %d: %d of %d bytes, %v", i, len(got), len(want), err)
+		}
+		if got, err := scan([]byte("before " + tok + " after")); !errors.Is(err, errTokenInAnswer) || strings.Contains(string(got), tok) {
+			t.Fatalf("answer %d: the token itself: %q %v", i, got, err)
+		}
 	}
 }
