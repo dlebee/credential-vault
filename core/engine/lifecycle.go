@@ -1121,6 +1121,14 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 		close(done)
 	}()
 
+	// The machine stops even when closing a connection below hangs: a
+	// locked vault never keeps running behind it.
+	late := time.AfterFunc(CloseLimit, func() {
+		e.appendLog(LogLine{Vault: vault, Level: "error", Message: "closing the vault's connections took too long: stopping its machine now"})
+		e.stopMachine(vault, sess.machine)
+	})
+	defer late.Stop()
+
 	for _, p := range stopping {
 		p.endAsks()
 	}
@@ -1141,6 +1149,7 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	}
 	_ = e.channels.SetMachine(vault, nil)
 	_ = sess.control.Close()
+	late.Stop()
 	e.stopMachine(vault, sess.machine)
 	if before != nil {
 		<-before
@@ -1165,8 +1174,20 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	return nil
 }
 
+// CloseLimit is how long a lock gets to close a vault's connections before
+// its machine is stopped anyway. Tests shorten it.
+var CloseLimit = 10 * time.Second
+
+// ClosedWait is how long an unlock waits for the last lock of the vault to
+// finish. Tests shorten it.
+var ClosedWait = 30 * time.Second
+
+var errStillClosing = errors.New("the vault has not finished locking: quit Credential Vault and open it again, and if that does not help, restart " + device.This)
+
 // awaitClosed waits until a teardown of vault that is under way has
-// finished, so the next unlock does not start beside the last machine.
+// finished, so the next unlock does not start beside the last machine: two
+// machines on one disk would damage it. A teardown that hangs ends the
+// unlock with what to do, instead of leaving it waiting for good.
 func (e *Engine) awaitClosed(ctx context.Context, vault string) error {
 	e.mu.Lock()
 	done := e.closing[vault]
@@ -1174,9 +1195,13 @@ func (e *Engine) awaitClosed(ctx context.Context, vault string) error {
 	if done == nil {
 		return nil
 	}
+	timer := time.NewTimer(ClosedWait)
+	defer timer.Stop()
 	select {
 	case <-done:
 		return nil
+	case <-timer.C:
+		return errStillClosing
 	case <-ctx.Done():
 		return ctx.Err()
 	}

@@ -7,3 +7,34 @@
  //
  //  virtualization_view.h
  //
+--- a/socket.go
++++ b/socket.go
+@@ -14,6 +14,7 @@ import (
+ 	"runtime"
+ 	"runtime/cgo"
+ 	"sync"
++	"syscall"
+ 	"time"
+ 	"unsafe"
+ 
+@@ -273,7 +274,19 @@ var _ net.Conn = (*VirtioSocketConnection)(nil)
+ 
+ func newVirtioSocketConnection(ptr unsafe.Pointer) (*VirtioSocketConnection, error) {
+ 	vzVirtioSocketConnection := C.convertVZVirtioSocketConnection2Flat(ptr)
+-	file := os.NewFile((uintptr)(vzVirtioSocketConnection.fileDescriptor), "")
++	// credential-vault: the framework owns this descriptor and closes it with
++	// the connection object. Closing it here too closed the number twice, and
++	// the second time it could already belong to something else.
++	syscall.ForkLock.RLock()
++	fd, err := syscall.Dup(int(vzVirtioSocketConnection.fileDescriptor))
++	if err == nil {
++		syscall.CloseOnExec(fd)
++	}
++	syscall.ForkLock.RUnlock()
++	if err != nil {
++		return nil, os.NewSyscallError("dup", err)
++	}
++	file := os.NewFile((uintptr)(fd), "")
+ 	defer file.Close()
+ 	rawConn, err := net.FileConn(file)
+ 	if err != nil {

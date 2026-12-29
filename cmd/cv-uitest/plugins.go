@@ -37,6 +37,7 @@ type pluginSet struct {
 
 type standins struct {
 	K8s     string
+	Cluster string
 	Azure   string
 	GitHub  string
 	DO      string
@@ -135,7 +136,7 @@ func buildPluginsLocked(root, src, cache string) (*pluginSet, error) {
 		}
 		out.Plugins[id] = b
 	}
-	st, err := buildStandins(src, out.BinDir)
+	st, err := buildStandins(root, src, out.BinDir)
 	if err != nil {
 		return nil, err
 	}
@@ -247,10 +248,14 @@ func goBuild(modDir, outDir, name, pkg string, fakes bool) (string, error) {
 	return dst, nil
 }
 
-func buildStandins(srcRoot, binDir string) (standins, error) {
+func buildStandins(repo, srcRoot, binDir string) (standins, error) {
 	var st standins
 	var err error
 	st.K8s, err = goBuild(filepath.Join(srcRoot, "kubernetes", "testdata", "standin"), binDir, "k8s-standin", ".", false)
+	if err != nil {
+		return st, err
+	}
+	st.Cluster, err = goBuild(filepath.Join(repo, "cmd", "cv-uitest"), binDir, "cluster-standin", "./testdata/clusterstandin", false)
 	if err != nil {
 		return st, err
 	}
@@ -279,8 +284,8 @@ func buildStandins(srcRoot, binDir string) (standins, error) {
 }
 
 func writeDispatchers(set *pluginSet) error {
-	// The kubernetes stand-in keys off argv[0], so each tool is a copy
-	// named kubectl, az, doctl, or linode-cli.
+	// The cluster stand-in keys off argv[0], so each tool is a copy named
+	// az, doctl, or linode-cli.
 	k8sDir := filepath.Join(set.BinDir, "k8s")
 	if err := os.MkdirAll(k8sDir, 0o700); err != nil {
 		return err
@@ -291,13 +296,13 @@ func writeDispatchers(set *pluginSet) error {
 	if err := copyExec(filepath.Join(set.BinDir, "kubectl"), set.Standins.K8s); err != nil {
 		return err
 	}
-	if err := copyAs(k8sAz, set.Standins.K8s); err != nil {
+	if err := copyAs(k8sAz, set.Standins.Cluster); err != nil {
 		return err
 	}
-	if err := copyAs(k8sDo, set.Standins.K8s); err != nil {
+	if err := copyAs(k8sDo, set.Standins.Cluster); err != nil {
 		return err
 	}
-	if err := copyAs(k8sLi, set.Standins.K8s); err != nil {
+	if err := copyAs(k8sLi, set.Standins.Cluster); err != nil {
 		return err
 	}
 	if err := copyExec(filepath.Join(set.BinDir, "kubelogin"), set.Standins.Azure); err != nil {
