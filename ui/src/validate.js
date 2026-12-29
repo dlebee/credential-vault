@@ -363,7 +363,7 @@ const VALIDATORS = {
     requireProps(path, value, ["id", "kind", "label"]);
     checkId(path + ".id", value.id);
     rememberId(ctx, path + ".id", value.id);
-    checkEnum(path + ".kind", value.kind, ["text", "secret", "number"]);
+    checkEnum(path + ".kind", value.kind, ["text", "secret", "number", "name"]);
     checkString(path + ".label", value.label);
     if (value.value !== undefined) {
       if (value.kind === "number") {

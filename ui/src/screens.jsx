@@ -17,6 +17,7 @@ import {
   pluginId,
   pluginName,
   vaultKey,
+  vaultSlug,
   vaultLabel,
   vaultName,
   vaultState, vaultLockingSoon,
@@ -3165,17 +3166,6 @@ export function SettingsAbout() {
       </TabPanel>
     </main>
   );
-}
-
-/** vaultSlug turns typed text into a vault name: lowercase letters,
- * digits and hyphens, at most 32 characters. */
-export function vaultSlug(text) {
-  return String(text || "")
-    .toLowerCase()
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^a-z0-9-]/g, "")
-    .replace(/-{2,}/g, "-")
-    .slice(0, 32);
 }
 
 /** validVaultName matches the core rule: starts with a letter, then

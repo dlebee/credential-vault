@@ -23,6 +23,17 @@ export function vaultLabel(v) {
   return String(pick(v, "label", "Label") || "") || vaultName(v);
 }
 
+/** vaultSlug turns typed text into a vault name: lowercase letters,
+ * digits and hyphens, at most 32 characters. */
+export function vaultSlug(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-{2,}/g, "-")
+    .slice(0, 32);
+}
+
 /** vaultKey turns a display name into a vault key: lowercase letters,
  * digits and hyphens, starting with a letter, at most 32 characters. */
 export function vaultKey(text) {

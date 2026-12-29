@@ -1177,7 +1177,8 @@ describe("all vaults launcher", () => {
 
 describe("new vault name", () => {
   it("turns typed text into a vault name", async () => {
-    const { vaultSlug, validVaultName } = await import("../src/screens.jsx");
+    const { vaultSlug } = await import("../src/format.js");
+    const { validVaultName } = await import("../src/screens.jsx");
     expect(vaultSlug("Dev")).toBe("dev");
     expect(vaultSlug("My Prod_EU!")).toBe("my-prod-eu");
     expect(vaultSlug("a".repeat(40)).length).toBe(32);

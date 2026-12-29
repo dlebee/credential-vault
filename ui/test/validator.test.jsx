@@ -169,3 +169,27 @@ describe("form cancel", () => {
     root.remove();
   });
 });
+
+describe("name field", () => {
+  // macOS puts capitals in while typing; the box makes the name valid at once.
+  it("keeps small letters, digits and dashes, and submits that", async () => {
+    const events = [];
+    const tree = { form: { id: "make", submitLabel: "Make key", children: [{ field: { id: "n", kind: "name", label: "Name" } }] } };
+    expect(validateTree(tree).ok).toBe(true);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    render(<PluginScreen tree={tree} onEvent={(e) => events.push(e)} />, root);
+    const box = root.querySelector("input");
+    expect(box.getAttribute("autocorrect")).toBe("off");
+    for (const [typed, want] of [["Dabomb", "dabomb"], ["My Prod_EU!", "my-prod-eu"]]) {
+      box.value = typed;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(box.value).toBe(want);
+      root.querySelector("form button").click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(events.at(-1)).toMatchObject({ kind: "submit", id: "make", values: { n: want } });
+    }
+    root.remove();
+  });
+});

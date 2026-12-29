@@ -1,4 +1,5 @@
 import { withMethod } from "../authname.js";
+import { vaultSlug } from "../format.js";
 import { Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
@@ -344,7 +345,10 @@ export function Field({ id, kind, label, value, placeholder, host }) {
         type={type}
         value={current}
         placeholder={placeholder || ""}
+        {...(kind === "name" ? { spellcheck: false, autocapitalize: "off", autocorrect: "off", autocomplete: "off" } : {})}
         onInput={(e) => {
+          // A name is made valid while it is typed, like a vault's key.
+          if (kind === "name") e.currentTarget.value = vaultSlug(e.currentTarget.value);
           const raw = e.currentTarget.value;
           host.setValue(id, kind === "number" ? (raw === "" ? "" : Number(raw)) : raw);
         }}

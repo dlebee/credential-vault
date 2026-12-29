@@ -152,7 +152,7 @@ func TestEngineFlow(t *testing.T) {
 	ok(submit("ssh-bring", map[string]string{"ssh-bring-name": "work"}))
 	sshPub, _ := ssh.NewPublicKey(pub)
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
-	if v := ok(submit("ssh-make", map[string]string{"ssh-make-name": "new"})); !strings.Contains(v, line[12:40]) && !strings.Contains(v, "made here") {
+	if v := ok(submit("ssh-make", map[string]string{"ssh-make-name": "New-"})); !strings.Contains(v, line[12:40]) && !strings.Contains(v, "made here") {
 		t.Fatalf("keys: %s", v)
 	}
 	v := choose("ssh-keys", "k-new")
