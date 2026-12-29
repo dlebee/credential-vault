@@ -2,8 +2,9 @@
 
 // Package kevaso is a stand-in Kevaso cluster for tests: the sign-in of kvo
 // login (an invite code, PKCE, tokens that rotate), who a person is, a few
-// silos, a watch, and exec over an upgraded connection. It answers as much as
-// the Kevaso plugin and kvo's plain commands ask for.
+// silos and a host, a watch, exec over an upgraded connection, and an
+// administrator's users and invites. It answers as much as the Kevaso plugins
+// and the plain commands of kvo and kvoadm ask for.
 package kevaso
 
 import (
@@ -30,6 +31,8 @@ import (
 	"sync"
 	"time"
 )
+
+const adminGroup = "kevaso:cluster-admins"
 
 // Server is one cluster with one control plane.
 type Server struct {
@@ -164,7 +167,7 @@ func (s *Server) serve() error {
 	mux.HandleFunc("GET /auth/whoami", s.signedIn(func(w http.ResponseWriter, _ *http.Request, p person) {
 		groups := []string{"kevaso:authenticated"}
 		if p.admin {
-			groups = append(groups, "kevaso:cluster-admins")
+			groups = append(groups, adminGroup)
 		}
 		reply(w, http.StatusOK, map[string]any{"type": "user", "name": p.name, "groups": groups})
 	}))
@@ -175,6 +178,24 @@ func (s *Server) serve() error {
 	// As on a real one, whoever is signed in is let in here.
 	mux.HandleFunc("POST /renew", s.signedIn(func(w http.ResponseWriter, _ *http.Request, _ person) {
 		reply(w, http.StatusOK, map[string]string{"certificate": "a certificate"})
+	}))
+	mux.HandleFunc("GET /admin/users", s.admins(func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, map[string]any{"items": s.users()})
+	}))
+	mux.HandleFunc("POST /admin/users/{name}/disable", s.admins(func(w http.ResponseWriter, r *http.Request) {
+		s.end(r.PathValue("name"))
+		reply(w, http.StatusOK, map[string]string{"user": r.PathValue("name"), "status": "disabled"})
+	}))
+	mux.HandleFunc("POST /admin/invites", s.admins(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			User   string
+			Groups []string
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.User == "" {
+			reply(w, http.StatusBadRequest, map[string]any{"code": 400, "reason": "BadRequest", "message": "no user"})
+			return
+		}
+		reply(w, http.StatusOK, map[string]any{"user": req.User, "code": s.Invite(req.User, slices.Contains(req.Groups, adminGroup)), "expires": time.Now().Add(15 * time.Minute), "caFingerprint": s.Fingerprint()})
 	}))
 	mux.HandleFunc("/apis/", s.signedIn(s.apis))
 	s.srv = &http.Server{ErrorLog: log.New(io.Discard, "", 0), TLSConfig: &tls.Config{Certificates: []tls.Certificate{s.tls}, MinVersion: tls.VersionTLS13},
@@ -196,9 +217,17 @@ func (s *Server) Addr() string { return s.ln.Addr().String() }
 
 // Login is the line an administrator sends, for servers given as host:port.
 func (s *Server) Login(servers ...string) string {
+	return "kvo login https://" + strings.Join(servers, ",https://") + " --ca " + s.Fingerprint()
+}
+
+// CA is the cluster's CA certificate, PEM.
+func (s *Server) CA() []byte { return s.ca }
+
+// Fingerprint is the CA's, sha256:….
+func (s *Server) Fingerprint() string {
 	block, _ := pem.Decode(s.ca)
 	sum := sha256.Sum256(block.Bytes)
-	return "kvo login https://" + strings.Join(servers, ",https://") + " --ca sha256:" + hex.EncodeToString(sum[:])
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // Invite makes a one-time code for a person.
@@ -217,13 +246,39 @@ func (s *Server) SetTTL(d time.Duration) {
 	s.ttl = d
 }
 
-// Promote makes everyone who is signed in an administrator.
-func (s *Server) Promote() {
+// Promote makes everyone who is signed in an administrator, or a plain user.
+func (s *Server) Promote(admin bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, ses := range s.sessions {
-		ses.admin = true
+		ses.admin = admin
 	}
+}
+
+// end ends the sign-ins of one person.
+func (s *Server) end(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ses := range s.sessions {
+		if ses.name == name {
+			ses.ended = true
+		}
+	}
+}
+
+// users are the people with a sign-in, as GET /admin/users has them.
+func (s *Server) users() []any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen, out := map[string]bool{}, []any{}
+	for _, ses := range s.sessions {
+		if seen[ses.name] {
+			continue
+		}
+		seen[ses.name] = true
+		out = append(out, map[string]any{"name": ses.name, "created": time.Now()})
+	}
+	return out
 }
 
 // EndSessions ends every sign-in, as disabling the users does.
@@ -364,6 +419,22 @@ func (s *Server) signedIn(next func(http.ResponseWriter, *http.Request, person))
 	}
 }
 
+// admins lets only administrators in.
+func (s *Server) admins(next http.HandlerFunc) http.HandlerFunc {
+	return s.signedIn(func(w http.ResponseWriter, r *http.Request, p person) {
+		if !p.admin {
+			reply(w, http.StatusForbidden, map[string]any{"code": 403, "reason": "Forbidden", "message": "only a cluster-admin may do that"})
+			return
+		}
+		next(w, r)
+	})
+}
+
+func host(name string) map[string]any {
+	return map[string]any{"apiVersion": "kevaso/v1", "kind": "Host", "metadata": map[string]any{"name": name, "resourceVersion": "1"},
+		"spec": map[string]any{"internalIP": "192.0.2.9", "components": map[string]any{"worker": map[string]any{}}}}
+}
+
 func silo(name string) map[string]any {
 	return map[string]any{"apiVersion": "kevaso/v1", "kind": "Silo", "metadata": map[string]any{"name": name, "namespace": "demo", "resourceVersion": "1"},
 		"spec": map[string]any{"image": "lab"}, "status": map[string]any{"phase": "Running"}}
@@ -385,6 +456,8 @@ func (s *Server) apis(w http.ResponseWriter, r *http.Request, _ person) {
 		<-r.Context().Done()
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/silos"):
 		reply(w, http.StatusOK, map[string]any{"apiVersion": "kevaso/v1", "kind": "SiloList", "metadata": map[string]any{"resourceVersion": "1"}, "items": []any{silo("web")}})
+	case r.Method == http.MethodGet && r.URL.Path == "/apis/kevaso/v1/hosts":
+		reply(w, http.StatusOK, map[string]any{"apiVersion": "kevaso/v1", "kind": "HostList", "metadata": map[string]any{"resourceVersion": "1"}, "items": []any{host("home1")}})
 	case r.Method == http.MethodGet:
 		reply(w, http.StatusNotFound, map[string]any{"code": 404, "reason": "NotFound", "message": "not found: " + r.URL.Path})
 	default:

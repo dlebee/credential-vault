@@ -43,6 +43,7 @@ type saved struct {
 	Access  string    `json:"access,omitempty"`
 	Refresh string    `json:"refresh,omitempty"` // empty: the sign-in has ended
 	Expires time.Time `json:"expires,omitzero"`
+	Folder  string    `json:"folder,omitempty"` // Kevaso Admin: the cluster folder last chosen for kvoadm
 }
 
 // cluster is one the vault is, or was, signed in to.
@@ -64,6 +65,21 @@ func (c *cluster) get() (saved, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.s, c.fault
+}
+
+// fingerprint is the pinned CA's, as a kvo login line has it.
+func (c *cluster) fingerprint() string {
+	s, _ := c.get()
+	block, _ := pem.Decode([]byte(s.CA))
+	if block == nil {
+		return ""
+	}
+	return fingerprint(block.Bytes)
+}
+
+func fingerprint(der []byte) string {
+	sum := sha256.Sum256(der)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func (c *cluster) setFault(text string) {
@@ -344,15 +360,14 @@ func fetchCA(ctx context.Context, t target, proxy func(*http.Request) (*url.URL,
 
 // pinCA returns the one certificate with the fingerprint. A file with any
 // other certificate in it is refused whole.
-func pinCA(raw []byte, fingerprint string) (string, error) {
+func pinCA(raw []byte, want string) (string, error) {
 	var out string
 	for {
 		var block *pem.Block
 		if block, raw = pem.Decode(raw); block == nil {
 			break
 		}
-		sum := sha256.Sum256(block.Bytes)
-		if block.Type != "CERTIFICATE" || "sha256:"+hex.EncodeToString(sum[:]) != fingerprint {
+		if block.Type != "CERTIFICATE" || fingerprint(block.Bytes) != want {
 			return "", errors.New("the cluster's certificate authority is not the one with that fingerprint: not signing in")
 		}
 		if _, err := x509.ParseCertificate(block.Bytes); err != nil {

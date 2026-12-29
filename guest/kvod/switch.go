@@ -2,8 +2,11 @@ package kvod
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,46 +28,82 @@ type macSwitch struct {
 	mu      sync.Mutex
 	known   bool
 	on      bool
-	ended   bool          // the plugin is being removed: it cannot go on again
-	told    chan struct{} // closed once known
+	only    map[string]string // the clusters it is on for, and their CAs; nil is all
+	ended   bool              // the plugin is being removed: it cannot go on again
+	told    chan struct{}     // closed once known
 }
 
 func newMacSwitch(controlSocket string) *macSwitch {
 	s := &macSwitch{file: controlSocket + ".switch", wait: switchWait, told: make(chan struct{})}
-	if raw, err := os.ReadFile(s.file); err == nil && string(raw) == "on" {
-		s.say(true)
+	raw, err := os.ReadFile(s.file)
+	list, on := strings.CutPrefix(string(raw), "on")
+	var only map[string]string
+	if err == nil && on && (list == "" || json.Unmarshal([]byte(list), &only) == nil) {
+		s.say(true, only)
 	}
 	return s
 }
 
-func (s *macSwitch) say(on bool) {
+func (s *macSwitch) say(on bool, only map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.on = on
+	s.on, s.only = on, only
 	if !s.known {
 		s.known = true
 		close(s.told)
 	}
 }
 
-// set takes the switch's new state.
-func (s *macSwitch) set(on bool) error {
+// set takes the switch's new state. only names the clusters it is on for, with
+// their CAs; nil is all of them.
+func (s *macSwitch) set(on bool, only map[string]string) error {
 	s.setting.Lock()
 	defer s.setting.Unlock()
+	return s.change(on, only)
+}
+
+func (s *macSwitch) change(on bool, only map[string]string) error {
 	if on && s.ended {
 		return errors.New("the plugin is being removed")
 	}
-	s.say(on)
-	if on {
+	s.say(on, only)
+	if on && only == nil {
 		// Without the file a daemon that is started again serves nothing until
 		// the app speaks to it: no reason to fail here.
 		_ = os.WriteFile(s.file, []byte("on"), 0o600)
 		return nil
 	}
+	// Away first: a list that cannot be written must not leave a longer one.
 	if err := os.Remove(s.file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("the switch could not be saved in the vault")
 	}
+	if on {
+		raw, _ := json.Marshal(only)
+		_ = os.WriteFile(s.file, append([]byte("on"), raw...), 0o600)
+	}
 	return nil
+}
+
+// drop switches off for one cluster of the list.
+func (s *macSwitch) drop(name string) error {
+	s.setting.Lock()
+	defer s.setting.Unlock()
+	s.mu.Lock()
+	_, there := s.only[name]
+	left := maps.Clone(s.only)
+	s.mu.Unlock()
+	if !there {
+		return nil
+	}
+	delete(left, name)
+	return s.change(len(left) > 0, left)
+}
+
+// covers reports whether the switch is on for the cluster name with that CA.
+func (s *macSwitch) covers(name, ca string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.on && ca != "" && s.only[name] == ca
 }
 
 // end switches off for good.
@@ -72,7 +111,7 @@ func (s *macSwitch) end() error {
 	s.setting.Lock()
 	s.ended = true
 	s.setting.Unlock()
-	return s.set(false)
+	return s.set(false, nil)
 }
 
 // isOn reports whether the switch is on. It waits a little for the app's

@@ -35,6 +35,7 @@ var (
 	errUnreachable = errors.New("the cluster could not be reached from this vault")
 	errCode        = errors.New("the cluster did not take the invite code: it is mistyped, used or too old. Ask your administrator for a new one")
 	errAdmin       = errors.New("this invite is for a cluster administrator. The plugin takes only plain users: ask for an invite without the administrator role, and keep using kvoadm for administration")
+	errNotAdmin    = errors.New("this invite is for a plain user. Kevaso Admin takes only cluster administrators: make an invite with kvoadm users invite NAME --group " + adminGroup + ", or use the Kevaso plugin")
 	errDisk        = errors.New("the sign-in could not be saved in the vault")
 )
 
@@ -139,8 +140,14 @@ func call(ctx context.Context, up *upstream, s saved, path string, out any) erro
 // hosts into the cluster, and giving out rights in all of it.
 var adminRights = []string{"invites", "jointokens", "clusterrolebindings"}
 
-// whoAmI reads who the sign-in is, and whether it is an administrator.
-func whoAmI(ctx context.Context, up *upstream, s *saved) error {
+// whoAmI reads who the sign-in is, and whether it is an administrator. The
+// Kevaso plugin, which refuses them, counts anyone with one of adminRights.
+// Kevaso Admin counts only cluster administrators: nobody else may invite.
+func (p Plugin) whoAmI(ctx context.Context, up *upstream, s *saved) error {
+	rights := adminRights
+	if p.Admin {
+		rights = adminRights[:1]
+	}
 	var me struct {
 		Name   string   `json:"name"`
 		Groups []string `json:"groups"`
@@ -149,7 +156,7 @@ func whoAmI(ctx context.Context, up *upstream, s *saved) error {
 		return err
 	}
 	admin := slices.Contains(me.Groups, adminGroup)
-	for _, resource := range adminRights {
+	for _, resource := range rights {
 		var can struct {
 			Allowed bool `json:"allowed"`
 		}
@@ -219,9 +226,9 @@ func (d *daemon) access(ctx context.Context, c *cluster, stale string) (saved, e
 func (d *daemon) check(ctx context.Context, c *cluster) {
 	s, err := d.access(ctx, c, "")
 	if err == nil {
-		if err = whoAmI(ctx, c.up, &s); errors.Is(err, errEnded) {
+		if err = d.whoAmI(ctx, c.up, &s); errors.Is(err, errEnded) {
 			if s, err = d.access(ctx, c, s.Access); err == nil {
-				err = whoAmI(ctx, c.up, &s)
+				err = d.whoAmI(ctx, c.up, &s)
 			}
 		}
 	}

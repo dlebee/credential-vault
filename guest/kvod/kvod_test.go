@@ -35,6 +35,11 @@ type lab struct {
 
 func newLab(t *testing.T) *lab {
 	t.Helper()
+	return newLabOf(t, Plugin{Tool: "kvo", Tab: "Kevaso"})
+}
+
+func newLabOf(t *testing.T, p Plugin) *lab {
+	t.Helper()
 	kev, err := kevaso.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +50,7 @@ func newLab(t *testing.T) *lab {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	l := &lab{t: t, plugin: Plugin{Tool: "kvo", Tab: "Kevaso"}, kev: kev, dir: dir}
+	l := &lab{t: t, plugin: p, kev: kev, dir: dir}
 	l.start()
 	return l
 }
@@ -53,7 +58,7 @@ func newLab(t *testing.T) *lab {
 func (l *lab) start() {
 	l.t.Helper()
 	env := map[string]string{"CV_VAULT": "dev", "CV_DATA_DIR": filepath.Join(l.dir, "data")}
-	for k, f := range map[string]string{"CV_CONTROL_SOCKET": "control", "CV_CHANNEL_KVO_SOCKET": "kvo", "CV_CHANNEL_SECRET_SOCKET": "secret"} {
+	for k, f := range map[string]string{"CV_CONTROL_SOCKET": "control", "CV_CHANNEL_" + strings.ToUpper(l.plugin.Tool) + "_SOCKET": "kvo", "CV_CHANNEL_SECRET_SOCKET": "secret"} {
 		env[k] = filepath.Join(l.dir, f)
 	}
 	d, err := newDaemon(l.plugin, func(k string) string { return env[k] })
@@ -607,9 +612,174 @@ func TestAdministrators(t *testing.T) {
 		t.Fatalf("%v", files)
 	}
 	l.ready()
-	l.kev.Promote()
+	l.kev.Promote(true)
 	_ = l.rpc("refresh", nil, nil)
 	l.wait("the check", func() bool { st := l.status(); return !st.Busy && st.Clusters[0].Admin })
+}
+
+// newAdminLab is a lab of Kevaso Admin, signed in and switched on for home.
+func newAdminLab(t *testing.T) *lab {
+	t.Helper()
+	l := newLabOf(t, Plugin{Tool: "kvoadm", Tab: "Kevaso Admin", Admin: true})
+	if why := l.signIn(l.kev.Login(l.kev.Addr()), "home", l.kev.Invite("root", true)); why != "" {
+		t.Fatal(why)
+	}
+	l.onFor("home")
+	return l
+}
+
+func (l *lab) onFor(names ...string) {
+	l.t.Helper()
+	list := map[string]string{}
+	for _, n := range names {
+		list[n] = l.kev.Fingerprint()
+	}
+	if err := l.rpc("macSwitch", map[string]any{"on": true, "clusters": list}, nil); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func TestAdminTakesOnlyAdministrators(t *testing.T) {
+	l := newLabOf(t, Plugin{Tool: "kvoadm", Tab: "Kevaso Admin", Admin: true})
+	if why := l.signIn(l.kev.Login(l.kev.Addr()), "", l.kev.Invite("dev", false)); why != errNotAdmin.Error() {
+		t.Fatal(why)
+	}
+	if files, _ := filepath.Glob(filepath.Join(l.dir, "data", "clusters", "*")); len(l.status().Clusters) != 0 || l.kev.Sessions() != 0 || len(files) != 0 {
+		t.Fatalf("%d sessions, %v", l.kev.Sessions(), files)
+	}
+	l = newAdminLab(t)
+	st := l.status()
+	if len(st.Clusters) != 1 || !st.Clusters[0].Admin || st.Clusters[0].User != "root" || st.Clusters[0].CA != l.kev.Fingerprint() {
+		t.Fatalf("%+v", st)
+	}
+	l.kev.Promote(false)
+	_ = l.rpc("refresh", nil, nil)
+	l.wait("the check", func() bool { st := l.status(); return !st.Busy && !st.Clusters[0].Admin })
+}
+
+func TestAdminPaths(t *testing.T) {
+	l := newAdminLab(t)
+	const c = "/clusters/home"
+	for _, ok := range [][2]string{{"GET", c + "/apis/kevaso/v1/hosts"}, {"PATCH", c + "/apis/kevaso/v1/hosts/home1"}, {"GET", c + "/auth/whoami"}, {"GET", c + "/auth/can-i?verb=create&resource=invites"}, {"GET", c + "/healthz"},
+		{"GET", c + "/admin/users"}, {"POST", c + "/admin/users/ann.b@example_x/disable"}, {"POST", c + "/admin/invites"}} {
+		if code, body, _ := l.do(ok[0], ok[1], `{"user":"ann"}`); code != 200 {
+			t.Errorf("%v: %d %s", ok, code, body)
+		}
+	}
+	before := len(l.kev.Requests())
+	for _, path := range []string{"/renew", "/enroll", "/join/system-node", "/ca.crt", "/agent/connect", "/oidc/login", "/oidc/token", "/oidc/revoke", "/.well-known/openid-configuration",
+		"/admin", "/admin/", "/admin/certs", "/admin/backup", "/admin/kms/rotate", "/admin/kms/recovery-key", "/admin/join-tokens", "/admin/users/", "/admin/users/ann", "/admin/users/disable", "/admin/users//disable",
+		"/admin/users/ann/enable", "/admin/users/ann/disable/", "/admin/users/a/b/disable", "/admin/users/ANN/disable", "/admin/users/a%2fb/disable", "/admin/users/../certs", "/admin/users/%2e%2e/certs", "/admin/users/..%2fcerts", "/admin/users/../../renew",
+		"/admin/invites/", "/admin/invites/x", "/admin/%69nvites/../certs", "/admin//invites", "/admin/./invites", "/admin/invites%5c..%5ccerts", "/Admin/invites", "/apis/../admin/certs", "/apis/%2e%2e/renew", "/apisx"} {
+		for _, m := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
+			req, _ := http.NewRequest(m, "http://vault"+c+path, nil)
+			resp, err := l.client().Transport.RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != 403 || resp.Header.Get(answerHeader) != proxyRefused {
+				t.Errorf("%s %s: %d", m, path, resp.StatusCode)
+			}
+		}
+	}
+	for path, not := range map[string][]string{"/admin/users": {"HEAD", "POST", "PUT", "PATCH", "DELETE"}, "/admin/invites": {"GET", "HEAD", "PUT", "PATCH", "DELETE"}, "/admin/users/ann/disable": {"GET", "HEAD", "PUT", "PATCH", "DELETE"}} {
+		for _, m := range not {
+			if code, _, _ := l.do(m, c+path, ""); code != 403 {
+				t.Errorf("%s %s: %d", m, path, code)
+			}
+		}
+	}
+	if code, _, _ := l.do("POST", c+"/admin/invites", "{}", "Connection", "Upgrade", "Upgrade", "kevaso-exec"); code != 403 {
+		t.Errorf("an upgrade of an administrator's request: %d", code)
+	}
+	if n := len(l.kev.Requests()); n != before {
+		t.Fatalf("%d refused requests went on", n-before)
+	}
+	if _, _, resp := l.dialExec("kevaso-exec"); resp.StatusCode != 101 {
+		t.Fatalf("exec: %d", resp.StatusCode)
+	}
+}
+
+// The switch is on for the clusters the app names, with the CA it names.
+func TestAdminSwitchIsPerCluster(t *testing.T) {
+	l := newAdminLab(t)
+	if why := l.signIn(l.kev.Login(l.kev.Addr()), "lab", l.kev.Invite("root", true)); why != "" {
+		t.Fatal(why)
+	}
+	lab := strings.Replace(silos, "/home/", "/lab/", 1)
+	get := func(path string) int {
+		code, body, _ := l.do("GET", path, "")
+		if code == 403 && !strings.Contains(body, "kvoadm is switched off for vault dev: switch it on in the vault's Kevaso Admin tab") {
+			t.Fatal(body)
+		}
+		return code
+	}
+	if a, b := get(silos), get(lab); a != 200 || b != 403 {
+		t.Fatalf("on for home only: %d %d", a, b)
+	}
+	if err := l.rpc("macSwitch", map[string]any{"on": true}, nil); err == nil {
+		t.Fatal("on for nothing in particular was taken")
+	}
+	if err := l.rpc("macSwitch", map[string]any{"on": true, "clusters": map[string]string{"home": "sha256:" + strings.Repeat("0", 64)}}, nil); err != nil || get(silos) != 403 {
+		t.Fatalf("another cluster's CA: %v", err)
+	}
+	l.onFor("home", "lab")
+	if a, b := get(silos), get(lab); a != 200 || b != 200 {
+		t.Fatalf("on for both: %d %d", a, b)
+	}
+	watch, err := l.client().Get("http://vault" + lab + "?watch=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Body.Close()
+	l.onFor("home")
+	if _, err := io.ReadAll(watch.Body); err == nil {
+		t.Error("the watch ended as if it were complete")
+	}
+	// A daemon that starts again in the open vault knows the same list.
+	l.stop()
+	l.start()
+	if a, b := get(silos), get(lab); a != 200 || b != 403 {
+		t.Fatalf("started again: %d %d", a, b)
+	}
+	// Signed out and in again: that is a new approval.
+	if err := l.rpc("signOut", map[string]string{"name": "home"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if why := l.signIn(l.kev.Login(l.kev.Addr()), "home", l.kev.Invite("root", true)); why != "" {
+		t.Fatal(why)
+	}
+	if code := get(silos); code != 403 {
+		t.Fatalf("signed in again: %d", code)
+	}
+	// The vault locks: what is in memory is gone, and it starts off.
+	l.onFor("home")
+	l.stop()
+	_ = os.Remove(l.d.mac.file)
+	l.start()
+	if code := get(silos); code != 403 {
+		t.Fatalf("after a lock: %d", code)
+	}
+}
+
+func TestAdminFolder(t *testing.T) {
+	l := newAdminLab(t)
+	if err := l.rpc("folder", map[string]string{"name": "home", "folder": "~/infra/home"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.rpc("folder", map[string]string{"name": "home", "folder": strings.Repeat("a", maxFolder+1)}, nil); err == nil {
+		t.Fatal("a long folder was taken")
+	}
+	// It stays with a new sign-in to the same cluster, and in a daemon that starts again.
+	if why := l.signIn(l.kev.Login(l.kev.Addr()), "home", l.kev.Invite("root", true)); why != "" {
+		t.Fatal(why)
+	}
+	l.stop()
+	l.start()
+	if st := l.status(); st.Clusters[0].Folder != "~/infra/home" {
+		t.Fatalf("%+v", st)
+	}
 }
 
 func TestSignInRefusals(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,7 +21,8 @@ import (
 // What passes is what kvo and tools like it use a cluster for. The paths that
 // give out sign-ins are not among them: /renew signs a 30-day certificate for
 // whoever is signed in, /oidc/ gives tokens, and /enroll, /join, /agent and
-// /admin are for hosts and administrators.
+// /admin are for hosts and administrators. An administrator's sign-in passes
+// three requests of /admin more, and no others.
 
 var methods = map[string]bool{
 	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true,
@@ -30,13 +32,30 @@ var methods = map[string]bool{
 // streamProtocol is the one kvo upgrades to, for exec, ssh and files.
 const streamProtocol = "kevaso-exec"
 
+// disablePath is what kvoadm users disable NAME asks, with the names Kevaso
+// gives people.
+var disablePath = regexp.MustCompile(`^/admin/users/[a-z0-9]([-a-z0-9.@_]*[a-z0-9])?/disable$`)
+
 // passes reports whether a path inside a cluster may be asked.
-func passes(path string) bool {
+func (p Plugin) passes(method, path string) bool {
 	switch path {
 	case "/apis", "/auth/whoami", "/auth/can-i", "/healthz":
 		return true
 	}
-	return strings.HasPrefix(path, "/apis/")
+	if strings.HasPrefix(path, "/apis/") {
+		return true
+	}
+	if !p.Admin {
+		return false
+	}
+	// kvoadm users list, invite and disable.
+	switch method {
+	case http.MethodGet:
+		return path == "/admin/users"
+	case http.MethodPost:
+		return path == "/admin/invites" || disablePath.MatchString(path)
+	}
+	return false
 }
 
 // streams reports whether path is one of a silo's three streams.
@@ -96,8 +115,12 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/clusters/")
 	name, path, _ := strings.Cut(rest, "/")
 	path = "/" + path
-	if !ok || r.URL.RawPath != "" || !plain(r.URL.Path) || !passes(path) {
-		refuse(w, proxyRefused, "the vault does not pass on "+r.Method+" "+path+". Administration and certificates are not for this sign-in")
+	if !ok || r.URL.RawPath != "" || !plain(r.URL.Path) || !d.passes(r.Method, path) {
+		why := "Administration and certificates are not for this sign-in"
+		if d.Admin {
+			why = "Certificates, backups, keys and new machines do not go through it"
+		}
+		refuse(w, proxyRefused, "the vault does not pass on "+r.Method+" "+path+". "+why)
 		return
 	}
 	upgrade := r.Header.Get("Upgrade")
@@ -109,13 +132,20 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// either off ends this request too.
 	ctx, end := d.track(r.Context(), name)
 	defer end()
-	if !d.mac.isOn(ctx) {
+	off := func() {
 		refuse(w, proxyOff, d.Tool+" is switched off for vault "+d.vault+": switch it on in the vault's "+d.Tab+" tab")
+	}
+	if !d.mac.isOn(ctx) {
+		off()
 		return
 	}
 	c := d.cluster(name)
 	if c == nil {
 		refuse(w, proxyUnknown, "vault "+d.vault+" is not signed in to a cluster named "+name)
+		return
+	}
+	if d.Admin && !d.mac.covers(name, c.fingerprint()) {
+		off()
 		return
 	}
 	s, err := d.access(ctx, c, "")
@@ -219,6 +249,17 @@ func (d *daemon) cut(cluster string) {
 	defer d.mu.Unlock()
 	for l := range d.lives {
 		if cluster == "" || l.cluster == cluster {
+			l.cancel()
+		}
+	}
+}
+
+// cutUncovered ends the requests to clusters the switch is not on for.
+func (d *daemon) cutUncovered() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for l := range d.lives {
+		if c := d.clusters[l.cluster]; c == nil || !d.mac.covers(l.cluster, c.fingerprint()) {
 			l.cancel()
 		}
 	}

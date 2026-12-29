@@ -2,6 +2,7 @@ package kvod
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -223,9 +224,13 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite string) error {
 	if err := signIn(ctx, c.up, invite, &s); err != nil {
 		return err
 	}
-	err = whoAmI(ctx, c.up, &s)
-	if err == nil && s.Admin {
+	err = d.whoAmI(ctx, c.up, &s)
+	switch {
+	case err != nil:
+	case s.Admin && !d.Admin:
 		err = errAdmin
+	case !s.Admin && d.Admin:
+		err = errNotAdmin
 	}
 	if err != nil {
 		_ = revoke(ctx, c.up, s.Refresh)
@@ -234,6 +239,8 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite string) error {
 	if old != nil {
 		old.tokenMu.Lock()
 		defer old.tokenMu.Unlock()
+		was, _ := old.get()
+		s.Folder = was.Folder
 	}
 	if c.save(s) != nil {
 		_ = revoke(ctx, c.up, s.Refresh)
@@ -248,6 +255,29 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite string) error {
 		was, _ := old.get()
 		_ = revoke(ctx, old.up, was.Refresh)
 		old.up.close()
+	}
+	return nil
+}
+
+// maxFolder is the longest path of a cluster folder that is remembered.
+const maxFolder = 1 << 10
+
+// setFolder remembers the cluster folder on the computer that kvoadm uses with
+// this cluster, for the next time the switch goes on. It decides nothing.
+func (d *daemon) setFolder(name, folder string) error {
+	c := d.cluster(name)
+	if !d.Admin || c == nil || len(folder) > maxFolder {
+		return errors.New("the folder could not be saved")
+	}
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	now, _ := c.get()
+	if c.gone {
+		return errors.New("the folder could not be saved")
+	}
+	now.Folder = folder
+	if c.save(now) != nil {
+		return errDisk
 	}
 	return nil
 }
@@ -372,13 +402,21 @@ type clusterStatus struct {
 	Admin   bool     `json:"admin,omitempty"`
 	Ended   bool     `json:"ended,omitempty"`
 	Error   string   `json:"error,omitempty"`
+	// Kevaso Admin only: for the app, which compares the CA with the cluster
+	// folder's, and for the tab.
+	CA     string `json:"ca,omitempty"`
+	Folder string `json:"folder,omitempty"`
 }
 
 func (d *daemon) status() status {
 	st := status{Clusters: []clusterStatus{}}
 	for _, c := range d.all() {
 		s, fault := c.get()
-		st.Clusters = append(st.Clusters, clusterStatus{Name: s.Name, User: s.User, Servers: s.Servers, Admin: s.Admin, Ended: s.Refresh == "", Error: fault})
+		cs := clusterStatus{Name: s.Name, User: s.User, Servers: s.Servers, Admin: s.Admin, Ended: s.Refresh == "", Error: fault}
+		if d.Admin {
+			cs.CA, cs.Folder = c.fingerprint(), s.Folder
+		}
+		st.Clusters = append(st.Clusters, cs)
 	}
 	slices.SortFunc(st.Clusters, func(a, b clusterStatus) int { return strings.Compare(a.Name, b.Name) })
 	d.mu.Lock()
@@ -474,9 +512,11 @@ type rpcRequest struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Params struct {
-		On   *bool  `json:"on"`
-		Line string `json:"line"`
-		Name string `json:"name"`
+		On       *bool             `json:"on"`
+		Clusters map[string]string `json:"clusters"` // Kevaso Admin: name and CA of those the switch is on for
+		Line     string            `json:"line"`
+		Name     string            `json:"name"`
+		Folder   string            `json:"folder"`
 	} `json:"params"`
 }
 
@@ -509,22 +549,39 @@ func (d *daemon) handle(ctx context.Context, req rpcRequest) *rpcResponse {
 		d.forget()
 		out.Result = d.status()
 	case "signOut":
+		var off error
+		if d.Admin {
+			// The same cluster signed in to again is a new approval.
+			off = d.mac.drop(req.Params.Name)
+		}
 		d.signMu.Lock()
 		told, err := d.signOut(ctx, req.Params.Name)
 		d.signMu.Unlock()
-		if err != nil {
+		if err = cmp.Or(err, off); err != nil {
 			fail(err)
 			break
 		}
 		out.Result = map[string]bool{"told": told}
+	case "folder":
+		if err := d.setFolder(req.Params.Name, req.Params.Folder); err != nil {
+			fail(err)
+			break
+		}
+		out.Result = d.status()
 	case "macSwitch":
 		if req.Params.On == nil {
 			out.Error = &rpcError{codeInvalidParams, "on is required"}
 			break
 		}
-		err := d.mac.set(*req.Params.On)
+		if d.Admin && *req.Params.On && len(req.Params.Clusters) == 0 {
+			out.Error = &rpcError{codeInvalidParams, "clusters are required"}
+			break
+		}
+		err := d.mac.set(*req.Params.On, req.Params.Clusters)
 		if !*req.Params.On {
 			d.cut("")
+		} else if d.Admin {
+			d.cutUncovered()
 		}
 		if err != nil {
 			fail(err)
