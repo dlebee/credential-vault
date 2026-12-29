@@ -151,7 +151,7 @@ func (h *harness) seedAllPlugins() error {
 	if err := h.unlockVault("prod"); err != nil {
 		return err
 	}
-	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "wrangler", "ssh", "git", "kubernetes"}
+	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "wrangler", "ssh", "kevaso", "git", "kubernetes"}
 	for _, id := range order {
 		if err := h.installPlugin("prod", id, nil); err != nil {
 			return err
@@ -173,6 +173,9 @@ func (h *harness) seedAllPlugins() error {
 		return err
 	}
 	if err := h.makeSSHKey(); err != nil {
+		return err
+	}
+	if err := h.signInKevaso(); err != nil {
 		return err
 	}
 	return h.addLabCluster()
@@ -274,6 +277,37 @@ func (h *harness) makeSSHKey() error {
 		return fmt.Errorf("cv-uitest: ssh key: %w", err)
 	}
 	return nil
+}
+
+func (h *harness) signInKevaso() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	line, err := protocol.NewStringValue(h.Kevaso.Login(kevasoAddr))
+	if err != nil {
+		return err
+	}
+	name, err := protocol.NewStringValue("home")
+	if err != nil {
+		return err
+	}
+	if err := h.scriptApprove(1); err != nil { // its address
+		return err
+	}
+	h.Prompt.ScriptSecret(promptfake.Answer{Value: []byte(h.Kevaso.Invite("dev", false))})
+	if _, err := h.Engine.PluginEvent(ctx, "prod", "kevaso", protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-sign-in",
+		Values: map[string]protocol.UIValue{"kevaso-line": line, "kevaso-name": name}}); err != nil {
+		return fmt.Errorf("cv-uitest: kevaso sign-in: %w", err)
+	}
+	for ; ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
+		view, err := h.Engine.PluginView(ctx, "prod", "kevaso")
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(view), "Signed in as dev") {
+			return nil
+		}
+	}
+	return errors.New("cv-uitest: kevaso did not sign in")
 }
 
 func (h *harness) signInToken(plugin, clickID, token string) error {

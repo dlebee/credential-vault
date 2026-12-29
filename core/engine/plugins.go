@@ -240,6 +240,11 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 				return fmt.Errorf("engine: ssh's settings: %w", err)
 			}
 		}
+		if m.ID == kevasoPlugin && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.kevasoHookupDrop(vault); err != nil {
+				return fmt.Errorf("engine: kvo's contexts: %w", err)
+			}
+		}
 	}
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)

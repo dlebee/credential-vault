@@ -1,0 +1,105 @@
+# Kevaso plugin
+
+First-party plugin. Signs in to Kevaso clusters the way `kvo login` does, keeps the sign-ins in the vault, and lets the `kvo` on your computer use them. kvo itself is not in the vault.
+
+## Layout
+
+```
+plugins/kevaso/
+├── cvplugin.yaml
+├── Makefile
+├── wasm/        plugin.wasm (Go, wasip1, Extism ABI)
+├── kvod/        daemon
+└── dist/        release folder, gitignored
+```
+
+## Sign-in
+
+An administrator runs `kvo users invite NAME` and sends you two things: a `kvo login SERVER --ca sha256:…` line and a one-time code.
+
+1. Paste the line in the tab. The app asks for approval of the addresses in it.
+2. The app's own prompt takes the code and hands it to the daemon. The plugin on your computer (`plugin.wasm`) never sees it.
+3. The daemon gets the cluster's CA and takes it only when it is the one with that fingerprint. Then it signs in (authorization code with PKCE, as kvo does). There is no browser: kvo's sign-in page asks for the code and nothing else.
+
+From then on the daemon trusts that one CA for the cluster, over TLS 1.3, and nothing else: not the system's CAs, and no other cluster's. A vault can hold 32 clusters, each with up to 8 control planes.
+
+The tokens are in `CV_DATA_DIR/clusters/NAME.json` (0600) on the vault's disk, never in a view, a log or an audit field. An access token is good for minutes and is renewed when it is needed. Each renewal replaces both tokens.
+
+**Administrators.** An invite for a cluster administrator (the group `kevaso:cluster-admins`, or anyone who may create invites, join tokens or cluster role bindings) is not taken: the sign-in is ended at once and nothing is kept. When a plain user is made one later, the tab says so.
+
+**Sign out** ends the sign-in at the cluster, removes it from the vault, closes the address when no other cluster of the vault uses it, and takes the context away. When the cluster cannot be reached, the vault's copy goes anyway and the tab says that the cluster was not told. Removing the plugin does the same for every cluster.
+
+## Addresses
+
+A Kevaso cluster is often reached by an IP address, at home or in an office. No other plugin can have a rule for one. For this plugin, when it is the official one, the app takes exact IPv4 addresses with a port (`core/rules/address.go`). They are named in the approval like any host, and a connection to one must carry no other name. Loopback, link-local and multicast addresses are refused, and so is IPv6. A DNS name that leads to a private address is refused, as for every plugin: use the address.
+
+## kvo on the computer
+
+**Use these sign-ins for kvo in Terminal** (off by default, asks for approval) gives kvo a proxied context for each cluster. A proxied context has no credential, only the socket of a program that holds the sign-in (Kevaso's ADR 0016). They are in a file of their own, `~/.kevaso/config.d/credential-vault-VAULT-kevaso.yaml`, which kvo reads next to its config:
+
+```yaml
+contexts:
+    work/home:                                                  # vault/cluster
+        proxy:
+            socket: /Users/you/.cv/sockets/work/kevaso/kvo.sock # the vault's kvo channel
+            cluster: home
+```
+
+Choose one with `kvo ctx work/home`. Your own config is not touched, and the current context stays what it was. Several vaults can be on at once. The contexts follow the vault's clusters while the switch is on, which the approval says. Switching off, signing out of the last cluster, removing the plugin or removing the vault deletes the file (`core/engine/kevasohookup.go`).
+
+Whether the switch is on is the app's to say. Its record carries a MAC, so one that another program wrote reads as off, and the app itself tells the daemon: `plugin.wasm` cannot. Switching off reaches the daemon first, whatever happens to the files.
+
+The socket is in a folder that only your user can open. There is no port and no certificate: a port would be open to every account of the computer. What the daemon does with a request (`kvod/proxy.go`):
+
+| Request | Answer |
+|---|---|
+| `/clusters/NAME/apis…`, `…/auth/whoami`, `…/auth/can-i`, `…/healthz` | goes to that cluster with its access token |
+| any other path: `/renew` (signs a certificate for whoever is signed in), `/oidc/`, `/admin/`, `/enroll`, `/agent/` | `ProxyRefused`, not sent |
+| a path with dot steps, empty parts, backslashes or an encoded slash | `ProxyRefused`, not sent |
+| a method other than `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` | `ProxyRefused`, not sent |
+| an upgrade to `kevaso-exec` on a silo's `exec`, `ssh` or `files` | passed through as it is |
+| any other upgrade | `ProxyRefused`, not sent |
+| while the switch is off | `ProxyOff` |
+| a cluster this vault is not signed in to | `ProxyUnknownCluster` |
+| the sign-in has ended | `ProxySignedOut` |
+| the cluster cannot be reached, or its answer is refused | `ProxyUnreachable` |
+| while the vault is locked | `ProxyLocked`, from the app itself |
+
+The vault's own answers carry the reason in the header `Kevaso-Proxy-Answer` too, which is taken off whatever comes from a cluster. kvo prints the message that comes with these, for example "vault work is locked".
+
+The caller's `Authorization`, `Proxy-Authorization` and `Cookie` headers are dropped. A redirect from the cluster is refused. Watches and streams end when the switch goes off, on a sign-out, and when the vault locks.
+
+An answer that holds one of the vault's tokens does not reach the computer: in a header it is refused, and in a body the answer breaks off before the token. What looks like the start of any token waits for the bytes after it, whatever the vault's own tokens are, so how an answer arrives says nothing about them. A stream of exec, ssh or cp is not read.
+
+Limits:
+
+- It needs a kvo that knows proxied contexts: Kevaso v0.1.0-rc.30 or later. An older one does not see them.
+- kvo looks for `config.d` next to its config. With `KVO_CONFIG` set to a file somewhere else it does not see the vault's contexts.
+- `kvo users`, `kvo login` and `kvo plugin token` do not work with a proxied context, and neither does `kvoadm`: this sign-in is a plain user's.
+- macOS may ask once whether Credential Vault may find devices on your local network. The app needs that for a cluster there.
+- What your user may create passes, a token for a service account among it (`…/serviceaccounts/NAME/token`, good for up to 90 days). It works without the vault and stays after a sign-out (R21 in [docs/known-risks.md](../../docs/known-risks.md)).
+- While the app asks for the invite code, any program running as you could send one of its own first. The tab shows which user the vault is signed in as.
+- Any program running as you can use the contexts while the vault is open and the switch is on, as with git, kubectl, gh and az.
+
+## Daemon protocol (control)
+
+Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`. The invite code comes on the `secret` channel, and only after `prepare`.
+
+| Method | Result |
+|---|---|
+| `status` | `{clusters: [{name, user, servers, admin, ended, error}], busy, error}`; asks the clusters at most every 5 minutes |
+| `refresh` | status, then a `refreshDone` notification |
+| `prepare` | params `{line, name}`; `{name, servers}`. The next invite code is for this one; a `signInDone` notification follows |
+| `forget` | status; no invite code is waited for any more |
+| `signOut` | params `{name}`; `{told}`: whether the cluster could be told |
+| `macSwitch` | params `{on}`; from the app only |
+| `uninstall` | `{signedOut}` |
+
+## Tests
+
+```
+cd plugins/kevaso
+go test -race -tags fakes ./...
+```
+
+The cluster is `core/fakes/kevaso`. `CV_KVO=<path to a kvo with proxied contexts>` also runs the real kvo against it, here and in `itest/vm` `TestHostKvoThroughVault` through a real vault.

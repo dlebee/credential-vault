@@ -52,6 +52,11 @@ export class ControlAPI {
     await this.post("/__test/cloudflare/approve", {});
   }
 
+  /** An administrator's invite: the kvo login line and the one-time code. */
+  async kevasoInvite(): Promise<{ line: string; code: string }> {
+    return this.post("/__test/kevaso/invite", {});
+  }
+
   async approveEntra(): Promise<void> {
     await this.post("/__test/entra/approve", {});
   }

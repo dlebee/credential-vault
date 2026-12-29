@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -16,6 +17,7 @@ var (
 	errNotTLS      = errors.New("stream is not TLS")
 	errBadHello    = errors.New("TLS client hello is invalid")
 	errNoSNI       = errors.New("TLS client hello has no SNI")
+	errEmptySNI    = fmt.Errorf("%w", errNoSNI) // the extension is there, with no name in it
 	errSNIMismatch = errors.New("SNI does not match the host")
 	errHelloSize   = errors.New("TLS client hello is too large")
 	errECH         = errors.New("TLS client hello hides its server name (Encrypted Client Hello)")
@@ -116,12 +118,8 @@ func readHelloRecord(br *bufio.Reader, host string) ([]byte, error) {
 	if _, err := io.ReadFull(br, rec); err != nil {
 		return nil, err
 	}
-	sni, err := parseClientHello(rec)
-	if err != nil {
+	if err := checkServerName(rec, host); err != nil {
 		return nil, err
-	}
-	if !sniMatch(sni, host) {
-		return nil, errSNIMismatch
 	}
 	return rec, nil
 }
@@ -161,12 +159,8 @@ func readPlainClient(br *bufio.Reader, host string) (prefix, record []byte, err 
 				}
 			}
 			rec := append([]byte(nil), buf[:need]...)
-			sni, perr := parseClientHello(rec)
-			if perr != nil {
+			if perr := checkServerName(rec, host); perr != nil {
 				return nil, nil, perr
-			}
-			if !sniMatch(sni, host) {
-				return nil, nil, errSNIMismatch
 			}
 			if len(buf) > need {
 				rec = append(rec, buf[need:]...)
@@ -221,6 +215,24 @@ func looksTLS(hdr []byte) bool {
 	default:
 		return false
 	}
+}
+
+// checkServerName checks that a ClientHello is for host, the CONNECT host.
+// A client that connects to an IP address sends no server name, so for an
+// address the hello must carry none (or the address itself). A hello with an
+// empty server_name extension is refused for an address too.
+func checkServerName(rec []byte, host string) error {
+	sni, err := parseClientHello(rec)
+	if _, literal := parseLiteral(host); literal && err == errNoSNI {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !sniMatch(sni, host) {
+		return errSNIMismatch
+	}
+	return nil
 }
 
 // sniMatch compares an SNI name with the CONNECT host. The comparison is
@@ -336,7 +348,7 @@ func parseSNI(data []byte) (string, error) {
 		name = string(b)
 	}
 	if name == "" {
-		return "", errNoSNI
+		return "", errEmptySNI
 	}
 	return name, nil
 }

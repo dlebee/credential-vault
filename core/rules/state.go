@@ -210,12 +210,12 @@ func (st *fileState) decide(plugin, daemon, host string, port int) Decision {
 			}
 		}
 	}
-	if ipShape(host) {
+	if ipShape(host) && !exactAddress(host) {
 		return Decision{Allow: false, Reason: "IP addresses never match a name rule"}
 	}
 	matches := make([]storedRule, 0)
 	for _, r := range st.Rules {
-		if Match(r.Host, host, port) {
+		if r.matches(host, port) {
 			matches = append(matches, r)
 		}
 	}
@@ -239,6 +239,9 @@ func (st *fileState) decide(plugin, daemon, host string, port int) Decision {
 		if st.claimedByInstalled(r) {
 			return Decision{Allow: true, Rule: rulePtr(view), Reason: "allowed by " + r.Host}
 		}
+	}
+	if ipShape(host) {
+		return Decision{Allow: false, Reason: "IP addresses never match a name rule"}
 	}
 	return Decision{Allow: false, Reason: "no matching rule"}
 }
@@ -370,15 +373,17 @@ func (st *fileState) addAsked(plugin, host, why, via, howName string, at time.Ti
 
 // removePlugin drops the plugin record and its fixed and variable claims.
 // Asked claims stay, so a later install does not ask for those hosts again.
+// With forget those on addresses go: at a private address there can be
+// something else by then.
 // The returned hosts are the fixed and variable names that were dropped.
-func (st *fileState) removePlugin(plugin string) []string {
+func (st *fileState) removePlugin(plugin string, forget bool) []string {
 	delete(st.Plugins, plugin)
 	var dropped []string
 	for i := range st.Rules {
 		kept := make([]source, 0, len(st.Rules[i].Sources))
 		had := false
 		for _, src := range st.Rules[i].Sources {
-			if src.Plugin == plugin && (src.Kind == Fixed || src.Kind == Variable) {
+			if src.Plugin == plugin && (src.Kind == Fixed || src.Kind == Variable || forget && addressRule(st.Rules[i].Host)) {
 				had = true
 				continue
 			}
@@ -534,9 +539,12 @@ func (st *fileState) validate() error {
 		if r.Vault != st.Vault {
 			return fmt.Errorf("rule %s: vault is %s", r.Host, r.Vault)
 		}
-		canon, err := canonical(r.Host)
+		canon, err := canonicalRule(r.Host)
 		if err != nil {
 			return fmt.Errorf("rule %s: %w", r.Host, err)
+		}
+		if addressRule(r.Host) && !addressClaims(r) {
+			return fmt.Errorf("rule %s: %w", r.Host, ErrIP)
 		}
 		if canon != r.Host {
 			return fmt.Errorf("rule %s is not canonical", r.Host)

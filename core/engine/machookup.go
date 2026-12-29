@@ -43,6 +43,9 @@ import (
 //
 // ssh: the servers the person chose log in through the vault's agent, with a
 // config of the app's own that ~/.ssh/config includes (sshhookup.go).
+//
+// kevaso: the vault's clusters become contexts in kvo's own config, beside
+// the person's (kevasohookup.go).
 
 const (
 	hookupBegin = "# >>> credential-vault: git through your vaults (the app adds and removes this block)"
@@ -50,13 +53,16 @@ const (
 )
 
 // macHookupParams is the macHookup request: op get, on or off, and for
-// ssh sync.
+// ssh and kevaso sync.
 type macHookupParams struct {
 	Op string `json:"op"`
 	// Token is the placeholder wrangler sends (wrangler, op on).
 	Token string `json:"token,omitempty"`
 	// Hosts are the servers of the vault's keys (ssh, op on and sync).
 	Hosts []sshHost `json:"hosts,omitempty"`
+	// Clusters are the clusters the vault is signed in to (kevaso, op on
+	// and sync).
+	Clusters []string `json:"clusters,omitempty"`
 }
 
 // hookupHome is the home folder whose ~/.gitconfig is edited. Tests set HOME.
@@ -88,7 +94,7 @@ func (e *Engine) homeHookupState(path, include, home string) (state string, err 
 }
 
 func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
-	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli" && m.ID != "wrangler" && m.ID != sshPlugin) || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli" && m.ID != "wrangler" && m.ID != sshPlugin && m.ID != kevasoPlugin) || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
 	}
 	var p macHookupParams
@@ -121,6 +127,11 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		return e.sshMacHookup(vault, home, p, req,
 			func(reason string) error { return e.approveUse(ctx, vault, reason) },
 			func(w switchWord) (bool, error) { return e.tellSwitch(ctx, vault, sshPlugin, sshDaemon, w) })
+	}
+	if m.ID == kevasoPlugin {
+		return e.kevasoMacHookup(vault, home, p, req,
+			func(reason string) error { return e.approveUse(ctx, vault, reason) },
+			func(on bool) error { return e.kevasoTell(ctx, vault, on) })
 	}
 	path := filepath.Join(home, ".gitconfig")
 	include := filepath.Join(e.root, "exports", "git", "config")

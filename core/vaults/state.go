@@ -36,6 +36,19 @@ func vaultInstance(v storedVault) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// Instance names this creation of a vault, for a MAC that must not fit a
+// later vault of the same name.
+func (m *Manager) Instance(name string) (string, error) {
+	if m == nil {
+		return "", nil
+	}
+	v, err := loadVault(m.root, name)
+	if err != nil {
+		return "", err
+	}
+	return vaultInstance(v), nil
+}
+
 func windowData(v storedVault) []byte {
 	return statemac.Fields("v2", v.Name, v.UnlockFor.String(), vaultInstance(v))
 }

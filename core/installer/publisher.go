@@ -31,6 +31,7 @@ var reservedIDs = map[string]struct{}{
 	"linode":       {},
 	"wrangler":     {},
 	"ssh":          {},
+	"kevaso":       {},
 }
 
 type publisherFile struct {

@@ -57,7 +57,7 @@ Always refused, whatever the rules:
 
 RFC1918, CGNAT (`100.64.0.0/10`), and unique local (`fc00::/7`) are refused unless `Options.Private` is set on the rule that allowed the connection and that rule is an exact host. A wildcard rule never opens a private range.
 
-An IP literal is classified before the rules reason is used, so `127.0.0.1` is reported as a loopback address. Short, octal, and hex IPv4 forms are classified the same way. A public IP literal is still refused, because rules never match an IP.
+An IP literal is classified before the rules reason is used, so `127.0.0.1` is reported as a loopback address. Short, octal, and hex IPv4 forms are classified the same way. A public IP literal is still refused, because rules never match an IP. The one exception is an address that has a rule of its own (`core/rules/address.go`): it is dialed as it is, without a lookup, also when it is private, and the hello must have no server name or that address.
 
 ## Audit
 

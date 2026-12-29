@@ -182,6 +182,8 @@ type Engine struct {
 	sshMu        sync.Mutex // ssh's settings and the records of its switch
 	agentPipe    func(name, socket string, open bool) error
 	systemSSH    string
+	kevasoMu     sync.Mutex      // kvo's contexts and the records of its switch
+	kevasoOffs   map[string]bool // vaults it was switched off for since the app started
 	clock        vaults.Clock
 	sources      *toolsrc.Resolver
 

@@ -383,7 +383,7 @@ func (ins *Installer) swapRules(vault string, next *manifest.Manifest, vars map[
 		}
 		return nil
 	}
-	if err := ins.rules.RemovePlugin(vault, next.ID); err != nil {
+	if err := ins.rules.ReplacePlugin(vault, next.ID); err != nil {
 		return fmt.Errorf("installer: rules: %w", err)
 	}
 	if err := ins.rules.ApplyInstall(vault, next, vars); err != nil {
@@ -399,7 +399,7 @@ func (ins *Installer) swapRules(vault string, next *manifest.Manifest, vars map[
 }
 
 func (ins *Installer) undoRules(vault, id string, old *manifest.Manifest, oldVars map[string][]string) error {
-	if err := ins.rules.RemovePlugin(vault, id); err != nil && !errors.Is(err, rules.ErrNotInstalled) {
+	if err := ins.rules.ReplacePlugin(vault, id); err != nil && !errors.Is(err, rules.ErrNotInstalled) {
 		return err
 	}
 	if old != nil {

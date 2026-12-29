@@ -685,9 +685,11 @@ func (p *Proxy) decide(ctx context.Context, id Identity, host string, port int) 
 
 	// An IP literal is refused by the address policy before the rules
 	// reason, so a loopback target is reported as loopback even though
-	// rules also refuse IP addresses.
-	if ip, ok := parseLiteral(host); ok {
-		if _, why := screen([]net.IP{ip}, false); why != "" {
+	// rules also refuse IP addresses. Only a rule for that very address
+	// (rules.AskAddresses) allows one, and then it may be a private one.
+	ip, literal := parseLiteral(host)
+	if literal {
+		if _, why := screen([]net.IP{ip}, d.Allow); why != "" {
 			dec.reason = why
 			dec.ip = ip
 			return dec, nil
@@ -703,9 +705,12 @@ func (p *Proxy) decide(ctx context.Context, id Identity, host string, port int) 
 
 	opts := p.options(id.Vault, dec.rule)
 	dec.plain = opts.Plain
-	privateOK := opts.Private && exactHost(dec.rule, host)
+	privateOK := (opts.Private || literal) && exactHost(dec.rule, host)
 
-	ips, err := p.lookup(ctx, host)
+	ips := []net.IP{ip}
+	if !literal {
+		ips, err = p.lookup(ctx, host)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return dec, ctx.Err()
@@ -983,7 +988,8 @@ func (p *Proxy) stillAllowed(t *live) (bool, string, uint64) {
 	if t.plain && !opts.Plain {
 		return false, "non-TLS streams are not allowed", gen
 	}
-	privateOK := opts.Private && exactHost(rule, t.host)
+	_, literal := parseLiteral(t.host)
+	privateOK := (opts.Private || literal) && exactHost(rule, t.host)
 	if t.ip != nil {
 		if _, why := screen([]net.IP{t.ip}, privateOK); why != "" {
 			return false, why, gen

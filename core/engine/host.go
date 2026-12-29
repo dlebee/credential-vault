@@ -21,6 +21,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/vm"
+	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 	"github.com/dlebee/credential-vault/spec/wire"
@@ -220,7 +221,7 @@ func (e *Engine) hostDaemon(ctx context.Context, vault, plugin string, req proto
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
 	}
-	if plugin == sshPlugin && params.Call.Method == macSwitchCall {
+	if (plugin == sshPlugin || plugin == kevasoPlugin) && params.Call.Method == macSwitchCall {
 		// Only the app says this, after the person's approval (tellSwitch).
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "the switch is the app's")
 	}
@@ -788,7 +789,13 @@ func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req prot
 	if daemon == "" {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, "plugin has no daemon")
 	}
-	added, err := e.rules.AskMany(ctx, vault, plugin, daemon, params.Hosts, params.Reason, params.Via)
+	var added []string
+	var err error
+	if plugin == rules.AddressPlugin && e.officialRun(e.plugin(vault, plugin)) {
+		added, err = e.rules.AskAddresses(ctx, vault, daemon, params.Hosts, params.Reason)
+	} else {
+		added, err = e.rules.AskMany(ctx, vault, plugin, daemon, params.Hosts, params.Reason, params.Via)
+	}
 	if err == nil || len(added) > 0 {
 		e.bump(vault)
 		_ = e.egress.Recheck(vault)

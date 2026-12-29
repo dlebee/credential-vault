@@ -17,6 +17,7 @@ import (
 	"github.com/dlebee/credential-vault/core/engine"
 	biofake "github.com/dlebee/credential-vault/core/fakes/biometric"
 	inetfake "github.com/dlebee/credential-vault/core/fakes/internet"
+	"github.com/dlebee/credential-vault/core/fakes/kevaso"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	fakereleases "github.com/dlebee/credential-vault/core/fakes/releases"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
@@ -50,6 +51,7 @@ type harness struct {
 	Sealer   *sealfake.Enclave
 	Hyper    *vmfake.Hypervisor
 	Inet     *inetfake.Internet
+	Kevaso   *kevaso.Server // the cluster at kevasoAddr
 	Clock    *fakeClock
 	Tools    *toolServers
 	Releases *fakereleases.Server
@@ -208,6 +210,16 @@ func openHarness(opt harnessOpts) (*harness, error) {
 		return nil, fmt.Errorf("cv-uitest: fake internet: %w", err)
 	}
 	h.Inet = inet
+	var kev *kevaso.Server
+	if meta.Kevaso != nil {
+		kev, err = kevaso.Resume(*meta.Kevaso) // the cluster its vaults are signed in to
+	} else {
+		kev, err = kevaso.Start(kevasoHost)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cv-uitest: fake kevaso: %w", err)
+	}
+	h.Kevaso = kev
 	h.Clock = newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
 
 	caFile := filepath.Join(root, "fake-ca.pem")
@@ -367,7 +379,13 @@ users:
 `, base64.StdEncoding.EncodeToString(ca), host, token)
 }
 
+// kevasoAddr is where the fake Kevaso cluster is, on a home network.
+const kevasoHost, kevasoAddr = "192.168.7.20", "192.168.7.20:6443"
+
 func (h *harness) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	if address == kevasoAddr {
+		return (&net.Dialer{}).DialContext(ctx, network, h.Kevaso.Addr())
+	}
 	host, ok := egress.DialHost(ctx)
 	if !ok {
 		return nil, fmt.Errorf("missing dial host for %s", address)
@@ -430,6 +448,11 @@ func (h *harness) Close() error {
 	}
 	if h.Inet != nil {
 		if err := h.Inet.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if h.Kevaso != nil {
+		if err := h.Kevaso.Close(); err != nil && first == nil {
 			first = err
 		}
 	}
