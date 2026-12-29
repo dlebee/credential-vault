@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/dlebee/credential-vault/apps/windows/link"
+	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/core/winsec"
 )
 
@@ -92,6 +93,15 @@ func TestSSHHookupWithWindowsOpenSSH(t *testing.T) {
 	r.write("Host one ONE other\r\n\tHostName " + host + "\r\n\tPort " + port + "\r\n\tUser me\r\n\tStrictHostKeyChecking no\r\n\tUserKnownHostsFile " +
 		filepath.ToSlash(filepath.Join(r.home, "known_hosts")) + "\r\n")
 	before := r.read(r.config())
+	icacls := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("icacls", args...).CombinedOutput(); err != nil {
+			t.Fatalf("icacls %v: %v %s", args, err, out)
+		}
+	}
+	// The folder lets others in, the person's config does not.
+	icacls(filepath.Dir(r.config()), "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+	icacls(r.config(), "/inheritance:r", "/grant:r", "*"+me.User.Sid.String()+":(F)")
 	login := func(name string) (string, time.Duration, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -110,6 +120,34 @@ func TestSSHHookupWithWindowsOpenSSH(t *testing.T) {
 	if out, _, err := login("other"); err == nil {
 		t.Fatalf("a server that was not chosen: %s", out)
 	}
+
+	// An update of the app: the files are as an earlier build left them, open
+	// to whoever the folder lets in, and the switch is on.
+	ours, asked := r.e.sshDir(r.home), len(r.asks)
+	icacls(ours, "/reset", "/T")
+	_ = pipe.Close()
+	pipe = nil
+	keys2 := statemac.New()
+	if err := keys2.SetMaster([]byte("0123456789abcdef0123456789abcdef")); err != nil {
+		t.Fatal(err)
+	}
+	r.e = &Engine{root: short, keys: keys2, home: r.e.home, agentPipe: r.e.agentPipe}
+	if out, _, err := login("one"); err == nil || !strings.Contains(out, "ermissions") {
+		t.Fatalf("ssh takes a config that others can change: this tests nothing: %v: %s", err, out)
+	}
+	r.want(r.call("work", "sync", sshHost{"one", "key", sshPublic(mine)}), `"state":"on"`) // the first unlock
+	if len(r.asks) != asked {
+		t.Fatalf("the update asked again: %v", r.asks[asked:])
+	}
+	for _, f := range files(ours) {
+		if err := winsec.CheckPrivate(filepath.Join(ours, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, _, err := login("one"); err != nil || !strings.Contains(out, "you said hello") {
+		t.Fatalf("after the update: %v: %s", err, out)
+	}
+
 	_ = ln.Close() // the vault is locked
 	if out, took, err := login("one"); err == nil || took > 10*time.Second {
 		t.Fatalf("locked: %v after %s: %s", err, took, out)
