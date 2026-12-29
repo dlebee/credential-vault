@@ -39,6 +39,17 @@ An approval means meeting the unlock rule now: each method releases its share, a
 
 **Approvals are checked on the Mac only.** The agent in the vault does not check them: it acts on what the app sends it. So an approval protects against other programs asking the app for something; it does not protect against code that runs as the app, or root, while a vault is open ([known-risks R1](known-risks.md)).
 
+## Integrations: secrets from 1Password
+
+An **integration** connects the app to another program on the Mac. You turn it on once, in Settings → Integrations; everything is off until then. An integration can bring a **bridge**, which carries one kind of thing. 1Password brings a bridge for secrets. A plugin knows nothing of either: it asks the app for a secret as before (`askSecret`).
+
+1. The plugin asks; the app draws its secret prompt. Paste the token, or the item's secret reference from 1Password (`op://vault/item/field`; for an SSH key also with `?ssh-format=openssh`).
+2. For a reference the app asks for one approval that names the field, the item, the 1Password vault (and the account, when one is set), the plugin and the vault.
+3. The app runs 1Password's `op read` for that one reference (`core/onepassword`). 1Password asks too, in its own window, for the whole account.
+4. The value goes to the plugin's daemon in the vault, the way a pasted one does. The plugin's WASM hears only "delivered", "cancelled" or that it failed. The reference is not kept.
+
+1Password ties what you allow `op` to the terminal session it runs in. So each `op` gets a session and a terminal of its own, which end with the read. It starts only when its code signature is 1Password's, with none of the app's `OP_` environment variables. The app keeps no 1Password sign-in and never lists items. macOS only for now.
+
 ## Per-vault limits
 
 Each vault has its own Secure Enclave keys, disk and window. A stopped vault costs only disk space. A running one costs a few hundred MB to 2 GB of RAM, depending on what it holds.

@@ -222,3 +222,14 @@ What's left:
 
 - **What:** while its vault is open, a plugin can open the throwaway browser on any https page, without a click of yours. The page can look like a provider's sign-in page. The box has its own network, not the vault's rules.
 - **Narrowed by:** the window's title is the app's: it names the plugin with its id and the host the box was opened at. The bar inside also shows the host of the current page, but a page can cover the bar. The title names where the box was opened, not where the page is now: after a redirect it still names the first host, over a page of another one. Check the host before you type a password, and do not take the title's host for the page's when the sign-in sent you on.
+
+## R23: 1Password's own question covers the whole account
+
+- **What:** with the 1Password integration on, 1Password asks before `op` may read. What you allow there is every item `op` can reach in that account, for that terminal session, not the one item. The app's own approval, just before, is the one that names the item.
+- **Narrowed by:** each read is one `op` process with a session and terminal of its own, which end with it, so the approval serves no later `op` (1Password's documentation says so, and in a test on one Mac it asked for each of two reads in a row); the app reads only the reference you approved; `op`'s code signature is checked before it starts.
+- **What's left:**
+  - While that `op` runs (at most 2 minutes), a program running as you that manages to attach to its terminal session might use the same approval. This is 1Password's boundary; we did not test it.
+  - `op`'s file can be swapped between the signature check and its start by a program that may write there. By its documentation 1Password checks the tool that connects to it as well, so the swapped one gets no secret. It would see the reference, and could hand the plugin a value of its own, such as someone else's token.
+  - Any program running as you can turn the integration on, or name another of your accounts, in the app's settings file. That reads nothing: a read needs a reference typed in the app's prompt and your approval, which names the account when one is set.
+  - The reference (the names, not the value) is an argument of `op`. Every user of this Mac can see it with `ps` while `op` runs.
+  - The names in the approval are the ones in the reference. When two items have the same name, 1Password decides which one is meant, or refuses.

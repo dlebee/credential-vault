@@ -41,6 +41,9 @@ type Request struct {
 	Reason string
 	// Label is the field name shown above the input, such as "token".
 	Label string
+	// Hint is the app's own line shown in the empty field, or "" for none.
+	// A prompter without a place for it leaves it out.
+	Hint string
 }
 
 // Validate reports whether the request can be shown.
@@ -56,6 +59,11 @@ func (r Request) Validate() error {
 	}
 	if err := checkField(r.Label, "label"); err != nil {
 		return err
+	}
+	if r.Hint != "" {
+		if err := checkField(r.Hint, "hint"); err != nil {
+			return err
+		}
 	}
 	return nil
 }

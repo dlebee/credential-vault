@@ -32,6 +32,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/ports/secretbridge"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/vaults"
 	vmagent "github.com/dlebee/credential-vault/guest/agent"
@@ -339,6 +340,7 @@ type engineHarness struct {
 	start  func()
 	pipe   func(name, socket string, open bool) error // Windows, for start
 	ssh    string                                     // the same
+	refs   secretbridge.Bridge                        // a password manager, for start
 	disks  string                                     // each vault's disk outlives a lock
 }
 
@@ -449,17 +451,18 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	h.start = func() {
 		t.Helper()
 		eng, err := engine.New(engine.Config{
-			Root:        root,
-			Approver:    bio,
-			Sealer:      enc,
-			Hypervisor:  hyper,
-			Prompt:      pr,
-			DialContext: h.dial,
-			AgentPipe:   h.pipe,
-			SystemSSH:   h.ssh,
-			Resolver:    pubDNS{},
-			Arch:        runtime.GOARCH,
-			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
+			Root:         root,
+			Approver:     bio,
+			Sealer:       enc,
+			Hypervisor:   hyper,
+			Prompt:       pr,
+			DialContext:  h.dial,
+			AgentPipe:    h.pipe,
+			SystemSSH:    h.ssh,
+			SecretBridge: h.refs,
+			Resolver:     pubDNS{},
+			Arch:         runtime.GOARCH,
+			Sources:      &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
 			DaemonFile: func(plugin, daemonName, installed string) (string, error) {
 				if plugin == "ssh" && daemonName == "agent" {
 					return daemon, nil

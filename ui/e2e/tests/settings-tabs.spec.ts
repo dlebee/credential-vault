@@ -25,6 +25,14 @@ test("general settings tabs", async ({ page }) => {
   await expect(page.getByText("Pair a new app", { exact: true })).toBeVisible();
   await shot(page, "settings-paired-apps");
 
+  await clickTab(page, "Integrations");
+  const onePassword = page.getByRole("switch", { name: "Give secrets to plugins from 1Password", exact: true });
+  await expect(onePassword).toHaveAttribute("aria-checked", "false");
+  await onePassword.click();
+  await expect(onePassword).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByLabel("1Password account", { exact: true })).toBeVisible();
+  await shot(page, "settings-integrations");
+
   await clickTab(page, "Recovery");
   await expect(page.getByText("Every vault shares one sign-in, backed by one recovery code. The ways to open them are on Unlock methods.", { exact: true })).toBeVisible();
   await shot(page, "settings-recovery");

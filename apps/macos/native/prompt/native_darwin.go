@@ -6,7 +6,7 @@ package prompt
 #cgo LDFLAGS: -L${SRCDIR} -lcvprompt -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -framework Foundation -framework AppKit -framework Carbon
 #include <stdint.h>
 #include <stdlib.h>
-int cv_prompt_ask_secret(const char *vault, const char *plugin, const char *reason, const char *label, int64_t token, uint8_t **out, long *outLen, char **err);
+int cv_prompt_ask_secret(const char *vault, const char *plugin, const char *reason, const char *label, const char *hint, int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_show_recovery(const char *code, int64_t token, char **err);
 int cv_prompt_ask_recovery(int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, const char *skipLabel, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
@@ -42,17 +42,19 @@ func (nativeUI) askSecret(ctx context.Context, req port.Request) ([]byte, error)
 	cplugin := C.CString(req.Plugin)
 	creason := C.CString(req.Reason)
 	clabel := C.CString(req.Label)
+	chint := C.CString(req.Hint)
 	defer C.free(unsafe.Pointer(cvault))
 	defer C.free(unsafe.Pointer(cplugin))
 	defer C.free(unsafe.Pointer(creason))
 	defer C.free(unsafe.Pointer(clabel))
+	defer C.free(unsafe.Pointer(chint))
 
 	token := nextToken.Add(1)
 	stop := withdrawOnDone(ctx, token)
 	var out *C.uint8_t
 	var outLen C.long
 	var cerr *C.char
-	rc := C.cv_prompt_ask_secret(cvault, cplugin, creason, clabel, C.int64_t(token), &out, &outLen, &cerr)
+	rc := C.cv_prompt_ask_secret(cvault, cplugin, creason, clabel, chint, C.int64_t(token), &out, &outLen, &cerr)
 	stop()
 	detail := takeErr(cerr)
 	return finishBytes(ctx, rc, out, outLen, detail)

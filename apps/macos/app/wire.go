@@ -29,6 +29,7 @@ import (
 	"github.com/dlebee/credential-vault/core/bridge"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/mcp"
+	"github.com/dlebee/credential-vault/core/onepassword"
 	sealerport "github.com/dlebee/credential-vault/core/ports/sealer"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 )
@@ -164,6 +165,13 @@ func Start(root string, lay BundleLayout) (*App, error) {
 		Sources:      &toolsrc.Resolver{},
 		Prompt:       pr,
 		LoginBox:     box,
+		SecretBridge: onepassword.New(func() onepassword.Settings {
+			st, err := settings.Get()
+			if err != nil {
+				return onepassword.Settings{}
+			}
+			return onepassword.Settings(st.Integrations.OnePassword)
+		}),
 		DialContext:  (&net.Dialer{}).DialContext,
 		Resolver:     net.DefaultResolver,
 		Helper:       helper,

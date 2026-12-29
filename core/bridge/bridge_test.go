@@ -1,14 +1,18 @@
 package bridge_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/bridge"
 	"github.com/dlebee/credential-vault/core/engine"
+	"github.com/dlebee/credential-vault/core/onepassword"
 )
 
 func startBridge(t *testing.T, core bridge.Core) (*bridge.Bridge, *bridge.Memory) {
@@ -192,6 +196,56 @@ func TestStubListCreateAndSettings(t *testing.T) {
 	}
 	if _, ok := got["result"].(map[string]any)["lockOnQuit"]; ok {
 		t.Fatal("lockOnQuit still in settings.general")
+	}
+}
+
+// A bad account written into the file turns 1Password off, and nothing else.
+func TestABadAccountInTheSettingsFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "settings.json")
+	f, err := bridge.OpenFileSettings(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := f.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Buddy.Size = "slim"
+	s.Integrations.OnePassword = bridge.OnePasswordSettings{On: true, Account: "my-team.1password.com"}
+	if err := f.Put(s); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Replace(b, []byte("my-team.1password.com"), []byte("--help"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.Get()
+	if err != nil || got.Integrations.OnePassword.On || got.Buddy.Size != "slim" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+func TestIntegrationSettings(t *testing.T) {
+	_, mem := startBridge(t, newStub())
+	on := func(id string) any {
+		got := call(t, mem, id, "settings.get", `{}`)
+		in := got["result"].(map[string]any)["integrations"].(map[string]any)
+		return in["onePassword"].(map[string]any)["on"]
+	}
+	if on("i1") != false {
+		t.Fatal("1Password is on by default")
+	}
+	got := call(t, mem, "i2", "settings.integrations", `{"onePassword":{"on":true,"account":"--help"}}`)
+	if got["ok"] != false || on("i3") != false {
+		t.Fatalf("a bad account was saved: %v", got)
+	}
+	got = call(t, mem, "i4", "settings.integrations", `{"onePassword":{"on":true,"account":"my-team.1password.com"}}`)
+	if got["ok"] != onepassword.Supported || on("i5") != onepassword.Supported {
+		t.Fatalf("settings.integrations %v", got)
 	}
 }
 

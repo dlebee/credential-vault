@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/onepassword"
 	"github.com/dlebee/credential-vault/core/statemac"
 )
 
@@ -17,6 +18,24 @@ type Settings struct {
 	General GeneralSettings `json:"general"`
 	Buddy   BuddySettings   `json:"buddy"`
 	Catalog CatalogSettings `json:"catalog"`
+	// Integrations connect the app to other programs on this computer.
+	Integrations IntegrationSettings `json:"integrations"`
+}
+
+// IntegrationSettings matches the Integrations settings screen. Everything
+// is off until the person turns it on.
+type IntegrationSettings struct {
+	OnePassword OnePasswordSettings `json:"onePassword"`
+}
+
+// OnePasswordSettings is the 1Password integration. The file carries no MAC
+// for it: turning it on reads nothing. Each read still needs a reference
+// given in the app's own prompt and an approval that names the item.
+type OnePasswordSettings struct {
+	On bool `json:"on"`
+	// Account is the sign-in address or ID to read from, or "" for the
+	// only one.
+	Account string `json:"account"`
 }
 
 // GeneralSettings matches the General settings screen.
@@ -276,6 +295,11 @@ func (f *FileSettings) Get() (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	if !onepassword.ValidAccount(s.Integrations.OnePassword.Account) {
+		// Only a hand-made edit gets here: 1Password is off then, and the
+		// other settings still count.
+		s.Integrations.OnePassword = OnePasswordSettings{}
+	}
 	if err := validateSettings(s); err != nil {
 		return Settings{}, err
 	}
@@ -367,6 +391,9 @@ func validateSettings(s Settings) error {
 	case "ask", "quiet":
 	default:
 		return errf("invalid install updates")
+	}
+	if !onepassword.ValidAccount(s.Integrations.OnePassword.Account) {
+		return errf("that is not a 1Password sign-in address, such as my-team.1password.com")
 	}
 	return nil
 }

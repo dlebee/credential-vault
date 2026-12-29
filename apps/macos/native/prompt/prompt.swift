@@ -580,7 +580,7 @@ private final class SecretPanel: NSPanel, NSWindowDelegate {
     private var secure = SecureInput()
     private var themeSheet: ThemeSheet?
 
-    init(vault: String, plugin: String, reason: String, fieldLabel: String) {
+    init(vault: String, plugin: String, reason: String, fieldLabel: String, hint: String = "") {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 480, height: 300), styleMask: themeStyle, backing: .buffered, defer: false)
         themePanel(self, title: "\(plugin) wants a \(fieldLabel)")
         delegate = self
@@ -590,7 +590,7 @@ private final class SecretPanel: NSPanel, NSWindowDelegate {
         s.text(reason, after: 16)
         s.label(fieldLabel)
         field.setAccessibilityLabel(fieldLabel)
-        s.field(field)
+        s.field(field, placeholder: hint)
         s.footer([
             ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel)),
             ThemeButton("Save to \(vault)", .primary, target: self, action: #selector(onSave)),
@@ -1164,6 +1164,8 @@ public func cv_prompt_snapshot(
             p.field.stringValue = "0000000000000000"
             clear = { p.field.stringValue = "" }
             panel = p
+        case "secret-hint":
+            panel = SecretPanel(vault: "prod", plugin: "Linode", reason: "Linode needs an API token.", fieldLabel: "API token", hint: "Paste it, or a 1Password secret reference")
         case "pin-8", "pin-2", "pin-0":
             let retries: Int32 = kindS == "pin-8" ? 8 : kindS == "pin-2" ? 2 : 0
             let p = PinPanel(reason: "Credential Vault needs it to use your security key.", retries: retries)
@@ -1225,6 +1227,7 @@ public func cv_prompt_ask_secret(
     _ plugin: UnsafePointer<CChar>,
     _ reason: UnsafePointer<CChar>,
     _ label: UnsafePointer<CChar>,
+    _ hint: UnsafePointer<CChar>,
     _ token: Int64,
     _ out: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>,
     _ outLen: UnsafeMutablePointer<Int>,
@@ -1234,9 +1237,10 @@ public func cv_prompt_ask_secret(
     let pluginS = String(cString: plugin)
     let reasonS = String(cString: reason)
     let labelS = String(cString: label)
+    let hintS = String(cString: hint)
     var rc: Int32 = 1
     onMain {
-        let panel = SecretPanel(vault: vaultS, plugin: pluginS, reason: reasonS, fieldLabel: labelS)
+        let panel = SecretPanel(vault: vaultS, plugin: pluginS, reason: reasonS, fieldLabel: labelS, hint: hintS)
         guard register(token, panel) else {
             rc = 3
             err.pointee = cstr("withdrawn")

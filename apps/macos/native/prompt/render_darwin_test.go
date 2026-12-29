@@ -37,6 +37,7 @@ var windows = []struct {
 	width float64
 }{
 	{"secret", 480},
+	{"secret-hint", 480},
 	{"pin-8", 440},
 	{"pin-2", 440},
 	{"pin-0", 440},

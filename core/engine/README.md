@@ -68,7 +68,7 @@ e.ApprovalDone("prod")
 | `export` | The engine filters Kubernetes and Git bodies, then `exports.Put` writes the per-vault file. Shared merge runs after plugin.wasm returns from the outer call, serialized per plugin, and the merge result is filtered the same way. A refused body is not written. The vault audit log records `export.refuse`. |
 | `askHost` | `rules.Ask` (Touch ID), then `egress.Recheck`. The grant applies to the asking plugin as a whole, so every daemon of that plugin may use the host. |
 | `addTool` | optional tool of that plugin, Touch ID, resolve the lock, fetch into a private temp dir, guest push, then installer record and audit |
-| `askSecret` | native prompt; the typed bytes go to a new channel pipe; plugin.wasm only sees `delivered` or `cancelled`. Delivered and cancelled are audited. |
+| `askSecret` | native prompt; the typed bytes go to a new channel pipe; plugin.wasm only sees `delivered` or `cancelled`. Delivered and cancelled are audited. With `Config.SecretBridge` on, a password manager's reference typed there is approved by name and read by the bridge (`bridgesecret.go`); the entry then has `from`, and a read that fails is `askSecret.failed`. |
 | `store` | per-vault, per-plugin JSON file, size-capped |
 | `audit` / `log` | the vault audit log and a bounded log ring |
 
@@ -110,7 +110,7 @@ e.ApprovalDone("prod")
 - The engine reconstructs `<root>/plugins/<vault>/<id>/<version>/` from the installer record. The installer does not export that path.
 - askSecret params are `{daemon, channel, reason, label}`. `spec/protocol` has no type yet; a well-formed envelope is enough.
 - askSecret delivery: the engine writes a 4-byte big-endian length and then the secret bytes on the channel pipe. The daemon reads exactly those bytes, writes `ok\n`, and closes. The engine returns `delivered` only after that ack. The value buffer from the prompt is zeroed after the write.
-- askSecret audits `askSecret.delivered` and `askSecret.cancelled` with vault, plugin, daemon, channel, and label. The value and its length are not fields. Tests set `CV_HELLO_TEST_SECRET_OUT` so hellod writes the received bytes to a file the test reads; plugin.wasm only ever sees `delivered` or `cancelled`.
+- askSecret audits `askSecret.delivered` and `askSecret.cancelled` with vault, plugin, daemon, channel, and label; for a secret from a password manager also `from` (its name, not the item's), and `askSecret.failed` when the read failed. The value and its length are not fields. Tests set `CV_HELLO_TEST_SECRET_OUT` so hellod writes the received bytes to a file the test reads; plugin.wasm only ever sees `delivered` or `cancelled`.
 - `waitAgent` retries until the guest answers. A 30s timeout is only a failure guard.
 - Tests build Hello with its Makefile and install from that folder. The fake VM runs the real agent and supervisor in-process. hellod is built for the host OS with `-tags fakes` so the secret sink exists only in tests.
 - Daemon notifications become `ui` `notify` and a plugin view event. Shared export merge waits until plugin.wasm returns, because wasmhost refuses re-entry.

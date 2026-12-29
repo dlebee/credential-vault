@@ -612,6 +612,7 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 		Plugin: pluginLabel(m.Name, plugin),
 		Reason: params.Reason,
 		Label:  params.Label,
+		Hint:   e.bridgeHint(),
 	})
 	timedOut := askCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 	cancelAsk()
@@ -620,6 +621,15 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 			_ = e.auditSecret(vault, plugin, params.Daemon, params.Channel, params.Label, "cancelled")
 			return marshalResp(req.ID, map[string]string{"result": "cancelled"}, 0, "")
 		}
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	value, via, err := e.throughBridge(ctx, vault, pluginLabel(m.Name, plugin), value)
+	if err != nil {
+		if errors.Is(err, errNotApproved) {
+			_ = e.auditSecretVia(vault, plugin, params.Daemon, params.Channel, params.Label, via, "cancelled")
+			return marshalResp(req.ID, map[string]string{"result": "cancelled"}, 0, "")
+		}
+		_ = e.auditSecretVia(vault, plugin, params.Daemon, params.Channel, params.Label, via, "failed")
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	defer wipe(value)
@@ -636,7 +646,7 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 	if err := writeSecret(ctx, sess.machine, plugin, params.Daemon, params.Channel, value); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
-	e.auditDelivered(vault, plugin, params.Daemon, params.Channel, params.Label, "delivered")
+	e.auditDelivered(vault, plugin, params.Daemon, params.Channel, params.Label, via, "delivered")
 	return marshalResp(req.ID, map[string]string{"result": "delivered"}, 0, "")
 }
 
@@ -658,13 +668,27 @@ func (e *Engine) askDaemon(vault, plugin string) string {
 // auditDelivered records a secret that reached its daemon. When the entry
 // cannot be written (the log failed after the last check), the app's own
 // log says so: the delivery cannot be taken back.
-func (e *Engine) auditDelivered(vault, plugin, daemon, channel, label, result string) {
-	if err := e.auditSecret(vault, plugin, daemon, channel, label, result); err != nil {
+func (e *Engine) auditDelivered(vault, plugin, daemon, channel, label, via, result string) {
+	if err := e.auditSecretVia(vault, plugin, daemon, channel, label, via, result); err != nil {
 		e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "a secret was delivered to " + daemon + " but the activity log could not record it: " + err.Error()})
 	}
 }
 
 func (e *Engine) auditSecret(vault, plugin, daemon, channel, label, result string) error {
+	return e.auditSecretVia(vault, plugin, daemon, channel, label, "", result)
+}
+
+// auditSecretVia also records the password manager the secret came through.
+// The item's name is not recorded: the log is readable while locked.
+func (e *Engine) auditSecretVia(vault, plugin, daemon, channel, label, via, result string) error {
+	fields := map[string]string{
+		"daemon":  daemon,
+		"channel": channel,
+		"label":   label,
+	}
+	if via != "" {
+		fields["from"] = via
+	}
 	log, err := e.logFor(vault)
 	if err != nil {
 		return err
@@ -673,11 +697,7 @@ func (e *Engine) auditSecret(vault, plugin, daemon, channel, label, result strin
 		Vault:  vault,
 		Plugin: plugin,
 		Kind:   "askSecret." + result,
-		Fields: map[string]string{
-			"daemon":  daemon,
-			"channel": channel,
-			"label":   label,
-		},
+		Fields: fields,
 	})
 	return err
 }

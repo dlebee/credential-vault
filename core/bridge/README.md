@@ -74,6 +74,7 @@ App → UI, push:
 | `settings.get` | settings store | `{}` |
 | `settings.general` | settings store | `lockOnSleep`, `startAtLogin`, `menuBar`, `appearance`, `maxUnlock` |
 | `settings.buddy` | settings store | buddy fields |
+| `settings.integrations` | settings store | `onePassword`: `on`, `account` (sign-in address or ID, may be empty). On is refused where the app cannot read from 1Password |
 | `settings.catalog` | settings store | update and developer-folder fields |
 | `mcp.state` | `core/mcp` pairings | `{}`; result `{enabled, showVaultNames, apps:[{name, created, lastUsed}]}` |
 | `mcp.setEnabled` | `Pairings.SetEnabled` | `enabled` (turning on asks Touch ID) |
