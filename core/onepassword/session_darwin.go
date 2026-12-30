@@ -24,10 +24,10 @@ const sessionRuns = 4
 // behind can write into the next one's. op gets none of the others.
 //
 // Its input ends and its terminal hangs up when the app is gone, however that
-// happened. It then kills its whole group, also what ignores a hang-up. op
-// runs in the background only because a trap waits for a foreground program.
+// happened, and writing a status may fail first. It then kills its whole
+// group, also what ignores a hang-up. op runs in the background only because a trap waits for a foreground program.
 const holder = `IFS=
-trap 'kill -9 0' HUP
+trap 'kill -9 0' HUP PIPE
 while :; do
 	set --
 	while :; do

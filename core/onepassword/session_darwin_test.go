@@ -26,7 +26,7 @@ func TestSession(t *testing.T) {
 		return string(b), err
 	}
 	const where = `ps -o tty=,pgid= -p $$; `
-	first, err := run(where + `(trap '' HUP; sleep 0.6; echo LATE; sleep 30) & echo $! >/dev/null; exit 0`)
+	first, err := run(where + `(trap '' HUP; sleep 0.6; echo LATE; sleep 1; echo LATE; sleep 30) & echo $! >/dev/null; exit 0`)
 	if err != nil || strings.Contains(first, "LATE") && !strings.HasSuffix(first, "LATE\n") {
 		t.Fatalf("%q, %v", first, err)
 	}
@@ -53,6 +53,28 @@ func TestSession(t *testing.T) {
 	if got := s.cmd.Process.Pid; !strings.Contains(first, fmt.Sprint(got)) {
 		t.Errorf("the group is not the holder's, %d: %q", got, first)
 	}
+}
+
+// The app can go just as a run ends, when the holder's own answer fails before
+// the terminal hangs up. What the run left is gone then too.
+func TestSessionEndsWhenItsAnswerFails(t *testing.T) {
+	s, err := startSession(context.Background(), opEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	pid := filepath.Join(t.TempDir(), "pid")
+	s.status.Close()
+	left := script(t, `trap '' HUP; (sleep 30) >/dev/null & echo $! > `+pid+`.new; mv `+pid+`.new `+pid)
+	if _, err := s.requests.WriteString(left + "\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(pid); err == nil && exec.Command("/bin/kill", "-0", strings.TrimSpace(string(b))).Run() != nil {
+			return
+		}
+	}
+	t.Fatal("what the run left is still there")
 }
 
 func TestSessionRefusesArguments(t *testing.T) {
