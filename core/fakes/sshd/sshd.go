@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // ErrMissing means this computer has no sshd.
@@ -97,6 +99,16 @@ func (s *Server) path(name string) string { return filepath.Join(s.dir, name) }
 // Authorize makes these the keys that are let in.
 func (s *Server) Authorize(public ...string) error {
 	return os.WriteFile(s.path("authorized"), []byte(strings.Join(public, "\n")+"\n"), 0o600)
+}
+
+// HostKey is the server's public key.
+func (s *Server) HostKey() (ssh.PublicKey, error) {
+	raw, err := os.ReadFile(s.path("hostkey.pub"))
+	if err != nil {
+		return nil, err
+	}
+	key, _, _, _, err := ssh.ParseAuthorizedKey(raw)
+	return key, err
 }
 
 func (s *Server) Close() error {
