@@ -36,6 +36,7 @@ var (
 	errCode        = errors.New("the cluster did not take the invite code: it is mistyped, used or too old. Ask your administrator for a new one")
 	errAdmin       = errors.New("this invite is for a cluster administrator. The plugin takes only plain users: ask for an invite without the administrator role, and keep using kvoadm for administration")
 	errNotAdmin    = errors.New("this invite is for a plain user. Kevaso Admin takes only cluster administrators: make an invite with kvoadm users invite NAME --group " + adminGroup + ", or use the Kevaso plugin")
+	errBusy        = errors.New("one moment: the plugin is still busy with the last step")
 	errDisk        = errors.New("the sign-in could not be saved in the vault")
 )
 

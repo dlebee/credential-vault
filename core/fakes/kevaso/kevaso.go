@@ -23,9 +23,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -47,12 +49,15 @@ type Server struct {
 
 	mu       sync.Mutex
 	invites  map[string]person
+	people   map[string]*Person
+	bindings map[string]Binding // by kind and name, "clusterrolebindings/ann"
 	codes    map[string]grant
 	sessions map[string]*session // by refresh token
 	access   map[string]access
 	ttl      time.Duration
 	requests []Request
 	watches  int
+	broken   bool
 }
 
 // Request is one the server got.
@@ -60,6 +65,17 @@ type Request struct {
 	Method, Path, Proto string
 	Header              http.Header
 }
+
+// Person is a user as GET /admin/users has them.
+type Person struct {
+	Name     string    `json:"name"`
+	Groups   []string  `json:"groups,omitempty"`
+	Disabled bool      `json:"disabled,omitempty"`
+	Created  time.Time `json:"created"`
+}
+
+// Binding gives a user a role.
+type Binding struct{ User, Role string }
 
 type person struct {
 	name  string
@@ -149,7 +165,7 @@ func Resume(st State) (*Server, error) {
 }
 
 func newServer() *Server {
-	return &Server{invites: map[string]person{}, codes: map[string]grant{}, sessions: map[string]*session{}, access: map[string]access{}, ttl: 15 * time.Minute}
+	return &Server{invites: map[string]person{}, people: map[string]*Person{}, bindings: map[string]Binding{}, codes: map[string]grant{}, sessions: map[string]*session{}, access: map[string]access{}, ttl: 15 * time.Minute}
 }
 
 func (s *Server) serve() error {
@@ -184,18 +200,30 @@ func (s *Server) serve() error {
 	}))
 	mux.HandleFunc("POST /admin/users/{name}/disable", s.admins(func(w http.ResponseWriter, r *http.Request) {
 		s.end(r.PathValue("name"))
+		s.AddUser(r.PathValue("name"), true)
 		reply(w, http.StatusOK, map[string]string{"user": r.PathValue("name"), "status": "disabled"})
 	}))
 	mux.HandleFunc("POST /admin/invites", s.admins(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			User   string
 			Groups []string
+			TTL    string
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil || req.User == "" {
 			reply(w, http.StatusBadRequest, map[string]any{"code": 400, "reason": "BadRequest", "message": "no user"})
 			return
 		}
-		reply(w, http.StatusOK, map[string]any{"user": req.User, "code": s.Invite(req.User, slices.Contains(req.Groups, adminGroup)), "expires": time.Now().Add(15 * time.Minute), "caFingerprint": s.Fingerprint()})
+		ttl := 15 * time.Minute
+		if req.TTL != "" {
+			var err error
+			if ttl, err = time.ParseDuration(req.TTL); err != nil {
+				reply(w, http.StatusBadRequest, map[string]any{"code": 400, "reason": "BadRequest", "message": "ttl must be a duration"})
+				return
+			}
+		}
+		// The user is there, and enabled, from now on.
+		s.AddUser(req.User, false, req.Groups...)
+		reply(w, http.StatusOK, map[string]any{"user": req.User, "code": s.Invite(req.User, slices.Contains(req.Groups, adminGroup)), "expires": time.Now().Add(ttl), "caFingerprint": s.Fingerprint()})
 	}))
 	mux.HandleFunc("/apis/", s.signedIn(s.apis))
 	s.srv = &http.Server{ErrorLog: log.New(io.Discard, "", 0), TLSConfig: &tls.Config{Certificates: []tls.Certificate{s.tls}, MinVersion: tls.VersionTLS13},
@@ -239,6 +267,50 @@ func (s *Server) Invite(name string, admin bool) string {
 	return code
 }
 
+// AddUser makes a user, or switches one on or off. An existing one's groups
+// change only when some are given.
+func (s *Server) AddUser(name string, disabled bool, groups ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.people[name]
+	if p == nil {
+		p = &Person{Name: name, Created: time.Now()}
+		s.people[name] = p
+	}
+	if p.Disabled = disabled; len(groups) > 0 {
+		p.Groups = groups
+	}
+}
+
+// Bind gives a user a role, through a binding of the kind clusterrolebindings
+// or rolebindings.
+func (s *Server) Bind(kind, name, user, role string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bindings[kind+"/"+name] = Binding{user, role}
+}
+
+// Bindings are those there are, by kind and name.
+func (s *Server) Bindings() map[string]Binding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.bindings)
+}
+
+// Invites are the codes that nobody used yet.
+func (s *Server) Invites() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Collect(maps.Keys(s.invites))
+}
+
+// BreakLogins makes every sign-in with an invite code fail, or work again.
+func (s *Server) BreakLogins(broken bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.broken = broken
+}
+
 // SetTTL is how long access tokens are good for, from the next one on.
 func (s *Server) SetTTL(d time.Duration) {
 	s.mu.Lock()
@@ -266,19 +338,66 @@ func (s *Server) end(name string) {
 	}
 }
 
-// users are the people with a sign-in, as GET /admin/users has them.
-func (s *Server) users() []any {
+// users are the people with a sign-in or an invite, as GET /admin/users has
+// them.
+func (s *Server) users() []Person {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	seen, out := map[string]bool{}, []any{}
+	out := []Person{}
+	for _, p := range s.people {
+		out = append(out, *p)
+	}
 	for _, ses := range s.sessions {
-		if seen[ses.name] {
-			continue
+		if !slices.ContainsFunc(out, func(p Person) bool { return p.Name == ses.name }) {
+			out = append(out, Person{Name: ses.name, Created: time.Now()})
 		}
-		seen[ses.name] = true
-		out = append(out, map[string]any{"name": ses.name, "created": time.Now()})
 	}
 	return out
+}
+
+// rbac answers for roles and bindings. Only administrators get here.
+func (s *Server) rbac(w http.ResponseWriter, r *http.Request) {
+	kind, name, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/apis/kevaso/v1/"), "/")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case kind == "clusterroles" && r.Method == http.MethodGet && slices.Contains([]string{"viewer", "editor", "admin", "cluster-admin"}, name):
+		reply(w, http.StatusOK, map[string]any{"apiVersion": "kevaso/v1", "kind": "ClusterRole", "metadata": map[string]any{"name": name, "labels": map[string]string{"kevaso.com/builtin": "true"}}})
+	case kind != "clusterroles" && r.Method == http.MethodGet && name == "":
+		items := []any{}
+		for key, b := range s.bindings {
+			if n, ok := strings.CutPrefix(key, kind+"/"); ok {
+				items = append(items, map[string]any{"metadata": map[string]string{"name": n}, "roleRef": map[string]string{"kind": "ClusterRole", "name": b.Role}, "subjects": []any{map[string]string{"kind": "User", "name": b.User}}})
+			}
+		}
+		reply(w, http.StatusOK, map[string]any{"apiVersion": "kevaso/v1", "items": items})
+	case kind == "clusterrolebindings" && r.Method == http.MethodPost && name == "":
+		var in struct {
+			APIVersion, Kind string
+			Metadata         struct{ Name string }
+			RoleRef          struct{ Kind, Name string }
+			Subjects         []struct{ Kind, Name string }
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.APIVersion != "kevaso/v1" || in.Kind != "ClusterRoleBinding" || in.Metadata.Name == "" || in.RoleRef.Kind != "ClusterRole" || len(in.Subjects) != 1 || in.Subjects[0].Kind != "User" {
+			reply(w, http.StatusBadRequest, map[string]any{"code": 400, "reason": "BadRequest", "message": "not a binding"})
+			return
+		}
+		if _, there := s.bindings[kind+"/"+in.Metadata.Name]; there {
+			reply(w, http.StatusConflict, map[string]any{"code": 409, "reason": "AlreadyExists", "message": "it exists"})
+			return
+		}
+		s.bindings[kind+"/"+in.Metadata.Name] = Binding{in.Subjects[0].Name, in.RoleRef.Name}
+		reply(w, http.StatusCreated, in)
+	case kind == "clusterrolebindings" && r.Method == http.MethodDelete && name != "":
+		if _, there := s.bindings[kind+"/"+name]; !there {
+			reply(w, http.StatusNotFound, map[string]any{"code": 404, "reason": "NotFound", "message": "not found"})
+			return
+		}
+		delete(s.bindings, kind+"/"+name)
+		reply(w, http.StatusOK, map[string]any{})
+	default:
+		reply(w, http.StatusNotFound, map[string]any{"code": 404, "reason": "NotFound", "message": "not found: " + r.URL.Path})
+	}
 }
 
 // EndSessions ends every sign-in, as disabling the users does.
@@ -338,6 +457,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	invite := r.PostFormValue("invite")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.broken {
+		http.Error(w, "broken", http.StatusInternalServerError)
+		return
+	}
 	p, ok := s.invites[invite]
 	if !ok {
 		http.Error(w, "invite code is not valid", http.StatusUnauthorized)
@@ -440,11 +563,15 @@ func silo(name string) map[string]any {
 		"spec": map[string]any{"image": "lab"}, "status": map[string]any{"phase": "Running"}}
 }
 
-func (s *Server) apis(w http.ResponseWriter, r *http.Request, _ person) {
+var rbacRE = regexp.MustCompile(`^/apis/kevaso/v1/(clusterroles|clusterrolebindings|rolebindings)(/|$)`)
+
+func (s *Server) apis(w http.ResponseWriter, r *http.Request, p person) {
 	if s.Hook != nil && s.Hook(w, r) {
 		return
 	}
 	switch {
+	case p.admin && rbacRE.MatchString(r.URL.Path):
+		s.rbac(w, r)
 	case strings.EqualFold(r.Header.Get("Upgrade"), "kevaso-exec"):
 		s.exec(w, r)
 	case r.URL.Query().Get("watch") == "true":

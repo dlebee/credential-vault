@@ -234,6 +234,7 @@ type target struct {
 	Name        string   `json:"name"`
 	Servers     []string `json:"servers"`
 	fingerprint string
+	user        string // who it must be; empty is anyone
 }
 
 // parseLogin reads the line an administrator sends: kvo login SERVER[,SERVER…]

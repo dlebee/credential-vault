@@ -30,6 +30,7 @@ type lab struct {
 	d      *daemon
 	dir    string
 	stop   func()
+	link   string           // the integration socket, for the Kevaso plugin
 	front  *httptest.Server // the kvo channel, as the app passes it on
 }
 
@@ -57,7 +58,7 @@ func newLabOf(t *testing.T, p Plugin) *lab {
 
 func (l *lab) start() {
 	l.t.Helper()
-	env := map[string]string{"CV_VAULT": "dev", "CV_DATA_DIR": filepath.Join(l.dir, "data")}
+	env := map[string]string{"CV_VAULT": "dev", "CV_DATA_DIR": filepath.Join(l.dir, "data"), "CV_INTEGRATION_SOCKET": l.link}
 	for k, f := range map[string]string{"CV_CONTROL_SOCKET": "control", "CV_CHANNEL_" + strings.ToUpper(l.plugin.Tool) + "_SOCKET": "kvo", "CV_CHANNEL_SECRET_SOCKET": "secret"} {
 		env[k] = filepath.Join(l.dir, f)
 	}
@@ -337,13 +338,18 @@ func frame(typ byte, body string) []byte {
 // dialExec opens an exec stream as kvo does.
 func (l *lab) dialExec(upgrade string) (net.Conn, *bufio.Reader, *http.Response) {
 	l.t.Helper()
+	return l.dialExecTo(silos, upgrade)
+}
+
+func (l *lab) dialExecTo(path, upgrade string) (net.Conn, *bufio.Reader, *http.Response) {
+	l.t.Helper()
 	c, err := net.Dial("unix", filepath.Join(l.dir, "kvo"))
 	if err != nil {
 		l.t.Fatal(err)
 	}
 	l.t.Cleanup(func() { _ = c.Close() })
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-	fmt.Fprintf(c, "POST %s/web/exec HTTP/1.1\r\nHost: vault\r\nConnection: Upgrade\r\nUpgrade: %s\r\nContent-Length: 2\r\n\r\n{}", silos, upgrade)
+	fmt.Fprintf(c, "POST %s/web/exec HTTP/1.1\r\nHost: vault\r\nConnection: Upgrade\r\nUpgrade: %s\r\nContent-Length: 2\r\n\r\n{}", path, upgrade)
 	r := bufio.NewReader(c)
 	resp, err := http.ReadResponse(r, nil)
 	if err != nil {
@@ -733,10 +739,52 @@ func TestAdminSwitchIsPerCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer watch.Body.Close()
+	stays, err := l.client().Get("http://vault" + silos + "?watch=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stays.Body.Close()
+	shell := func(path string) (net.Conn, *bufio.Reader) {
+		c, r, resp := l.dialExecTo(path, "kevaso-exec")
+		if resp.StatusCode != 101 {
+			t.Fatalf("exec: %d", resp.StatusCode)
+		}
+		return c, r
+	}
+	echo := func(c net.Conn, r *bufio.Reader) error {
+		_, _ = c.Write(frame(1, "x"))
+		_, err := io.ReadFull(r, make([]byte, 6))
+		return err
+	}
+	homeC, homeR := shell(silos)
+	labC, labR := shell(lab)
+	if a, b := echo(homeC, homeR), echo(labC, labR); a != nil || b != nil {
+		t.Fatal(a, b)
+	}
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(stays.Body, first); err != nil {
+		t.Fatal(err)
+	}
+	// Off for lab only: what streams from it is cut, home's goes on.
 	l.onFor("home")
 	if _, err := io.ReadAll(watch.Body); err == nil {
 		t.Error("the watch ended as if it were complete")
 	}
+	if _, err := labR.ReadByte(); err == nil {
+		t.Error("lab's shell stayed open")
+	}
+	l.wait("lab's streams to end", func() bool { return l.kev.Watches() == 2 })
+	if err := echo(homeC, homeR); err != nil {
+		t.Errorf("home's shell: %v", err)
+	}
+	ended := make(chan struct{})
+	go func() { _, _ = io.ReadAll(stays.Body); close(ended) }()
+	select {
+	case <-ended:
+		t.Error("home's watch ended")
+	case <-time.After(200 * time.Millisecond):
+	}
+	_ = homeC.Close()
 	// A daemon that starts again in the open vault knows the same list.
 	l.stop()
 	l.start()

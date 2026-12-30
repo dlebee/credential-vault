@@ -41,6 +41,7 @@ type daemon struct {
 	Plugin
 	vault                 string
 	control, tool, secret string // sockets
+	integration           string // the supervisor's, for the link with Kevaso Admin
 	dir                   string // the clusters' files
 	proxy                 func(*http.Request) (*url.URL, error)
 	mac                   *macSwitch
@@ -57,11 +58,12 @@ type daemon struct {
 	busy     bool
 	fault    string // how the last sign-in failed
 	checked  time.Time
+	grants   map[string]*grant // Kevaso Admin: invites the app granted
 }
 
 func newDaemon(p Plugin, getenv func(string) string) (*daemon, error) {
 	env := func(k string) string { return strings.TrimSpace(getenv(k)) }
-	d := &daemon{Plugin: p, vault: env("CV_VAULT"), control: env("CV_CONTROL_SOCKET"), tool: env("CV_CHANNEL_" + strings.ToUpper(p.Tool) + "_SOCKET"), secret: env("CV_CHANNEL_SECRET_SOCKET"),
+	d := &daemon{Plugin: p, vault: env("CV_VAULT"), control: env("CV_CONTROL_SOCKET"), tool: env("CV_CHANNEL_" + strings.ToUpper(p.Tool) + "_SOCKET"), secret: env("CV_CHANNEL_SECRET_SOCKET"), integration: env("CV_INTEGRATION_SOCKET"),
 		proxy:    http.ProxyFromEnvironment, // the vault's egress
 		clusters: map[string]*cluster{}, lives: map[*live]struct{}{}, conns: map[*controlConn]struct{}{}}
 	data := env("CV_DATA_DIR")
@@ -133,16 +135,26 @@ func (d *daemon) prepare(line, name string) (target, error) {
 	if err != nil {
 		return t, err
 	}
+	if err := d.room(t.Name); err != nil {
+		return t, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pending, d.until, d.fault = &t, time.Now().Add(pendingFor), ""
+	return t, nil
+}
+
+// room reports whether a sign-in to the cluster name can begin.
+func (d *daemon) room(name string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.busy {
-		return t, errors.New("one moment: the plugin is still busy with the last step")
+		return errBusy
 	}
-	if d.clusters[t.Name] == nil && len(d.clusters) >= maxClusters {
-		return t, fmt.Errorf("a vault holds at most %d clusters", maxClusters)
+	if d.clusters[name] == nil && len(d.clusters) >= maxClusters {
+		return fmt.Errorf("a vault holds at most %d clusters", maxClusters)
 	}
-	d.pending, d.until, d.fault = &t, time.Now().Add(pendingFor), ""
-	return t, nil
+	return nil
 }
 
 func (d *daemon) forget() {
@@ -183,7 +195,7 @@ func (d *daemon) serveSecret(ctx context.Context, ln net.Listener) error {
 			invite = invite[i:]
 		}
 		if !d.start(ctx, "signInDone", func() {
-			err := d.signInTo(ctx, *t, invite)
+			err := d.signInTo(ctx, *t, func(context.Context) (string, error) { return invite, nil })
 			d.mu.Lock()
 			d.fault = ""
 			if err != nil {
@@ -197,8 +209,9 @@ func (d *daemon) serveSecret(ctx context.Context, ln net.Listener) error {
 	})
 }
 
-// signInTo signs in to t with an invite code and keeps the sign-in.
-func (d *daemon) signInTo(ctx context.Context, t target, invite string) error {
+// signInTo signs in to t with an invite code and keeps the sign-in. It asks for
+// the code when the cluster is known to be the right one.
+func (d *daemon) signInTo(ctx context.Context, t target, invite func(context.Context) (string, error)) error {
 	d.signMu.Lock()
 	defer d.signMu.Unlock()
 	d.renewing.Add(1)
@@ -221,7 +234,11 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite string) error {
 	if err != nil {
 		return err
 	}
-	if err := signIn(ctx, c.up, invite, &s); err != nil {
+	code, err := invite(ctx)
+	if err != nil {
+		return err
+	}
+	if err := signIn(ctx, c.up, code, &s); err != nil {
 		return err
 	}
 	err = d.whoAmI(ctx, c.up, &s)
@@ -231,6 +248,8 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite string) error {
 		err = errAdmin
 	case !s.Admin && d.Admin:
 		err = errNotAdmin
+	case t.user != "" && s.User != t.user:
+		err = errors.New("the cluster signed in another user than " + t.user)
 	}
 	if err != nil {
 		_ = revoke(ctx, c.up, s.Refresh)
@@ -517,6 +536,13 @@ type rpcRequest struct {
 		Line     string            `json:"line"`
 		Name     string            `json:"name"`
 		Folder   string            `json:"folder"`
+		// The link of the two plugins (link.go).
+		ID      string   `json:"id"`
+		User    string   `json:"user"`
+		Role    string   `json:"role"`
+		CA      string   `json:"ca"`
+		Servers []string `json:"servers"`
+		OK      bool     `json:"ok"`
 	} `json:"params"`
 }
 
@@ -588,6 +614,31 @@ func (d *daemon) handle(ctx context.Context, req rpcRequest) *rpcResponse {
 			break
 		}
 		out.Result = map[string]bool{"on": *req.Params.On}
+	case "grantInvite":
+		// From the app only, after the person's approval, as signInWith is.
+		if err := d.allow(req.Params.ID, req.Params.Name, req.Params.User, req.Params.Role, req.Params.CA); err != nil {
+			fail(err)
+			break
+		}
+		out.Result = map[string]bool{"granted": true}
+	case "dropInvite":
+		d.settle(req.Params.ID, false)
+		out.Result = map[string]bool{"granted": false}
+	case "signInWith":
+		if err := d.signInWith(ctx, req.Params.ID, target{Name: req.Params.Name, Servers: req.Params.Servers, fingerprint: req.Params.CA}, req.Params.User); err != nil {
+			fail(err)
+			break
+		}
+		out.Result = d.status()
+	case linkNamespace + callInvite:
+		code, err := d.invite(ctx, req.Params.ID)
+		if err != nil {
+			fail(err)
+			break
+		}
+		out.Result = map[string]string{"code": code}
+	case linkNamespace + callInviteDone:
+		out.Result = map[string]string{"left": d.settle(req.Params.ID, req.Params.OK)}
 	case "uninstall":
 		// The plugin is being removed; the supervisor deletes its folder.
 		// The switch goes with it: a plugin installed next in this open vault
