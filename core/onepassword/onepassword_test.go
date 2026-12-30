@@ -61,7 +61,7 @@ func TestRead(t *testing.T) {
 	}
 	ctx := context.Background()
 	var got []string
-	ok := func(_ context.Context, args []string) ([]byte, error) { got = args; return []byte("FAKE"), nil }
+	ok := func(_ context.Context, args []string, _ int) ([]byte, error) { got = args; return []byte("FAKE"), nil }
 	b := bridgeWith(Settings{On: true, Account: "team.1password.com"}, ok)
 	ref, err := b.Parse([]byte("op://Lab/item/field"))
 	if err != nil {
@@ -98,10 +98,12 @@ func TestRead(t *testing.T) {
 		run  runner
 		want error
 	}{
-		"op failed": {func(context.Context, []string) ([]byte, error) { return leak, errors.New("item Linode in Employee") }, errFailed},
-		"no op":     {func(context.Context, []string) ([]byte, error) { return nil, errNoOp }, errNoOp},
-		"empty":     {func(context.Context, []string) ([]byte, error) { return nil, nil }, errEmpty},
-		"too long":  {func(context.Context, []string) ([]byte, error) { return make([]byte, valueMax+1), nil }, errTooLong},
+		"op failed": {func(context.Context, []string, int) ([]byte, error) {
+			return leak, errors.New("item Linode in Employee")
+		}, errFailed},
+		"no op":    {func(context.Context, []string, int) ([]byte, error) { return nil, errNoOp }, errNoOp},
+		"empty":    {func(context.Context, []string, int) ([]byte, error) { return nil, nil }, errEmpty},
+		"too long": {func(context.Context, []string, int) ([]byte, error) { return make([]byte, valueMax+1), nil }, errTooLong},
 	} {
 		v, err := bridgeWith(Settings{On: true}, c.run).Read(ctx, plain)
 		if v != nil || !errors.Is(err, c.want) || !errors.Is(err, secretbridge.ErrRead) {
@@ -127,7 +129,7 @@ func TestRead(t *testing.T) {
 	}
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := bridgeWith(Settings{On: true}, func(context.Context, []string) ([]byte, error) { return []byte("FAKE"), nil }).Read(gone, plain); !errors.Is(err, context.Canceled) {
+	if _, err := bridgeWith(Settings{On: true}, func(context.Context, []string, int) ([]byte, error) { return []byte("FAKE"), nil }).Read(gone, plain); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v", err)
 	}
 	if string(leak) != strings.Repeat("\x00", len(leak)) {

@@ -1,0 +1,195 @@
+//go:build fakes && darwin
+
+// Package op is a stand-in for 1Password's command line tool, for tests
+// (build tag fakes). It is a shell script that answers account list, item
+// list, item get and read from files, and records how it was started. Use it
+// with onepassword.NewWithOp.
+package op
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Field is one field of an Item, as op's JSON has it.
+type Field struct {
+	ID      string            `json:"id"`
+	Type    string            `json:"type"`
+	Purpose string            `json:"purpose,omitempty"`
+	Label   string            `json:"label"`
+	Value   string            `json:"value,omitempty"`
+	Section map[string]string `json:"section,omitempty"`
+}
+
+// Item is one made-up item.
+type Item struct {
+	ID, VaultID, Title, Vault, Category string
+	Fields                              []Field
+	// Key is what op read gives for the item's private key.
+	Key []byte
+}
+
+// Op is one stand-in with its files.
+type Op struct {
+	t    testing.TB
+	dir  string
+	Path string // the program
+}
+
+const script = `#!/bin/sh
+cd "${0%/*}" || exit 1
+echo "$$ $(ps -o pgid= -p $$) $(ps -o tty= -p $$) $*" >> calls
+what=$1
+[ "$1" = read ] || what="$1-$2"
+if [ -e "hang-$what" ]; then
+	(trap '' HUP; exec sleep 60) & # outlives the terminal's hang-up
+	echo "$$ $!" > hung
+	sleep 60
+fi
+if [ -e "fail-$what" ]; then
+	echo "no access to Linode in Employee" >&2
+	exit 1
+fi
+case $what in
+account-list) cat accounts ;;
+item-list) case "$*" in *"--categories SSH Key"*) cat items-ssh ;; *) cat items ;; esac ;;
+item-get) cat "item-$3" ;;
+read)
+	for ref; do :; done
+	case $ref in
+	op://*/*"/private key?ssh-format=openssh")
+		ref=${ref#op://}
+		vault=${ref%%/*}
+		ref=${ref#*/}
+		cat "key-$vault-${ref%%/*}"
+		;;
+	*) exit 1 ;;
+	esac
+	;;
+*) exit 1 ;;
+esac
+`
+
+// New makes a stand-in that knows items and accounts (addresses mapped to
+// their IDs).
+func New(t testing.TB, accounts map[string]string, items ...Item) *Op {
+	t.Helper()
+	o := &Op{t: t, dir: t.TempDir()}
+	o.Path = filepath.Join(o.dir, "op")
+	var all, ssh, accs []map[string]any
+	for _, i := range items {
+		m := map[string]any{"id": i.ID, "title": i.Title, "category": i.Category, "vault": map[string]string{"id": i.VaultID, "name": i.Vault}}
+		all = append(all, m)
+		if i.Category == "SSH_KEY" {
+			ssh = append(ssh, m)
+		}
+		doc := map[string]any{"fields": i.Fields}
+		for k, v := range m {
+			doc[k] = v
+		}
+		o.json("item-"+i.ID, doc)
+		if i.Key != nil {
+			o.write("key-"+i.VaultID+"-"+i.ID, i.Key)
+		}
+	}
+	for url, id := range accounts {
+		accs = append(accs, map[string]any{"url": url, "email": "me@" + url, "user_uuid": id, "account_uuid": id})
+	}
+	o.json("items", all)
+	o.json("items-ssh", ssh)
+	o.json("accounts", accs)
+	if err := os.WriteFile(o.Path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func (o *Op) json(name string, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	o.write(name, b)
+}
+
+func (o *Op) write(name string, b []byte) {
+	o.t.Helper()
+	if err := os.WriteFile(filepath.Join(o.dir, name), b, 0o600); err != nil {
+		o.t.Fatal(err)
+	}
+}
+
+// Set makes a command ("item-list", "item-get", "read", …) "hang", leaving a
+// child too, or "fail".
+func (o *Op) Set(how, command string) { o.t.Helper(); o.write(how+"-"+command, nil) }
+
+// Unset takes Set back.
+func (o *Op) Unset(how, command string) { _ = os.Remove(filepath.Join(o.dir, how+"-"+command)) }
+
+// Call is one start of op.
+type Call struct {
+	PID, Group, Terminal, Args string
+}
+
+// Calls returns every start since the last look, in order.
+func (o *Op) Calls() []Call {
+	o.t.Helper()
+	file := filepath.Join(o.dir, "calls")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	_ = os.Remove(file)
+	var calls []Call
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			o.t.Fatalf("op call %q", line)
+		}
+		calls = append(calls, Call{PID: f[0], Group: f[1], Terminal: f[2], Args: strings.Join(f[3:], " ")})
+	}
+	return calls
+}
+
+// Hanging waits until a command set to hang does.
+func (o *Op) Hanging() {
+	o.t.Helper()
+	for end := time.Now().Add(10 * time.Second); len(o.hung()) != 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			o.t.Fatal("op does not hang")
+		}
+	}
+}
+
+func (o *Op) hung() []string {
+	b, _ := os.ReadFile(filepath.Join(o.dir, "hung"))
+	return strings.Fields(string(b))
+}
+
+// Gone waits for the op that hung, and its child, to end.
+func (o *Op) Gone() {
+	o.t.Helper()
+	pids := o.hung()
+	if len(pids) != 2 {
+		o.t.Fatal("op did not hang")
+	}
+	_ = os.Remove(filepath.Join(o.dir, "hung"))
+	for _, p := range pids {
+		pid, err := strconv.Atoi(p)
+		if err != nil || pid < 2 {
+			o.t.Fatalf("pid %q", p)
+		}
+		for end := time.Now().Add(3 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+				o.t.Fatal("op, or what it started, is still running")
+			}
+		}
+	}
+}

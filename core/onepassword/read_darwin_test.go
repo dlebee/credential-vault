@@ -34,7 +34,7 @@ func TestEachRunHasItsOwnTerminal(t *testing.T) {
 	ch := make(chan res, 2)
 	for range 2 {
 		go func() {
-			b, err := runInTerminal(context.Background(), op, nil, opEnv())
+			b, err := runInTerminal(context.Background(), op, nil, opEnv(), valueMax)
 			ch <- res{string(b), err}
 		}()
 	}
@@ -57,25 +57,25 @@ func TestEachRunHasItsOwnTerminal(t *testing.T) {
 func TestRunInTerminal(t *testing.T) {
 	ctx := context.Background()
 	// What op writes to its terminal or to stderr is not part of the value.
-	b, err := runInTerminal(ctx, script(t, `echo noise > /dev/tty; echo noise >&2; printf 'line 1\nline 2'`), nil, opEnv())
+	b, err := runInTerminal(ctx, script(t, `echo noise > /dev/tty; echo noise >&2; printf 'line 1\nline 2'`), nil, opEnv(), valueMax)
 	if err != nil || string(b) != "line 1\nline 2" {
 		t.Fatalf("%q, %v", b, err)
 	}
 	// More than a terminal holds: op must not wait for a reader.
-	b, err = runInTerminal(ctx, script(t, `head -c 300000 /dev/zero | tr '\0' x > /dev/tty; printf value`), nil, opEnv())
+	b, err = runInTerminal(ctx, script(t, `head -c 300000 /dev/zero | tr '\0' x > /dev/tty; printf value`), nil, opEnv(), valueMax)
 	if err != nil || string(b) != "value" {
 		t.Fatalf("a lot of terminal output: %q, %v", b, err)
 	}
 	// A question on the terminal gets no answer, and is not waited for.
 	asked := time.Now()
-	b, err = runInTerminal(ctx, script(t, `if read x < /dev/tty; then printf "read $x"; else printf nothing; fi`), nil, opEnv())
+	b, err = runInTerminal(ctx, script(t, `if read x < /dev/tty; then printf "read $x"; else printf nothing; fi`), nil, opEnv(), valueMax)
 	if err != nil || string(b) != "nothing" || time.Since(asked) > 5*time.Second {
 		t.Fatalf("a question on the terminal: %q, %v after %s", b, err, time.Since(asked))
 	}
-	if b, err := runInTerminal(ctx, script(t, `printf half; exit 1`), nil, opEnv()); err == nil {
+	if b, err := runInTerminal(ctx, script(t, `printf half; exit 1`), nil, opEnv(), valueMax); err == nil {
 		t.Fatalf("a failed op gave %q", b)
 	}
-	b, err = runInTerminal(ctx, script(t, `exec cat /dev/zero`), nil, opEnv())
+	b, err = runInTerminal(ctx, script(t, `exec cat /dev/zero`), nil, opEnv(), valueMax)
 	if err != nil || len(b) != valueMax+1 {
 		t.Fatalf("endless output: %d bytes, %v", len(b), err)
 	}
@@ -84,14 +84,14 @@ func TestRunInTerminal(t *testing.T) {
 	short, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	start := time.Now()
-	if _, err := runInTerminal(short, script(t, `sleep 30 & echo $! > "`+child+`"; sleep 30`), nil, opEnv()); err == nil || time.Since(start) > 5*time.Second {
+	if _, err := runInTerminal(short, script(t, `sleep 30 & echo $! > "`+child+`"; sleep 30`), nil, opEnv(), valueMax); err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("cancelled read: %v after %s", err, time.Since(start))
 	}
 	gone(t, child)
 	// So does one that ended well, also when what it started outlives the
 	// terminal's hang-up.
 	child = filepath.Join(t.TempDir(), "child")
-	if b, err := runInTerminal(ctx, script(t, `trap "" HUP; sleep 30 >/dev/null & echo $! > "`+child+`"; printf value`), nil, opEnv()); err != nil || string(b) != "value" {
+	if b, err := runInTerminal(ctx, script(t, `trap "" HUP; sleep 30 >/dev/null & echo $! > "`+child+`"; printf value`), nil, opEnv(), valueMax); err != nil || string(b) != "value" {
 		t.Fatalf("%q, %v", b, err)
 	}
 	gone(t, child)
@@ -120,7 +120,7 @@ func TestOpErrorsStayOutOfTheValue(t *testing.T) {
 	var said bytes.Buffer
 	opErrors = &said
 	defer func() { opErrors = nil }()
-	b, err := runInTerminal(context.Background(), script(t, `echo why >&2; printf half; exit 1`), nil, opEnv())
+	b, err := runInTerminal(context.Background(), script(t, `echo why >&2; printf half; exit 1`), nil, opEnv(), valueMax)
 	if err == nil || string(b) != "half" || said.String() != "why\n" {
 		t.Fatalf("%q, %v, op said %q", b, err, said.String())
 	}
@@ -129,7 +129,7 @@ func TestOpErrorsStayOutOfTheValue(t *testing.T) {
 func TestOpGetsNoOPVariables(t *testing.T) {
 	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "FAKE")
 	t.Setenv("OP_ACCOUNT", "other")
-	b, err := runInTerminal(context.Background(), "/usr/bin/env", nil, opEnv())
+	b, err := runInTerminal(context.Background(), "/usr/bin/env", nil, opEnv(), valueMax)
 	if err != nil || bytes.Contains(b, []byte("OP_")) {
 		t.Fatalf("%q, %v", b, err)
 	}
@@ -185,7 +185,7 @@ printf value`)
 	defer cancel()
 	start := time.Now()
 	// op itself ended well, so its value counts.
-	b, err := runInTerminal(ctx, op, nil, opEnv())
+	b, err := runInTerminal(ctx, op, nil, opEnv(), valueMax)
 	if d := time.Since(start); d > 8*time.Second || err != nil || string(b) != "value" {
 		t.Fatalf("%q, %v after %s", b, err, d)
 	}

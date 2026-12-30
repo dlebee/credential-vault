@@ -63,12 +63,12 @@ func opEnv() []string {
 	return env
 }
 
-func runOp(ctx context.Context, args []string) ([]byte, error) {
+func runOp(ctx context.Context, args []string, max int) ([]byte, error) {
 	path, err := findOp(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return runInTerminal(ctx, path, args, opEnv())
+	return runInTerminal(ctx, path, args, opEnv(), max)
 }
 
 // opErrors gets what op prints about a failure. The app throws it away, since
@@ -77,9 +77,9 @@ var opErrors io.Writer
 
 // runInTerminal runs path in a session and a terminal of its own. 1Password
 // ties what the person allows op to its terminal, so the approval for this
-// read serves no other program's op, and ends with the terminal. The output
-// comes through a pipe, not the terminal.
-func runInTerminal(ctx context.Context, path string, args, env []string) ([]byte, error) {
+// run serves no other op, and ends with the terminal. The output, at most
+// max+1 bytes, comes through a pipe, not the terminal.
+func runInTerminal(ctx context.Context, path string, args, env []string, max int) ([]byte, error) {
 	master, slave, err := openTerminal()
 	if err != nil {
 		return nil, err
@@ -96,7 +96,7 @@ func runInTerminal(ctx context.Context, path string, args, env []string) ([]byte
 	// never waits for a reader.
 	go func() { _, _ = io.Copy(io.Discard, master) }()
 
-	out := &fixedOutput{buf: make([]byte, valueMax+1)}
+	out := &fixedOutput{buf: make([]byte, max+1)}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = env
 	cmd.Dir = "/"

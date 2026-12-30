@@ -23,6 +23,33 @@ type Ref struct {
 	Account string
 }
 
+// Kind is what a plugin said it wants; empty is any secret.
+type Kind string
+
+// SSHPrivateKey is an SSH private key, read in OpenSSH's own format.
+const SSHPrivateKey Kind = "ssh-private-key"
+
+// Account is one account of the password manager.
+type Account struct {
+	// ID is what the bridge reads with. Name and Detail (such as an email
+	// address) are for the person.
+	ID, Name, Detail string
+}
+
+// Item is one item the person may pick. Name, Vault and Kind are the
+// password manager's words, and in a shared vault someone else's: the caller
+// makes them safe to show. ID and VaultID are what is read.
+type Item struct {
+	ID, VaultID       string
+	Name, Vault, Kind string
+}
+
+// Field is one field of an item that holds a secret. Its names are someone
+// else's words, as in Item.
+type Field struct {
+	Name, Section string
+}
+
 // Bridge reads secrets from one password manager.
 type Bridge interface {
 	// Name is the password manager's name, such as "1Password".
@@ -39,6 +66,18 @@ type Bridge interface {
 	// approval for it, and wipes the bytes after use. An error that wraps
 	// ErrRead has a text that is safe to show to a plugin.
 	Read(ctx context.Context, ref Ref) ([]byte, error)
+
+	// Accounts returns the accounts to pick from: only the one in Settings
+	// when that is set, and none when the password manager names none.
+	Accounts(ctx context.Context) ([]Account, error)
+	// Items lists what the person may pick in account, sorted by name. It
+	// reads no secret. With SSHPrivateKey it lists only SSH keys.
+	Items(ctx context.Context, account Account, want Kind) ([]Item, error)
+	// ReadItem returns the secret of an item from Items. The caller has the
+	// person's approval for it, and wipes the bytes after use. When the item
+	// has several, choose says which one by its index; an error of choose
+	// comes back as it is. Other errors are as in Read.
+	ReadItem(ctx context.Context, account Account, item Item, want Kind, choose func(context.Context, []Field) (int, error)) ([]byte, error)
 }
 
 // ErrRead is wrapped by the errors Read words itself: they name no item, no
