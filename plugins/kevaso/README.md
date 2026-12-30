@@ -1,6 +1,6 @@
 # Kevaso plugin
 
-First-party plugin. Signs in to Kevaso clusters the way `kvo login` does, keeps the sign-ins in the vault, and lets the `kvo` on your computer use them. kvo itself is not in the vault.
+First-party plugin. Signs in to Kevaso clusters the way `kvo login` does, keeps the sign-ins in the vault, and lets kvo use them: the one it brings for the vault's shell, and the one on your computer.
 
 ## Layout
 
@@ -89,6 +89,17 @@ Limits:
 - While the app asks for the invite code, any program running as you could send one of its own first. The tab shows which user the vault is signed in as.
 - Any program running as you can use the contexts while the vault is open and the switch is on, as with git, kubectl, gh and az.
 
+## kvo in the vault's shell
+
+The plugin brings kvo, from Kevaso's own releases, and it is ready in the vault's shell after the sign-in: `kvo get silos`, `kvo exec`, `kvo ssh`, `kvo cp`, `kvo watch`. It has a context for each cluster of the vault, under the cluster's plain name. The current one is the only cluster, or the one you chose with `kvo ctx NAME`.
+
+The switch in the tab has no say here: it is for the programs of your computer. This kvo takes the same way as the one there, with a socket of its own inside the vault. The daemon adds the sign-in and refuses what the table above refuses, so neither the shell nor kvo's files hold a token. The daemon writes the contexts in `~/.kevaso/config.d/credential-vault.yaml` of the vault's home, and the current one in `config.yaml` when none is chosen or the chosen one is gone.
+
+- While the vault is open, whatever runs in it can use the socket: the shell, and the daemons and tools of its other plugins. They are all root there (R12 in [docs/known-risks.md](../../docs/known-risks.md)). It is the same with gh and kubectl in the shell.
+- `kvo login` in the shell is a sign-in of kvo's own, which the vault does not know: its tokens are in the vault's home, the shell can read them, and the tab does not show it. kvo refuses it for a name that the vault has a context for. Removing the plugin deletes those tokens too.
+- The version is `>=0.1.0-rc.31 <0.2`: the first with proxied contexts, the later pre-releases of 0.1.0, and 0.1.x. The newest one is taken when the plugin is added or updated, and stays until the next update.
+- A vault that had the plugin before it brought kvo gets it with **Check for updates**. The approval names the new tool.
+
 ## Daemon protocol (control)
 
 Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`. The invite code comes on the `secret` channel, and only after `prepare`.
@@ -111,4 +122,4 @@ go test -race -tags fakes ./guest/kvod
 cd plugins/kevaso && go test -race -tags fakes ./...
 ```
 
-The cluster is `core/fakes/kevaso`. `CV_KVO=<path to a kvo with proxied contexts>` also runs the real kvo against it, here and in `itest/vm` `TestHostKvoThroughVault` through a real vault.
+The cluster is `core/fakes/kevaso`. `CV_KVO=<path to a kvo with proxied contexts>` also runs the real kvo against it, here and in `itest/vm` `TestHostKvoThroughVault` through a real vault. `TestShellKevasoInRealVault` there runs the released kvo in the shell of a real vault.

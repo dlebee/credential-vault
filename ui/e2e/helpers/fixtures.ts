@@ -68,7 +68,7 @@ const catalogNameByDescription: Record<string, string> = {
   "linode-cli, your account and LKE clusters": "Linode",
   "Cloudflare's wrangler on your computer; its login stays in the vault": "Wrangler",
   "SSH keys that stay in the vault, for ssh, git and scp on your computer": "SSH",
-  "kvo on your computer; its sign-ins stay in the vault": "Kevaso",
+  "kvo on your computer and in the vault's shell; its sign-ins stay in the vault": "Kevaso",
   "kvoadm on your computer; its administrator sign-ins stay in the vault": "Kevaso Admin",
 };
 

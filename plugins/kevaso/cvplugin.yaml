@@ -6,10 +6,20 @@ protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault
 path: plugins/kevaso
-description: kvo on your computer, signed in to your Kevaso clusters; the sign-in stays in the vault
+description: kvo on your computer and in the vault's shell, signed in to your Kevaso clusters; the sign-in stays in the vault
 
 runtimes:
   - certs
+
+tools:
+  kvo:                         # for the vault's shell
+    version: ">=0.1.0-rc.31 <0.2"  # the first that knows proxied contexts; Kevaso has pre-releases only
+    from: "github:dlebee/kevaso"
+    asset: "kvo-v{version}-linux-{arch}.tar.gz"
+    checksum: "SHA256SUMS"
+    kind: tar.gz
+    member: "kvo-v{version}-linux-{arch}/kvo"
+    check: ["kvo", "ctx"]      # it has no version command; this lists the contexts
 
 daemons:
   kvod:                        # signs in, keeps the sign-ins, answers kvo

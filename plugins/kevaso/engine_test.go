@@ -3,8 +3,12 @@
 package kevaso_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -78,6 +82,9 @@ func TestEngineFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
+	if len(plan.Tools) != 1 || plan.Tools[0].Name != "kvo" || plan.Tools[0].Version != kevaso.Version {
+		t.Fatalf("tools %+v", plan.Tools)
+	}
 	h.approve(1)
 	if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add Kevaso to vault prod."); err != nil {
 		t.Fatalf("install: %v", err)
@@ -139,6 +146,13 @@ func TestEngineFlow(t *testing.T) {
 		}
 	}
 
+	signedIn := func() {
+		t.Helper()
+		waitUntil(t, func() bool {
+			v := view()
+			return strings.Contains(v, `"role":"–","state":"Signed in","user":"dev"`) && !strings.Contains(v, "Signing in…")
+		})
+	}
 	if v := view(); !strings.Contains(v, "Not signed in to a Kevaso cluster") {
 		t.Fatalf("signed-out view %s", v)
 	}
@@ -164,12 +178,32 @@ func TestEngineFlow(t *testing.T) {
 	h.approve(1)
 	invite(false)
 	submit(h.kev.Login(clusterAddr), "home")
-	waitUntil(t, func() bool { return strings.Contains(view(), `"role":"–","state":"Signed in","user":"dev"`) })
+	signedIn()
 	if v := view(); strings.Contains(v, `"level":"error"`) || !strings.Contains(v, clusterAddr) {
 		t.Fatalf("signed-in view %s", v)
 	}
 	if r := rules(); !strings.Contains(r, clusterHost) {
 		t.Fatalf("no rule: %s", r)
+	}
+
+	// The vault's shell has it already: the switch is for the computer.
+	inVault := filepath.Join(h.disks, "prod", "home", ".kevaso")
+	shell, err := kevaso.OpenKvo(filepath.Join(inVault, "config.yaml"), "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inShell := func() string {
+		t.Helper()
+		resp, err := shell.Get("/apis/kevaso/v1/namespaces/demo/silos")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.Status + " " + string(b)
+	}
+	if got := inShell(); !strings.HasPrefix(got, "200") || !strings.Contains(got, `"web"`) {
+		t.Fatalf("in the vault's shell: %s", got)
 	}
 
 	h.approve(1)
@@ -293,7 +327,7 @@ func TestEngineFlow(t *testing.T) {
 	h.approve(1)
 	invite(false)
 	submit(h.kev.Login(clusterAddr), "home")
-	waitUntil(t, func() bool { return strings.Contains(view(), `"role":"–","state":"Signed in","user":"dev"`) })
+	signedIn()
 	h.approve(1)
 	toggle(true)
 	h.approve(1)
@@ -301,6 +335,9 @@ func TestEngineFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone("removal")
+	if left, _ := filepath.Glob(filepath.Join(inVault, "config.d", "*")); len(left) != 0 {
+		t.Fatalf("after removal, in the vault: %v", left)
+	}
 	if r := rules(); strings.Contains(r, clusterHost) {
 		t.Fatalf("the address outlived the plugin: %s", r)
 	}
@@ -312,6 +349,113 @@ func TestEngineFlow(t *testing.T) {
 	if slices.ContainsFunc(h.dials, func(a string) bool { return a != clusterAddr }) {
 		t.Fatalf("the vault went to %v", h.dials)
 	}
+}
+
+// A vault that has the plugin from before it brought kvo gets it with an update,
+// which names the new tool, and keeps its sign-in.
+func TestUpdateBringsKvo(t *testing.T) {
+	requireWasip1(t)
+	t.Setenv("HOME", t.TempDir())
+	h := newEngineHarness(t)
+	ctx := context.Background()
+	h.approve(1)
+	if err := h.eng.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(2)
+	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.eng.Unlock(ctx, "prod", "unlock prod", 0); err != nil {
+		t.Fatal(err)
+	}
+	install := func(plan installer.InstallPlan) {
+		t.Helper()
+		h.approve(1)
+		if err := h.eng.Install(ctx, plan, installer.Choices{}, "Kevaso in vault prod."); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from := withoutTools(t, h.dist)
+	plan, err := h.eng.Plan(ctx, installer.Source{
+		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/kevaso"},
+		Folder: &releases.LocalFolder{Dir: from},
+	}, "prod", nil)
+	if err != nil || len(plan.Tools) != 0 {
+		t.Fatalf("%v, tools %+v", err, plan.Tools)
+	}
+	install(plan)
+	values := map[string]protocol.UIValue{}
+	for id, s := range map[string]string{"kevaso-line": h.kev.Login(clusterAddr), "kevaso-name": "home"} {
+		v, err := protocol.NewStringValue(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values[id] = v
+	}
+	h.approve(1)
+	if err := h.prompt.Script(promptfake.Answer{Value: []byte(h.kev.Invite("dev", false))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.eng.PluginEvent(ctx, "prod", "kevaso", protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-sign-in", Values: values}); err != nil {
+		t.Fatal(err)
+	}
+	works := func() bool {
+		shell, err := kevaso.OpenKvo(filepath.Join(h.disks, "prod", "home", ".kevaso", "config.yaml"), "home")
+		if err != nil {
+			return false
+		}
+		resp, err := shell.Get("/apis/kevaso/v1/namespaces/demo/silos")
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}
+	waitUntil(t, works)
+	for _, name := range []string{"cvplugin.yaml", "SHA256SUMS"} { // the next release
+		raw, err := os.ReadFile(filepath.Join(h.dist, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(from, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up, err := h.eng.Update(ctx, "prod", "kevaso")
+	if err != nil || !up.NeedsApproval || up.Plan.NewTools != 1 || up.Plan.NewHosts != 0 {
+		t.Fatalf("the update: %v %+v", err, up)
+	}
+	install(up.Plan)
+	waitUntil(t, works)
+}
+
+// withoutTools is the release folder dist without the tools in its manifest.
+func withoutTools(t *testing.T, dist string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(dist)); err != nil {
+		t.Fatal(err)
+	}
+	file, sums := filepath.Join(dir, "cvplugin.yaml"), filepath.Join(dir, "SHA256SUMS")
+	was, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to := strings.Index(string(was), "\ntools:\n"), strings.Index(string(was), "\ndaemons:\n")
+	if from < 0 || to < from {
+		t.Fatalf("no tools in %s", was)
+	}
+	now := string(was[:from]) + string(was[to:])
+	list, err := os.ReadFile(sums)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list = bytes.Replace(list, fmt.Appendf(nil, "%x", sha256.Sum256(was)), fmt.Appendf(nil, "%x", sha256.Sum256([]byte(now))), 1)
+	if err := errors.Join(os.WriteFile(file, []byte(now), 0o600), os.WriteFile(sums, list, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // realKvo runs the kvo that CV_KVO names with home as its home. Without
@@ -411,6 +555,11 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
+	tools, err := kevaso.Releases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tools.Close)
 	h.start = func() {
 		t.Helper()
 		eng, err := engine.New(engine.Config{
@@ -422,7 +571,7 @@ func newEngineHarness(t *testing.T) *engineHarness {
 			DialContext: h.dial,
 			Resolver:    pubDNS{},
 			Arch:        runtime.GOARCH,
-			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
+			Sources:     &toolsrc.Resolver{GitHubAPI: tools.URL, Client: tools.Client()},
 			DaemonFile: func(plugin, daemonName, installed string) (string, error) {
 				if plugin == "kevaso" && daemonName == "kvod" {
 					return daemon, nil

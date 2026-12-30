@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/dlebee/credential-vault/core/fakes/kevaso"
 	toolfake "github.com/dlebee/credential-vault/core/fakes/toolsrc"
 )
 
@@ -29,6 +30,7 @@ func startToolServers() error {
 		{owner: "cli", repo: "cli", tag: "v2.108.0", tool: "gh", version: "2.108.0", body: []byte("gh-standin-bytes")},
 		{owner: "git", repo: "git", tag: "v2.47.1", tool: "git", version: "2.47.1", body: []byte("git-standin-bytes"), extra: []string{"git"}},
 		{owner: "digitalocean", repo: "doctl", tag: "v2.62.0", tool: "doctl", version: "2.62.0", body: []byte("doctl-standin-bytes")},
+		{owner: "dlebee", repo: "kevaso", tag: "v" + kevaso.Version, tool: "kvo", version: kevaso.Version, body: []byte("kvo-standin-bytes"), extra: kevaso.Assets()},
 	}
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

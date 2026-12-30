@@ -43,12 +43,15 @@ type daemon struct {
 	vault                 string
 	control, tool, secret string // sockets
 	integration           string // the supervisor's, for calls between plugins
+	shell                 string // the socket for the vault's own shell
+	home                  string // the vault's, which its shell has too
 	dir                   string // the clusters' files
 	proxy                 func(*http.Request) (*url.URL, error)
 	mac                   *macSwitch
 
 	renewing sync.WaitGroup // sign-ins whose answer must reach the disk
 	signMu   sync.Mutex     // one sign-in or sign-out at a time
+	shellMu  sync.Mutex     // held while the shell's files are written
 
 	mu       sync.Mutex
 	clusters map[string]*cluster
@@ -87,6 +90,9 @@ func newDaemon(p Plugin, getenv func(string) string) (*daemon, error) {
 		remember = ""
 	}
 	d.mac = newMacSwitch(remember)
+	if sock := d.control + ".shell"; !p.Admin && len(sock) <= maxSocket {
+		d.home, d.shell = env("HOME"), sock
+	}
 	return d, nil
 }
 
@@ -277,6 +283,7 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite func(context.Con
 	d.mu.Lock()
 	d.clusters[t.Name] = c
 	d.mu.Unlock()
+	d.tellShell()
 	if old != nil {
 		old.gone = true
 		d.cut(t.Name)
@@ -347,8 +354,8 @@ func (d *daemon) serve(ctx context.Context) error {
 		run  func(context.Context, net.Listener) error
 	}
 	var wg sync.WaitGroup
-	errc := make(chan error, 3)
-	for _, s := range []service{{d.control, d.serveControl}, {d.tool, d.serveTool}, {d.secret, d.serveSecret}} {
+	errc := make(chan error, 4)
+	for _, s := range []service{{d.control, d.serveControl}, {d.tool, d.serveTool}, {d.secret, d.serveSecret}, {d.shell, d.serveShell}} {
 		if s.path == "" {
 			continue
 		}
@@ -624,11 +631,7 @@ func (d *daemon) handle(ctx context.Context, req rpcRequest) *rpcResponse {
 			break
 		}
 		err := d.mac.set(*req.Params.On, req.Params.Clusters)
-		if !*req.Params.On {
-			d.cut("")
-		} else if d.Admin {
-			d.cutUncovered()
-		}
+		d.cutSwitched()
 		if err != nil {
 			fail(err)
 			break

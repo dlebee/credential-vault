@@ -51,6 +51,11 @@ var signInFiles = map[string][]string{
 		homeKubeconfig + ".tmp",
 		".kube/cache/kubelogin", // tokens of kubelogin's own sign-ins
 	},
+	"kevaso": {
+		".kevaso/config.d/credential-vault.yaml", // the plugin's contexts for kvo
+		".kevaso/tokens",                         // of a kvo login in the shell
+		".kevaso/contexts",                       // certificates and keys, the same way
+	},
 }
 
 // homeKubeconfig is where the Kubernetes plugin merges its clusters, with

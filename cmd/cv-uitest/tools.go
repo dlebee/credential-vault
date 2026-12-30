@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/dlebee/credential-vault/core/fakes/kevaso"
 	toolfake "github.com/dlebee/credential-vault/core/fakes/toolsrc"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 )
@@ -70,6 +71,18 @@ func startToolServers() (*toolServers, error) {
 type ghToolRepo struct {
 	owner, repo, tag, tool, version string
 	body                            []byte
+	assets                          []string // empty: named as most projects do
+}
+
+func (r ghToolRepo) files() []string {
+	if len(r.assets) > 0 {
+		return r.assets
+	}
+	var names []string
+	for _, a := range []string{"arm64", "amd64"} {
+		names = append(names, fmt.Sprintf("%s_%s_linux_%s.tar.gz", r.tool, r.version, a))
+	}
+	return names
 }
 
 func newMultiGitHubTools(arch string) *httptest.Server {
@@ -80,6 +93,7 @@ func newMultiGitHubTools(arch string) *httptest.Server {
 		{owner: "cli", repo: "cli", tag: "v2.108.0", tool: "gh", version: "2.108.0", body: []byte("gh-standin-bytes")},
 		{owner: "git", repo: "git", tag: "v2.47.1", tool: "git", version: "2.47.1", body: []byte("git-standin-bytes")},
 		{owner: "digitalocean", repo: "doctl", tag: "v2.62.0", tool: "doctl", version: "2.62.0", body: []byte("doctl-standin-bytes")},
+		{owner: "dlebee", repo: "kevaso", tag: "v" + kevaso.Version, tool: "kvo", version: kevaso.Version, body: []byte("kvo-standin-bytes"), assets: kevaso.Assets()},
 	}
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,8 +122,7 @@ func newMultiGitHubTools(arch string) *httptest.Server {
 func writeToolReleaseList(w http.ResponseWriter, base string, repo ghToolRepo) {
 	assets := []map[string]any{}
 	var sums strings.Builder
-	for _, a := range []string{"arm64", "amd64"} {
-		name := fmt.Sprintf("%s_%s_linux_%s.tar.gz", repo.tool, repo.version, a)
+	for _, name := range repo.files() {
 		sum := sha256.Sum256(repo.body)
 		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(sum[:]), name)
 		assets = append(assets, map[string]any{
@@ -135,16 +148,14 @@ func writeToolReleaseList(w http.ResponseWriter, base string, repo ghToolRepo) {
 func serveToolAsset(w http.ResponseWriter, repo ghToolRepo, name string) {
 	if name == "SHA256SUMS" {
 		var sums strings.Builder
-		for _, a := range []string{"arm64", "amd64"} {
-			n := fmt.Sprintf("%s_%s_linux_%s.tar.gz", repo.tool, repo.version, a)
+		for _, n := range repo.files() {
 			sum := sha256.Sum256(repo.body)
 			fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(sum[:]), n)
 		}
 		_, _ = w.Write([]byte(sums.String()))
 		return
 	}
-	for _, a := range []string{"arm64", "amd64"} {
-		n := fmt.Sprintf("%s_%s_linux_%s.tar.gz", repo.tool, repo.version, a)
+	for _, n := range repo.files() {
 		if name == n {
 			_, _ = w.Write(repo.body)
 			return

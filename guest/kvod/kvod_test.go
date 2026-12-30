@@ -58,7 +58,7 @@ func newLabOf(t *testing.T, p Plugin) *lab {
 
 func (l *lab) start() {
 	l.t.Helper()
-	env := map[string]string{"CV_VAULT": "dev", "CV_DATA_DIR": filepath.Join(l.dir, "data"), "CV_INTEGRATION_SOCKET": l.link}
+	env := map[string]string{"CV_VAULT": "dev", "CV_DATA_DIR": filepath.Join(l.dir, "data"), "CV_INTEGRATION_SOCKET": l.link, "HOME": filepath.Join(l.dir, "home")}
 	for k, f := range map[string]string{"CV_CONTROL_SOCKET": "control", "CV_CHANNEL_" + strings.ToUpper(l.plugin.Tool) + "_SOCKET": "kvo", "CV_CHANNEL_SECRET_SOCKET": "secret"} {
 		env[k] = filepath.Join(l.dir, f)
 	}

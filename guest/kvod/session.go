@@ -264,6 +264,7 @@ func (d *daemon) signOut(ctx context.Context, name string) (told bool, err error
 		return true, nil
 	}
 	d.cut(name)
+	d.tellShell()
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 	c.gone = true
@@ -277,6 +278,7 @@ func (d *daemon) signOut(ctx context.Context, name string) (told bool, err error
 		d.mu.Lock()
 		d.clusters[name] = c
 		d.mu.Unlock()
+		d.tellShell()
 		return told, errors.New("the sign-in could not be removed from the vault")
 	}
 	c.up.close()

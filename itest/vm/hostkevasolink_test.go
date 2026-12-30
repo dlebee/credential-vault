@@ -15,6 +15,7 @@ import (
 	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/fakes/kevaso"
+	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
@@ -63,6 +64,17 @@ func signInKevasoAdmin(t *testing.T, h *Harness, vault string) {
 	h.Approve(1)
 	submitTab(t, h, vault, "kevaso-admin", "kevaso-admin-ssh", map[string]string{"kevaso-admin-ssh-address": "ubuntu@" + kevasoHost, "kevaso-admin-ssh-key": "work", "kevaso-admin-ssh-name": "home"})
 	waitTab(t, h, vault, "kevaso-admin", `"state":"Signed in"`)
+}
+
+// signInKevaso signs Kevaso in with an administrator's invite, as home.
+func signInKevaso(t *testing.T, h *Harness, vault string, kev *kevasoCluster) {
+	t.Helper()
+	h.Approve(1)
+	if err := h.Prompt.Script(promptfake.Answer{Value: []byte(kev.Invite("dev", false))}); err != nil {
+		t.Fatal(err)
+	}
+	submitTab(t, h, vault, "kevaso", "kevaso-sign-in", map[string]string{"kevaso-line": kev.Login(kevasoAddr), "kevaso-name": "home"})
+	waitTab(t, h, vault, "kevaso", `"state":"Signed in","user":"dev"`)
 }
 
 func submitTab(t *testing.T, h *Harness, vault, plugin, form string, values map[string]string) {

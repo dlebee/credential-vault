@@ -544,6 +544,11 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	})); err != nil {
 		t.Fatal(err)
 	}
+	tools, err := kevaso.Releases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tools.Close)
 	h.start = func() {
 		t.Helper()
 		eng, err := engine.New(engine.Config{
@@ -556,7 +561,7 @@ func newEngineHarness(t *testing.T) *engineHarness {
 			DialContext: h.dial,
 			Resolver:    pubDNS{},
 			Arch:        runtime.GOARCH,
-			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
+			Sources:     &toolsrc.Resolver{GitHubAPI: tools.URL, Client: tools.Client()},
 			DaemonFile: func(plugin, _, installed string) (string, error) {
 				if h.daemons[plugin] != "" {
 					return h.daemons[plugin], nil

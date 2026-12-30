@@ -216,6 +216,7 @@ What's left:
   - SSH: any login on a server that knows one of the vault's keys, and what can be done there. A program running as you can ask the vault's agent directly, for every key in the vault, not only for the servers you chose. The agent signs logins and nothing else; a program that does not say which server a login is for (`session-bind`, which OpenSSH 8.9 and later send) is served without that check.
   - Kevaso: what your user may read or run there, such as a shell in a silo and the files and secrets in it, and tokens for service accounts (up to 90 days), which stay good after a sign-out. A sign-in certificate cannot be asked for: the vault does not pass that request on.
   - Kevaso Admin: all of that for the whole cluster, and new administrators (R24).
+  In the vault's own shell, kvo, gh and kubectl can ask for the same things while the vault is open, and need no switch for it.
 - **Why it is not refused:** this is what the sign-in is for. Refusing or confirming such requests would break everyday work, and the same thing can usually be asked for in more than one way.
 - **Narrowed by:** short windows; signing in to a vault with an account that can do only what that vault is for; the service's own audit log, which names what was created.
 

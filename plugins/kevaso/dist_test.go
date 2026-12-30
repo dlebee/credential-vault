@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/spec/manifest"
 )
 
@@ -32,6 +33,28 @@ func TestSourceManifestParses(t *testing.T) {
 	}
 	if ch := daemon.Channels["kvo"]; ch.Type != manifest.ChannelUnix || !ch.HTTP {
 		t.Fatalf("kvo channel %+v", ch)
+	}
+}
+
+// Kevaso has pre-releases only. The range takes the later ones too, and not one
+// from before proxied contexts, or of a next version nobody has tried.
+func TestToolRange(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(moduleRoot(t), "cvplugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := toolsrc.ParseRange(m.Tools["kvo"].Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v, want := range map[string]bool{"0.1.0-rc.30": false, "0.1.0-rc.31": true, "0.1.0-rc.32": true, "0.1.0-rc.100": true, "0.1.0": true, "0.1.7": true, "0.1.8-rc.1": false, "0.2.0-rc.1": false, "0.2.0": false} {
+		if got, err := versions.Match("v" + v); err != nil || got != want {
+			t.Errorf("%s: %v, %v", v, got, err)
+		}
 	}
 }
 
@@ -124,7 +147,7 @@ func checkDist(t *testing.T, dist string) {
 	if m.Author != "credential-vault" || m.Repository != "github.com/dlebee/credential-vault" || m.Path != "plugins/kevaso" {
 		t.Fatalf("manifest origin %+v", m)
 	}
-	if len(m.Tools) != 0 {
+	if tool, ok := m.Tools["kvo"]; !ok || len(m.Tools) != 1 || tool.From != "github:dlebee/kevaso" {
 		t.Fatalf("tools %+v", m.Tools)
 	}
 	if m.NetworkRules == nil || !m.NetworkRules.Dynamic || len(m.NetworkRules.Static) != 0 {

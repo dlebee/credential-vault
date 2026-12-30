@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -107,7 +108,12 @@ func refuse(w http.ResponseWriter, reason, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "reason": reason, "message": "credential-vault: " + msg})
 }
 
-func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// ServeHTTP answers the computer.
+func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.answer(w, r, false) }
+
+// answer answers the computer, or the vault's own shell. The two differ in the
+// switch only.
+func (d *daemon) answer(w http.ResponseWriter, r *http.Request, shell bool) {
 	if !methods[r.Method] {
 		refuse(w, proxyRefused, "this method is not used by "+d.Tool)
 		return
@@ -130,12 +136,12 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Known before the switch and the cluster are looked at, so that turning
 	// either off ends this request too.
-	ctx, end := d.track(r.Context(), name)
+	ctx, end := d.track(r.Context(), name, shell)
 	defer end()
 	off := func() {
 		refuse(w, proxyOff, d.Tool+" is switched off for vault "+d.vault+": switch it on in the vault's "+d.Tab+" tab")
 	}
-	if !d.mac.isOn(ctx) {
+	if !shell && !d.mac.isOn(ctx) {
 		off()
 		return
 	}
@@ -144,7 +150,7 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, proxyUnknown, "vault "+d.vault+" is not signed in to a cluster named "+name)
 		return
 	}
-	if d.Admin && !d.mac.covers(name, c.fingerprint()) {
+	if d.Admin && !shell && !d.mac.covers(name, c.fingerprint()) {
 		off()
 		return
 	}
@@ -224,14 +230,15 @@ func (d *daemon) endedText(name string) string {
 // live is a request that is being answered.
 type live struct {
 	cluster string
+	shell   bool // of the vault's own shell
 	cancel  context.CancelFunc
 }
 
 // track makes a request one that cut can end: a watch or a shell can be open
 // for hours.
-func (d *daemon) track(ctx context.Context, cluster string) (context.Context, func()) {
+func (d *daemon) track(ctx context.Context, cluster string, shell bool) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	l := &live{cluster, cancel}
+	l := &live{cluster, shell, cancel}
 	d.mu.Lock()
 	d.lives[l] = struct{}{}
 	d.mu.Unlock()
@@ -254,12 +261,14 @@ func (d *daemon) cut(cluster string) {
 	}
 }
 
-// cutUncovered ends the requests to clusters the switch is not on for.
-func (d *daemon) cutUncovered() {
+// cutSwitched ends the computer's requests that the switch is not on for.
+func (d *daemon) cutSwitched() {
+	on := d.mac.isOn(context.Background()) // it was just set: this does not wait
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for l := range d.lives {
-		if c := d.clusters[l.cluster]; c == nil || !d.mac.covers(l.cluster, c.fingerprint()) {
+		c := d.clusters[l.cluster]
+		if !l.shell && (!on || d.Admin && (c == nil || !d.mac.covers(l.cluster, c.fingerprint()))) {
 			l.cancel()
 		}
 	}
@@ -267,7 +276,18 @@ func (d *daemon) cutUncovered() {
 
 // serveTool serves the tool's channel until ctx ends.
 func (d *daemon) serveTool(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{Handler: d, ReadHeaderTimeout: 30 * time.Second, ErrorLog: quiet}
+	return d.serveProxy(ctx, ln, d)
+}
+
+// serveShell serves the tool in the vault's own shell.
+func (d *daemon) serveShell(ctx context.Context, ln net.Listener) error {
+	_ = os.Chmod(d.shell, 0o600)
+	d.tellShell()
+	return d.serveProxy(ctx, ln, shellHandler{d})
+}
+
+func (d *daemon) serveProxy(ctx context.Context, ln net.Listener, h http.Handler) error {
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, ErrorLog: quiet}
 	stop := context.AfterFunc(ctx, func() { d.cut(""); _ = srv.Close() })
 	defer stop()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
