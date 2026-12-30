@@ -670,6 +670,9 @@ func TestAdminTakesOnlyAdministrators(t *testing.T) {
 	if len(st.Clusters) != 1 || !st.Clusters[0].Admin || st.Clusters[0].User != "root" || st.Clusters[0].CA != l.kev.Fingerprint() {
 		t.Fatalf("%+v", st)
 	}
+	// The status above began a check. While it runs a refresh starts none, and
+	// it may have asked before the change.
+	l.wait("the first check", func() bool { return !l.status().Busy })
 	l.kev.Promote(false)
 	_ = l.rpc("refresh", nil, nil)
 	l.wait("the check", func() bool { st := l.status(); return !st.Busy && !st.Clusters[0].Admin })
