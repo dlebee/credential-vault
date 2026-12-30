@@ -15,7 +15,7 @@ plugins/kevaso/
 
 ## The tab
 
-One table has a row for each cluster: its name, its address, the user, the role and the status. The role is known when Kevaso Admin made the invite ("–" otherwise). Status is Signed in, Sign in again (it has ended), Not reachable, or Problem. Select a row for what belongs to that cluster: **Sign out**, **Sign in again…**, what is wrong, and the `kvo ctx` line. The switch for kvo is for all clusters of the vault.
+One table has a row for each cluster: its name, its address, the user, the role and the status. The role is known when Kevaso Admin made the invite ("–" otherwise). Status is Signed in, Sign in again (it has ended), Not reachable, or Problem. Select a row for what belongs to that cluster: **Sign out**, **Sign in again…** under the same name, what is wrong, and the `kvo ctx` line. The switch for kvo is for all clusters of the vault.
 
 **Add a cluster…** opens one form: with Kevaso Admin when it can make the invite, and with an invite of your administrator's otherwise, or when you choose **Use an invite instead**.
 

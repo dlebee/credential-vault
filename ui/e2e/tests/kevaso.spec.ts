@@ -108,7 +108,9 @@ test("Kevaso: many clusters in one table, with Kevaso Admin and with an invite",
   await expect(row("lab")).toContainText("Sign in again");
   await shot(page, "kevaso-ended-dark");
   await kevaso.getByRole("button", { name: "Sign in again…", exact: true }).click();
-  await expect(kevaso.getByLabel("Name (optional)")).toHaveValue("lab");
+  await expect(kevaso.getByLabel("Name (optional)")).toHaveCount(0);
+  await expect(kevaso.getByRole("combobox", { name: "Name", exact: true })).toHaveValue("lab");
+  await shot(page, "kevaso-again-dark");
   await kevaso.getByRole("button", { name: "Cancel", exact: true }).click();
 
   for (let i = 1; i <= 9; i++) await invite(`site-${i}`);

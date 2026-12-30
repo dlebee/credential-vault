@@ -362,6 +362,26 @@ func TestSignInOverSSH(t *testing.T) {
 	must(h.eng.Unblock(ctx, "prod", clusterAddr))
 	h.kev.EndSessions()
 
+	// Signing in again keeps the cluster's name: the field for a new one takes no
+	// dots, and what the form did not offer is refused.
+	h.signIn("prod", "home.lab")
+	idle()
+	h.kev.EndSessions()
+	form, err := h.eng.PluginEvent(ctx, "prod", id, protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-admin-again:home.lab"})
+	must(err)
+	if v := string(form); strings.Contains(v, `"kind":"name"`) || !strings.Contains(v, `"options":[{"label":"home.lab","value":"home.lab"}]`) {
+		t.Fatalf("signing in again: %s", form)
+	}
+	before = asked()
+	if v := h.over("prod", clusterHost, "work", "homelab"); !strings.Contains(v, "not what was typed") || asked() != before {
+		t.Fatalf("another name: %s", v)
+	}
+	h.signIn("prod", "home.lab")
+	idle()
+	if v := h.submitOut("prod", "home.lab"); strings.Contains(v, `"level":"error"`) || strings.Contains(v, "home.lab") {
+		t.Fatalf("signed out: %s", v)
+	}
+
 	// kvoadm knows the machine by another of its keys, which is then the one to
 	// approve, now and without kvoadm's folder.
 	private, err := rsa.GenerateKey(rand.Reader, 2048)

@@ -197,8 +197,11 @@ func ui() int32 {
 			// one at an end is left over from typing.
 			name, _ := ev.Values[nameID].Text()
 			name = strings.Trim(strings.ToLower(strings.TrimSpace(name)), "-")
-			again := form().Again
-			setForm(&login{address, key, name, again})
+			l := form()
+			if l.Again {
+				name = l.Name
+			}
+			setForm(&login{address, key, name, l.Again})
 			keep(signIn(address, key, name))
 		}
 		if name, ok := strings.CutPrefix(ev.ID, formFolder); ok {
@@ -602,6 +605,11 @@ func signIns(cancel bool) tree {
 			key = k.Name
 		}
 	}
+	name := tree{"field": tree{"id": nameID, "kind": "name", "label": "Name (optional)", "value": typed.Name, "placeholder": "the cluster's own"}}
+	if typed.Again {
+		// The same name, so that it takes the place of the one that ended.
+		name = tree{"select": tree{"id": nameID, "label": "Name", "value": typed.Name, "options": []any{tree{"value": typed.Name, "label": typed.Name}}}}
+	}
 	form := tree{
 		"id":          formID,
 		"submitLabel": "Sign in over SSH",
@@ -609,7 +617,7 @@ func signIns(cancel bool) tree {
 			muted("Log in as root, or as a user with sudo without a password. The approval shows the server's key: compare it."),
 			tree{"field": tree{"id": addressID, "kind": "text", "label": "Control plane", "value": typed.Address, "placeholder": "ubuntu@192.0.2.10"}},
 			tree{"select": tree{"id": keyID, "label": "SSH key", "value": key, "options": options}},
-			tree{"field": tree{"id": nameID, "kind": "name", "label": "Name (optional)", "value": typed.Name, "placeholder": "the cluster's own"}},
+			name,
 		},
 	}
 	if cancel {

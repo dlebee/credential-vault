@@ -169,6 +169,9 @@ func ui() int32 {
 			line, _ := ev.Values[lineID].Text()
 			name := typedName(ev, nameID)
 			l := form()
+			if l.Again {
+				name = l.Name
+			}
 			l.Line, l.Name = line, name
 			setForm(&l)
 			keep(signIn(line, name))
@@ -625,13 +628,18 @@ func signIns(cancel bool) []any {
 	if len(names) > 0 && !typed.Invite && !typed.Again {
 		return []any{linkForm(typed, names, cancel), tree{"row": []any{button(btnInvite, "Use an invite instead")}}}
 	}
+	name := tree{"field": tree{"id": nameID, "kind": "name", "label": "Name (optional)", "value": typed.Name, "placeholder": "home"}}
+	if typed.Again {
+		// The same name, so that it takes the place of the one that ended.
+		name = tree{"select": tree{"id": nameID, "label": "Name", "value": typed.Name, "options": []any{tree{"value": typed.Name, "label": typed.Name}}}}
+	}
 	form := tree{
 		"id":          formID,
 		"submitLabel": "Continue",
 		"children": []any{
 			muted("Your administrator runs kvo users invite NAME and sends you a login line and a one-time code. The app asks for the code next."),
 			tree{"field": tree{"id": lineID, "kind": "text", "label": "The kvo login line", "value": typed.Line, "placeholder": "kvo login https://192.0.2.10:6443 --ca sha256:…"}},
-			tree{"field": tree{"id": nameID, "kind": "name", "label": "Name (optional)", "value": typed.Name, "placeholder": "home"}},
+			name,
 		},
 	}
 	if cancel || typed.Invite {

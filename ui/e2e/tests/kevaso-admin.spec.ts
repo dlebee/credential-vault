@@ -144,7 +144,9 @@ test("Kevaso Admin: many clusters in one table, a removed key, an ended sign-in"
   await admin.getByRole("button", { name: "Sign in again…", exact: true }).click();
   await expect(admin.getByLabel("Control plane")).toHaveValue("ubuntu@192.168.7.20");
   await expect(admin.getByLabel("SSH key")).toHaveValue("laptop-of-the-operations-team");
-  await expect(admin.getByLabel("Name (optional)")).toHaveValue(long);
+  await expect(admin.getByLabel("Name (optional)")).toHaveCount(0);
+  await expect(admin.getByRole("combobox", { name: "Name", exact: true })).toHaveValue(long);
+  await expect(admin.getByRole("combobox", { name: "Name", exact: true }).locator("option")).toHaveCount(1);
   await shot(page, "kevaso-admin-again-dark");
   await control.touchID("approve");
   await admin.getByRole("button", { name: "Sign in over SSH", exact: true }).click();

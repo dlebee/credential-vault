@@ -323,6 +323,26 @@ func TestEngineFlow(t *testing.T) {
 		t.Fatalf("%d sessions, rules %s", n, rules())
 	}
 
+	// Signing in again keeps the cluster's name, whatever the form sends: the
+	// field for a new one takes no dots.
+	h.approve(1)
+	invite(false)
+	submit(h.kev.Login(clusterAddr), "home.lab")
+	signedIn()
+	v := event(protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-again:home.lab"})
+	if strings.Contains(v, `"kind":"name"`) || !strings.Contains(v, `"options":[{"label":"home.lab","value":"home.lab"}]`) {
+		t.Fatalf("signing in again: %s", v)
+	}
+	invite(false)
+	submit(h.kev.Login(clusterAddr), "homelab")
+	signedIn()
+	if v := view(); !strings.Contains(v, "kevaso-out:home.lab") || strings.Contains(v, "homelab") {
+		t.Fatalf("signed in again: %s", v)
+	}
+	if v := out("home.lab"); strings.Contains(v, `"level":"error"`) {
+		t.Fatalf("signed out: %s", v)
+	}
+
 	// Removing the plugin ends the sign-in and takes the rest with it.
 	h.approve(1)
 	invite(false)
