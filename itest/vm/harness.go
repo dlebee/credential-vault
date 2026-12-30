@@ -295,6 +295,11 @@ func toolChecks(t *testing.T, m *manifest.Manifest) map[string][]string {
 	t.Helper()
 	out := map[string][]string{}
 	for name, tool := range m.Tools {
+		if name == "kvoadm" && len(tool.Check) == 0 {
+			// Every kvoadm command needs a cluster. TestShellKevasoInRealVault
+			// runs it with one.
+			continue
+		}
 		if len(tool.Check) == 0 {
 			t.Fatalf("plugin %s tool %s has no check:", m.ID, name)
 		}
