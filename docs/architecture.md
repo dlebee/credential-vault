@@ -43,7 +43,7 @@ An approval means meeting the unlock rule now: each method releases its share, a
 
 An **integration** connects the app to another program on the Mac. You turn it on once, in Settings → Integrations; everything is off until then. An integration can bring a **bridge**, which carries one kind of thing. 1Password brings a bridge for secrets. A plugin knows nothing of either: it asks the app for a secret as before (`askSecret`).
 
-1. The plugin asks; the app draws its secret prompt. Paste the token, or the item's secret reference from 1Password (`op://vault/item/field`; for an SSH key also with `?ssh-format=openssh`).
+1. The plugin asks; the app draws its secret prompt. Paste the token, or the item's secret reference from 1Password (`op://vault/item/field`; for an SSH key also with `?ssh-format=openssh`). Text that starts with `op://` is always taken for a reference: with the integration off it is refused, not saved.
 2. For a reference the app asks for one approval that names the field, the item, the 1Password vault (and the account, when one is set), the plugin and the vault.
 3. The app runs 1Password's `op read` for that one reference (`core/onepassword`). 1Password asks too, in its own window, for the whole account.
 4. The value goes to the plugin's daemon in the vault, the way a pasted one does. The plugin's WASM hears only "delivered", "cancelled" or that it failed. The reference is not kept.

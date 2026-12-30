@@ -46,7 +46,7 @@ func TestEachRunHasItsOwnTerminal(t *testing.T) {
 	if !strings.HasPrefix(ta[0], "tty") || !strings.HasPrefix(tb[0], "tty") || ta[0] == tb[0] {
 		t.Fatalf("terminals %q and %q", ta[0], tb[0])
 	}
-	if own, _ := exec.Command("ps", "-o", "tty=", "-p", "1").Output(); strings.TrimSpace(string(own)) == ta[0] {
+	if own, err := exec.Command("ps", "-o", "tty=", "-p", strconv.Itoa(os.Getpid())).Output(); err != nil || strings.TrimSpace(string(own)) == ta[0] {
 		t.Fatal("not a terminal of its own")
 	}
 	if ta[1] != ta[len(ta)-1] {
@@ -66,6 +66,12 @@ func TestRunInTerminal(t *testing.T) {
 	if err != nil || string(b) != "value" {
 		t.Fatalf("a lot of terminal output: %q, %v", b, err)
 	}
+	// A question on the terminal gets no answer, and is not waited for.
+	asked := time.Now()
+	b, err = runInTerminal(ctx, script(t, `if read x < /dev/tty; then printf "read $x"; else printf nothing; fi`), nil, opEnv())
+	if err != nil || string(b) != "nothing" || time.Since(asked) > 5*time.Second {
+		t.Fatalf("a question on the terminal: %q, %v after %s", b, err, time.Since(asked))
+	}
 	if b, err := runInTerminal(ctx, script(t, `printf half; exit 1`), nil, opEnv()); err == nil {
 		t.Fatalf("a failed op gave %q", b)
 	}
@@ -74,11 +80,39 @@ func TestRunInTerminal(t *testing.T) {
 		t.Fatalf("endless output: %d bytes, %v", len(b), err)
 	}
 	// A cancelled read ends op and what it started.
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	child := filepath.Join(t.TempDir(), "child")
+	short, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	start := time.Now()
-	if _, err := runInTerminal(short, script(t, `sleep 30 & sleep 30`), nil, opEnv()); err == nil || time.Since(start) > 5*time.Second {
+	if _, err := runInTerminal(short, script(t, `sleep 30 & echo $! > "`+child+`"; sleep 30`), nil, opEnv()); err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("cancelled read: %v after %s", err, time.Since(start))
+	}
+	gone(t, child)
+	// So does one that ended well, also when what it started outlives the
+	// terminal's hang-up.
+	child = filepath.Join(t.TempDir(), "child")
+	if b, err := runInTerminal(ctx, script(t, `trap "" HUP; sleep 30 >/dev/null & echo $! > "`+child+`"; printf value`), nil, opEnv()); err != nil || string(b) != "value" {
+		t.Fatalf("%q, %v", b, err)
+	}
+	gone(t, child)
+}
+
+// gone waits for the process whose ID is in file to end.
+func gone(t *testing.T, file string) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid < 2 {
+		t.Fatalf("pid %q", b)
+	}
+	for end := time.Now().Add(3 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("what op started is still running")
+		}
 	}
 }
 

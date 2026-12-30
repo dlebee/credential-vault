@@ -27,8 +27,10 @@ const (
 	maxSecret          = 64 << 10
 	maxClients         = 64
 	// pendingFor is how long a key that is being brought in is waited for.
-	// The app's prompt is open for a shorter time.
-	pendingFor = 6 * time.Minute
+	// It is longer than the app's prompt (5 minutes), an approval and a read
+	// from a password manager (2 minutes) take together. A passphrase gets as
+	// long again.
+	pendingFor = 15 * time.Minute
 	// silentFor is how long a connection may ask nothing before it can be
 	// closed for a new one. A login asks twice, with the server in between.
 	silentFor = 30 * time.Second
@@ -312,9 +314,11 @@ func (d *daemon) brought() (need string, err error) {
 		return "", errors.New("another program sent something at the same time, so nothing was kept. Try again")
 	case p.err == errNeedPass:
 		p.got = false
+		d.stop.Reset(pendingFor)
 		return "passphrase", nil
 	case p.err == errPassphrase:
 		p.got = false
+		d.stop.Reset(pendingFor)
 		return "again", nil
 	}
 	if err = p.err; err == nil {

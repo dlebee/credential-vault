@@ -234,6 +234,8 @@ What's left:
   - Any program running as you can turn the integration on, or name another of your accounts, in the app's settings file. That reads nothing: a read needs a reference typed in the app's prompt and your approval, which names the account when one is set.
   - The reference (the names, not the value) is an argument of `op`. Every user of this Mac can see it with `ps` while `op` runs.
   - The names in the approval are the ones in the reference. When two items have the same name, 1Password decides which one is meant, or refuses.
+  - A reference with IDs instead of names, which names with other characters need, shows those IDs in the approval: it says what is read, but not in words you know.
+  - With several 1Password accounts and none set in Settings, `op` decides which account is read, and the approval cannot name it. Set the account there.
 
 ## R24: kvoadm in Terminal is the whole cluster
 

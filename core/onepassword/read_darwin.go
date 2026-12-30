@@ -86,7 +86,12 @@ func runInTerminal(ctx context.Context, path string, args, env []string) ([]byte
 	}
 	defer master.Close()
 	defer slave.Close()
-	// Nobody types there. What op writes to it is thrown away, so that op
+	// Nobody types there: should op ask something on it, an account or a
+	// password, it reads the end of the input (^D) instead of waiting.
+	if _, err := master.Write([]byte{4}); err != nil {
+		return nil, err
+	}
+	// What op writes to it is thrown away, so that op
 	// never waits for a reader.
 	go func() { _, _ = io.Copy(io.Discard, master) }()
 
@@ -106,7 +111,8 @@ func runInTerminal(ctx context.Context, path string, args, env []string) ([]byte
 		return nil, err
 	}
 	err = cmd.Wait()
-	// What op left in its session goes too: it could still use the approval.
+	// What op left in its process group goes too: it could still use the
+	// approval.
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	if out.n == len(out.buf) || errors.Is(err, exec.ErrWaitDelay) {
 		// Too long, which the caller refuses; or op itself ended well.
@@ -138,13 +144,10 @@ func (o *fixedOutput) ReadFrom(r io.Reader) (int64, error) {
 	return int64(n), err
 }
 
-func (o *fixedOutput) Write(p []byte) (int, error) {
-	n := copy(o.buf[o.n:], p)
-	o.n += n
-	if n < len(p) {
-		return n, errFull
-	}
-	return n, nil
+// Write makes it an io.Writer, for exec. A write would come from a buffer that
+// nobody wipes, so none is taken.
+func (o *fixedOutput) Write([]byte) (int, error) {
+	return 0, errors.New("only ReadFrom is used")
 }
 
 // openTerminal opens a new pseudo-terminal. The master is not blocking, so

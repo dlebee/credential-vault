@@ -267,7 +267,7 @@ func (s *store) sign(blob, data []byte, algorithm string) (*ssh.Signature, error
 
 var (
 	errKind       = errors.New("this kind of key is not taken: only Ed25519, RSA and ECDSA keys are")
-	errNoKey      = errors.New("that is not a private key. Copy the whole file, from the BEGIN line to the END line")
+	errNoKey      = errors.New("that is not a private key. Copy the whole file, from the BEGIN line to the END line, or the reference of the private key's own field")
 	errPassphrase = errors.New("that passphrase does not open the key")
 	errNeedPass   = errors.New("the key has a passphrase")
 )

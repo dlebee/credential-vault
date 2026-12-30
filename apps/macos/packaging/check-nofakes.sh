@@ -35,6 +35,10 @@ for bin in "$@"; do
 		echo "check-nofakes: the virtual security key is linked into $bin" >&2
 		fail=1
 	fi
+	if printf '%s\n' "$nm" | grep -F 'credential-vault/core/onepassword.NewWithOp' >/dev/null; then
+		echo "check-nofakes: the stand-in for 1Password's op is linked into $bin" >&2
+		fail=1
+	fi
 	if strings "$bin" | grep -F 'Skip (test build)' >/dev/null; then
 		echo "check-nofakes: the recovery-check skip (test builds only) is in $bin" >&2
 		fail=1
