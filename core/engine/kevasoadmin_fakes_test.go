@@ -21,6 +21,7 @@ import (
 	"github.com/dlebee/credential-vault/core/fakes/plugindist"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/releases"
+	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
@@ -68,6 +69,9 @@ func newKevasoAdminLab(t *testing.T, opts ...func(*engine.Config)) *kevasoAdminL
 		must(plugindist.Build(repoRoot(t), plugin, dists[plugin]))
 	}
 
+	tools, err := kevaso.Releases()
+	must(err)
+	t.Cleanup(tools.Close)
 	l.harness = newHarness(t, append(opts, func(cfg *engine.Config) {
 		cfg.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
 			at := l.kev.Addr()
@@ -77,6 +81,7 @@ func newKevasoAdminLab(t *testing.T, opts ...func(*engine.Config)) *kevasoAdminL
 			return (&net.Dialer{}).DialContext(ctx, network, at)
 		}
 		cfg.DaemonFile = func(plugin, _, _ string) (string, error) { return bins[plugin], nil }
+		cfg.Sources = &toolsrc.Resolver{GitHubAPI: tools.URL, Client: tools.Client()}
 	})...)
 	l.createAndUnlock()
 	ctx := context.Background()

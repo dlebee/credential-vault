@@ -6,10 +6,20 @@ protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault
 path: plugins/kevaso-admin
-description: kvoadm on your computer, signed in as an administrator of your Kevaso clusters; the sign-in stays in the vault
+description: kvoadm on your computer and in the vault's shell, signed in as an administrator of your Kevaso clusters; the sign-in stays in the vault
 
 runtimes:
   - certs
+
+tools:
+  kvoadm:                      # for the vault's shell
+    version: ">=0.1.0-rc.31 <0.2"  # as kvo in the Kevaso plugin
+    from: "github:dlebee/kevaso"
+    asset: "kvoadm-v{version}-linux-{arch}.tar.gz"
+    checksum: "SHA256SUMS"
+    kind: tar.gz
+    member: "kvoadm-v{version}-linux-{arch}/kvoadm"
+    # No check: without a cluster, every kvoadm command ends with an error.
 
 daemons:
   kvod:                        # signs in, keeps the sign-ins, answers kvoadm

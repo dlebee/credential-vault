@@ -45,8 +45,9 @@ func TestUninstallDeletesTheSignIn(t *testing.T) {
 		"linode":       {".config/linode-cli"},
 		"kubernetes":   {".kube/cache/kubelogin/token.json"},
 		"kevaso":       {".kevaso/config.d/credential-vault.yaml", ".kevaso/tokens/lab", ".kevaso/contexts/lab/client.key"},
+		"kevaso-admin": {".kevaso/clusters.d/credential-vault.yaml"},
 	}
-	settings := []string{".azure/config", ".azure/cliextensions/x/METADATA", ".azure/azuredevops/config", ".config/gh/config.yml", ".config/other", ".kevaso/config.yaml", ".ssh/config"}
+	settings := []string{".azure/config", ".azure/cliextensions/x/METADATA", ".azure/azuredevops/config", ".config/gh/config.yml", ".config/other", ".kevaso/config.yaml", ".kevaso/clusters/mine/local.yaml", ".ssh/config"}
 	for id := range signIns {
 		t.Run(id, func(t *testing.T) {
 			sup, home := newUninstallSup(t)

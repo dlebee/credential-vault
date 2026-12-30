@@ -72,7 +72,11 @@ func (c *cluster) get() (saved, string) {
 // fingerprint is the pinned CA's, as a kvo login line has it.
 func (c *cluster) fingerprint() string {
 	s, _ := c.get()
-	block, _ := pem.Decode([]byte(s.CA))
+	return pemFingerprint(s.CA)
+}
+
+func pemFingerprint(ca string) string {
+	block, _ := pem.Decode([]byte(ca))
 	if block == nil {
 		return ""
 	}

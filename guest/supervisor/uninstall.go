@@ -56,6 +56,9 @@ var signInFiles = map[string][]string{
 		".kevaso/tokens",                         // of a kvo login in the shell
 		".kevaso/contexts",                       // certificates and keys, the same way
 	},
+	"kevaso-admin": {
+		".kevaso/clusters.d/credential-vault.yaml", // where kvoadm finds the plugin; no folder of the person's
+	},
 }
 
 // homeKubeconfig is where the Kubernetes plugin merges its clusters, with

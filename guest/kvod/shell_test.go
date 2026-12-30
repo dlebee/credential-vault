@@ -220,3 +220,121 @@ func TestShellContext(t *testing.T) {
 	}
 	l.homeIsClean()
 }
+
+// kvoadm in the shell has a cluster folder of the vault's own for each cluster,
+// and needs no switch for it either.
+func TestShellAdmin(t *testing.T) {
+	l := newLabOf(t, Plugin{Tool: "kvoadm", Tab: "Kevaso Admin", Admin: true})
+	in := func(name string) {
+		t.Helper()
+		if why := l.signIn(l.kev.Login(l.kev.Addr(), "192.0.2.1:6443"), name, l.kev.Invite("root", true)); why != "" {
+			t.Fatal(why)
+		}
+	}
+	home := filepath.Join(l.dir, "home")
+	folder := func(name string) string { return l.kevasoFile(filepath.Join("clusters", name)) }
+	open := func(name string) *kevaso.Kvo {
+		t.Helper()
+		kvoadm, err := kevaso.OpenKvoadm(home, folder(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kvoadm
+	}
+	get := func(kvoadm *kevaso.Kvo, path string) (int, string) {
+		t.Helper()
+		resp, err := kvoadm.Get(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	put := func(name, file, text string) {
+		t.Helper()
+		if err := os.MkdirAll(folder(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder(name), file), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(folder(name), "cluster.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+
+	in("home")
+	l.homeIsClean()
+	if text := read("home"); !strings.Contains(text, "cluster: home\n") || !strings.Contains(text, "server: https://"+l.kev.Addr()+",https://192.0.2.1:6443\n") {
+		t.Fatalf("the folder: %s", text)
+	}
+	kvoadm := open("home")
+	if code, body := get(kvoadm, "/admin/users"); code != 200 || !strings.Contains(body, `"root"`) {
+		t.Fatalf("never switched on: %d %s", code, body)
+	}
+	if code, _, _ := l.do("GET", "/clusters/home/admin/users", ""); code != 403 {
+		t.Fatalf("the computer, never switched on: %d", code)
+	}
+	for _, path := range []string{"/admin/certs", "/admin/backup", "/admin/kms/recovery-key", "/admin/join-tokens", "/renew", "/oidc/token"} {
+		if code, _ := get(kvoadm, path); code != 403 {
+			t.Errorf("%s: %d", path, code)
+		}
+	}
+	// A cluster the computer's switch leaves out, or puts off, stays in the shell.
+	in("lab")
+	watchIn(t, open("lab"))
+	l.onFor("home")
+	l.on(false)
+	if code, _ := get(open("lab"), "/admin/users"); code != 200 || l.kev.Watches() != 1 {
+		t.Fatalf("switched off: %d, %d watches", code, l.kev.Watches())
+	}
+
+	// What kvoadm host sync adds stays, whatever happens to other clusters.
+	put("home", "cluster.yaml", read("home")+"hosts:\n    home1:\n        role: worker\n")
+	put("home", "local.yaml", "{}\n") // kvoadm writes it with every change
+	put("home", "kvo-admin.yaml", "current-context: home\n")
+	if err := l.rpc("signOut", map[string]string{"name": "lab"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	l.stop()
+	l.start()
+	if text := read("home"); !strings.Contains(text, "home1:") {
+		t.Fatalf("the hosts are gone: %s", text)
+	}
+	if _, err := os.Stat(folder("lab")); err == nil {
+		t.Fatal("signed out of lab, and its folder is there")
+	}
+	if err := l.rpc("signOut", map[string]string{"name": "home"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(l.kevasoFile("cluster*/*")); len(left) != 0 {
+		t.Fatalf("signed out: %v", left)
+	}
+
+	// A folder of the person's own is left alone: another cluster's, or one with
+	// a credential in it.
+	const other = "cluster: other\nserver: https://192.0.2.9:6443\nca: x\n"
+	put("other", "cluster.yaml", other)
+	in("other")
+	put("mine", "cluster.yaml", "ca: |\n    "+strings.ReplaceAll(strings.TrimSpace(string(l.kev.CA())), "\n", "\n    ")+"\n")
+	put("mine", "local.yaml", "certificate: admin.crt\nkey: admin.key\n")
+	in("mine")
+	if _, err := kevaso.OpenKvoadm(home, folder("other")); err == nil || read("other") != other {
+		t.Fatal("another cluster's folder was taken")
+	}
+	if _, err := kevaso.OpenKvoadm(home, folder("mine")); err == nil || strings.Contains(read("mine"), "server:") {
+		t.Fatal("a folder with a credential was taken")
+	}
+	for _, name := range []string{"other", "mine"} {
+		if err := l.rpc("signOut", map[string]string{"name": name}, nil); err != nil {
+			t.Fatal(err)
+		}
+		read(name)
+	}
+}

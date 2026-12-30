@@ -76,11 +76,11 @@ func (s *vaultShell) works(cmd string, want ...string) {
 	}
 }
 
-// The real kvo, from Kevaso's releases, works in the vault's own shell with the
-// vault's sign-in: at once, with the switch for the computer off, and without a
-// token in the shell's reach. The cluster is a stand-in.
+// The real kvo and kvoadm, from Kevaso's releases, work in the vault's own shell
+// with the vault's sign-ins: at once, with the switches for the computer off,
+// and without a token in their files. The cluster is a stand-in.
 func TestShellKevasoInRealVault(t *testing.T) {
-	plugins := []string{"kevaso"}
+	plugins := []string{"kevaso", "ssh", "kevaso-admin"}
 	for _, id := range plugins {
 		if out, err := exec.Command("make", "-C", filepath.Join(repoRoot(), "plugins", id), "dist").CombinedOutput(); err != nil {
 			t.Fatalf("make %s dist: %v\n%s", id, err, out)
@@ -99,9 +99,10 @@ func TestShellKevasoInRealVault(t *testing.T) {
 	}
 	for _, id := range plugins {
 		h.InstallPlugin(vault, id)
-		h.runChecks(vault, toolChecks(t, loadPluginManifest(t, id)))
 	}
+	h.runChecks(vault, toolChecks(t, loadPluginManifest(t, "kevaso")))
 	signInKevaso(t, h, vault, kev)
+	signInKevasoAdmin(t, h, vault)
 
 	kvo := func(s *vaultShell) {
 		t.Helper()
@@ -111,9 +112,21 @@ func TestShellKevasoInRealVault(t *testing.T) {
 			t.Fatalf("exec: %s", got)
 		}
 	}
+	kvoadm := func(s *vaultShell) {
+		t.Helper()
+		s.works("kvoadm users list", "dev", "credential-vault-")
+		s.works("kvoadm host list --cluster home", "home1")
+		s.works("kvoadm kvo get silos -n demo", "web")
+	}
 	s := openVaultShell(t, h, vault)
 	kvo(s)
-	s.works(`echo "found $(grep -rlE 'kv[ari]_[A-Za-z0-9]{8}' /root/.kevaso | wc -l) $(env | grep -cE 'kv[ari]_')"`, "found 0 0")
+	kvoadm(s)
+	s.works("kvoadm host sync")
+	s.works("cat /root/.kevaso/clusters/home/cluster.yaml", "home1:", "cluster: home")
+	if got := s.run("kvoadm backup home1 --output /tmp/backup"); !strings.Contains(got, "held by a proxy") || !strings.Contains(got, "rc=1") {
+		t.Fatalf("a login to a machine: %s", got)
+	}
+	s.works(`echo "found $(grep -rlE 'kv[ari]_[A-Za-z0-9]{8}' /root/.kevaso | wc -l) $(grep -rl 'PRIVATE KEY' /root/.kevaso | wc -l) $(env | grep -cE 'kv[ari]_')"`, "found 0 0 0")
 	t.Logf("kvo login in the shell: %s", s.run("kvo login https://"+kevasoAddr+" --ca sha256:00 --context home </dev/null"))
 	kvo(s)
 	if left, _ := filepath.Glob(filepath.Join(home, ".kevaso", "*", "*")); len(left) != 0 {
@@ -121,7 +134,10 @@ func TestShellKevasoInRealVault(t *testing.T) {
 	}
 	h.Lock(vault)
 	h.Unlock(vault, "unlock "+vault+" again")
-	kvo(openVaultShell(t, h, vault))
+	s = openVaultShell(t, h, vault)
+	kvo(s)
+	kvoadm(s)
+	s.works("grep -c home1: /root/.kevaso/clusters/home/cluster.yaml", "1")
 	h.Lock(vault)
 	h.Destroy(vault)
 }

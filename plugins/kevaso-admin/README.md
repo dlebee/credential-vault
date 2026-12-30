@@ -1,6 +1,6 @@
 # Kevaso Admin plugin
 
-First-party plugin. Keeps an administrator's sign-in to Kevaso clusters in the vault, and lets the `kvoadm` on your computer use it while the vault is open. kvoadm itself is not in the vault. For everyday work use the [Kevaso](../kevaso/README.md) plugin with a plain user: the two can be in one vault.
+First-party plugin. Keeps an administrator's sign-in to Kevaso clusters in the vault, and lets kvoadm use it while the vault is open: the one it brings for the vault's shell, and the one on your computer. For everyday work use the [Kevaso](../kevaso/README.md) plugin with a plain user: the two can be in one vault.
 
 ## Layout
 
@@ -88,6 +88,17 @@ clusters:
 **It goes off each time the vault locks**: with **Lock**, when its time runs out, when its machine stops, and when the app quits. After a crash the app removes the file when it starts again. Switching off, signing out, removing the plugin and removing the vault do the same. On again needs a new approval. The app remembers the folder, in the vault (`core/engine/kevasoadminhookup.go`).
 
 Only the app says whether it is on, and for which clusters. What you approved is in the app's memory and nowhere else: `plugin.wasm` cannot add to it, and neither can a file that was put back or changed. A sign-out takes its cluster away, and signed in again it needs a new approval. The daemon starts with the switch off, also when it stopped and starts again in an open vault, until the app tells it what is on, within half a minute or when you open the tab.
+
+## kvoadm in the vault's shell
+
+The plugin brings kvoadm, from Kevaso's own releases, and it is ready in the vault's shell after the sign-in: `kvoadm users list`, `kvoadm host list`, `kvoadm kvo get silos -A`. With several clusters say which: `kvoadm users list --cluster NAME`.
+
+The daemon makes a cluster folder of the vault's own for each cluster, `~/.kevaso/clusters/NAME` in the vault's home, with the name, the addresses and the CA in `cluster.yaml`, and names its socket in `~/.kevaso/clusters.d/credential-vault.yaml`. There is no certificate, key or token in them. `kvoadm host sync` fills in the hosts and they stay. A sign-out takes the folder away. A folder you made there yourself, for another cluster or with a credential in it, is left alone, and kvoadm then does not use the vault for it.
+
+- **There is no switch and no approval for it**, as for kubectl with an administrator's kubeconfig: the switch above is for the programs of your computer. While the vault is open, whatever runs in it can administer the cluster: the shell, and the daemons and tools of its other plugins (R24 and R12 in [docs/known-risks.md](../../docs/known-risks.md)).
+- What the vault passes on is the same as for the computer, and so is [what works](#what-works). Commands that log in to a machine are refused by kvoadm, which says that a proxy holds the sign-in. Run them on your computer, in a folder that does not go through the vault.
+- The version is `>=0.1.0-rc.31 <0.2`, as for [kvo](../kevaso/README.md#kvo-in-the-vaults-shell). A vault that had the plugin before it brought kvoadm gets it with **Check for updates**.
+- Removing the plugin deletes these files. A folder with a credential that you made in the shell stays in the vault.
 
 ## An invite for the Kevaso plugin
 
@@ -181,4 +192,4 @@ go test -tags fakes -run Kevaso ./core/engine
 cd plugins/kevaso-admin && go test -race -tags fakes ./...
 ```
 
-The cluster and its control plane's SSH server are `core/fakes/kevaso`. `CV_KVOADM=<path to kvoadm>` also runs the real kvoadm against it, here and in `itest/vm` `TestHostKvoadmThroughVault` through a real vault. `TestHostKevasoLinkThroughVault` signs Kevaso Admin in over SSH there, and Kevaso with it.
+The cluster and its control plane's SSH server are `core/fakes/kevaso`. `CV_KVOADM=<path to kvoadm>` also runs the real kvoadm against it, here and in `itest/vm` `TestHostKvoadmThroughVault` through a real vault. `TestHostKevasoLinkThroughVault` signs Kevaso Admin in over SSH there, and Kevaso with it, and `TestShellKevasoInRealVault` runs the released kvoadm in the shell of a real vault.

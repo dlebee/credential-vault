@@ -124,7 +124,7 @@ func checkDist(t *testing.T, dist string) {
 	if m.Author != "credential-vault" || m.Repository != "github.com/dlebee/credential-vault" || m.Path != "plugins/kevaso-admin" {
 		t.Fatalf("manifest origin %+v", m)
 	}
-	if len(m.Tools) != 0 {
+	if tool, ok := m.Tools["kvoadm"]; !ok || len(m.Tools) != 1 || tool.From != "github:dlebee/kevaso" {
 		t.Fatalf("tools %+v", m.Tools)
 	}
 	if m.NetworkRules == nil || !m.NetworkRules.Dynamic || len(m.NetworkRules.Static) != 0 {

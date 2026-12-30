@@ -90,7 +90,7 @@ func newDaemon(p Plugin, getenv func(string) string) (*daemon, error) {
 		remember = ""
 	}
 	d.mac = newMacSwitch(remember)
-	if sock := d.control + ".shell"; !p.Admin && len(sock) <= maxSocket {
+	if sock := d.control + ".shell"; len(sock) <= maxSocket {
 		d.home, d.shell = env("HOME"), sock
 	}
 	return d, nil

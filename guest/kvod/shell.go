@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -44,7 +45,11 @@ func (d *daemon) tellShell() {
 	}
 	d.shellMu.Lock()
 	defer d.shellMu.Unlock()
-	d.tellKvo()
+	if d.Admin {
+		d.tellKvoadm()
+	} else {
+		d.tellKvo()
+	}
 }
 
 // tellKvo writes a context for each cluster, under the cluster's own name.
@@ -85,6 +90,95 @@ func (d *daemon) tellKvo() {
 	}
 	config["current-context"] = want
 	_ = writeYAML(file, config, false)
+}
+
+// tellKvoadm makes a cluster folder for each cluster, and says in clusters.d
+// that this vault holds its administrator's sign-in. kvoadm takes the entry for
+// that folder only, and only with that CA.
+func (d *daemon) tellKvoadm() {
+	type entry struct {
+		Dir   string  `yaml:"dir"`
+		CA    string  `yaml:"ca"`
+		Proxy proxyAt `yaml:"proxy"`
+	}
+	dir := filepath.Join(d.home, ".kevaso")
+	file, folders := filepath.Join(dir, "clusters.d", shellFile), filepath.Join(dir, "clusters")
+	var was struct{ Clusters map[string]entry }
+	if raw, err := os.ReadFile(file); err == nil {
+		_ = yaml.Unmarshal(raw, &was)
+	}
+	clusters := map[string]entry{}
+	for _, c := range d.all() {
+		s, _ := c.get()
+		if folder := filepath.Join(folders, s.Name); makeFolder(folder, s) {
+			clusters[s.Name] = entry{folder, c.fingerprint(), proxyAt{d.shell, s.Name}}
+		}
+	}
+	if writeYAML(file, map[string]any{"clusters": clusters}, len(clusters) == 0) != nil {
+		return
+	}
+	for name := range was.Clusters {
+		if _, there := clusters[name]; !there && nameRE.MatchString(name) {
+			dropFolder(filepath.Join(folders, name))
+		}
+	}
+}
+
+// makeFolder writes what kvoadm has to know of a cluster in its folder, and
+// leaves the rest of it alone, such as the hosts of a kvoadm host sync. A folder
+// of another cluster, or with a credential of its own, is the person's: it
+// reports false.
+func makeFolder(folder string, s saved) bool {
+	file := filepath.Join(folder, "cluster.yaml")
+	shared := map[string]any{}
+	raw, err := os.ReadFile(file)
+	if err == nil {
+		err = yaml.Unmarshal(raw, &shared)
+		if ca, _ := shared["ca"].(string); err != nil || pemFingerprint(ca) != pemFingerprint(s.CA) {
+			return false
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if _, own := localFile(folder); own {
+		return false
+	}
+	server := "https://" + strings.Join(s.Servers, ",https://")
+	if shared["cluster"] == s.Name && shared["server"] == server {
+		return true
+	}
+	shared["cluster"], shared["server"], shared["ca"] = s.Name, server, s.CA
+	return writeYAML(file, shared, false) == nil
+}
+
+// dropFolder takes back what makeFolder made, and what kvoadm wrote beside it.
+// Anything else in the folder stays, with the folder.
+func dropFolder(folder string) {
+	empty, own := localFile(folder)
+	if own {
+		return
+	}
+	for _, name := range []string{"cluster.yaml", "kvo-admin.yaml"} {
+		_ = os.Remove(filepath.Join(folder, name))
+	}
+	if empty {
+		_ = os.Remove(filepath.Join(folder, "local.yaml"))
+	}
+	_ = os.Remove(folder)
+}
+
+// localFile looks at local.yaml, where kvoadm keeps what is one person's: empty
+// is a file that says nothing, own one that names a credential.
+func localFile(folder string) (empty, own bool) {
+	raw, err := os.ReadFile(filepath.Join(folder, "local.yaml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false
+	}
+	local := map[string]any{}
+	if err != nil || yaml.Unmarshal(raw, &local) != nil {
+		return false, true // not known to be ours
+	}
+	return len(local) == 0, local["certificate"] != nil || local["key"] != nil
 }
 
 // writeYAML replaces file, for this user only, or removes it.
