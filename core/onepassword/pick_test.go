@@ -40,7 +40,7 @@ func TestAccounts(t *testing.T) {
 	ctx := context.Background()
 	var calls []string
 	set := Settings{On: true, Account: "team.1password.com"}
-	got, err := bridgeWith(set, answering("", &calls)).Accounts(ctx)
+	got, err := bridgeWith(set, answering("", &calls)).pick(ctx).Accounts(ctx)
 	if err != nil || len(calls) != 0 || len(got) != 1 || got[0].ID != set.Account || got[0].Name != set.Account {
 		t.Fatalf("the account in Settings: %+v, %v, op calls %q", got, err, calls)
 	}
@@ -52,7 +52,7 @@ func TestAccounts(t *testing.T) {
 		"[" + one + "]":             {{ID: idAcc, Name: "team.1password.com", Detail: "a@example.com"}},
 		"[" + one + "," + two + "]": {{ID: idUser1, Name: "team.1password.com", Detail: "a@example.com"}, {ID: idUser2, Name: "team.1password.com", Detail: "b@example.com"}},
 	} {
-		if got, err := bridgeWith(Settings{On: true}, answering(answer, &calls)).Accounts(ctx); err != nil || !slices.Equal(got, want) {
+		if got, err := bridgeWith(Settings{On: true}, answering(answer, &calls)).pick(ctx).Accounts(ctx); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s: %+v, %v", answer, got, err)
 		}
 	}
@@ -60,7 +60,7 @@ func TestAccounts(t *testing.T) {
 		t.Errorf("op started with %q", calls[0])
 	}
 	for _, bad := range []string{"no accounts", `[{"url":"x","account_uuid":"--help"}]`, `[{"url":"x"}]`} {
-		if got, err := bridgeWith(Settings{On: true}, answering(bad, &calls)).Accounts(ctx); err != errOdd || got != nil {
+		if got, err := bridgeWith(Settings{On: true}, answering(bad, &calls)).pick(ctx).Accounts(ctx); err != errOdd || got != nil {
 			t.Errorf("%s: %+v, %v", bad, got, err)
 		}
 	}
@@ -76,7 +76,7 @@ func TestItems(t *testing.T) {
 		return string(b)
 	}
 	list := "[" + item(idB, "zoom", "LOGIN") + "," + item(idA, "Linode", "API_CREDENTIAL") + "," + item("--vault", "odd", "LOGIN") + "," + item(idA+"/x", "odd", "LOGIN") + "]"
-	got, err := bridgeWith(Settings{On: true}, answering(list, &calls)).Items(ctx, acc, "")
+	got, err := bridgeWith(Settings{On: true}, answering(list, &calls)).pick(ctx).Items(ctx, acc, "")
 	want := []secretbridge.Item{
 		{ID: idA, VaultID: idVault, Name: "Linode", Vault: "Employee", Kind: "API Credential"},
 		{ID: idB, VaultID: idVault, Name: "zoom", Vault: "Employee", Kind: "Login"},
@@ -86,7 +86,7 @@ func TestItems(t *testing.T) {
 	}
 	// For an SSH key: SSH keys, documents and the rest, each by name.
 	list = "[" + item(idA, "alpha", "LOGIN") + "," + item(idA, "zebra", "SSH_KEY") + "," + item(idA, "beta", "DOCUMENT") + "," + item(idA, "Able", "SECURE_NOTE") + "," + item(idA, "Apple", "DOCUMENT") + "," + item(idA, "yak", "SSH_KEY") + "]"
-	got, err = bridgeWith(Settings{On: true}, answering(list, &calls)).Items(ctx, acc, secretbridge.SSHPrivateKey)
+	got, err = bridgeWith(Settings{On: true}, answering(list, &calls)).pick(ctx).Items(ctx, acc, secretbridge.SSHPrivateKey)
 	var names []string
 	for _, i := range got {
 		names = append(names, i.Name)
@@ -102,7 +102,7 @@ func TestItems(t *testing.T) {
 		t.Errorf("op started with %q", calls)
 	}
 	for _, bad := range []string{"{", "nothing", "[" + item("short", "x", "LOGIN") + "]"} {
-		if got, err := bridgeWith(Settings{On: true}, answering(bad, &calls)).Items(ctx, acc, ""); err != errOdd || got != nil {
+		if got, err := bridgeWith(Settings{On: true}, answering(bad, &calls)).pick(ctx).Items(ctx, acc, ""); err != errOdd || got != nil {
 			t.Errorf("%s: %+v, %v", bad, got, err)
 		}
 	}
@@ -111,12 +111,12 @@ func TestItems(t *testing.T) {
 		set Settings
 		acc secretbridge.Account
 	}{"off": {Settings{}, acc}, "bad account": {Settings{On: true}, secretbridge.Account{ID: "--help"}}} {
-		if _, err := bridgeWith(c.set, answering("[]", &calls)).Items(ctx, c.acc, ""); err == nil || calls != nil {
+		if _, err := bridgeWith(c.set, answering("[]", &calls)).pick(ctx).Items(ctx, c.acc, ""); err == nil || calls != nil {
 			t.Errorf("%s: %v, op calls %q", name, err, calls)
 		}
 	}
 	refused := bridgeWith(Settings{On: true}, func(context.Context, []string, int) ([]byte, error) { return nil, errors.New("Linode") })
-	if _, err := refused.Items(ctx, acc, ""); err != errPick {
+	if _, err := refused.pick(ctx).Items(ctx, acc, ""); err != errPick {
 		t.Errorf("1Password said no: %v", err)
 	}
 
@@ -124,7 +124,7 @@ func TestItems(t *testing.T) {
 	for i := range 5000 {
 		many = append(many, item(fmt.Sprintf("%026d", i), fmt.Sprintf("Server %d", i), "SERVER"))
 	}
-	if got, err := bridgeWith(Settings{On: true}, answering("["+strings.Join(many, ",")+"]", &calls)).Items(ctx, acc, ""); err != nil || len(got) != 5000 {
+	if got, err := bridgeWith(Settings{On: true}, answering("["+strings.Join(many, ",")+"]", &calls)).pick(ctx).Items(ctx, acc, ""); err != nil || len(got) != 5000 {
 		t.Fatalf("many: %d, %v", len(got), err)
 	}
 }
@@ -171,7 +171,7 @@ func TestReadItem(t *testing.T) {
 			calls = append(calls, strings.Join(args, " "))
 			return raw, nil
 		}
-		got, err := bridgeWith(Settings{On: true}, run).ReadItem(ctx, acc, it, "", none)
+		got, err := bridgeWith(Settings{On: true}, run).pick(ctx).ReadItem(ctx, acc, it, "", none)
 		if string(got) != c.want || err != c.err {
 			t.Errorf("%s: %.60q, %v", name, got, err)
 		}
@@ -189,17 +189,17 @@ func TestReadItem(t *testing.T) {
 		return func(_ context.Context, f []secretbridge.Field) (int, error) { shown = f; return i, err }
 	}
 	b := bridgeWith(Settings{On: true}, answering(doc("LOGIN", user+","+pass+","+token), &calls))
-	if got, err := b.ReadItem(ctx, acc, it, "", pick(1, nil)); err != nil || string(got) != "FAKE-token" {
+	if got, err := b.pick(ctx).ReadItem(ctx, acc, it, "", pick(1, nil)); err != nil || string(got) != "FAKE-token" {
 		t.Fatalf("%q, %v", got, err)
 	}
 	if want := []secretbridge.Field{{Name: "password"}, {Name: "abc", Section: "API"}}; !slices.Equal(shown, want) {
 		t.Fatalf("shown %+v", shown)
 	}
 	no := errors.New("cancelled")
-	if got, err := b.ReadItem(ctx, acc, it, "", pick(0, no)); err != no || got != nil {
+	if got, err := b.pick(ctx).ReadItem(ctx, acc, it, "", pick(0, no)); err != no || got != nil {
 		t.Fatalf("%q, %v", got, err)
 	}
-	if got, err := b.ReadItem(ctx, acc, it, "", pick(2, nil)); err != errOdd || got != nil {
+	if got, err := b.pick(ctx).ReadItem(ctx, acc, it, "", pick(2, nil)); err != errOdd || got != nil {
 		t.Fatalf("a field that is not there: %q, %v", got, err)
 	}
 
@@ -207,7 +207,7 @@ func TestReadItem(t *testing.T) {
 	calls = nil
 	b = bridgeWith(Settings{On: true}, answering("FAKE-key", &calls))
 	it.SSHKey = true
-	if got, err := b.ReadItem(ctx, acc, it, secretbridge.SSHPrivateKey, none); err != nil || string(got) != "FAKE-key" {
+	if got, err := b.pick(ctx).ReadItem(ctx, acc, it, secretbridge.SSHPrivateKey, none); err != nil || string(got) != "FAKE-key" {
 		t.Fatalf("%q, %v", got, err)
 	}
 	if want := "read --no-newline --cache=false --account " + idAcc + " op://" + idVault + "/" + idA + "/private key?ssh-format=openssh"; !slices.Equal(calls, []string{want}) {
@@ -218,7 +218,7 @@ func TestReadItem(t *testing.T) {
 	calls = nil
 	for _, bad := range []secretbridge.Item{{}, {ID: "Linode", VaultID: idVault}, {ID: idA, VaultID: "Employee"}, {ID: "--otp", VaultID: idVault}, {ID: idA + "\n", VaultID: idVault}, {ID: idA, VaultID: idVault[1:] + "/"}} {
 		for _, want := range []secretbridge.Kind{"", secretbridge.SSHPrivateKey} {
-			if got, err := b.ReadItem(ctx, acc, bad, want, none); err != errOdd || got != nil {
+			if got, err := b.pick(ctx).ReadItem(ctx, acc, bad, want, none); err != errOdd || got != nil {
 				t.Errorf("%+v: %q, %v", bad, got, err)
 			}
 		}
@@ -254,6 +254,7 @@ func TestReadItemFiles(t *testing.T) {
 		}
 		return s + "}"
 	}
+	unlabelled := `{"id":"` + file1 + `","name":"x","size":5,"section":{"id":"add more"}}`
 	one, two := file(file1, "id_ed25519", "411", ""), file(file2, "id_rsa", "3400", "Old")
 	pub := file(file2, "id_ed25519.PUB", "90", "")
 	big := file(file2, "backup.zip", "65537", "")
@@ -264,34 +265,40 @@ func TestReadItemFiles(t *testing.T) {
 		shown                         string // what is asked, "" for nothing
 		at                            int
 		then                          string // the read that follows
+		value                         string
 		err                           error
 	}{
-		{"a login with a key file", "LOGIN", pass, "[" + one + "]", ssh, "", 0, read1, nil},
-		{"with its public half", "LOGIN", pass, "[" + pub + "," + one + "]", ssh, "", 0, read1, nil},
-		{"two key files", "LOGIN", pass, "[" + one + "," + two + "]", ssh, "id_ed25519//true/411 id_rsa/Old/true/3400 password//false/0", 1, read2, nil},
-		{"a key in a field", "LOGIN", pass + "," + key, "[" + one + "]", ssh, "", 0, "", nil},
-		{"a key in a note", "SECURE_NOTE", keyLn, "", ssh, "", 0, "", nil},
-		{"two keys in fields", "LOGIN", pass + "," + key + "," + keyLn, "[" + one + "]", ssh, "key//false/0 notes//false/0 id_ed25519//true/411 password//false/0", 0, "", nil},
-		{"no key", "LOGIN", pass + "," + public, "", ssh, "password//false/0 public//false/0", 0, "", nil},
-		{"only a public file", "LOGIN", "", "[" + pub + "]", ssh, "", 0, "", errNoKey},
-		{"only a large file", "LOGIN", "", "[" + big + "]", ssh, "", 0, "", errBigFile},
-		{"a large file and a key", "LOGIN", "", "[" + big + "," + one + "]", ssh, "", 0, read1, nil},
-		{"a token or a file", "LOGIN", pass, "[" + one + "]", "", "password//false/0 id_ed25519//true/411", 1, read1, nil},
-		{"any plugin takes a .pub", "LOGIN", "", "[" + pub + "]", "", "", 0, read2, nil},
-		{"any plugin and a key in a login's note", "LOGIN", keyLn, "", "", "", 0, "", errNoSecret},
-		{"no size", "LOGIN", "", "[" + file(file1, "x", "", "") + "]", "", "", 0, read1, nil},
-		{"an odd size", "LOGIN", "", "[" + file(file1, "x", `"99999999"`, "") + "]", "", "", 0, "", errBigFile},
-		{"an ID that is none", "LOGIN", "", "[" + file("../"+file1[3:], "x", "1", "") + "]", "", "", 0, "", errOdd},
-		{"an ID that is a flag", "LOGIN", "", "[" + file("--out-file", "x", "1", "") + "]", "", "", 0, "", errOdd},
-		{"files in another form", "LOGIN", "", `{"a":1}`, "", "", 0, "", errOdd},
-		{"that and a password", "LOGIN", pass, `"x"`, "", "", 0, "", nil},
-		{"a document without files", "DOCUMENT", "", "", ssh, "", 0, whole, nil},
-		{"a document with null", "DOCUMENT", "", "null", "", "", 0, whole, nil},
-		{"a document with its file", "DOCUMENT", "", "[" + file("odd", "id_rsa", "400", "") + "]", ssh, "", 0, whole, nil},
-		{"a document that is too large", "DOCUMENT", "", "[" + big + "]", ssh, "", 0, "", errBigFile},
-		{"a document with one more file", "DOCUMENT", "", "[" + one + "," + two + "]", ssh, "id_ed25519//true/411 id_rsa/Old/true/3400", 0, whole, nil},
-		{"the other one", "DOCUMENT", "", "[" + one + "," + two + "]", ssh, "id_ed25519//true/411 id_rsa/Old/true/3400", 1, read2, nil},
-		{"a document that is not listed", "DOCUMENT", "", "[" + two + "]", ssh, "id_rsa/Old/true/3400 The item//true/0", 1, whole, nil},
+		{"a login with a key file", "LOGIN", pass, "[" + one + "]", ssh, "", 0, read1, "FAKE-file", nil},
+		{"with its public half", "LOGIN", pass, "[" + pub + "," + one + "]", ssh, "", 0, read1, "FAKE-file", nil},
+		{"two key files", "LOGIN", pass, "[" + one + "," + two + "]", ssh, "id_ed25519//true/411 id_rsa/Old/true/3400 password//false/0", 1, read2, "FAKE-file", nil},
+		{"a key in a field", "LOGIN", pass + "," + key, "", ssh, "", 0, "", "-----BEGIN OPENSSH PRIVATE KEY----- FAKE -----END OPENSSH PRIVATE KEY-----", nil},
+		{"a key in a field and one in a file", "LOGIN", pass + "," + key, "[" + one + "," + pub + "]", ssh, "key//false/0 id_ed25519//true/411 password//false/0", 1, read1, "FAKE-file", nil},
+		{"a key in a field and a public file", "LOGIN", key, "[" + pub + "]", ssh, "", 0, "", "-----BEGIN OPENSSH PRIVATE KEY----- FAKE -----END OPENSSH PRIVATE KEY-----", nil},
+		{"a key in a note", "SECURE_NOTE", keyLn, "", ssh, "", 0, "", "-----BEGIN RSA PRIVATE KEY-----\nFAKE\n-----END RSA PRIVATE KEY-----", nil},
+		{"two keys in fields", "LOGIN", pass + "," + key + "," + keyLn, "[" + one + "]", ssh, "key//false/0 notes//false/0 id_ed25519//true/411 password//false/0", 1, "", "-----BEGIN RSA PRIVATE KEY-----\nFAKE\n-----END RSA PRIVATE KEY-----", nil},
+		{"no key", "LOGIN", pass + "," + public, "", ssh, "password//false/0 public//false/0", 0, "", "FAKE-pass", nil},
+		{"only a public file", "LOGIN", "", "[" + pub + "]", ssh, "", 0, "", "", errNoKey},
+		{"only a large file", "LOGIN", "", "[" + big + "]", ssh, "", 0, "", "", errBigFile},
+		{"a large file and a key", "LOGIN", "", "[" + big + "," + one + "]", ssh, "", 0, read1, "FAKE-file", nil},
+		{"a token or a file", "LOGIN", pass, "[" + one + "]", "", "password//false/0 id_ed25519//true/411", 1, read1, "FAKE-file", nil},
+		{"any plugin takes a .pub", "LOGIN", "", "[" + pub + "]", "", "", 0, read2, "FAKE-file", nil},
+		{"any plugin and a key in a login's note", "LOGIN", keyLn, "", "", "", 0, "", "", errNoSecret},
+		{"a section without a label", "LOGIN", pass, "[" + unlabelled + "]", "", "password//false/0 x//true/5", 1, read1, "FAKE-file", nil},
+		{"no size", "LOGIN", "", "[" + file(file1, "x", "", "") + "]", "", "", 0, read1, "FAKE-file", nil},
+		{"an odd size", "LOGIN", "", "[" + file(file1, "x", `"99999999"`, "") + "]", "", "", 0, "", "", errBigFile},
+		{"an ID that is none", "LOGIN", "", "[" + file("../"+file1[3:], "x", "1", "") + "]", "", "", 0, "", "", errOdd},
+		{"an ID that is a flag", "LOGIN", "", "[" + file("--out-file", "x", "1", "") + "]", "", "", 0, "", "", errOdd},
+		{"files in another form", "LOGIN", "", `{"a":1}`, "", "", 0, "", "", errOdd},
+		{"that and a password", "LOGIN", pass, `"x"`, "", "", 0, "", "FAKE-pass", nil},
+		{"a document without files", "DOCUMENT", "", "", ssh, "", 0, whole, "FAKE-file", nil},
+		{"a document with null", "DOCUMENT", "", "null", "", "", 0, whole, "FAKE-file", nil},
+		{"a document with its file", "DOCUMENT", "", "[" + one + "]", ssh, "", 0, read1, "FAKE-file", nil},
+		{"a document with an odd ID", "DOCUMENT", "", "[" + file("odd", "id_rsa", "400", "") + "]", ssh, "", 0, "", "", errOdd},
+		{"a document in another form", "DOCUMENT", "", `{"a":1}`, "", "", 0, "", "", errOdd},
+		{"a document with an empty list", "DOCUMENT", "", "[]", "", "", 0, whole, "FAKE-file", nil},
+		{"a document that is too large", "DOCUMENT", "", "[" + big + "]", ssh, "", 0, "", "", errBigFile},
+		{"a document with one more file", "DOCUMENT", "", "[" + one + "," + two + "]", ssh, "id_ed25519//true/411 id_rsa/Old/true/3400", 0, read1, "FAKE-file", nil},
+		{"the other one", "DOCUMENT", "", "[" + one + "," + two + "]", ssh, "id_ed25519//true/411 id_rsa/Old/true/3400", 1, read2, "FAKE-file", nil},
 	} {
 		doc := `{"id":"` + idA + `","category":"` + c.category + `","vault":{"id":"` + idVault + `"},"fields":[` + c.fields + `]`
 		if c.files != "" {
@@ -319,8 +326,8 @@ func TestReadItemFiles(t *testing.T) {
 			}
 			return c.at, nil
 		}
-		got, err := bridgeWith(Settings{On: true}, run).ReadItem(ctx, secretbridge.Account{ID: idAcc}, secretbridge.Item{ID: idA, VaultID: idVault, Name: "The item"}, c.want, choose)
-		if err != c.err || (err == nil) != (len(got) > 0) || (string(got) == "FAKE-file") != (c.then != "") {
+		got, err := bridgeWith(Settings{On: true}, run).pick(ctx).ReadItem(ctx, secretbridge.Account{ID: idAcc}, secretbridge.Item{ID: idA, VaultID: idVault, Name: "The item"}, c.want, choose)
+		if err != c.err || string(got) != c.value {
 			t.Errorf("%s: %q, %v", c.name, got, err)
 		}
 		if strings.TrimSpace(shown) != c.shown {
@@ -343,15 +350,15 @@ func TestReadItemFiles(t *testing.T) {
 		}
 		return make([]byte, max+1), nil
 	}
-	if got, err := bridgeWith(Settings{On: true}, long).ReadItem(ctx, secretbridge.Account{ID: idAcc}, secretbridge.Item{ID: idA, VaultID: idVault}, "", nil); err != errTooLong || got != nil {
+	if got, err := bridgeWith(Settings{On: true}, long).pick(ctx).ReadItem(ctx, secretbridge.Account{ID: idAcc}, secretbridge.Item{ID: idA, VaultID: idVault}, "", nil); err != errTooLong || got != nil {
 		t.Errorf("a long file: %d bytes, %v", len(got), err)
 	}
 	// So are a list and an item, which are no value.
 	over := func(_ context.Context, _ []string, max int) ([]byte, error) { return make([]byte, max+1), nil }
-	if _, err := bridgeWith(Settings{On: true}, over).Items(ctx, secretbridge.Account{ID: idAcc}, ""); err != errTooBig {
+	if _, err := bridgeWith(Settings{On: true}, over).pick(ctx).Items(ctx, secretbridge.Account{ID: idAcc}, ""); err != errTooBig {
 		t.Errorf("a long list: %v", err)
 	}
-	if _, err := bridgeWith(Settings{On: true}, over).ReadItem(ctx, secretbridge.Account{ID: idAcc}, secretbridge.Item{ID: idA, VaultID: idVault}, "", nil); err != errTooBig {
+	if _, err := bridgeWith(Settings{On: true}, over).pick(ctx).ReadItem(ctx, secretbridge.Account{ID: idAcc}, secretbridge.Item{ID: idA, VaultID: idVault}, "", nil); err != errTooBig {
 		t.Errorf("a long item: %v", err)
 	}
 }

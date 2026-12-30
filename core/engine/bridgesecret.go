@@ -122,7 +122,9 @@ var errPickRefused = errors.New("not read")
 
 func (e *Engine) pick(ctx context.Context, b secretbridge.Bridge, picker prompt.Picker, vault, who string, want secretbridge.Kind) ([]byte, error) {
 	sub := "For " + who + " in vault " + vault
-	accounts, err := b.Accounts(ctx)
+	p := b.Pick(ctx)
+	defer p.Close()
+	accounts, err := p.Accounts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +144,7 @@ func (e *Engine) pick(ctx context.Context, b secretbridge.Bridge, picker prompt.
 		}
 		account = accounts[i]
 	}
-	items, err := b.Items(ctx, account, want)
+	items, err := p.Items(ctx, account, want)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +163,7 @@ func (e *Engine) pick(ctx context.Context, b secretbridge.Bridge, picker prompt.
 	if err := e.mayRead(vault); err != nil {
 		return nil, fmt.Errorf("%w: %w", errPickRefused, err)
 	}
-	return b.ReadItem(ctx, account, item, want, func(ctx context.Context, fields []secretbridge.Field) (int, error) {
+	return p.ReadItem(ctx, account, item, want, func(ctx context.Context, fields []secretbridge.Field) (int, error) {
 		what := "secret"
 		req := prompt.PickRequest{Sub: sub, Empty: "No secrets."}
 		for _, f := range fields {

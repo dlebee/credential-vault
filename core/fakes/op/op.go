@@ -167,7 +167,7 @@ func (o *Op) Set(how, command string) { o.t.Helper(); o.write(how+"-"+command, n
 // Unset takes Set back.
 func (o *Op) Unset(how, command string) { _ = os.Remove(filepath.Join(o.dir, how+"-"+command)) }
 
-// Call is one start of op.
+// Call is one start of op. Group is also its session: the leader's ID.
 type Call struct {
 	PID, Group, Terminal, Args string
 }
@@ -175,17 +175,40 @@ type Call struct {
 // Calls returns every start since the last look, in order.
 func (o *Op) Calls() []Call {
 	o.t.Helper()
-	file := filepath.Join(o.dir, "calls")
-	b, err := os.ReadFile(file)
+	calls := o.started()
+	_ = os.Remove(filepath.Join(o.dir, "calls"))
+	return calls
+}
+
+// Ended reports whether nothing is left of the sessions of all starts since
+// the last Calls: no op, no leader and nothing they started.
+func (o *Op) Ended() bool {
+	for _, c := range o.started() {
+		g, err := strconv.Atoi(c.Group)
+		if err != nil || g < 2 {
+			o.t.Errorf("group %q", c.Group)
+			return false
+		}
+		for end := time.Now().Add(3 * time.Second); syscall.Kill(-g, 0) == nil; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (o *Op) started() []Call {
+	b, err := os.ReadFile(filepath.Join(o.dir, "calls"))
 	if err != nil {
 		return nil
 	}
-	_ = os.Remove(file)
 	var calls []Call
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 4 {
-			o.t.Fatalf("op call %q", line)
+			o.t.Errorf("op call %q", line)
+			continue
 		}
 		calls = append(calls, Call{PID: f[0], Group: f[1], Terminal: f[2], Args: strings.Join(f[3:], " ")})
 	}

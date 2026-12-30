@@ -11,8 +11,12 @@ import (
 
 func bridgeWith(s Settings, run runner) *Bridge {
 	b := New(func() Settings { return s })
-	b.run = run
+	b.start = always(run)
 	return b
+}
+
+func always(run runner) func(context.Context) (runner, func()) {
+	return func(context.Context) (runner, func()) { return run, func() {} }
 }
 
 func TestParse(t *testing.T) {
@@ -123,7 +127,7 @@ func TestRead(t *testing.T) {
 		}
 		return Settings{On: true, Account: ref.Account}
 	})
-	flip.run = ok
+	flip.start = always(ok)
 	if _, err := flip.Read(ctx, ref); !errors.Is(err, errChanged) {
 		t.Errorf("a setting that flips: %v", err)
 	}

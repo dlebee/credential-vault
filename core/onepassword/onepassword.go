@@ -4,13 +4,15 @@
 // computer.
 //
 // The app keeps no 1Password sign-in. 1Password asks the person itself, and
-// what it then allows is the whole account for one terminal session, so each
-// run of op gets a session of its own that ends with it (read_darwin.go). Which
+// what it then allows is the whole account for one terminal session. So each pick,
+// and each read of a pasted reference, gets a session of its own that ends with
+// it (session_darwin.go); 1Password asks once for all of a pick. Which
 // secret is read is decided and approved in the app, before Read or ReadItem.
 package onepassword
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"regexp"
 	"strings"
@@ -40,8 +42,10 @@ type Settings struct {
 // Bridge implements secretbridge.Bridge.
 type Bridge struct {
 	settings func() Settings
-	// run starts op with args and returns what it printed. Tests replace it.
-	run runner
+	// start makes the terminal session of one pick: run runs op in it, and
+	// end, or the end of ctx, ends it and all that runs there. Tests
+	// replace it.
+	start func(ctx context.Context) (run runner, end func())
 }
 
 var _ secretbridge.Bridge = (*Bridge)(nil)
@@ -49,7 +53,7 @@ var _ secretbridge.Bridge = (*Bridge)(nil)
 // New returns the bridge. settings is asked at every use, so a change in
 // Settings counts at once.
 func New(settings func() Settings) *Bridge {
-	return &Bridge{settings: settings, run: runOp}
+	return &Bridge{settings: settings, start: inSession(findOp)}
 }
 
 // Name implements secretbridge.Bridge.

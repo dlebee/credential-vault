@@ -8,8 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -63,64 +61,9 @@ func opEnv() []string {
 	return env
 }
 
-func runOp(ctx context.Context, args []string, max int) ([]byte, error) {
-	path, err := findOp(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return runInTerminal(ctx, path, args, opEnv(), max)
-}
-
 // opErrors gets what op prints about a failure. The app throws it away, since
 // it can name items and accounts. Only the manual test sets it.
 var opErrors io.Writer
-
-// runInTerminal runs path in a session and a terminal of its own. 1Password
-// ties what the person allows op to its terminal, so the approval for this
-// run serves no other op, and ends with the terminal. The output, at most
-// max+1 bytes, comes through a pipe, not the terminal.
-func runInTerminal(ctx context.Context, path string, args, env []string, max int) ([]byte, error) {
-	master, slave, err := openTerminal()
-	if err != nil {
-		return nil, err
-	}
-	defer master.Close()
-	defer slave.Close()
-	// Nobody types there: should op ask something on it, an account or a
-	// password, the first question reads the end of the input (^D) instead of
-	// waiting. Another one would wait until ctx ends.
-	if _, err := master.Write([]byte{4}); err != nil {
-		return nil, err
-	}
-	// What op writes to it is thrown away, so that op
-	// never waits for a reader.
-	go func() { _, _ = io.Copy(io.Discard, master) }()
-
-	out := &fixedOutput{buf: make([]byte, max+1)}
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = env
-	cmd.Dir = "/"
-	cmd.Stdout = out
-	cmd.Stderr = opErrors
-	cmd.ExtraFiles = []*os.File{slave} // descriptor 3 in op
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 3}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	// A process op leaves behind can hold the pipe open: Wait stops
-	// reading this long after op ended or ctx did.
-	cmd.WaitDelay = time.Second
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	err = cmd.Wait()
-	// What op left in its process group goes too: it could still use the
-	// approval.
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	if out.n == len(out.buf) || errors.Is(err, exec.ErrWaitDelay) {
-		// Too long, which the caller refuses; or op itself ended well.
-		err = nil
-	}
-	return out.buf[:out.n], err
-}
 
 // fixedOutput collects a command's output in one buffer. A growing one, or
 // a copy through another, would leave the secret behind in memory.

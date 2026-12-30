@@ -23,9 +23,19 @@ func script(t *testing.T, body string) string {
 	return p
 }
 
-// Each run has a terminal, one no other run has at that time, and is the
-// leader of its own session.
-func TestEachRunHasItsOwnTerminal(t *testing.T) {
+// runInTerminal is one run in a session of its own, as for a pasted reference.
+func runInTerminal(ctx context.Context, path string, args, env []string, max int) ([]byte, error) {
+	s, err := startSession(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	return s.run(ctx, path, args, max)
+}
+
+// Each session has a terminal, one no other has at that time, and op is not
+// its leader.
+func TestEachSessionHasItsOwnTerminal(t *testing.T) {
 	op := script(t, `t=$(ps -o tty= -p $$); s=$(ps -o sess=,pgid= -p $$); echo "$t $$ $s"; sleep 0.5`)
 	type res struct {
 		out string
@@ -49,8 +59,8 @@ func TestEachRunHasItsOwnTerminal(t *testing.T) {
 	if own, err := exec.Command("ps", "-o", "tty=", "-p", strconv.Itoa(os.Getpid())).Output(); err != nil || strings.TrimSpace(string(own)) == ta[0] {
 		t.Fatal("not a terminal of its own")
 	}
-	if ta[1] != ta[len(ta)-1] {
-		t.Fatalf("op does not lead its group: %q", a.out)
+	if g := ta[len(ta)-1]; g == ta[1] || g == tb[len(tb)-1] || g == strconv.Itoa(syscall.Getpgrp()) {
+		t.Fatalf("op is not in the holder's group: %q and %q", a.out, b.out)
 	}
 }
 

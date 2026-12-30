@@ -33,6 +33,25 @@ var idRE = regexp.MustCompile(`^[A-Za-z0-9]{26}$`)
 
 func validID(s string) bool { return idRE.MatchString(s) }
 
+// pick implements secretbridge.Pick. All its runs of op are in one terminal
+// session, which no other pick gets.
+type pick struct {
+	b   *Bridge
+	run runner
+	end func()
+}
+
+// Pick implements secretbridge.Bridge.
+func (b *Bridge) Pick(ctx context.Context) secretbridge.Pick { return b.pick(ctx) }
+
+func (b *Bridge) pick(ctx context.Context) *pick {
+	run, end := b.start(ctx)
+	return &pick{b: b, run: run, end: end}
+}
+
+// Close implements secretbridge.Pick.
+func (p *pick) Close() { p.end() }
+
 func (b *Bridge) usable() (Settings, error) {
 	set := b.settings()
 	if !Supported || !set.On {
@@ -44,16 +63,16 @@ func (b *Bridge) usable() (Settings, error) {
 	return set, nil
 }
 
-// Accounts implements secretbridge.Bridge.
-func (b *Bridge) Accounts(ctx context.Context) ([]secretbridge.Account, error) {
-	set, err := b.usable()
+// Accounts implements secretbridge.Pick.
+func (p *pick) Accounts(ctx context.Context) ([]secretbridge.Account, error) {
+	set, err := p.b.usable()
 	if err != nil {
 		return nil, err
 	}
 	if set.Account != "" {
 		return []secretbridge.Account{{ID: set.Account, Name: set.Account}}, nil
 	}
-	out, err := b.op(ctx, "", listMax, errPick, []string{"account", "list", "--format", "json"})
+	out, err := p.op(ctx, "", listMax, errPick, []string{"account", "list", "--format", "json"})
 	if err != nil {
 		return nil, err
 	}
@@ -85,12 +104,12 @@ func (b *Bridge) Accounts(ctx context.Context) ([]secretbridge.Account, error) {
 	return accounts, nil
 }
 
-// Items implements secretbridge.Bridge.
-func (b *Bridge) Items(ctx context.Context, account secretbridge.Account, want secretbridge.Kind) ([]secretbridge.Item, error) {
-	if err := b.check(account); err != nil {
+// Items implements secretbridge.Pick.
+func (p *pick) Items(ctx context.Context, account secretbridge.Account, want secretbridge.Kind) ([]secretbridge.Item, error) {
+	if err := p.check(account); err != nil {
 		return nil, err
 	}
-	out, err := b.op(ctx, account.ID, listMax, errPick, []string{"item", "list", "--format", "json"})
+	out, err := p.op(ctx, account.ID, listMax, errPick, []string{"item", "list", "--format", "json"})
 	if err != nil {
 		return nil, err
 	}
@@ -135,34 +154,34 @@ func (b *Bridge) Items(ctx context.Context, account secretbridge.Account, want s
 	return items, nil
 }
 
-// ReadItem implements secretbridge.Bridge.
-func (b *Bridge) ReadItem(ctx context.Context, account secretbridge.Account, item secretbridge.Item, want secretbridge.Kind, choose func(context.Context, []secretbridge.Field) (int, error)) ([]byte, error) {
-	if err := b.check(account); err != nil {
+// ReadItem implements secretbridge.Pick.
+func (p *pick) ReadItem(ctx context.Context, account secretbridge.Account, item secretbridge.Item, want secretbridge.Kind, choose func(context.Context, []secretbridge.Field) (int, error)) ([]byte, error) {
+	if err := p.check(account); err != nil {
 		return nil, err
 	}
 	if !validID(item.ID) || !validID(item.VaultID) {
 		return nil, errOdd
 	}
 	if want == secretbridge.SSHPrivateKey && item.SSHKey {
-		return notEmpty(b.op(ctx, account.ID, valueMax, errPick, []string{"read", "--no-newline"}, scheme+item.VaultID+"/"+item.ID+"/private key"+sshFormat))
+		return notEmpty(p.op(ctx, account.ID, valueMax, errPick, []string{"read", "--no-newline"}, scheme+item.VaultID+"/"+item.ID+"/private key"+sshFormat))
 	}
-	value, file, err := b.fromItem(ctx, account, item, want, choose)
+	value, file, err := p.fromItem(ctx, account, item, want, choose)
 	if err != nil || file == nil {
 		return value, err
 	}
 	if file.id == "" {
-		return notEmpty(b.op(ctx, account.ID, valueMax, errPick, []string{"document", "get", item.ID, "--vault", item.VaultID}))
+		return notEmpty(p.op(ctx, account.ID, valueMax, errPick, []string{"document", "get", item.ID, "--vault", item.VaultID}))
 	}
-	return notEmpty(b.op(ctx, account.ID, valueMax, errPick, []string{"read", "--no-newline"}, scheme+item.VaultID+"/"+item.ID+"/"+file.id))
+	return notEmpty(p.op(ctx, account.ID, valueMax, errPick, []string{"read", "--no-newline"}, scheme+item.VaultID+"/"+item.ID+"/"+file.id))
 }
 
 // fromItem gets the item and has the person choose, when there is a choice.
 // It returns the value of a field, or the file that is to be read. The item is
 // wiped either way.
-func (b *Bridge) fromItem(ctx context.Context, account secretbridge.Account, item secretbridge.Item, want secretbridge.Kind, choose func(context.Context, []secretbridge.Field) (int, error)) ([]byte, *itemFile, error) {
+func (p *pick) fromItem(ctx context.Context, account secretbridge.Account, item secretbridge.Item, want secretbridge.Kind, choose func(context.Context, []secretbridge.Field) (int, error)) ([]byte, *itemFile, error) {
 	// 1Password's documentation does not say whether JSON hides values
 	// without --reveal; a hidden one must not be taken for the secret.
-	out, err := b.op(ctx, account.ID, itemMax, errPick, []string{"item", "get", item.ID, "--vault", item.VaultID, "--format", "json", "--reveal"})
+	out, err := p.op(ctx, account.ID, itemMax, errPick, []string{"item", "get", item.ID, "--vault", item.VaultID, "--format", "json", "--reveal"})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -225,8 +244,8 @@ func (b *Bridge) fromItem(ctx context.Context, account secretbridge.Account, ite
 
 // check refuses an account this package did not return, before op gets it as
 // an argument.
-func (b *Bridge) check(account secretbridge.Account) error {
-	if _, err := b.usable(); err != nil {
+func (p *pick) check(account secretbridge.Account) error {
+	if _, err := p.b.usable(); err != nil {
 		return err
 	}
 	if !ValidAccount(account.ID) {
@@ -261,8 +280,8 @@ type itemField struct {
 	} `json:"section"`
 }
 
-// itemFile is one file of an item. id is "" for a Document's own file, which
-// op gets by the item.
+// itemFile is one file of an item. id is "" for a Document whose files
+// op does not list: op gets that by the item.
 type itemFile struct {
 	id, name, section string
 	size              int64 // 0 when op does not say
@@ -278,7 +297,6 @@ func itemFiles(raw json.RawMessage, category, title string, want secretbridge.Ki
 		Name    string          `json:"name"`
 		Size    json.RawMessage `json:"size"`
 		Section struct {
-			ID    string `json:"id"`
 			Label string `json:"label"`
 		} `json:"section"`
 	}
@@ -287,35 +305,17 @@ func itemFiles(raw json.RawMessage, category, title string, want secretbridge.Ki
 		list, why = nil, errOdd
 	}
 	var files []itemFile
-	own := -1 // the Document's own file among files
 	for _, f := range list {
 		size, _ := strconv.ParseInt(strings.Trim(string(f.Size), `"`), 10, 64)
-		files = append(files, itemFile{f.ID, f.Name, cmp.Or(f.Section.Label, f.Section.ID), max(size, 0)})
+		files = append(files, itemFile{f.ID, f.Name, f.Section.Label, max(size, 0)})
 	}
-	if category == document {
-		// Its own file is the one in no section. When op does not list it,
-		// it goes by the item's name.
-		loose := 0
-		for i, f := range files {
-			if f.section == "" {
-				own, loose = i, loose+1
-			}
-		}
-		switch {
-		case loose == 0:
-			own = len(files)
-			files = append(files, itemFile{name: title})
-		case loose > 1:
-			own = -1 // all are read by their IDs
-		}
-		if own >= 0 {
-			files[own].id = ""
-		}
+	if category == document && len(files) == 0 && why == nil {
+		files = []itemFile{{name: title}}
 	}
 	kept := files[:0]
-	for i, f := range files {
+	for _, f := range files {
 		switch {
-		case i != own && !validID(f.id):
+		case len(list) > 0 && !validID(f.id):
 			why = errOdd
 		case f.size > valueMax:
 			why = errBigFile
@@ -340,7 +340,7 @@ var keyRE = regexp.MustCompile(`-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----`)
 
 // candidates returns what the person can choose from. For an SSH key, any
 // field with a private key in it comes first and the files next, and sure
-// says that only the first looks like a key.
+// says that the first is the only one that can be a key.
 func candidates(fields []itemField, files []itemFile, category string, want secretbridge.Kind) (all []candidate, sure bool) {
 	field := func(f itemField) candidate {
 		return candidate{shown: secretbridge.Field{Name: cmp.Or(f.Label, f.ID), Section: f.Section.Label}, value: f.Value}
@@ -366,7 +366,7 @@ func candidates(fields []itemField, files []itemFile, category string, want secr
 	for i, f := range files {
 		all = append(all, candidate{shown: secretbridge.Field{Name: f.name, Section: f.section, File: true, Size: f.size}, file: &files[i]})
 	}
-	return append(all, others...), ssh && (keys == 1 || keys == 0 && len(files) == 1)
+	return append(all, others...), ssh && keys+len(files) == 1
 }
 
 // secretFields returns the fields that hold a secret: the hidden ones, a

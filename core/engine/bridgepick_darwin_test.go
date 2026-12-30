@@ -91,6 +91,9 @@ func (p *pickHarness) ask(picks ...promptfake.PickAnswer) string {
 		out += err.Error()
 	}
 	p.quiet("the plugin's view", out)
+	if !p.op.Ended() {
+		p.t.Error("something of the pick's session is still running")
+	}
 	return out
 }
 
@@ -158,11 +161,12 @@ func TestPickFromOnePassword(t *testing.T) {
 	if p.ask(row("Many"), row("token")); p.delivered() != "FAKE-second" {
 		t.Fatalf("daemon got %q", p.delivered())
 	}
-	// Each op has a session and a terminal of its own.
+	// All of a pick is in one session with one terminal, which is not the
+	// last pick's.
 	calls := p.op.Calls()
 	for _, c := range calls {
-		if c.PID != c.Group || !strings.HasPrefix(c.Terminal, "tty") {
-			t.Errorf("op has no session of its own: %+v", c)
+		if c.Group != calls[0].Group || c.Terminal != calls[0].Terminal || !strings.HasPrefix(c.Terminal, "tty") || c.Group == after[0].Group || c.PID == c.Group {
+			t.Errorf("not the pick's session: %+v, first %+v, last pick %+v", c, calls[0], after[0])
 		}
 	}
 	if ran(calls) != "account list, item list, item get" {

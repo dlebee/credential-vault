@@ -71,7 +71,15 @@ type Bridge interface {
 	// approval for it, and wipes the bytes after use. An error that wraps
 	// ErrRead has a text that is safe to show to a plugin.
 	Read(ctx context.Context, ref Ref) ([]byte, error)
+	// Pick starts the choosing of one secret in the app's windows. The
+	// person's answer to the password manager's own question may count until
+	// Close, or the end of ctx.
+	Pick(ctx context.Context) Pick
+}
 
+// Pick is one choice of one secret: it is not used for another, nor by two
+// goroutines at once.
+type Pick interface {
 	// Accounts returns the accounts to pick from: only the one in Settings
 	// when that is set, and none when the password manager names none.
 	Accounts(ctx context.Context) ([]Account, error)
@@ -86,6 +94,9 @@ type Bridge interface {
 	// it does not ask when only one looks like a key. Other errors are as in
 	// Read.
 	ReadItem(ctx context.Context, account Account, item Item, want Kind, choose func(context.Context, []Field) (int, error)) ([]byte, error)
+
+	// Close ends the choice, with all the bridge started for it.
+	Close()
 }
 
 // ErrRead is wrapped by the errors Read words itself: they name no item, no

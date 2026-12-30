@@ -23,7 +23,7 @@ type runner func(ctx context.Context, args []string, max int) ([]byte, error)
 // op runs op once: the command, the flags every run has, and rest. The result
 // is at most max bytes; an error is one the app words, or ctx's. failed is the
 // error for an op that ended badly: op's own text can name items.
-func (b *Bridge) op(ctx context.Context, account string, max int, failed error, command []string, rest ...string) ([]byte, error) {
+func (p *pick) op(ctx context.Context, account string, max int, failed error, command []string, rest ...string) ([]byte, error) {
 	// Without its cache op leaves no daemon of its own behind.
 	args := append(append([]string{}, command...), "--cache=false")
 	if account != "" {
@@ -31,7 +31,7 @@ func (b *Bridge) op(ctx context.Context, account string, max int, failed error, 
 	}
 	rctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
-	out, err := b.run(rctx, append(args, rest...), max)
+	out, err := p.run(rctx, append(args, rest...), max)
 	switch {
 	case ctx.Err() != nil:
 		err = ctx.Err()
@@ -67,7 +67,9 @@ func (b *Bridge) Read(ctx context.Context, ref secretbridge.Ref) ([]byte, error)
 	if again, err := parse([]byte(ref.Text), set.Account); err != nil || again != ref {
 		return nil, errChanged
 	}
-	return notEmpty(b.op(ctx, set.Account, valueMax, errFailed, []string{"read", "--no-newline"}, ref.Text))
+	p := b.pick(ctx) // a session for this one read
+	defer p.Close()
+	return notEmpty(p.op(ctx, set.Account, valueMax, errFailed, []string{"read", "--no-newline"}, ref.Text))
 }
 
 func notEmpty(value []byte, err error) ([]byte, error) {
