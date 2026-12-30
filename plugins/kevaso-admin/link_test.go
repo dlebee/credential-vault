@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -200,7 +201,18 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	// One approval, with the kvoadm switch off.
 	asked = len(h.bio.Requests())
 	h.approve(1)
+	hold := make(chan struct{})
+	free := sync.OnceFunc(func() { close(hold) })
+	defer free()
+	h.mu.Lock()
+	h.hold = hold
+	h.mu.Unlock()
 	link("home", "ann", "viewer")
+	// Another one while Kevaso is at it: refused, and nothing asked.
+	if v := link("home", "bob", "viewer"); !strings.Contains(v, "Kevaso is still busy") {
+		t.Fatalf("while busy: %s", v)
+	}
+	free()
 	waitUntil(t, func() bool { return strings.Contains(view("kevaso"), "Signed in as ann") })
 	if n := len(h.bio.Requests()) - asked; n != 1 {
 		t.Fatalf("%d approvals", n)

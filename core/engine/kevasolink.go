@@ -53,6 +53,7 @@ type kevasoCluster struct {
 // kevasoStatus is what a Kevaso plugin's daemon says.
 type kevasoStatus struct {
 	Clusters []kevasoCluster
+	Busy     bool
 	Error    string // of the last sign-in
 	Link     string // the last sign-in with Kevaso Admin that is over
 }
@@ -165,6 +166,9 @@ func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, ru
 	}
 	if slices.ContainsFunc(mine.Clusters, func(c kevasoCluster) bool { return c.Name == cluster }) {
 		return nil, errors.New("Kevaso is signed in to " + cluster + " already: sign out of it first")
+	}
+	if mine.Busy {
+		return nil, errors.New("Kevaso is still busy: try again in a moment")
 	}
 	if to.User == user {
 		return nil, errors.New(user + " is Kevaso Admin's own user, an administrator: choose another name")

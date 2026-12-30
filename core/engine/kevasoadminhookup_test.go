@@ -309,12 +309,25 @@ func TestKevasoAdminSignOutIsSeen(t *testing.T) {
 	if r.e.kevasoAdminRetell("work", tell); r.told.On {
 		t.Fatalf("%+v", r.told)
 	}
-	// The daemon does not answer: all of it is off.
+	// The daemon does not answer: all of it is off, and it is told so until it
+	// has taken it, then no more.
 	both()
 	r.e.clock = vaults.WallClock
 	r.deaf = true
 	r.e.kevasoAdminSignedOut("work", "home", tell)
 	r.gone("work")
+	r.e.kevasoAdminRetell("work", tell)
+	r.deaf = false
+	if !r.told.On {
+		t.Fatalf("nothing failed: %+v", r.told)
+	}
+	if r.e.kevasoAdminRetell("work", tell); r.told.On {
+		t.Fatalf("%+v", r.told)
+	}
+	r.told = switchWord{On: true}
+	if r.e.kevasoAdminRetell("work", tell); !r.told.On {
+		t.Fatal("told again after it was taken")
+	}
 }
 
 // Only what was approved since the vault opened is on.

@@ -326,7 +326,7 @@ func (e *Engine) kevasoAdminSignedOut(vault, name string, tell func(switchWord) 
 	home, err := e.hookupHome()
 	if err != nil {
 		delete(e.kevasoAdminOn, vault)
-		_, _ = tell(switchWord{})
+		_ = e.kevasoAdminSay(vault, nil, tell)
 	} else {
 		err = e.kevasoAdminChange(vault, home, uses, tell)
 	}
@@ -335,15 +335,34 @@ func (e *Engine) kevasoAdminSignedOut(vault, name string, tell func(switchWord) 
 	}
 }
 
-// kevasoAdminRetell tells the daemon again what is on, when something is. A
-// daemon starts with the switch off, also one that stopped in an open vault. An
-// answer that does not come is asked for again the next time.
+// kevasoAdminRetell tells the daemon again what is on, when something is: a
+// daemon starts with the switch off, also one that stopped in an open vault. It
+// says off again too, until the daemon has taken it.
 func (e *Engine) kevasoAdminRetell(vault string, tell func(switchWord) (bool, error)) {
 	e.kevasoAdminMu.Lock()
 	defer e.kevasoAdminMu.Unlock()
-	if uses := e.kevasoAdminOn[vault]; len(uses) > 0 {
-		_, _ = tell(kevasoAdminWord(uses))
+	if uses := e.kevasoAdminOn[vault]; len(uses) > 0 || e.kevasoUntold[vault] {
+		_ = e.kevasoAdminSay(vault, uses, tell)
 	}
+}
+
+// kevasoAdminSay tells the daemon what is on, and keeps whether it took it. The
+// caller holds kevasoAdminMu.
+func (e *Engine) kevasoAdminSay(vault string, uses []kevasoAdminUse, tell func(switchWord) (bool, error)) error {
+	word := kevasoAdminWord(uses)
+	now, err := tell(word)
+	if err == nil && now != word.On {
+		err = errors.New("the vault did not take the switch")
+	}
+	if err == nil {
+		delete(e.kevasoUntold, vault)
+		return nil
+	}
+	if e.kevasoUntold == nil {
+		e.kevasoUntold = map[string]bool{}
+	}
+	e.kevasoUntold[vault] = true
+	return err
 }
 
 func kevasoAdminWord(uses []kevasoAdminUse) switchWord {
@@ -367,7 +386,7 @@ func (e *Engine) kevasoAdminTell(ctx context.Context, vault string) func(switchW
 // kevasoAdminMu.
 func (e *Engine) kevasoAdminSet(vault, home string, uses []kevasoAdminUse, tell func(switchWord) (bool, error)) error {
 	if len(uses) == 0 {
-		_, err := tell(switchWord{})
+		err := e.kevasoAdminSay(vault, nil, tell)
 		return errors.Join(err, e.kevasoAdminOff(vault, home))
 	}
 	if e.kevasoAdminOn == nil {
@@ -377,11 +396,7 @@ func (e *Engine) kevasoAdminSet(vault, home string, uses []kevasoAdminUse, tell 
 	if err := errors.Join(hookupWrite(e.kevasoAdminRecordPath(vault), []byte("{}\n")), e.kevasoAdminWrite(vault, home, uses)); err != nil {
 		return err
 	}
-	now, err := tell(kevasoAdminWord(uses))
-	if err == nil && !now {
-		err = errors.New("the vault did not take the switch")
-	}
-	return err
+	return e.kevasoAdminSay(vault, uses, tell)
 }
 
 // kevasoAdminOff switches off in the app: from here on the switch needs a new
@@ -404,6 +419,7 @@ func (e *Engine) kevasoAdminHookupDrop(vault string) error {
 	defer e.kevasoAdminMu.Unlock()
 	uses := e.kevasoAdminOn[vault]
 	delete(e.kevasoAdminOn, vault)
+	delete(e.kevasoUntold, vault) // its daemon ends
 	home, err := e.hookupHome()
 	if err != nil {
 		return err

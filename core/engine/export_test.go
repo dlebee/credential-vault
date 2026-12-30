@@ -76,6 +76,30 @@ func SetExportMergeWait(d time.Duration) time.Duration {
 	return old
 }
 
+// DaemonCall calls plugin's daemon as its plugin.wasm does.
+func (e *Engine) DaemonCall(vault, plugin, daemon, method string, params any) string {
+	call, err := protocol.NewRequest(protocol.NumberID(1), method, params)
+	if err != nil {
+		return err.Error()
+	}
+	req, err := protocol.NewRequest(protocol.NumberID(1), protocol.MethodDaemon, protocol.DaemonParams{Daemon: daemon, Call: call})
+	if err != nil {
+		return err.Error()
+	}
+	raw, _ := e.hostDaemon(context.Background(), vault, plugin, req)
+	return string(raw)
+}
+
+// KevasoAdminHookup asks for Kevaso Admin's switch as its plugin.wasm does.
+func (e *Engine) KevasoAdminHookup(ctx context.Context, vault, op, cluster, dir string) string {
+	req, err := protocol.NewRequest(protocol.NumberID(1), "macHookup", macHookupParams{Op: op, Cluster: cluster, Dir: dir})
+	if err != nil {
+		return err.Error()
+	}
+	raw, _ := e.hostMacHookup(ctx, vault, kevasoAdminPlugin, &manifest.Manifest{ID: kevasoAdminPlugin, Repository: manifest.OfficialRepository}, req)
+	return string(raw)
+}
+
 // MacHookup asks for a plugin's "Use on this Mac" switch as the catalog's
 // plugin id of vault does.
 func (e *Engine) MacHookup(vault, id, op string) string {

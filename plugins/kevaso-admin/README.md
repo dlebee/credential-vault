@@ -71,7 +71,7 @@ Any other existing user is taken and gets another sign-in: one with exactly that
 
 When Kevaso is already signed in to a cluster under that name, the app refuses before it asks: sign out there first.
 
-The activity has `kevaso.link.started` when you approved it, then `kevaso.link.done` or `kevaso.link.failed`. Only the start is there when the vault locked in between.
+The activity has `kevaso.link.started` when you approved it, then `kevaso.link.done` or `kevaso.link.failed`. Only the start is there when the vault locked, or a daemon or the plugin restarted, in between; when such a sign-in failed, Kevaso keeps the cluster's address.
 
 **When the sign-in fails** the app takes the cluster's address away from Kevaso again. After the invite was made, the daemon also deletes the role binding it made, and the tab says what is left in the cluster: a user without a role or a sign-in, and perhaps an invite that nobody has seen and that ends in 2 minutes. When the vault locks in that moment, or the cluster is away, the role binding can stay too. Look with `kvoadm users list` and `kvoadm kvo get clusterrolebindings`; `kvoadm users disable NAME` ends such a user.
 

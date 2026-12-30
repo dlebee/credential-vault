@@ -454,7 +454,8 @@ type engineHarness struct {
 	prompt  *promptfake.Prompter
 	hyper   *vmfake.Hypervisor
 	kev     *kevaso.Server
-	dials   []string // where the vault went
+	dials   []string      // where the vault went
+	hold    chan struct{} // when set, connections wait until it is closed
 	mu      sync.Mutex
 	dist    string
 	daemons map[string]string // each plugin's kvod, built for this computer
@@ -638,7 +639,11 @@ func (h *engineHarness) crash() {
 func (h *engineHarness) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	h.mu.Lock()
 	h.dials = append(h.dials, address)
+	hold := h.hold
 	h.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	return (&net.Dialer{}).DialContext(ctx, network, h.kev.Addr())
 }
 

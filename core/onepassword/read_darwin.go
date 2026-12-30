@@ -87,7 +87,8 @@ func runInTerminal(ctx context.Context, path string, args, env []string) ([]byte
 	defer master.Close()
 	defer slave.Close()
 	// Nobody types there: should op ask something on it, an account or a
-	// password, it reads the end of the input (^D) instead of waiting.
+	// password, the first question reads the end of the input (^D) instead of
+	// waiting. Another one would wait until ctx ends.
 	if _, err := master.Write([]byte{4}); err != nil {
 		return nil, err
 	}

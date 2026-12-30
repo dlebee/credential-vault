@@ -194,6 +194,7 @@ type Engine struct {
 	kevasoOffs    map[string]bool             // vaults it was switched off for since the app started
 	kevasoAdminMu sync.Mutex                  // kvoadm's files and its switch
 	kevasoAdminOn map[string][]kevasoAdminUse // what it was approved for since each vault opened
+	kevasoUntold  map[string]bool             // vaults whose Kevaso Admin did not take the last word on it
 	clock         vaults.Clock
 	sources       *toolsrc.Resolver
 

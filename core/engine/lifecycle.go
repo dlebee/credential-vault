@@ -425,6 +425,8 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.vaults.AbortUnlock(vault, "check", err)
 		return err
 	}
+	// This also has kvoadm's switch off: a teardown ends only after that, and
+	// without a session nothing switches it on.
 	if err := e.awaitClosed(ctx, vault); err != nil {
 		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
@@ -513,8 +515,6 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		return fail(err)
 	}
 	router.Unlock()
-	// Off since the last lock. Whatever became of that, this is a new start.
-	e.kevasoAdminSignedOut(vault, "", func(switchWord) (bool, error) { return false, nil })
 
 	sctx, cancel := context.WithCancel(context.Background())
 	sess := &session{
@@ -1151,8 +1151,10 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	})
 	defer late.Stop()
 
-	// Beside the rest: no step below that hangs keeps kvoadm's switch on, and
-	// a home folder that hangs does not keep the machine running.
+	// Beside the rest: a step below that hangs does not keep kvoadm's file
+	// there, and a home folder that hangs does not keep the machine running.
+	// The daemon is not told: it serves nothing once the channels are locked,
+	// and ends with the machine, after CloseLimit at the latest.
 	kvoadmOff := make(chan struct{})
 	go func() { defer close(kvoadmOff); e.kevasoAdminLocked(vault) }()
 
