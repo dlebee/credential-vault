@@ -51,7 +51,8 @@ const officialRepoID int64 = 1501389013
 var officialIDs = []string{"kubernetes", "azure-cli", "github-cli", "git", "digitalocean", "linode", "wrangler", "ssh", "kevaso", "kevaso-admin"}
 
 // officialViewText is a control each signed-out tab shows right after
-// install: the first-step button of that plugin.
+// install: the first-step button of that plugin. Kevaso Admin has none
+// until the vault holds an SSH key, so its tab says to add one.
 var officialViewText = map[string]string{
 	"kubernetes":   `"add-clusters"`,
 	"azure-cli":    `"azure-sign-in"`,
@@ -62,7 +63,7 @@ var officialViewText = map[string]string{
 	"wrangler":     `"wrangler-sign-in"`,
 	"ssh":          `"ssh-bring-open"`,
 	"kevaso":       `"kevaso-sign-in"`,
-	"kevaso-admin": `"kevaso-admin-sign-in"`,
+	"kevaso-admin": `Kevaso Admin signs in over SSH`,
 }
 
 // The plugins under test come from their releases, so TestMain does not
