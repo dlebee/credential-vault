@@ -277,7 +277,9 @@ type pluginRun struct {
 	// link is the sign-in with Kevaso Admin that is under way (kevasolink.go).
 	link atomic.Pointer[kevasoLinkStarted]
 	// ssh is Kevaso Admin's sign-in that is under way (kevasossh.go).
+	// lastSSH is the last one, also after it is over.
 	ssh      atomic.Pointer[kevasoSSHStarted]
+	lastSSH  atomic.Pointer[kevasoSSHStarted]
 	wasm     *wasmhost.Plugin
 	manifest *manifest.Manifest
 	record   installer.Record

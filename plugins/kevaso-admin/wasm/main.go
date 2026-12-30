@@ -22,6 +22,7 @@ const (
 	varVault  = "vault"
 	varStatus = "status"
 	varError  = "error"
+	varUndone = "undone" // the app's error, until the person does something
 	varNote   = "note"
 	varSwitch = "switch"
 	varForm   = "form"   // what is in the open sign-in form
@@ -161,7 +162,7 @@ func start() int32 {
 
 //go:wasmexport stop
 func stop() int32 {
-	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varForm, varChosen, varBegun, varKeys, varFolder} {
+	for _, v := range []string{varVault, varStatus, varError, varUndone, varNote, varSwitch, varForm, varChosen, varBegun, varKeys, varFolder} {
 		pdk.SetVar(v, nil)
 	}
 	return answer(tree{})
@@ -181,6 +182,9 @@ func ui() int32 {
 	if ev.Kind != protocol.UINotify {
 		pdk.SetVar(varError, nil)
 		pdk.SetVar(varNote, nil)
+	}
+	if ev.Kind != protocol.UINotify && ev.Kind != protocol.UIOpen {
+		pdk.SetVar(varUndone, nil)
 	}
 	switch ev.Kind {
 	case protocol.UIOpen:
@@ -238,6 +242,13 @@ func ui() int32 {
 		}
 	case protocol.UINotify:
 		keep(load())
+		// The app could not end a sign-in that it had to.
+		var p struct {
+			Undone string `json:"undone"`
+		}
+		if ev.Name == "signInDone" && json.Unmarshal(ev.Params, &p) == nil && p.Undone != "" {
+			pdk.SetVar(varUndone, []byte(p.Undone))
+		}
 	}
 	return answer(view())
 }
@@ -439,7 +450,7 @@ func view() tree {
 	if st.Busy {
 		failed = "" // that was the time before
 	}
-	for _, text := range []string{string(pdk.GetVar(varError)), failed} {
+	for _, text := range []string{string(pdk.GetVar(varError)), string(pdk.GetVar(varUndone)), failed} {
 		if text != "" {
 			stack = append(stack, line("error", text))
 		}

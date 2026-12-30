@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -44,8 +45,9 @@ const (
 	kevasoSSHKey     = "kevaso-admin-ssh-key"
 	kevasoSSHName    = "kevaso-admin-ssh-name"
 
-	// kevasoSSHFor is longer than all steps of a sign-in may take together.
-	kevasoSSHFor  = 9 * time.Minute
+	// kevasoSSHFor is longer than all steps of a sign-in may take together:
+	// minutes more than the daemon's SSHSignInAtMost.
+	kevasoSSHFor  = 12 * time.Minute
 	kevasoSSHLook = 15 * time.Second
 	kevasoSSHUndo = 20 * time.Second
 	kevasoAPIPort = "6443"
@@ -81,6 +83,8 @@ type kevasoSSHStarted struct {
 	api      string   // the API's address that the approval named
 	before   []string // the addresses of the clusters there were
 	fields   map[string]string
+
+	told atomic.Bool // the daemon said that it is done
 
 	mu      sync.Mutex
 	asked   bool
@@ -342,6 +346,7 @@ func (e *Engine) kevasoSSH(ctx context.Context, vault string, sess *session, run
 	if !run.ssh.CompareAndSwap(nil, s) {
 		return errors.New("Kevaso Admin is still busy: try again in a moment")
 	}
+	run.lastSSH.Store(s)
 	e.auditKevasoSSH(vault, "started", s.fields)
 	// Whatever becomes of the daemons, it ends: when the vault locks, and
 	// after its time.
@@ -352,16 +357,42 @@ func (e *Engine) kevasoSSH(ctx context.Context, vault string, sess *session, run
 
 	err = s.open(e, vault, egress.Passage{Host: host, Port: port, Plain: true, Once: true})
 	if err == nil {
-		err = appCall(ctx, sess, sshPlugin, sshDaemon, "grantLogin", map[string]any{"id": s.id, "server": server.Marshal(), "user": user, "key": key.Fingerprint}, nil)
-	}
-	if err == nil {
-		err = kevasoCall(ctx, sess, kevasoAdminPlugin, "signInOverSSH", map[string]any{"login": map[string]any{
-			"id": s.id, "host": host, "port": port, "user": user, "hostKey": server.Marshal(), "key": key.blob, "name": name}}, nil)
+		err = kevasoSSHBegin(run, s,
+			func() error {
+				return appCall(ctx, sess, sshPlugin, sshDaemon, "grantLogin", map[string]any{"id": s.id, "server": server.Marshal(), "user": user, "key": key.Fingerprint}, nil)
+			},
+			func() error {
+				return kevasoCall(ctx, sess, kevasoAdminPlugin, "signInOverSSH", map[string]any{"login": map[string]any{
+					"id": s.id, "host": host, "port": port, "user": user, "hostKey": server.Marshal(), "key": key.blob, "name": name}}, nil)
+			},
+			func() { kevasoSSHDrop(sess, s) })
 	}
 	if err != nil {
 		giveUp()
 	}
 	return err
+}
+
+// kevasoSSHBegin grants the login and starts the sign-in. One that ended
+// meanwhile may have had its grant dropped before it was made, so it is dropped
+// again.
+func kevasoSSHBegin(run *pluginRun, s *kevasoSSHStarted, grant, signIn func() error, drop func()) error {
+	err := grant()
+	if err == nil && run.ssh.Load() == s {
+		err = signIn()
+	} else if err == nil {
+		err = errors.New("the sign-in is over")
+	}
+	if run.ssh.Load() != s {
+		drop()
+	}
+	return err
+}
+
+func kevasoSSHDrop(sess *session, s *kevasoSSHStarted) {
+	ctx, cancel := context.WithTimeout(context.Background(), kevasoSSHUndo)
+	defer cancel()
+	_ = appCall(ctx, sess, sshPlugin, sshDaemon, "dropLogin", map[string]any{"id": s.id}, nil)
 }
 
 // serverKey asks an SSH server for its key of one of these kinds and goes away
@@ -504,11 +535,16 @@ func (e *Engine) kevasoSSHOpen(ctx context.Context, vault string, s *kevasoSSHSt
 // how things are after it.
 func (e *Engine) kevasoSSHDone(vault string, run *pluginRun, params json.RawMessage) json.RawMessage {
 	var st kevasoStatus
-	s := run.ssh.Load()
-	if s == nil || json.Unmarshal(params, &st) != nil || st.Link != s.id {
+	s := run.lastSSH.Load()
+	if s == nil || json.Unmarshal(params, &st) != nil || st.Link != s.id || !s.told.CompareAndSwap(false, true) {
 		return params
 	}
-	if now := e.kevasoSSHOver(vault, run, s, st.Error == ""); now != nil {
+	now, won := e.kevasoSSHOver(vault, run, s, st.Error == "")
+	if !won && st.Error == "" {
+		// The app gave up first, and the way is closed.
+		now = e.kevasoSSHUndone(vault, s)
+	}
+	if now != nil {
 		return now
 	}
 	// A cluster can have moved: its old addresses go.
@@ -529,30 +565,23 @@ func (e *Engine) kevasoSSHDone(vault string, run *pluginRun, params json.RawMess
 
 // kevasoSSHOver ends a sign-in, once. Only one that went well leaves something
 // open: the addresses of the cluster's API that the person approved. When they
-// cannot stay open, the daemon ends the sign-in it just made, and its status
-// after that is returned.
-func (e *Engine) kevasoSSHOver(vault string, run *pluginRun, s *kevasoSSHStarted, ok bool) (now json.RawMessage) {
+// cannot stay open, the daemon ends the sign-in it just made, and how things are
+// after that is returned. It reports whether this was the call that ended it.
+func (e *Engine) kevasoSSHOver(vault string, run *pluginRun, s *kevasoSSHStarted, ok bool) (now json.RawMessage, won bool) {
 	if !run.ssh.CompareAndSwap(s, nil) {
-		return nil
+		return nil, false
 	}
 	defer s.close()
 	what := "failed"
 	s.mu.Lock()
-	servers, cluster := s.servers, s.cluster
+	servers := s.servers
 	s.mu.Unlock()
-	sess := e.session(vault)
-	ctx, cancel := context.WithTimeout(context.Background(), kevasoSSHUndo)
-	defer cancel()
 	if ok && len(servers) > 0 {
 		what = "done"
 		if _, err := e.rules.AllowAddresses(vault, kevasoAdminPlugin, kevasoDaemon, servers, "Sign in as an administrator over SSH to "+s.host); err != nil {
 			what = "failed"
 			e.appendLog(LogLine{Vault: vault, Plugin: kevasoAdminPlugin, Level: "error", Message: "the cluster's address stays closed: " + err.Error()})
-			if sess != nil {
-				if err := kevasoCall(ctx, sess, kevasoAdminPlugin, "signInUndone", map[string]any{"id": s.id, "name": cluster}, &now); err != nil {
-					e.appendLog(LogLine{Vault: vault, Plugin: kevasoAdminPlugin, Level: "error", Message: "the sign-in was not ended: " + err.Error()})
-				}
-			}
+			now = e.kevasoSSHUndone(vault, s)
 		}
 		e.bump(vault)
 	}
@@ -561,9 +590,32 @@ func (e *Engine) kevasoSSHOver(vault string, run *pluginRun, s *kevasoSSHStarted
 		// Nothing more goes out, and a login that nobody signed for is not
 		// granted any longer.
 		s.close()
-		if sess != nil {
-			_ = appCall(ctx, sess, sshPlugin, sshDaemon, "dropLogin", map[string]any{"id": s.id}, nil)
+		if sess := e.session(vault); sess != nil {
+			kevasoSSHDrop(sess, s)
 		}
+	}
+	return now, true
+}
+
+// kevasoSSHUndone has the daemon end a sign-in whose way is not open, and
+// returns its status after that. One that it could not end is an error for the
+// tab, under "undone".
+func (e *Engine) kevasoSSHUndone(vault string, s *kevasoSSHStarted) (now json.RawMessage) {
+	s.mu.Lock()
+	cluster := s.cluster
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), kevasoSSHUndo)
+	defer cancel()
+	err := errors.New("the vault is locked")
+	if sess := e.session(vault); sess != nil {
+		err = kevasoCall(ctx, sess, kevasoAdminPlugin, "signInUndone", map[string]any{"id": s.id, "name": cluster}, &now)
+	}
+	// The daemon's switch is off by now, or should be: signed in again, the
+	// cluster needs a new approval.
+	e.kevasoAdminSignedOut(vault, cluster, e.kevasoAdminTell(ctx, vault))
+	if err != nil {
+		e.appendLog(LogLine{Vault: vault, Plugin: kevasoAdminPlugin, Level: "error", Message: "the sign-in was not ended: " + err.Error()})
+		now, _ = json.Marshal(map[string]string{"undone": "The way to " + cluster + " could not be kept open, and the sign-in could not be ended. Sign out of " + cluster + " here, then try again."})
 	}
 	return now
 }

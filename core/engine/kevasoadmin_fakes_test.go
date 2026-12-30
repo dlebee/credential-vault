@@ -31,6 +31,7 @@ type kevasoAdminLab struct {
 	home, dir string
 	logins    int
 	kev       *kevaso.Server
+	box       *kevaso.Machine
 	kvoadm    *kevaso.Kvo
 }
 
@@ -51,9 +52,9 @@ func newKevasoAdminLab(t *testing.T, opts ...func(*engine.Config)) *kevasoAdminL
 	must(err)
 	t.Cleanup(func() { _ = l.kev.Close() })
 
-	box, err := kevaso.StartMachine(l.kev, address)
+	l.box, err = kevaso.StartMachine(l.kev, address)
 	must(err)
-	t.Cleanup(func() { _ = box.Close() })
+	t.Cleanup(func() { _ = l.box.Close() })
 
 	bins, dists := map[string]string{}, map[string]string{}
 	for plugin, daemon := range map[string]string{"kevaso-admin": "kvod", "ssh": "agent"} {
@@ -71,7 +72,7 @@ func newKevasoAdminLab(t *testing.T, opts ...func(*engine.Config)) *kevasoAdminL
 		cfg.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
 			at := l.kev.Addr()
 			if strings.HasSuffix(to, ":22") {
-				at = box.Addr()
+				at = l.box.Addr()
 			}
 			return (&net.Dialer{}).DialContext(ctx, network, at)
 		}
@@ -197,6 +198,74 @@ func TestKevasoAdminSignOutEndsTheSwitch(t *testing.T) {
 	call("signOut", map[string]string{"name": "home"})
 	l.signIn()
 	l.refusedAfterReconcile("signed in again")
+}
+
+// signInAnd signs in to home again, does something when the daemon is all but
+// done, and waits for the app to have undone it.
+func (l *kevasoAdminLab) signInAnd(then func()) {
+	l.t.Helper()
+	l.box.Set(func(m *kevaso.MachineState) { m.OnReplace = then })
+	defer l.box.Set(func(m *kevaso.MachineState) { m.OnReplace = nil })
+	l.approve(1)
+	l.submit("kevaso-admin", "kevaso-admin-ssh", map[string]string{"kevaso-admin-ssh-address": "192.168.7.20", "kevaso-admin-ssh-key": "work", "kevaso-admin-ssh-name": "home"})
+	if !within(10*time.Second, func() bool {
+		over, err := l.eng.Audit("prod", audit.Filter{Kind: "kevaso.ssh.failed"})
+		return err == nil && len(over) == 1
+	}) {
+		l.t.Fatal("the sign-in was not given up")
+	}
+}
+
+func (l *kevasoAdminLab) tab() string {
+	l.t.Helper()
+	v, err := l.eng.PluginView(context.Background(), "prod", "kevaso-admin")
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return string(v)
+}
+
+// A sign-in that must end again and does not is no good sign-in: the tab says
+// so, and the switch is off for that cluster.
+func TestKevasoAdminSignInThatDoesNotEnd(t *testing.T) {
+	l := newKevasoAdminLab(t)
+	var records string
+	l.signInAnd(func() {
+		if err := l.eng.Block("prod", "192.168.7.20:6443"); err != nil {
+			t.Error(err)
+		}
+		files, _ := filepath.Glob(filepath.Join(l.guestDirs["prod"], "data", "*", "*", "clusters"))
+		if len(files) != 1 {
+			t.Errorf("the records: %v", files)
+			return
+		}
+		records = files[0]
+		if err := os.Chmod(records, 0o500); err != nil {
+			t.Error(err)
+		}
+	})
+	defer func() { _ = os.Chmod(records, 0o700) }()
+	if !within(10*time.Second, func() bool { return strings.Contains(l.tab(), "the sign-in could not be ended. Sign out of home here") }) {
+		t.Fatalf("the tab: %s", l.tab())
+	}
+	l.refusedAfterReconcile("a sign-in that did not end")
+}
+
+// A sign-in that goes well just after the app gave up on it ends too.
+func TestKevasoAdminSignInAfterItsTime(t *testing.T) {
+	l := newKevasoAdminLab(t)
+	l.signInAnd(func() { l.eng.KevasoSSHGiveUp("prod") })
+	if !within(10*time.Second, func() bool {
+		return !strings.Contains(l.eng.DaemonCall("prod", "kevaso-admin", "kvod", "status", nil), `"user":"credential-vault-`)
+	}) {
+		t.Fatal("still signed in")
+	}
+	if !within(5*time.Second, func() bool {
+		return strings.Contains(l.tab(), "could not be kept open, so this vault signed out of it again")
+	}) {
+		t.Fatalf("the tab: %s", l.tab())
+	}
+	l.refusedAfterReconcile("given up")
 }
 
 // A lock that hangs does not keep kvoadm's file there, nor its record.

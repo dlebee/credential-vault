@@ -90,6 +90,14 @@ func (e *Engine) DaemonCall(vault, plugin, daemon, method string, params any) st
 	return string(raw)
 }
 
+// KevasoSSHGiveUp is the end of the time that a sign-in over SSH has.
+func (e *Engine) KevasoSSHGiveUp(vault string) {
+	run := e.plugin(vault, kevasoAdminPlugin)
+	if s := run.ssh.Load(); s != nil {
+		e.kevasoSSHOver(vault, run, s, false)
+	}
+}
+
 // KevasoAdminHookup asks for Kevaso Admin's switch as its plugin.wasm does.
 func (e *Engine) KevasoAdminHookup(ctx context.Context, vault, op, cluster, dir string) string {
 	req, err := protocol.NewRequest(protocol.NumberID(1), "macHookup", macHookupParams{Op: op, Cluster: cluster, Dir: dir})

@@ -56,6 +56,14 @@ const (
 	sshFor    = 45 * time.Second // to log in and look around
 	addressIn = 3 * time.Minute  // for the approval of another address
 	signFor   = 45 * time.Second // to have a certificate signed or ended
+	askFor    = 30 * time.Second // for one request to the control plane
+	offFor    = 15 * time.Second // to disable a user
+
+	// SSHSignInAtMost is all steps of overSSH together: log in, the approval,
+	// the CA, a certificate, the users, the sign-in, a user off again, and
+	// the certificate ended in two tries.
+	SSHSignInAtMost = sshFor + addressIn + caFor + signFor + askFor + signInFor + offFor + 2*signFor
+
 	maxFacts = 256 << 10
 	maxKex   = 256 << 10
 	apiPort  = "6443"
@@ -717,7 +725,7 @@ func (d *daemon) adminFor(ctx context.Context, c *ssh.Client, user, made string,
 	cfg := func() *tls.Config { return &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cert}} }
 	up := &upstream{servers: t.Servers, h2: transport(cfg(), d.proxy, true), h1: transport(cfg(), d.proxy, false)}
 	return &briefAdmin{
-		hc:    &http.Client{Transport: up, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		hc:    &http.Client{Transport: up, Timeout: askFor, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		up:    up,
 		until: leaf.NotAfter,
 		// The key of the new one is dropped here, so nobody has a certificate of
@@ -808,7 +816,7 @@ func (a *briefAdmin) invite(ctx context.Context, t target) (string, error) {
 }
 
 func (a *briefAdmin) disable(user string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), offFor)
 	defer cancel()
 	return a.do(ctx, http.MethodPost, "/admin/users/"+user+"/disable", nil, &struct{}{})
 }

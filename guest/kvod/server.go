@@ -32,6 +32,7 @@ const (
 	// pendingFor is how long the invite code of a prepared sign-in is
 	// waited for. The app's prompt is open for a shorter time.
 	pendingFor = 15 * time.Minute
+	signInFor  = 90 * time.Second // for one sign-in with an invite
 )
 
 // quiet drops what net/http would log: addresses and paths are the person's.
@@ -224,7 +225,7 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite func(context.Con
 	defer d.signMu.Unlock()
 	d.renewing.Add(1)
 	defer d.renewing.Done()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), signInFor)
 	defer cancel()
 
 	ca, err := fetchCA(ctx, t, d.proxy)

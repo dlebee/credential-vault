@@ -336,13 +336,16 @@ func parseServer(s string) (string, error) {
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), port), nil
 }
 
+// caFor is for fetchCA.
+const caFor = 30 * time.Second
+
 // fetchCA gets the cluster's CA from the first server that answers, and
 // takes it only when it is the one with the fingerprint. Nothing secret is
 // sent: who answers is not known yet.
 func fetchCA(ctx context.Context, t target, proxy func(*http.Request) (*url.URL, error)) (string, error) {
 	tr := transport(&tls.Config{InsecureSkipVerify: true}, proxy, true) //nolint:gosec // checked by fingerprint below
 	defer tr.CloseIdleConnections()
-	hc := &http.Client{Transport: &upstream{servers: t.Servers, h2: tr, h1: tr}, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	hc := &http.Client{Transport: &upstream{servers: t.Servers, h2: tr, h1: tr}, Timeout: caFor, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/ca.crt", nil)
 	if err != nil {
 		return "", err
