@@ -24,12 +24,15 @@ import (
 // and tell Kevaso's daemon to use it (guest/kvod/link.go). The code goes from
 // daemon to daemon inside the vault: the app never has it.
 
-// kevasoRoles are the roles offered, in every namespace, and what they are in
-// the approval.
+// kevasoRoles are the roles offered, and what they are in the approval.
 var kevasoRoles = map[string]string{
-	"viewer": "can look at what runs there",
-	"editor": "can also change what runs there and open shells in it",
+	"viewer":        "can look at what runs there, in every namespace",
+	"editor":        "can also change what runs there and open shells in it, in every namespace",
+	kevasoRoleAdmin: "can do anything there",
 }
+
+// kevasoRoleAdmin is Kevaso's own role for all of a cluster.
+const kevasoRoleAdmin = "cluster-admin"
 
 var (
 	kevasoUserRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
@@ -167,7 +170,7 @@ func (e *Engine) hostKevasoAdmin(ctx context.Context, vault string, run *pluginR
 func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, run *pluginRun, cluster, user, role string) ([]string, error) {
 	can := kevasoRoles[role]
 	if can == "" {
-		return nil, errors.New("the role must be viewer or editor")
+		return nil, errors.New("the role must be viewer, editor or cluster-admin")
 	}
 	if !kevasoUserRE.MatchString(user) {
 		return nil, errors.New("a user name here has at most 40 lowercase letters, digits and dashes")
@@ -201,7 +204,15 @@ func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, ru
 	if to.User == user {
 		return nil, errors.New(user + " is Kevaso Admin's own user, an administrator: choose another name")
 	}
-	reason := fmt.Sprintf("Let the Kevaso Admin plugin invite user %s to cluster %s as %s, which %s, in every namespace, and the Kevaso plugin sign in as %s in vault %s.", user, cluster, role, can, user, vault)
+	reason := fmt.Sprintf("Let the Kevaso Admin plugin invite user %s to cluster %s as %s, which %s, and the Kevaso plugin sign in as %s in vault %s.", user, cluster, role, can, user, vault)
+	if role == kevasoRoleAdmin {
+		e.kevasoMu.Lock()
+		_, on := e.kevasoClusters(vault)
+		e.kevasoMu.Unlock()
+		if on {
+			reason += " kvo in Terminal is on, so any program can too."
+		}
+	}
 	if utf8.RuneCountInString(reason) > biometric.MaxReasonLen {
 		return nil, errors.New("these names are too long to show in the approval")
 	}
@@ -281,6 +292,29 @@ func (e *Engine) kevasoUnshare(vault string, hosts []string) error {
 		_ = e.egress.Recheck(vault)
 	}
 	return err
+}
+
+// kevasoAdminsNote is what the approval of kvo in Terminal adds when a sign-in
+// is an administrator's.
+func (e *Engine) kevasoAdminsNote(ctx context.Context, vault string) (string, error) {
+	sess := e.session(vault)
+	if sess == nil { // the daemon cannot be told of the switch either
+		return "", nil
+	}
+	var st kevasoStatus
+	if err := kevasoCall(ctx, sess, kevasoPlugin, "status", nil, &st); err != nil {
+		return "", err
+	}
+	n := 0
+	for _, c := range st.Clusters {
+		if c.Admin {
+			n++
+		}
+	}
+	if n == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf(" As administrator in %d of them, it can do anything there.", n), nil
 }
 
 func (e *Engine) auditKevasoLink(vault, what string, fields map[string]string) {

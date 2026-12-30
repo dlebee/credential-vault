@@ -259,8 +259,10 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite func(context.Con
 	err = d.whoAmI(ctx, c.up, &s)
 	switch {
 	case err != nil:
-	case s.Admin && !d.Admin:
+	case s.Admin && !d.Admin && t.role != roleAdmin:
 		err = errAdmin
+	case !s.Admin && t.role == roleAdmin:
+		err = errors.New("the cluster did not make " + s.User + " an administrator")
 	case !s.Admin && d.Admin:
 		err = errNotAdmin
 	case t.user != "" && s.User != t.user:

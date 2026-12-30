@@ -93,9 +93,14 @@ func (p *pair) grant(id, user, role string) error {
 // with signs Kevaso in with the invite of a grant, and returns how it went.
 func (p *pair) with(id, name, user, ca string) string {
 	p.t.Helper()
+	return p.withRole(id, name, user, ca, "viewer")
+}
+
+func (p *pair) withRole(id, name, user, ca, role string) string {
+	p.t.Helper()
 	var err error
 	p.wait("the check that status may have started", func() bool {
-		err = p.rpc("signInWith", map[string]any{"id": id, "name": name, "servers": []string{p.kev.Addr()}, "ca": ca, "user": user, "role": "viewer"}, nil)
+		err = p.rpc("signInWith", map[string]any{"id": id, "name": name, "servers": []string{p.kev.Addr()}, "ca": ca, "user": user, "role": role}, nil)
 		return err == nil || err.Error() != errBusy.Error()
 	})
 	if err != nil {
@@ -168,6 +173,46 @@ func TestLink(t *testing.T) {
 	}
 }
 
+// An administrator is taken when the app granted one, and only then.
+func TestLinkAdministrator(t *testing.T) {
+	p := newPair(t)
+	if err := p.grant("boss", "boss", "cluster-admin"); err != nil {
+		t.Fatal(err)
+	}
+	if why := p.withRole("boss", "home", "boss", p.kev.Fingerprint(), "cluster-admin"); why != "" {
+		t.Fatal(why)
+	}
+	if st := p.status(); len(st.Clusters) != 1 || st.Clusters[0].User != "boss" || st.Clusters[0].Role != "cluster-admin" || !st.Clusters[0].Admin {
+		t.Fatalf("%+v", st)
+	}
+	if b := p.kev.Bindings(); len(b) != 1 || b["clusterrolebindings/boss-clusterrole-cluster-admin"] != (kevaso.Binding{User: "boss", Role: "cluster-admin"}) {
+		t.Fatalf("%v", b)
+	}
+	signOut := func() {
+		t.Helper()
+		if err := p.rpc("signOut", map[string]string{"name": "home"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signOut()
+	// The two daemons were told different roles: nothing is kept, and a role
+	// that was given goes.
+	for _, c := range []struct{ user, granted, told, want string }{
+		{"ann", "cluster-admin", "viewer", "for a cluster administrator"},
+		{"bob", "viewer", "cluster-admin", "did not make bob an administrator"},
+	} {
+		if err := p.grant(c.user, c.user, c.granted); err != nil {
+			t.Fatal(err)
+		}
+		if why := p.withRole(c.user, "home", c.user, p.kev.Fingerprint(), c.told); !strings.Contains(why, c.want) {
+			t.Errorf("%s: %s", c.user, why)
+		}
+		if st := p.status(); len(st.Clusters) != 0 || len(p.kev.Bindings()) != 1 {
+			t.Errorf("%s: %+v, %v", c.user, st, p.kev.Bindings())
+		}
+	}
+}
+
 func TestLinkNeedsAGrant(t *testing.T) {
 	p := newPair(t)
 	for _, call := range []string{callInvite, callInviteDone} {
@@ -176,7 +221,7 @@ func TestLinkNeedsAGrant(t *testing.T) {
 	if err := p.admin.rpc("cv/kevaso/v1/invite", map[string]any{"id": ""}, nil); err == nil {
 		t.Error("an invite without a grant")
 	}
-	for _, bad := range [][3]string{{"", "ann", "viewer"}, {"a", "ann", "admin"}, {"a", "ann", "cluster-admin"}, {"a", "ann", ""}, {"a", "", "viewer"}, {"a", "Ann", "viewer"}, {"a", "system:ann", "viewer"}, {"a", "ann/../x", "viewer"}, {"a", "ann-", "viewer"}, {"a", strings.Repeat("a", 41), "viewer"}, {"a", "ann\n", "viewer"}} {
+	for _, bad := range [][3]string{{"", "ann", "viewer"}, {"a", "ann", "admin"}, {"a", "ann", "Cluster-admin"}, {"a", "ann", ""}, {"a", "", "viewer"}, {"a", "Ann", "viewer"}, {"a", "system:ann", "viewer"}, {"a", "ann/../x", "viewer"}, {"a", "ann-", "viewer"}, {"a", strings.Repeat("a", 41), "viewer"}, {"a", "ann\n", "viewer"}} {
 		if err := p.grant(bad[0], bad[1], bad[2]); err == nil {
 			t.Errorf("%q was granted", bad)
 		}

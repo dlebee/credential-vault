@@ -80,6 +80,9 @@ type login struct {
 	Role    string `json:"role,omitempty"`
 }
 
+// roleAdmin is Kevaso's own role for all of a cluster.
+const roleAdmin = "cluster-admin"
+
 // none is in the table for what is not known.
 const none = "–"
 
@@ -627,7 +630,10 @@ func clusterSection(c cluster, on bool) tree {
 	case c.Error != "":
 		in = append(in, line("error", c.Error))
 	}
-	if c.Admin {
+	switch {
+	case c.Admin && c.Role == roleAdmin:
+		in = append(in, muted(c.User+" is an administrator: kvo can do anything in this cluster while the vault is open."))
+	case c.Admin:
 		in = append(in, line("warning", c.User+" is now an administrator of this cluster, and so is kvo while this vault is open. Sign out, or ask for a plain user."))
 	}
 	if len(c.Servers) > 1 {
@@ -683,12 +689,13 @@ func linkForm(typed login, names []string, cancel bool) tree {
 		"id":          linkID,
 		"submitLabel": "Add",
 		"children": []any{
-			muted("Kevaso Admin in this vault makes a plain user, and you approve it once."),
+			muted("Kevaso Admin in this vault makes a user, and you approve it once."),
 			tree{"select": tree{"id": clusterID, "label": "Cluster", "value": cluster, "options": clusters}},
 			tree{"field": tree{"id": userID, "kind": "name", "label": "User name", "value": cmp.Or(typed.User, linkUser())}},
 			tree{"select": tree{"id": roleID, "label": "Role, in every namespace", "value": cmp.Or(typed.Role, "viewer"), "options": []any{
 				tree{"value": "viewer", "label": "viewer: look at what runs there"},
 				tree{"value": "editor", "label": "editor: also change it, and open shells"},
+				tree{"value": roleAdmin, "label": "administrator: anything in the cluster, also hosts and users"},
 			}}},
 		},
 	}

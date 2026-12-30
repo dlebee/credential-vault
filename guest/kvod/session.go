@@ -34,7 +34,7 @@ var (
 	errEnded       = errors.New("the sign-in has ended")
 	errUnreachable = errors.New("the cluster could not be reached from this vault")
 	errCode        = errors.New("the cluster did not take the invite code: it is mistyped, used or too old. Ask your administrator for a new one")
-	errAdmin       = errors.New("this invite is for a cluster administrator. The plugin takes only plain users: ask for an invite without the administrator role, and keep using kvoadm for administration")
+	errAdmin       = errors.New("this invite is for a cluster administrator. The plugin takes an administrator only from Kevaso Admin in the same vault: add the cluster with that, or ask for an invite without the administrator role")
 	errNotAdmin    = errors.New("the cluster signed in a plain user, and Kevaso Admin takes only cluster administrators")
 	errBusy        = errors.New("one moment: the plugin is still busy with the last step")
 	errDisk        = errors.New("the sign-in could not be saved in the vault")
@@ -142,7 +142,8 @@ func call(ctx context.Context, up *upstream, s saved, path string, out any) erro
 var adminRights = []string{"invites", "jointokens", "clusterrolebindings"}
 
 // whoAmI reads who the sign-in is, and whether it is an administrator. The
-// Kevaso plugin, which refuses them, counts anyone with one of adminRights.
+// Kevaso plugin, which refuses them unless the person chose one, counts anyone
+// with one of adminRights.
 // Kevaso Admin counts only cluster administrators: nobody else may invite.
 func (p Plugin) whoAmI(ctx context.Context, up *upstream, s *saved) error {
 	rights := adminRights

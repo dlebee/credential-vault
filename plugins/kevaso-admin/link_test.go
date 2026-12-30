@@ -149,7 +149,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 
 	// Nothing is asked for what cannot be.
 	asked := len(h.bio.Requests())
-	for _, bad := range [][3]string{{"home", "ann", "admin"}, {"home", "ann", "cluster-admin"}, {"home", "ann", ""}, {"home", "", "viewer"}, {"home", "system:ann", "viewer"},
+	for _, bad := range [][3]string{{"home", "ann", "admin"}, {"home", "ann", ""}, {"home", "", "viewer"}, {"home", "system:ann", "viewer"},
 		{"home", "ann, an administrator", "viewer"}, {"home", strings.Repeat("a", 41), "viewer"}, {"home", own, "viewer"}, {"work", "ann", "viewer"}} {
 		if v := link(bad[0], bad[1], bad[2]); !strings.Contains(v, `"level":"error"`) {
 			t.Errorf("%q: %s", bad, v)
@@ -304,7 +304,11 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	h.kev.BreakLogins(false)
 	click("kevaso-close")
 	last := ""
-	for _, role := range []string{"viewer", "editor"} {
+	for _, role := range []string{"viewer", "editor", "cluster-admin"} {
+		shown := map[string]string{"cluster-admin": "administrator"}[role]
+		if shown == "" {
+			shown = role
+		}
 		name := proposed(view("kevaso"))
 		if name == "" || name == last || name != proposed(view("kevaso")) {
 			t.Fatalf("proposed %q after %q", name, last)
@@ -312,10 +316,40 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 		h.approve(1)
 		link("home", name, role)
 		waitUntil(t, func() bool {
-			return strings.Contains(view("kevaso"), `"cluster":"home","role":"`+role+`","state":"Signed in","user":"`+name+`"`)
+			return strings.Contains(view("kevaso"), `"cluster":"home","role":"`+shown+`","state":"Signed in","user":"`+name+`"`)
 		})
+		waitUntil(t, func() bool { return !strings.Contains(view("kevaso"), "Signing in…") })
+		if v := view("kevaso"); strings.Contains(v, `"level":"warning"`) || strings.Contains(v, name+" is an administrator") != (role == "cluster-admin") {
+			t.Fatalf("%s: %s", role, v)
+		}
+		if role == "cluster-admin" {
+			break
+		}
 		click("kevaso-out:home")
 		last = name
+	}
+	lastWhy := func() string {
+		reqs := h.bio.Requests()
+		return reqs[len(reqs)-1].Reason
+	}
+	if why := lastWhy(); !strings.Contains(why, "as cluster-admin, which can do anything there, and") || strings.Contains(why, "Terminal") {
+		t.Fatalf("the approval of an administrator: %s", why)
+	}
+	// kvo in Terminal: its approval says what an administrator's sign-in adds,
+	// and so does that of an administrator while it is on.
+	h.approve(1)
+	on := true
+	if v := event("kevaso", protocol.UIParams{Kind: protocol.UIToggle, ID: "kevaso-terminal", On: &on}); !strings.Contains(v, "kvo ctx prod/home") {
+		t.Fatalf("kvo in Terminal: %s", v)
+	}
+	if why := lastWhy(); !strings.HasSuffix(why, " As administrator in 1 of them, it can do anything there.") {
+		t.Fatalf("the approval of kvo in Terminal: %s", why)
+	}
+	h.signIn("prod", "lab")
+	view("kevaso")
+	must(h.bio.Script(biometric.Cancelled))
+	if link("lab", "ann", "cluster-admin"); !strings.HasSuffix(lastWhy(), " kvo in Terminal is on, so any program can too.") {
+		t.Fatalf("the approval while kvo in Terminal is on: %s", lastWhy())
 	}
 }
 

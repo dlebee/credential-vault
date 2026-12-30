@@ -38,8 +38,12 @@ const (
 	maxGrants = 8
 )
 
+// roleAdmin is Kevaso's own role for all of a cluster. The Kevaso plugin takes
+// an administrator only this way: chosen in its tab, and named in the approval.
+const roleAdmin = "cluster-admin"
+
 // linkRoles are the roles an invite can give, in every namespace.
-var linkRoles = []string{"viewer", "editor"}
+var linkRoles = []string{"viewer", "editor", roleAdmin}
 
 // linkUserRE is a user's name in such an invite. Kevaso takes more, but the
 // name is also part of the role binding's.
@@ -180,7 +184,7 @@ func makeInvite(ctx context.Context, up *upstream, s saved, g *grant) (string, e
 			there = true
 		}
 	}
-	// The approval says viewer or editor: only Kevaso's own role of that name.
+	// The approval says what the role can do: only Kevaso's own of that name.
 	var role struct {
 		Metadata struct {
 			Labels map[string]string `json:"labels"`

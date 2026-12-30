@@ -592,6 +592,9 @@ func (s *Server) signedIn(next func(http.ResponseWriter, *http.Request, person))
 		var p person
 		if ok {
 			p = a.s.person
+			for key, b := range s.bindings {
+				p.admin = p.admin || strings.HasPrefix(key, "clusterrolebindings/") && b == Binding{p.name, "cluster-admin"}
+			}
 		}
 		s.mu.Unlock()
 		if !ok {
@@ -716,6 +719,8 @@ func (s *Server) apis(w http.ResponseWriter, r *http.Request, p person) {
 		<-r.Context().Done()
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/silos"):
 		reply(w, http.StatusOK, map[string]any{"apiVersion": "kevaso/v1", "kind": "SiloList", "metadata": map[string]any{"resourceVersion": "1"}, "items": []any{silo("web")}})
+	case !p.admin && strings.HasPrefix(r.URL.Path, "/apis/kevaso/v1/hosts"):
+		reply(w, http.StatusForbidden, map[string]any{"code": 403, "reason": "Forbidden", "message": "no role lets " + p.name + " list hosts"})
 	case r.Method == http.MethodGet && r.URL.Path == "/apis/kevaso/v1/hosts":
 		reply(w, http.StatusOK, map[string]any{"apiVersion": "kevaso/v1", "kind": "HostList", "metadata": map[string]any{"resourceVersion": "1"}, "items": []any{host("home1")}})
 	case r.Method == http.MethodGet:

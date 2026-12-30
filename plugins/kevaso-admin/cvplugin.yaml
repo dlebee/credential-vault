@@ -36,7 +36,7 @@ integrations:
   accepts:                     # the SSH plugin, in the same vault, signs the login
     - v1/login
   provides:
-    kevaso:                    # an invite for a plain user, after your approval
+    kevaso:                    # an invite for a user, after your approval
       name: cv/kevaso
       calls:
         - v1/invite

@@ -137,7 +137,13 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 	}
 	if m.ID == kevasoPlugin {
 		return e.kevasoMacHookup(vault, home, p, req,
-			func(reason string) error { return e.approveUse(ctx, vault, reason) },
+			func(reason string) error {
+				note, err := e.kevasoAdminsNote(ctx, vault)
+				if err != nil {
+					return err
+				}
+				return e.approveUse(ctx, vault, reason+note)
+			},
 			func(on bool) error { return e.kevasoTell(ctx, vault, on) })
 	}
 	if m.ID == kevasoAdminPlugin {

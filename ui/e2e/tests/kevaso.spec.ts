@@ -68,11 +68,13 @@ test("Kevaso: many clusters in one table, with Kevaso Admin and with an invite",
   await user.fill("");
   await user.pressSequentially("My User");
   await expect(user).toHaveValue("my-user");
+  await kevaso.getByLabel("Role, in every namespace").selectOption("cluster-admin");
   await control.touchID("approve");
   await kevaso.getByRole("button", { name: "Add", exact: true }).click();
   const row = (name: string) => kevaso.getByRole("row", { name: new RegExp(`^${name} `) });
-  await expect(row("home-lab")).toHaveText("home-lab192.168.7.20:6443my-userviewerSigned in");
+  await expect(row("home-lab")).toHaveText("home-lab192.168.7.20:6443my-useradministratorSigned in");
   await expect(row("home-lab")).toHaveAttribute("aria-selected", "true");
+  await expect(kevaso.getByText("my-user is an administrator: kvo can do anything in this cluster while the vault is open.", { exact: true })).toBeVisible();
   await expect(kevaso.getByText("Asking the clusters…")).toHaveCount(0);
   await shot(page, "kevaso-1-dark");
 

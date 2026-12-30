@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dlebee/credential-vault/core/engine"
+	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
 // vaultShell is a shell in a real vault that runs one command after another.
@@ -138,6 +139,20 @@ func TestShellKevasoInRealVault(t *testing.T) {
 	kvo(s)
 	kvoadm(s)
 	s.works("grep -c home1: /root/.kevaso/clusters/home/cluster.yaml", "1")
+
+	// Hosts are for administrators: kvo's user is none until it is added as one.
+	if got := s.run("kvo get hosts"); !strings.Contains(got, "no role lets dev list hosts") {
+		t.Fatalf("a plain user: %s", got)
+	}
+	if _, err := h.Engine.PluginEvent(context.Background(), vault, "kevaso", protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-out:home"}); err != nil {
+		t.Fatal(err)
+	}
+	waitTab(t, h, vault, "kevaso", "kevaso-link")
+	h.Approve(1)
+	submitTab(t, h, vault, "kevaso", "kevaso-link", map[string]string{"kevaso-link-cluster": "home", "kevaso-link-user": "boss", "kevaso-link-role": "cluster-admin"})
+	waitTab(t, h, vault, "kevaso", "boss is an administrator")
+	s.works("kvo get hosts", "home1")
+	kvo(s)
 	h.Lock(vault)
 	h.Destroy(vault)
 }
