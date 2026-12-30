@@ -231,6 +231,11 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	if strings.Contains(view("kevaso"), `"level":"error"`) || len(clustersD(home)) != 0 {
 		t.Fatal(view("kevaso"))
 	}
+	// The app writes the end down after the tab shows the cluster.
+	waitUntil(t, func() bool {
+		_, done, failed := links()
+		return done+failed > 0
+	})
 	started, done, failed := links()
 	if started != 1 || done != 1 || failed != 0 {
 		t.Fatalf("the activity: %d started, %d done, %d failed", started, done, failed)
