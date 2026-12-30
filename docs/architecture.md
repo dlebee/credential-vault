@@ -43,12 +43,15 @@ An approval means meeting the unlock rule now: each method releases its share, a
 
 An **integration** connects the app to another program on the Mac. You turn it on once, in Settings → Integrations; everything is off until then. An integration can bring a **bridge**, which carries one kind of thing. 1Password brings a bridge for secrets. A plugin knows nothing of either: it asks the app for a secret as before (`askSecret`).
 
-1. The plugin asks; the app draws its secret prompt. Paste the token, or the item's secret reference from 1Password (`op://vault/item/field`; for an SSH key also with `?ssh-format=openssh`). Text that starts with `op://` is always taken for a reference: with the integration off it is refused, not saved.
-2. For a reference the app asks for one approval that names the field, the item, the 1Password vault (and the account, when one is set), the plugin and the vault.
-3. The app runs 1Password's `op read` for that one reference (`core/onepassword`). 1Password asks too, in its own window, for the whole account.
-4. The value goes to the plugin's daemon in the vault, the way a pasted one does. The plugin's WASM hears only "delivered", "cancelled" or that it failed. The reference is not kept.
+1. The plugin asks; the app draws its secret prompt. Paste the token, or press **Choose from 1Password…**.
+2. The app lists the items with `op item list` (`core/onepassword`) and shows their names, 1Password vaults and kinds in a native window with a search field. With several 1Password accounts and none set in Settings, it asks which one first. A plugin that needs an SSH private key says so (`want: "ssh-private-key"`): the list then has only SSH Key items.
+3. The app asks for one approval that names the item, the 1Password vault, the account when it is known, the plugin and the vault. Nothing secret is read before it. Names from 1Password can be someone else's words, so they are cleaned and quoted, and the item is read by its ID.
+4. The app gets that one item with `op`, or only its private key for an SSH key. An item with one secret field gives that one; with several, a window asks which, by label. The rest of the item is wiped.
+5. The value goes to the plugin's daemon in the vault, the way a pasted one does. The plugin's WASM hears only "delivered", "cancelled" or that it failed. The choice is not kept.
 
-1Password ties what you allow `op` to the terminal session it runs in. So each `op` gets a session and a terminal of its own, which end with the read. It starts only when its code signature is 1Password's, with none of the app's `OP_` environment variables. The app keeps no 1Password sign-in and never lists items. macOS only for now.
+The item's secret reference from 1Password (`op://vault/item/field`; for an SSH key also with `?ssh-format=openssh`) can also be pasted in the prompt. The approval then names the field, the item, the 1Password vault, and the account when one is set, and the app runs `op read` for that one reference. Text that starts with `op://` is always taken for a reference: with the integration off it is refused, not saved.
+
+1Password asks too, in its own window and for the whole account, and ties what you allow to the terminal session `op` runs in. So each `op` gets a session and a terminal of its own, which end with it, and 1Password can ask for the list and again for the item. It starts only when its code signature is 1Password's, with none of the app's `OP_` environment variables. The app keeps no 1Password sign-in, and lists items only while you choose one. macOS only for now.
 
 ## Per-vault limits
 

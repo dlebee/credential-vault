@@ -227,15 +227,17 @@ What's left:
 ## R23: 1Password's own question covers the whole account
 
 - **What:** with the 1Password integration on, 1Password asks before `op` may read. What you allow there is every item `op` can reach in that account, for that terminal session, not the one item. The app's own approval, just before, is the one that names the item.
-- **Narrowed by:** each read is one `op` process with a session and terminal of its own, which end with it, so the approval serves no later `op` (1Password's documentation says so, and in a test on one Mac it asked for each of two reads in a row); the app reads only the reference you approved; `op`'s code signature is checked before it starts.
+- **Narrowed by:** each read is one `op` process with a session and terminal of its own, which end with it, so the approval serves no later `op` (1Password's documentation says so, and in a test on one Mac it asked for each of two reads in a row); the app reads only the item or reference you approved; `op`'s code signature is checked before it starts.
 - **What's left:**
+  - While you choose an item, the app gets the names of every item `op` can reach in that account, with their 1Password vaults, and other details `op` lists with them, which it does not use. That is before the app's own approval. They stay in the app's memory and its own windows, never in the web view, a plugin or a log.
   - While that `op` runs (at most 2 minutes), a program running as you that manages to attach to its terminal session might use the same approval. This is 1Password's boundary; we did not test it.
   - `op`'s file can be swapped between the signature check and its start by a program that may write there. By its documentation 1Password checks the tool that connects to it as well, so the swapped one gets no secret. It would see the reference, and could hand the plugin a value of its own, such as someone else's token.
-  - Any program running as you can turn the integration on, or name another of your accounts, in the app's settings file. That reads nothing: a read needs a reference typed in the app's prompt and your approval, which names the account when one is set.
-  - The reference (the names, not the value) is an argument of `op`. Every user of this Mac can see it with `ps` while `op` runs.
-  - The names in the approval are the ones in the reference. When two items have the same name, 1Password decides which one is meant, or refuses.
+  - Any program running as you can turn the integration on, or name another of your accounts, in the app's settings file. That reads nothing: a read needs an item chosen, or a reference typed, in the app's prompt, and your approval, which names the account when it is known.
+  - The reference (the names, not the value), or a chosen item's IDs, is an argument of `op`. Every user of this Mac can see it with `ps` while `op` runs.
+  - For a pasted reference, the names in the approval are the ones in it. When two items have the same name, 1Password decides which one is meant, or refuses. A chosen item is read by its ID, but two with the same name in vaults with the same name look the same in the approval too.
+  - A chosen item with several secret fields is in the app's memory, whole, until you say which one. The approval names the item, not the field.
   - A reference with IDs instead of names, which names with other characters need, shows those IDs in the approval: it says what is read, but not in words you know.
-  - With several 1Password accounts and none set in Settings, `op` decides which account is read, and the approval cannot name it. Set the account there.
+  - With several 1Password accounts and none set in Settings, a pasted reference is read from the account `op` decides on, and the approval cannot name it. Set the account there, or choose the item in the app, which asks.
 
 ## R24: kvoadm in Terminal is the whole cluster
 

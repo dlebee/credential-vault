@@ -2205,7 +2205,7 @@ export function SettingsIntegrations({ settings, onSave, pending, error, onDismi
               <div class="copy">
                 <div class="body-strong">Give secrets to plugins</div>
                 <div class="mut small">
-                  When a plugin asks for a token, paste the item's secret reference (op://…) instead of the token. You approve each read by name. The plugin never sees which item it came from.
+                  When a plugin asks for a token or a key, press Choose from 1Password… and pick the item. You approve each one by name. The plugin never sees which item it came from.
                 </div>
               </div>
               <button type="button" class="switch" role="switch" aria-label="Give secrets to plugins from 1Password" aria-checked={op.on ? "true" : "false"} disabled={pending} onClick={() => save({ on: !op.on })} />
@@ -2221,7 +2221,7 @@ export function SettingsIntegrations({ settings, onSave, pending, error, onDismi
                 >
                   <div class="copy">
                     <div class="body-strong">Account</div>
-                    <div class="mut small">Its sign-in address, such as my-team.1password.com. Only needed when 1Password has more than one account.</div>
+                    <div class="mut small">Its sign-in address, such as my-team.1password.com. Left empty, the app asks which one when 1Password has more than one.</div>
                   </div>
                   <div class="ctrl" style={{ display: "flex", gap: "8px" }}>
                     <input class="inp" aria-label="1Password account" value={account} onInput={(e) => setAccount(e.currentTarget.value)} autocomplete="off" spellcheck={false} />
@@ -2231,7 +2231,7 @@ export function SettingsIntegrations({ settings, onSave, pending, error, onDismi
                   </div>
                 </form>
                 <p class="mut small">
-                  Needs 1Password's op tool on this Mac, and "Integrate with 1Password CLI" on in 1Password under Settings, Developer. That also adds Copy Secret Reference to each field's menu there. 1Password asks you too, and its question covers the whole account; the app reads only the item you approved.
+                  Needs 1Password's op tool on this Mac, and "Integrate with 1Password CLI" on in 1Password under Settings, Developer. 1Password asks you too, for the list and for the item, and its question covers the whole account. The app lists item names only while you choose, and reads only the item you approved. A pasted secret reference (op://…) works too.
                 </p>
               </>
             ) : null}
