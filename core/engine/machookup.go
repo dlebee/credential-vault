@@ -148,10 +148,8 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		return e.kevasoAdminMacHookup(vault, home, p, req, kevasoAdminVault{
 			approve: func(reason string) error { return e.approveUse(ctx, vault, reason) },
 			cas:     func() (map[string]string, error) { return e.kevasoAdminCAs(ctx, sess) },
-			tell: func(w switchWord) (bool, error) {
-				return e.tellSwitch(ctx, vault, kevasoAdminPlugin, kevasoDaemon, w)
-			},
-			open: func() bool { return e.session(vault) == sess },
+			tell:    e.kevasoAdminTell(ctx, vault),
+			open:    func() bool { return e.session(vault) == sess },
 		})
 	}
 	path := filepath.Join(home, ".gitconfig")

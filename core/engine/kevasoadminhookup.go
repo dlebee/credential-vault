@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/dlebee/credential-vault/core/device"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
-	"github.com/dlebee/credential-vault/core/statemac"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
@@ -37,29 +35,26 @@ import (
 //
 //   - It is on for one cluster and one folder at a time, and the approval names
 //     both. The CA in the folder must be the one the vault signed in to.
-//   - It ends with every lock, however the vault locks, and with the app: on
-//     means approved since the vault opened. The record,
-//     <root>/kevaso-admin/<vault>.json, says for what, and carries a MAC made
-//     with the state key: one another program changed reads as off.
+//   - It ends with every lock, however the vault locks, and with the app. What
+//     was approved since the vault opened is in the app's memory only
+//     (kevasoAdminOn), so no file can add to it. <root>/kevaso-admin/<vault>.json
+//     says only that kvoadm's file is to be removed after a crash.
+//   - Without a new approval it can only shrink: a sign-out takes its cluster
+//     away, and the daemon, which starts with the switch off, is told again
+//     what is left (kevasoAdminRetell).
 
 const (
-	kevasoAdminPlugin    = "kevaso-admin"
-	kevasoAdminRecordMAC = "kvoadm in Terminal"
+	kevasoAdminPlugin = "kevaso-admin"
 	// kevasoAdminMaxYAML is the largest cluster.yaml kvoadm reads.
 	kevasoAdminMaxYAML = 1 << 20
 )
 
 // kevasoAdminUse is one cluster the switch is on for.
 type kevasoAdminUse struct {
-	Cluster string `json:"cluster"` // its name in the vault
-	Dir     string `json:"dir"`     // the cluster's folder
-	Name    string `json:"name"`    // its name in the folder's cluster.yaml
-	CA      string `json:"ca"`      // the fingerprint of its CA
-}
-
-type kevasoAdminRecord struct {
-	Uses []kevasoAdminUse `json:"uses"`
-	MAC  string           `json:"mac,omitempty"`
+	Cluster string // its name in the vault
+	Dir     string // the cluster's folder
+	Name    string // its name in the folder's cluster.yaml
+	CA      string // the fingerprint of its CA
 }
 
 // kevasoAdminVault is what the switch needs of the open vault.
@@ -72,51 +67,6 @@ type kevasoAdminVault struct {
 
 func (e *Engine) kevasoAdminRecordPath(vault string) string {
 	return filepath.Join(e.root, "kevaso-admin", vault+".json")
-}
-
-func (e *Engine) kevasoAdminMAC(vault string, uses []kevasoAdminUse) (string, error) {
-	if e.keys == nil {
-		return "", nil
-	}
-	instance, err := e.vaults.Instance(vault)
-	if err != nil {
-		return "", err
-	}
-	fields := []string{kevasoAdminRecordMAC, vault, instance}
-	for _, u := range uses {
-		fields = append(fields, u.Cluster, u.Dir, u.Name, u.CA)
-	}
-	return e.keys.Sum(kevasoAdminRecordMAC, statemac.Fields(fields...))
-}
-
-// kevasoAdminUses are what the switch is on for. The caller holds
-// kevasoAdminMu.
-func (e *Engine) kevasoAdminUses(vault string) []kevasoAdminUse {
-	if !e.kevasoAdminOn[vault] {
-		return nil
-	}
-	raw, err := os.ReadFile(e.kevasoAdminRecordPath(vault))
-	var rec kevasoAdminRecord
-	if err != nil || len(raw) > 256<<10 || json.Unmarshal(raw, &rec) != nil {
-		return nil
-	}
-	mac, err := e.kevasoAdminMAC(vault, rec.Uses)
-	if err != nil || !hmac.Equal([]byte(mac), []byte(rec.MAC)) {
-		return nil
-	}
-	return rec.Uses
-}
-
-func (e *Engine) setKevasoAdminUses(vault string, uses []kevasoAdminUse) error {
-	mac, err := e.kevasoAdminMAC(vault, uses)
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(kevasoAdminRecord{Uses: uses, MAC: mac})
-	if err != nil {
-		return err
-	}
-	return hookupWrite(e.kevasoAdminRecordPath(vault), raw)
 }
 
 // kevasoAdminFile is the file that sends kvoadm to vault.
@@ -240,7 +190,7 @@ func (e *Engine) kevasoAdminFolder(folder, home string) (u kevasoAdminUse, err e
 // holds kevasoAdminMu.
 func (e *Engine) kevasoAdminTaken(vault, home string, u kevasoAdminUse) error {
 	for v := range e.kevasoAdminOn {
-		for _, old := range e.kevasoAdminUses(v) {
+		for _, old := range e.kevasoAdminOn[v] {
 			if v == vault && old.Cluster == u.Cluster {
 				continue
 			}
@@ -291,7 +241,7 @@ func (e *Engine) kevasoAdminMacHookup(vault, home string, p macHookupParams, req
 			return fail(fmt.Errorf("%s is another cluster's folder: its CA is not the one of %s in this vault", tildePath(u.Dir, home), p.Cluster))
 		}
 		e.kevasoAdminMu.Lock()
-		on := slices.Contains(e.kevasoAdminUses(vault), u)
+		on := slices.Contains(e.kevasoAdminOn[vault], u)
 		err = e.kevasoAdminTaken(vault, home, u)
 		e.kevasoAdminMu.Unlock()
 		if err != nil {
@@ -324,9 +274,8 @@ func (e *Engine) kevasoAdminMacHookup(vault, home string, p macHookupParams, req
 			return fail(err)
 		}
 	}
-	before := e.kevasoAdminUses(vault)
 	// A sign-out, or another cluster under the same name, ends it.
-	uses := slices.DeleteFunc(slices.Clone(before), func(u kevasoAdminUse) bool {
+	uses := slices.DeleteFunc(slices.Clone(e.kevasoAdminOn[vault]), func(u kevasoAdminUse) bool {
 		return cas != nil && cas[u.Cluster] != u.CA || p.Op == "off" && u.Cluster == p.Cluster || add != nil && u.Cluster == add.Cluster
 	})
 	if add != nil {
@@ -335,16 +284,8 @@ func (e *Engine) kevasoAdminMacHookup(vault, home string, p macHookupParams, req
 		}
 		uses = append(uses, *add)
 	}
-	if err := e.kevasoAdminSet(vault, home, uses, v.tell); err != nil {
-		if len(uses) > 0 { // half on is off
-			err = errors.Join(err, e.kevasoAdminSet(vault, home, nil, v.tell))
-		}
+	if err := e.kevasoAdminChange(vault, home, uses, v.tell); err != nil {
 		return fail(err)
-	}
-	for _, u := range before {
-		if !slices.Contains(uses, u) {
-			e.auditHookup(vault, kevasoAdminPlugin, "off", tildePath(u.Dir, home))
-		}
 	}
 	if add != nil {
 		e.auditHookup(vault, kevasoAdminPlugin, "on", tildePath(add.Dir, home))
@@ -356,6 +297,71 @@ func (e *Engine) kevasoAdminMacHookup(vault, home string, p macHookupParams, req
 	return marshalResp(req.ID, map[string]any{"file": file, "on": on}, 0, "")
 }
 
+// kevasoAdminChange is kevasoAdminSet that leaves nothing half on, and writes
+// down what went off. The caller holds kevasoAdminMu.
+func (e *Engine) kevasoAdminChange(vault, home string, uses []kevasoAdminUse, tell func(switchWord) (bool, error)) error {
+	before := e.kevasoAdminOn[vault]
+	err := e.kevasoAdminSet(vault, home, uses, tell)
+	if err != nil && len(uses) > 0 {
+		err = errors.Join(err, e.kevasoAdminSet(vault, home, nil, tell))
+	}
+	for _, u := range before {
+		if !slices.Contains(e.kevasoAdminOn[vault], u) {
+			e.auditHookup(vault, kevasoAdminPlugin, "off", tildePath(u.Dir, home))
+		}
+	}
+	return err
+}
+
+// kevasoAdminSignedOut switches off for the cluster name, or for all of them
+// when it is empty: the vault's daemon was asked to sign out. Signed in again,
+// the cluster needs a new approval.
+func (e *Engine) kevasoAdminSignedOut(vault, name string, tell func(switchWord) (bool, error)) {
+	e.kevasoAdminMu.Lock()
+	defer e.kevasoAdminMu.Unlock()
+	uses := slices.DeleteFunc(slices.Clone(e.kevasoAdminOn[vault]), func(u kevasoAdminUse) bool { return name == "" || u.Cluster == name })
+	if len(uses) == len(e.kevasoAdminOn[vault]) {
+		return
+	}
+	home, err := e.hookupHome()
+	if err != nil {
+		delete(e.kevasoAdminOn, vault)
+		_, _ = tell(switchWord{})
+	} else {
+		err = e.kevasoAdminChange(vault, home, uses, tell)
+	}
+	if err != nil {
+		e.appendLog(LogLine{Vault: vault, Plugin: kevasoAdminPlugin, Level: "error", Message: "kvoadm's settings after a sign-out: " + err.Error()})
+	}
+}
+
+// kevasoAdminRetell tells the daemon again what is on, when something is. A
+// daemon starts with the switch off, also one that stopped in an open vault. An
+// answer that does not come is asked for again the next time.
+func (e *Engine) kevasoAdminRetell(vault string, tell func(switchWord) (bool, error)) {
+	e.kevasoAdminMu.Lock()
+	defer e.kevasoAdminMu.Unlock()
+	if uses := e.kevasoAdminOn[vault]; len(uses) > 0 {
+		_, _ = tell(kevasoAdminWord(uses))
+	}
+}
+
+func kevasoAdminWord(uses []kevasoAdminUse) switchWord {
+	if len(uses) == 0 {
+		return switchWord{}
+	}
+	word := switchWord{On: true, Clusters: map[string]string{}}
+	for _, u := range uses {
+		word.Clusters[u.Cluster] = u.CA
+	}
+	return word
+}
+
+// kevasoAdminTell is how the app tells the daemon of an open vault.
+func (e *Engine) kevasoAdminTell(ctx context.Context, vault string) func(switchWord) (bool, error) {
+	return func(w switchWord) (bool, error) { return e.tellSwitch(ctx, vault, kevasoAdminPlugin, kevasoDaemon, w) }
+}
+
 // kevasoAdminSet makes uses what the switch is on for. What goes off goes off
 // in the daemon first, and what goes on goes on there last. The caller holds
 // kevasoAdminMu.
@@ -365,17 +371,13 @@ func (e *Engine) kevasoAdminSet(vault, home string, uses []kevasoAdminUse, tell 
 		return errors.Join(err, e.kevasoAdminOff(vault, home))
 	}
 	if e.kevasoAdminOn == nil {
-		e.kevasoAdminOn = map[string]bool{}
+		e.kevasoAdminOn = map[string][]kevasoAdminUse{}
 	}
-	e.kevasoAdminOn[vault] = true
-	if err := errors.Join(e.setKevasoAdminUses(vault, uses), e.kevasoAdminWrite(vault, home, uses)); err != nil {
+	e.kevasoAdminOn[vault] = uses
+	if err := errors.Join(hookupWrite(e.kevasoAdminRecordPath(vault), []byte("{}\n")), e.kevasoAdminWrite(vault, home, uses)); err != nil {
 		return err
 	}
-	word := switchWord{On: true, Clusters: map[string]string{}}
-	for _, u := range uses {
-		word.Clusters[u.Cluster] = u.CA
-	}
-	now, err := tell(word)
+	now, err := tell(kevasoAdminWord(uses))
 	if err == nil && !now {
 		err = errors.New("the vault did not take the switch")
 	}
@@ -400,7 +402,7 @@ func (e *Engine) kevasoAdminOff(vault, home string) error {
 func (e *Engine) kevasoAdminHookupDrop(vault string) error {
 	e.kevasoAdminMu.Lock()
 	defer e.kevasoAdminMu.Unlock()
-	uses := e.kevasoAdminUses(vault)
+	uses := e.kevasoAdminOn[vault]
 	delete(e.kevasoAdminOn, vault)
 	home, err := e.hookupHome()
 	if err != nil {

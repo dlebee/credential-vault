@@ -236,6 +236,16 @@ func (e *Engine) hostDaemon(ctx context.Context, vault, plugin string, req proto
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, "vault is locked")
 	}
 	resp, err := sess.control.Call(ctx, plugin, params.Daemon, params.Call)
+	if plugin == kevasoAdminPlugin && (params.Call.Method == "signOut" || params.Call.Method == "uninstall") {
+		// Whatever the answer: the daemon may have done it.
+		var p struct {
+			Name string `json:"name"`
+		}
+		if params.Call.Method == "signOut" {
+			_ = json.Unmarshal(params.Call.Params, &p)
+		}
+		e.kevasoAdminSignedOut(vault, p.Name, e.kevasoAdminTell(ctx, vault))
+	}
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}

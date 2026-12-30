@@ -43,24 +43,38 @@ func kevasoAppCall(plugin, method string) bool {
 		(slices.Contains([]string{macSwitchCall, "grantInvite", "dropInvite", "signInWith"}, method) || strings.HasPrefix(method, "cv/"))
 }
 
-// kevasoAdminCluster is one Kevaso Admin is signed in to.
-type kevasoAdminCluster struct {
+// kevasoCluster is one a Kevaso plugin is signed in to.
+type kevasoCluster struct {
 	Name, User, CA string
 	Servers        []string
 	Admin, Ended   bool
 }
 
+// kevasoStatus is what a Kevaso plugin's daemon says.
+type kevasoStatus struct {
+	Clusters []kevasoCluster
+	Error    string // of the last sign-in
+	Link     string // the last sign-in with Kevaso Admin that is over
+}
+
+// kevasoLinkStarted is a sign-in with Kevaso Admin the daemons are at.
+type kevasoLinkStarted struct {
+	id     string
+	added  []string // addresses it made Kevaso's too
+	fields map[string]string
+}
+
 // kevasoLinkClusters are the clusters Kevaso Admin can invite to. Without the
 // official plugin there are none.
-func (e *Engine) kevasoLinkClusters(ctx context.Context, vault string, sess *session) ([]kevasoAdminCluster, error) {
+func (e *Engine) kevasoLinkClusters(ctx context.Context, vault string, sess *session) ([]kevasoCluster, error) {
 	if !e.officialRun(e.plugin(vault, kevasoAdminPlugin)) {
 		return nil, nil
 	}
-	var st struct{ Clusters []kevasoAdminCluster }
+	var st kevasoStatus
 	if err := kevasoCall(ctx, sess, kevasoAdminPlugin, "status", nil, &st); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(st.Clusters, func(c kevasoAdminCluster) bool {
+	return slices.DeleteFunc(st.Clusters, func(c kevasoCluster) bool {
 		return !c.Admin || c.Ended || len(c.Servers) == 0 || !kevasoClusterRE.MatchString(c.Name) || !kevasoCARE.MatchString(c.CA)
 	}), nil
 }
@@ -129,14 +143,14 @@ func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, ru
 	if !kevasoUserRE.MatchString(user) {
 		return nil, errors.New("a user name here has at most 40 lowercase letters, digits and dashes")
 	}
-	find := func() (kevasoAdminCluster, error) {
+	find := func() (kevasoCluster, error) {
 		list, err := e.kevasoLinkClusters(ctx, vault, sess)
 		if err != nil {
-			return kevasoAdminCluster{}, err
+			return kevasoCluster{}, err
 		}
-		i := slices.IndexFunc(list, func(c kevasoAdminCluster) bool { return c.Name == cluster })
+		i := slices.IndexFunc(list, func(c kevasoCluster) bool { return c.Name == cluster })
 		if i < 0 {
-			return kevasoAdminCluster{}, errors.New("Kevaso Admin is not signed in to that cluster in this vault")
+			return kevasoCluster{}, errors.New("Kevaso Admin is not signed in to that cluster in this vault")
 		}
 		return list[i], nil
 	}
@@ -144,6 +158,13 @@ func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, ru
 	to, err := find()
 	if err != nil {
 		return nil, err
+	}
+	var mine kevasoStatus
+	if err := kevasoCall(ctx, sess, kevasoPlugin, "status", nil, &mine); err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(mine.Clusters, func(c kevasoCluster) bool { return c.Name == cluster }) {
+		return nil, errors.New("Kevaso is signed in to " + cluster + " already: sign out of it first")
 	}
 	if to.User == user {
 		return nil, errors.New(user + " is Kevaso Admin's own user, an administrator: choose another name")
@@ -172,23 +193,66 @@ func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, ru
 		return nil, err
 	}
 	id := rand.Text()
+	started := &kevasoLinkStarted{id: id, added: added, fields: map[string]string{"cluster": cluster, "user": user, "role": role, "from": kevasoAdminPlugin}}
+	run.link.Store(started)
+	if len(added) > 0 {
+		e.bump(vault)
+	}
+	e.auditKevasoLink(vault, "started", started.fields)
 	if err = kevasoCall(ctx, sess, kevasoAdminPlugin, "grantInvite", map[string]any{"id": id, "name": cluster, "user": user, "role": role, "ca": to.CA}, nil); err == nil {
 		if err = kevasoCall(ctx, sess, kevasoPlugin, "signInWith", map[string]any{"id": id, "name": cluster, "servers": to.Servers, "ca": to.CA, "user": user}, nil); err != nil {
 			err = errors.Join(err, kevasoCall(ctx, sess, kevasoAdminPlugin, "dropInvite", map[string]any{"id": id}, nil))
 		}
 	}
 	if err != nil {
-		if len(added) > 0 {
-			_, dropErr := e.rules.DropAsked(vault, kevasoPlugin, added)
-			err = errors.Join(err, dropErr)
+		if run.link.CompareAndSwap(started, nil) { // its end is not told yet
+			e.auditKevasoLink(vault, "failed", started.fields)
+			err = errors.Join(err, e.kevasoUnshare(vault, added))
 		}
 		return nil, err
 	}
-	if len(added) > 0 {
-		e.bump(vault)
-	}
-	if log, err := e.logFor(vault); err == nil {
-		_, _ = log.Append(audit.Entry{Vault: vault, Plugin: kevasoPlugin, Kind: "kevaso.invite", Fields: map[string]string{"cluster": cluster, "user": user, "role": role, "from": kevasoAdminPlugin}})
-	}
 	return to.Servers, nil
+}
+
+// kevasoLinkDone is for the end of a sign-in, as Kevaso's daemon tells it. A
+// sign-in with Kevaso Admin is written down, and when it failed the addresses
+// it was given are taken back. When the vault locks first nothing is told: the
+// activity then has only the start, and the addresses stay Kevaso's.
+func (e *Engine) kevasoLinkDone(vault string, run *pluginRun, params json.RawMessage) {
+	var st kevasoStatus
+	started := run.link.Load()
+	if started == nil || json.Unmarshal(params, &st) != nil || st.Link != started.id || !run.link.CompareAndSwap(started, nil) {
+		return
+	}
+	if st.Error == "" {
+		e.auditKevasoLink(vault, "done", started.fields)
+		return
+	}
+	e.auditKevasoLink(vault, "failed", started.fields)
+	left := slices.DeleteFunc(started.added, func(host string) bool {
+		return slices.ContainsFunc(st.Clusters, func(c kevasoCluster) bool { return slices.Contains(c.Servers, host) })
+	})
+	if err := e.kevasoUnshare(vault, left); err != nil {
+		e.appendLog(LogLine{Vault: vault, Plugin: kevasoPlugin, Level: "error", Message: "the address of a sign-in that failed: " + err.Error()})
+	}
+}
+
+// kevasoUnshare takes addresses away from Kevaso again. Kevaso Admin keeps
+// them.
+func (e *Engine) kevasoUnshare(vault string, hosts []string) error {
+	if len(hosts) == 0 {
+		return nil
+	}
+	dropped, err := e.rules.DropAsked(vault, kevasoPlugin, hosts)
+	if len(dropped) > 0 {
+		e.bump(vault)
+		_ = e.egress.Recheck(vault)
+	}
+	return err
+}
+
+func (e *Engine) auditKevasoLink(vault, what string, fields map[string]string) {
+	if log, err := e.logFor(vault); err == nil {
+		_, _ = log.Append(audit.Entry{Vault: vault, Plugin: kevasoPlugin, Kind: "kevaso.link." + what, Fields: fields})
+	}
 }

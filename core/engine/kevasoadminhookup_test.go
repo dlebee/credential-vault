@@ -132,7 +132,7 @@ func (r *kevasoAdminRig) file(vault string) map[string]kvoadmCluster {
 
 func (r *kevasoAdminRig) gone(vault string) {
 	r.t.Helper()
-	if _, err := os.Lstat(r.e.kevasoAdminRecordPath(vault)); r.file(vault) != nil || err == nil || r.e.kevasoAdminOn[vault] {
+	if _, err := os.Lstat(r.e.kevasoAdminRecordPath(vault)); r.file(vault) != nil || err == nil || r.e.kevasoAdminOn[vault] != nil {
 		r.t.Fatalf("still there: %v, record %v", r.file(vault), err)
 	}
 }
@@ -274,6 +274,49 @@ func TestKevasoAdminFollowsTheSignIn(t *testing.T) {
 	r.gone("work")
 }
 
+// The engine sees a sign-out itself: that the tab looks again in between is not
+// needed. And a daemon that starts is told what is on, never more.
+func TestKevasoAdminSignOutIsSeen(t *testing.T) {
+	r := newKevasoAdminRig(t)
+	tell := func(w switchWord) (bool, error) {
+		if r.deaf {
+			return false, errors.New("no answer")
+		}
+		r.told = w
+		return w.On, nil
+	}
+	both := func() {
+		t.Helper()
+		r.must(r.call("work", "on", "home", r.dir("home")), "home")
+		r.must(r.call("work", "on", "lab", r.dir("lab")), "home", "lab")
+	}
+	both()
+	r.told = switchWord{}
+	if r.e.kevasoAdminRetell("work", tell); !r.told.On || !maps.Equal(r.told.Clusters, r.cas) {
+		t.Fatalf("%+v", r.told)
+	}
+	r.e.kevasoAdminSignedOut("work", "eu", tell)
+	r.must(r.call("work", "get", "", ""), "home", "lab")
+	r.e.kevasoAdminSignedOut("work", "home", tell)
+	if f := r.file("work"); len(f) != 1 || f["lab"].Dir != r.dir("lab") || len(r.told.Clusters) != 1 {
+		t.Fatalf("%+v %+v", f, r.told)
+	}
+	// Signed in again by now.
+	r.must(r.call("work", "get", "", ""), "lab")
+	r.e.kevasoAdminSignedOut("work", "", tell)
+	r.gone("work")
+	r.must(r.call("work", "get", "", ""))
+	if r.e.kevasoAdminRetell("work", tell); r.told.On {
+		t.Fatalf("%+v", r.told)
+	}
+	// The daemon does not answer: all of it is off.
+	both()
+	r.e.clock = vaults.WallClock
+	r.deaf = true
+	r.e.kevasoAdminSignedOut("work", "home", tell)
+	r.gone("work")
+}
+
 // Only what was approved since the vault opened is on.
 func TestKevasoAdminEndsWithTheLock(t *testing.T) {
 	r := newKevasoAdminRig(t)
@@ -294,20 +337,30 @@ func TestKevasoAdminEndsWithTheLock(t *testing.T) {
 	r.must(r.call("work", "get", "", ""))
 	r.gone("work")
 
+	// Nor while the switch is on for another cluster.
+	r.must(r.call("work", "on", "lab", r.dir("lab")), "lab")
+	put(record)
+	r.must(r.call("work", "get", "", ""), "lab")
+	if f := r.file("work"); len(f) != 1 || f["lab"].Dir != r.dir("lab") {
+		t.Fatalf("%+v", f)
+	}
+	r.must(r.call("work", "off", "lab", ""))
+
 	// It locks while the person is asked.
 	r.late = func() { r.shut = true; r.e.kevasoAdminLocked("work") }
 	r.refused(r.call("work", "on", "home", r.dir("home")), "locked")
 	r.gone("work")
 	r.late, r.shut = nil, false
 
-	// A record another program changed is off too.
-	for name, forged := range map[string]string{"no MAC": `{"uses":[]}`, "a folder": strings.Replace(string(record), "clusters", "Clusters", 1), "not JSON": "on"} {
+	// What the record says is not read, on or off.
+	for _, forged := range []string{`{"uses":[{"cluster":"lab"}]}`, "on"} {
 		r.must(r.call("work", "on", "home", r.dir("home")), "home")
 		put([]byte(forged))
+		r.must(r.call("work", "get", "", ""), "home")
+		r.must(r.call("work", "off", "home", ""))
+		put([]byte(forged))
 		r.must(r.call("work", "get", "", ""))
-		if r.file("work") != nil {
-			t.Errorf("%s: %v", name, r.file("work"))
-		}
+		r.gone("work")
 	}
 
 	// The app starts after a crash: before any unlock, both files are there,
@@ -352,7 +405,7 @@ func TestKevasoAdminFailuresAreOff(t *testing.T) {
 	defer func() { _ = os.Chmod(filepath.Dir(file), 0o700) }()
 	r.e.clock = vaults.WallClock
 	r.e.kevasoAdminLocked("work")
-	if r.e.kevasoAdminOn["work"] || len(r.e.Logs()) != 1 {
+	if r.e.kevasoAdminOn["work"] != nil || len(r.e.Logs()) != 1 {
 		t.Fatalf("on %v, %+v", r.e.kevasoAdminOn, r.e.Logs())
 	}
 	_ = os.Chmod(filepath.Dir(file), 0o700)

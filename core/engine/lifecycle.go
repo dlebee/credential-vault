@@ -513,6 +513,8 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		return fail(err)
 	}
 	router.Unlock()
+	// Off since the last lock. Whatever became of that, this is a new start.
+	e.kevasoAdminSignedOut(vault, "", func(switchWord) (bool, error) { return false, nil })
 
 	sctx, cancel := context.WithCancel(context.Background())
 	sess := &session{
@@ -1149,6 +1151,11 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	})
 	defer late.Stop()
 
+	// Beside the rest: no step below that hangs keeps kvoadm's switch on, and
+	// a home folder that hangs does not keep the machine running.
+	kvoadmOff := make(chan struct{})
+	go func() { defer close(kvoadmOff); e.kevasoAdminLocked(vault) }()
+
 	for _, p := range stopping {
 		p.endAsks()
 	}
@@ -1171,7 +1178,7 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	_ = sess.control.Close()
 	late.Stop()
 	e.stopMachine(vault, sess.machine)
-	e.kevasoAdminLocked(vault)
+	<-kvoadmOff
 	if before != nil {
 		<-before
 	}

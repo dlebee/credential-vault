@@ -190,10 +190,10 @@ type Engine struct {
 	sshMu         sync.Mutex // ssh's settings and the records of its switch
 	agentPipe     func(name, socket string, open bool) error
 	systemSSH     string
-	kevasoMu      sync.Mutex      // kvo's contexts and the records of its switch
-	kevasoOffs    map[string]bool // vaults it was switched off for since the app started
-	kevasoAdminMu sync.Mutex      // kvoadm's files and the records of its switch
-	kevasoAdminOn map[string]bool // vaults it was approved for since they opened
+	kevasoMu      sync.Mutex                  // kvo's contexts and the records of its switch
+	kevasoOffs    map[string]bool             // vaults it was switched off for since the app started
+	kevasoAdminMu sync.Mutex                  // kvoadm's files and its switch
+	kevasoAdminOn map[string][]kevasoAdminUse // what it was approved for since each vault opened
 	clock         vaults.Clock
 	sources       *toolsrc.Resolver
 
@@ -273,9 +273,11 @@ type pluginRun struct {
 	// daemons can cause.
 	eventGate auditGate
 	callGate  auditGate
-	wasm      *wasmhost.Plugin
-	manifest  *manifest.Manifest
-	record    installer.Record
+	// link is the sign-in with Kevaso Admin that is under way (kevasolink.go).
+	link     atomic.Pointer[kevasoLinkStarted]
+	wasm     *wasmhost.Plugin
+	manifest *manifest.Manifest
+	record   installer.Record
 	// channels are the channel addresses the app gave this plugin at start.
 	channels map[string]protocol.Channel
 	pending  []pendingExport
