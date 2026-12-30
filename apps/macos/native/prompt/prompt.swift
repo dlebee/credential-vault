@@ -398,8 +398,15 @@ private final class ThemeSheet {
         return box
     }
 
-    func field(_ f: NSTextField, mono: Bool = false, placeholder: String = "") {
-        fieldBox(f, x: ThemeSheet.pad, width: inner, mono: mono, placeholder: placeholder)
+    // field is one field across the window, or up to a view beside it.
+    func field(_ f: NSTextField, mono: Bool = false, placeholder: String = "", beside: NSView? = nil) {
+        var w = inner
+        if let v = beside {
+            w -= v.frame.width + 8
+            v.frame = NSRect(x: ThemeSheet.pad + w + 8, y: y, width: v.frame.width, height: ThemeSheet.fieldHeight)
+            root.addSubview(v)
+        }
+        fieldBox(f, x: ThemeSheet.pad, width: w, mono: mono, placeholder: placeholder)
         y += ThemeSheet.fieldHeight + 12
     }
 
@@ -577,10 +584,13 @@ private struct SecureInput {
 private final class SecretPanel: NSPanel, NSWindowDelegate {
     let field = NSSecureTextField(frame: .zero)
     var accepted = false
+    var choose = false
     private var secure = SecureInput()
     private var themeSheet: ThemeSheet?
 
-    init(vault: String, plugin: String, reason: String, fieldLabel: String, hint: String = "") {
+    // chooseTitle is the button next to the field that gets the secret from
+    // a password manager instead; "" for none.
+    init(vault: String, plugin: String, reason: String, fieldLabel: String, chooseTitle: String = "") {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 480, height: 300), styleMask: themeStyle, backing: .buffered, defer: false)
         themePanel(self, title: "\(plugin) wants a \(fieldLabel)")
         delegate = self
@@ -590,14 +600,12 @@ private final class SecretPanel: NSPanel, NSWindowDelegate {
         s.text(reason, after: 16)
         s.label(fieldLabel)
         field.setAccessibilityLabel(fieldLabel)
-        s.field(field, placeholder: hint)
-        s.footer([
-            ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel)),
-            ThemeButton("Save to \(vault)", .primary, target: self, action: #selector(onSave)),
-        ], provenance: "Drawn by Credential Vault, not by the plugin")
-        s.root.subviews.compactMap { $0 as? ThemeButton }.forEach {
-            $0.keyEquivalent = $0.kind == .primary ? "\r" : "\u{1b}"
-        }
+        s.field(field, beside: chooseTitle.isEmpty ? nil : ThemeButton(chooseTitle, .secondary, target: self, action: #selector(onChoose)))
+        let cancel = ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel))
+        cancel.keyEquivalent = "\u{1b}"
+        let save = ThemeButton("Save to \(vault)", .primary, target: self, action: #selector(onSave))
+        save.keyEquivalent = "\r"
+        s.footer([cancel, save], provenance: "Drawn by Credential Vault, not by the plugin")
         s.install(in: self)
         themeSheet = s
         initialFirstResponder = field
@@ -614,6 +622,12 @@ private final class SecretPanel: NSPanel, NSWindowDelegate {
     @objc func onCancel() {
         accepted = false
         NSApp.stopModal(withCode: .cancel)
+        close()
+    }
+
+    @objc func onChoose() {
+        choose = true
+        NSApp.stopModal(withCode: .OK)
         close()
     }
 
@@ -1132,6 +1146,413 @@ private final class HostReviewPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// PickRow is one line of a PickPanel: a name, a second line under it, and the
+// index of its group.
+private struct PickRow {
+    let name: String
+    let detail: String
+    let group: Int
+}
+
+// foldForSearch takes case, accents and character width out of s.
+private func foldForSearch(_ s: String) -> String {
+    s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+}
+
+// searchFinds reports whether every word of query is somewhere in text, in any
+// order. Both are folded. No word finds everything.
+private func searchFinds(_ words: [Substring], _ text: String) -> Bool {
+    words.allSatisfy { text.contains($0) }
+}
+
+private func searchWords(_ query: String) -> [Substring] {
+    foldForSearch(query).split(whereSeparator: { $0.isWhitespace })
+}
+
+// cv_prompt_search_finds is the search of a PickPanel, for tests.
+@_cdecl("cv_prompt_search_finds")
+public func cv_prompt_search_finds(_ query: UnsafePointer<CChar>, _ text: UnsafePointer<CChar>) -> Int32 {
+    searchFinds(searchWords(String(cString: query)), foldForSearch(String(cString: text))) ? 1 : 0
+}
+
+// PickLine draws one row: the name over its detail, each on one line and cut
+// at the end when it is too long. The whole text is its tooltip.
+private final class PickLine: NSView {
+    let row: PickRow
+    var selected = false { didSet { needsDisplay = true } }
+
+    init(_ row: PickRow) {
+        self.row = row
+        super.init(frame: .zero)
+        let text = row.detail.isEmpty ? row.name : row.name + "\n" + row.detail
+        toolTip = text
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(text)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingTail
+        let name = NSAttributedString(string: row.name, attributes: [
+            .font: Theme.sans(13.5, .medium), .foregroundColor: selected ? Theme.onAccent : Theme.ink, .paragraphStyle: cut,
+        ])
+        let detail = NSAttributedString(string: row.detail, attributes: [
+            .font: Theme.sans(12, .regular), .foregroundColor: selected ? Theme.onAccent : Theme.inkMuted, .paragraphStyle: cut,
+        ])
+        let nh = ceil(name.size().height)
+        let dh = row.detail.isEmpty ? 0 : ceil(detail.size().height) + 1
+        let top = (bounds.height - nh - dh) / 2
+        let w = bounds.width - 24
+        name.draw(in: NSRect(x: 12, y: top, width: w, height: nh))
+        if dh > 0 { detail.draw(in: NSRect(x: 12, y: top + nh + 1, width: w, height: dh)) }
+    }
+}
+
+// PickRowView is the selection behind a PickLine. It looks the same wherever
+// the cursor is: it stays in the search field.
+private final class PickRowView: NSTableRowView {
+    override var isSelected: Bool {
+        didSet { mark() }
+    }
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        mark()
+    }
+
+    private func mark() {
+        for v in subviews { (v as? PickLine)?.selected = isSelected }
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {}
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        Theme.accent.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+    }
+}
+
+// PickPanel lists rows to choose one from. The cursor starts and stays in the
+// search field: every key narrows the list, its first row is selected, arrows
+// move the selection and Return chooses it. A menu, when there are groups,
+// narrows the list to one group.
+private final class PickPanel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    static let rowHeight: CGFloat = 44
+    let search = NSTextField(frame: .zero)
+    private(set) var picked: Int?
+    private let rows: [PickRow]
+    private let folded: [String]
+    private var shown: [Int] = [] // indexes in rows
+    private let table = NSTableView(frame: .zero)
+    private let none = NSTextField(wrappingLabelWithString: "")
+    private var menuView: NSPopUpButton?
+    private var choose: ThemeButton?
+    private var themeSheet: ThemeSheet?
+
+    init(title: String, sub: String, groups: [String], allGroups: String, rows: [PickRow], empty: String) {
+        self.rows = rows
+        folded = rows.map { foldForSearch($0.name + "\n" + (groups.isEmpty ? $0.detail : groups[$0.group])) }
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 520, height: 480), styleMask: themeStyle, backing: .buffered, defer: false)
+        themePanel(self, title: title)
+        delegate = self
+
+        let s = ThemeSheet(width: 520)
+        s.header(title, sub: sub)
+        if rows.isEmpty {
+            s.text(empty, minHeight: 54)
+            let close = ThemeButton("Close", .primary, target: self, action: #selector(onCancel))
+            close.keyEquivalent = "\r"
+            s.footer([close])
+            s.install(in: self)
+            themeSheet = s
+            return
+        }
+
+        search.delegate = self
+        search.setAccessibilityLabel("Search")
+        s.field(search, placeholder: "Search", beside: groups.isEmpty ? nil : groupMenu(groups, allGroups))
+
+        let height = min(max(CGFloat(rows.count), 3), 7) * PickPanel.rowHeight + 8
+        let box = ThemeBox()
+        box.fill = Theme.inputBg
+        box.stroke = Theme.line
+        s.place(box, height: height)
+        let scroll = NSScrollView(frame: box.bounds.insetBy(dx: 1, dy: 4))
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        table.headerView = nil
+        table.backgroundColor = .clear
+        table.style = .plain
+        table.intercellSpacing = .zero
+        table.rowHeight = PickPanel.rowHeight
+        table.focusRingType = .none
+        table.allowsEmptySelection = true
+        table.allowsMultipleSelection = false
+        table.refusesFirstResponder = true
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
+        column.width = scroll.contentSize.width
+        table.addTableColumn(column)
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.setAccessibilityLabel(title)
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(onDoubleClick)
+        scroll.documentView = table
+        box.addSubview(scroll)
+        none.font = Theme.sans(13.5, .regular)
+        none.textColor = Theme.inkMuted
+        none.alignment = .center
+        none.maximumNumberOfLines = 3
+        none.cell?.truncatesLastVisibleLine = true
+        none.isHidden = true
+        box.addSubview(none)
+
+        let cancel = ThemeButton("Cancel", .quiet, target: self, action: #selector(onCancel))
+        cancel.keyEquivalent = "\u{1b}"
+        let ok = ThemeButton("Choose", .primary, target: self, action: #selector(onChoose))
+        ok.keyEquivalent = "\r"
+        choose = ok
+        s.footer([cancel, ok])
+        s.install(in: self)
+        themeSheet = s
+        initialFirstResponder = search
+        narrow()
+    }
+
+    private func groupMenu(_ groups: [String], _ all: String) -> NSView {
+        let box = ThemeBox(frame: NSRect(x: 0, y: 0, width: 170, height: ThemeSheet.fieldHeight))
+        box.fill = Theme.surfaceRaised
+        box.stroke = Theme.lineStrong
+        let pop = NSPopUpButton(frame: NSRect(x: 6, y: 0, width: 160, height: ThemeSheet.fieldHeight), pullsDown: false)
+        pop.isBordered = false
+        pop.font = Theme.sans(13, .medium)
+        // Items are made by hand: addItem(withTitle:) drops one of two
+        // vaults with the same name.
+        for (i, name) in ([all] + groups).enumerated() {
+            let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+            item.tag = i - 1
+            pop.menu?.addItem(item)
+        }
+        pop.selectItem(at: 0)
+        (pop.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
+        pop.setAccessibilityLabel(all)
+        pop.target = self
+        pop.action = #selector(onGroup)
+        menuView = pop
+        box.addSubview(pop)
+        return box
+    }
+
+    // selectGroup is the menu's choice: an index in groups, or -1 for all.
+    func selectGroup(_ i: Int) {
+        menuView?.selectItem(withTag: i)
+        narrow()
+    }
+
+    // narrow shows the rows the search and the menu leave, and selects the
+    // first.
+    func narrow() {
+        let words = searchWords(search.stringValue)
+        let group = menuView?.selectedItem?.tag ?? -1
+        shown = rows.indices.filter { (group < 0 || rows[$0].group == group) && searchFinds(words, folded[$0]) }
+        table.reloadData()
+        none.isHidden = !shown.isEmpty
+        choose?.isEnabled = !shown.isEmpty
+        if shown.isEmpty {
+            let q = search.stringValue.trimmingCharacters(in: .whitespaces)
+            none.stringValue = (q.isEmpty ? "Nothing here" : "No match for “\(q)”") + (group < 0 ? "." : " in \(menuView?.selectedItem?.title ?? "").")
+            if let box = none.superview {
+                let w = box.bounds.width - 48
+                let h = min(60, ceil(none.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: w, height: 60)).height ?? 20))
+                none.frame = NSRect(x: 24, y: (box.bounds.height - h) / 2, width: w, height: h)
+            }
+            return
+        }
+        select(0)
+    }
+
+    private func select(_ row: Int) {
+        guard !shown.isEmpty else { return }
+        let r = min(max(row, 0), shown.count - 1)
+        table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+        table.scrollRowToVisible(r)
+    }
+
+    func controlTextDidChange(_ obj: Notification) { narrow() }
+
+    // The keys of the search field that are for the list.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        let page = max(1, Int((table.enclosingScrollView?.contentSize.height ?? 0) / PickPanel.rowHeight) - 1)
+        switch command {
+        case #selector(NSResponder.moveUp(_:)): select(table.selectedRow - 1)
+        case #selector(NSResponder.moveDown(_:)): select(table.selectedRow + 1)
+        case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)): select(table.selectedRow - page)
+        case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)): select(table.selectedRow + page)
+        case #selector(NSResponder.insertNewline(_:)): onChoose()
+        case #selector(NSResponder.cancelOperation(_:)): onCancel()
+        default: return false
+        }
+        return true
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        PickLine(rows[shown[row]])
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PickRowView() }
+
+    @objc func onGroup() {
+        narrow()
+        makeFirstResponder(search)
+    }
+
+    @objc func onDoubleClick() {
+        if table.clickedRow >= 0 { onChoose() }
+    }
+
+    @objc func onChoose() {
+        let r = table.selectedRow
+        guard r >= 0, r < shown.count else { return }
+        picked = shown[r]
+        NSApp.stopModal(withCode: .OK)
+        close()
+    }
+
+    // Esc when the cursor is not in the search field.
+    override func cancelOperation(_ sender: Any?) { onCancel() }
+
+    @objc func onCancel() {
+        picked = nil
+        NSApp.stopModal(withCode: .cancel)
+        close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        picked = nil
+        NSApp.stopModal(withCode: .cancel)
+        return true
+    }
+}
+
+// pickRows reads the rows as the Go side joins them: one line each, with the
+// group, the name and the detail between unit separators. No name holds a
+// control character.
+private func pickRows(_ s: String) -> [PickRow] {
+    if s.isEmpty { return [] }
+    return s.split(separator: "\n", omittingEmptySubsequences: false).map {
+        let p = $0.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
+        return PickRow(name: p[1], detail: p[2], group: Int(p[0]) ?? 0)
+    }
+}
+
+private func pickLines(_ s: String) -> [String] {
+    s.isEmpty ? [] : s.components(separatedBy: "\n")
+}
+
+// cv_prompt_pick_keys builds a PickPanel without showing it, chooses group in
+// its menu (-1 for all), types query and then gives it keys, one letter each:
+// d and u for the arrows, e for Return, x for Esc. It returns the index of the
+// chosen row, -1 for none, or -2 when the cursor was not in the search field
+// at the start. For tests.
+@_cdecl("cv_prompt_pick_keys")
+public func cv_prompt_pick_keys(
+    _ groups: UnsafePointer<CChar>,
+    _ rows: UnsafePointer<CChar>,
+    _ group: Int32,
+    _ query: UnsafePointer<CChar>,
+    _ keys: UnsafePointer<CChar>
+) -> Int32 {
+    let groupsL = pickLines(String(cString: groups))
+    let rowsL = pickRows(String(cString: rows))
+    let queryS = String(cString: query)
+    let keysS = String(cString: keys)
+    var got: Int32 = -1
+    onMain {
+        ensureApp()
+        let panel = PickPanel(title: "t", sub: "", groups: groupsL, allGroups: "All", rows: rowsL, empty: "none")
+        defer { panel.close() }
+        guard rowsL.isEmpty || panel.initialFirstResponder === panel.search else {
+            got = -2
+            return
+        }
+        panel.selectGroup(Int(group))
+        for c in queryS {
+            panel.search.stringValue.append(c)
+            panel.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        }
+        let editor = NSTextView()
+        for k in keysS {
+            let command: Selector
+            switch k {
+            case "d": command = #selector(NSResponder.moveDown(_:))
+            case "u": command = #selector(NSResponder.moveUp(_:))
+            case "e": command = #selector(NSResponder.insertNewline(_:))
+            default: command = #selector(NSResponder.cancelOperation(_:))
+            }
+            _ = panel.control(panel.search, textView: editor, doCommandBy: command)
+        }
+        got = Int32(panel.picked ?? -1)
+    }
+    return got
+}
+
+// snapshotPick is the stand-in content of the pick-… snapshots.
+private func snapshotPick(_ kind: String) -> PickPanel? {
+    let vaults = ["Employee", "Infrastructure", "Shared with everyone in the company"]
+    let items = [
+        PickRow(name: "AWS root", detail: "Infrastructure · Login", group: 1),
+        PickRow(name: "Cloudflare API", detail: "Infrastructure · API Credential", group: 1),
+        PickRow(name: "DigitalOcean", detail: "Employee · Login", group: 0),
+        PickRow(name: "GitHub deploy key", detail: "Infrastructure · SSH Key", group: 1),
+        PickRow(name: "Linode production", detail: "Infrastructure · API Credential", group: 1),
+        PickRow(name: "Linode staging", detail: "Employee · API Credential", group: 0),
+        PickRow(name: "Office Wi-Fi", detail: "Shared with everyone in the company · Wireless Router", group: 2),
+        PickRow(name: "Recovery notes", detail: "Employee · Secure Note", group: 0),
+        PickRow(name: "Société Générale", detail: "Employee · Login", group: 0),
+    ]
+    func panel(_ rows: [PickRow], groups: [String] = vaults) -> PickPanel {
+        PickPanel(title: "Choose an item from 1Password", sub: "For Linode in vault prod", groups: groups, allGroups: "All vaults", rows: rows, empty: "1Password has no items in this account.")
+    }
+    func typed(_ p: PickPanel, _ query: String) -> PickPanel {
+        p.search.stringValue = query
+        p.narrow()
+        return p
+    }
+    switch kind {
+    case "pick": return panel(items)
+    case "pick-search": return typed(panel(items), "prod lin")
+    case "pick-nomatch": return typed(panel(items), "hetzner")
+    case "pick-vault":
+        let p = panel(items)
+        p.selectGroup(2)
+        return p
+    case "pick-none": return panel([], groups: [])
+    case "pick-one":
+        return PickPanel(title: "Choose an SSH key from 1Password", sub: "For SSH in vault prod", groups: ["Employee"], allGroups: "All vaults", rows: [PickRow(name: "GitHub", detail: "Employee · SSH Key", group: 0)], empty: "none")
+    case "pick-many":
+        return panel((1...2000).map { PickRow(name: "Server \($0)", detail: "\(vaults[$0 % 3]) · Server", group: $0 % 3) })
+    case "pick-long":
+        let long = String(repeating: "A very long item name that goes on ", count: 3)
+        return PickPanel(title: "Choose which secret of “A very long item name that goes on and on and on…”", sub: "For “A plugin with a long display name” (long-plugin) in vault production", groups: [String(repeating: "Long vault name ", count: 3)], allGroups: "All vaults", rows: [PickRow(name: long, detail: String(repeating: "Long vault name ", count: 6) + "· Login", group: 0), PickRow(name: "Short", detail: "Long vault name · Login", group: 0)], empty: "none")
+    case "pick-account":
+        return PickPanel(title: "Choose a 1Password account", sub: "For SSH in vault prod", groups: [], allGroups: "", rows: [PickRow(name: "my-team.1password.com", detail: "me@example.com", group: 0), PickRow(name: "my.1password.com", detail: "me@home.example", group: 0)], empty: "none")
+    case "pick-field":
+        return PickPanel(title: "Choose which secret of “Linode production”", sub: "For Linode in vault prod", groups: [], allGroups: "", rows: [PickRow(name: "password", detail: "", group: 0), PickRow(name: "token", detail: "API", group: 0), PickRow(name: "recovery code", detail: "Backup", group: 0)], empty: "none")
+    default: return nil
+    }
+}
+
 // cv_prompt_snapshot draws one of the windows, with stand-in content, to
 // a PNG without showing it: the window is built but never put on screen.
 // kind names the window; theme is 1 for light, 2 for dark, otherwise the
@@ -1164,8 +1585,8 @@ public func cv_prompt_snapshot(
             p.field.stringValue = "0000000000000000"
             clear = { p.field.stringValue = "" }
             panel = p
-        case "secret-hint":
-            panel = SecretPanel(vault: "prod", plugin: "Linode", reason: "Linode needs an API token.", fieldLabel: "API token", hint: "Paste it, or a 1Password secret reference")
+        case "secret-choose":
+            panel = SecretPanel(vault: "prod", plugin: "Linode", reason: "Linode needs an API token.", fieldLabel: "API token", chooseTitle: "Choose from 1Password…")
         case "pin-8", "pin-2", "pin-0":
             let retries: Int32 = kindS == "pin-8" ? 8 : kindS == "pin-2" ? 2 : 0
             let p = PinPanel(reason: "Credential Vault needs it to use your security key.", retries: retries)
@@ -1187,8 +1608,11 @@ public func cv_prompt_snapshot(
         case "hosts":
             panel = HostReviewPanel(vault: "prod", plugin: "Kubernetes", hosts: ["api.example.com", "uploads.example.com", "registry.example.com"], reason: "To call the cluster API and pull images.", fingerprint: "a1b2-c3d4")
         default:
-            rc = 2
-            return
+            guard let p = snapshotPick(kindS) else {
+                rc = 2
+                return
+            }
+            panel = p
         }
         if theme == 1 { panel.appearance = NSAppearance(named: .aqua) }
         if theme == 2 { panel.appearance = NSAppearance(named: .darkAqua) }
@@ -1227,7 +1651,7 @@ public func cv_prompt_ask_secret(
     _ plugin: UnsafePointer<CChar>,
     _ reason: UnsafePointer<CChar>,
     _ label: UnsafePointer<CChar>,
-    _ hint: UnsafePointer<CChar>,
+    _ choose: UnsafePointer<CChar>,
     _ token: Int64,
     _ out: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>,
     _ outLen: UnsafeMutablePointer<Int>,
@@ -1237,10 +1661,10 @@ public func cv_prompt_ask_secret(
     let pluginS = String(cString: plugin)
     let reasonS = String(cString: reason)
     let labelS = String(cString: label)
-    let hintS = String(cString: hint)
+    let chooseS = String(cString: choose)
     var rc: Int32 = 1
     onMain {
-        let panel = SecretPanel(vault: vaultS, plugin: pluginS, reason: reasonS, fieldLabel: labelS, hint: hintS)
+        let panel = SecretPanel(vault: vaultS, plugin: pluginS, reason: reasonS, fieldLabel: labelS, chooseTitle: chooseS)
         guard register(token, panel) else {
             rc = 3
             err.pointee = cstr("withdrawn")
@@ -1254,6 +1678,12 @@ public func cv_prompt_ask_secret(
             err.pointee = cstr("withdrawn")
             return
         }
+        if panel.choose {
+            panel.field.stringValue = ""
+            rc = 5
+            err.pointee = cstr("choose")
+            return
+        }
         if !panel.accepted {
             panel.field.stringValue = ""
             rc = 2
@@ -1264,6 +1694,50 @@ public func cv_prompt_ask_secret(
         panel.field.stringValue = ""
         copyOut(data, out, outLen)
         data.resetBytes(in: 0..<data.count)
+        rc = 0
+    }
+    return rc
+}
+
+// cv_prompt_pick shows a PickPanel and returns the chosen row's index in out.
+@_cdecl("cv_prompt_pick")
+public func cv_prompt_pick(
+    _ title: UnsafePointer<CChar>,
+    _ sub: UnsafePointer<CChar>,
+    _ groups: UnsafePointer<CChar>,
+    _ allGroups: UnsafePointer<CChar>,
+    _ rows: UnsafePointer<CChar>,
+    _ empty: UnsafePointer<CChar>,
+    _ token: Int64,
+    _ out: UnsafeMutablePointer<Int32>,
+    _ err: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32 {
+    let titleS = String(cString: title)
+    let subS = String(cString: sub)
+    let groupsL = pickLines(String(cString: groups))
+    let allS = String(cString: allGroups)
+    let rowsL = pickRows(String(cString: rows))
+    let emptyS = String(cString: empty)
+    var rc: Int32 = 1
+    onMain {
+        let panel = PickPanel(title: titleS, sub: subS, groups: groupsL, allGroups: allS, rows: rowsL, empty: emptyS)
+        guard register(token, panel) else {
+            rc = 3
+            err.pointee = cstr("withdrawn")
+            return
+        }
+        runModal(panel)
+        if finish(token) {
+            rc = 3
+            err.pointee = cstr("withdrawn")
+            return
+        }
+        guard let picked = panel.picked else {
+            rc = 2
+            err.pointee = cstr("cancelled")
+            return
+        }
+        out.pointee = Int32(picked)
         rc = 0
     }
     return rc

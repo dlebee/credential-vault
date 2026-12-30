@@ -20,6 +20,7 @@ import (
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
+	"github.com/dlebee/credential-vault/core/ports/secretbridge"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/spec/manifest"
@@ -592,6 +593,10 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 		// at once; the token reaches the daemon channel when it is sent,
 		// and the daemon goes on from there.
 		Box bool `json:"box"`
+		// Want says what the plugin needs when it is more than any secret:
+		// "ssh-private-key". A password manager then offers only that. An
+		// unknown one is the same as none.
+		Want secretbridge.Kind `json:"want"`
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "invalid askSecret params")
@@ -628,20 +633,26 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 		Plugin: pluginLabel(m.Name, plugin),
 		Reason: params.Reason,
 		Label:  params.Label,
-		Hint:   e.bridgeHint(),
+		Choose: e.chooseLabel(),
 	})
 	timedOut := askCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 	cancelAsk()
-	if err != nil {
+	choose := errors.Is(err, prompt.ErrChoose)
+	if err != nil && !choose {
 		if errors.Is(err, prompt.ErrCancelled) || timedOut {
 			_ = e.auditSecret(vault, plugin, params.Daemon, params.Channel, params.Label, "cancelled")
 			return marshalResp(req.ID, map[string]string{"result": "cancelled"}, 0, "")
 		}
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
-	value, via, err := e.throughBridge(ctx, vault, pluginLabel(m.Name, plugin), value)
+	var via string
+	if choose {
+		value, via, err = e.pickSecret(ctx, vault, pluginLabel(m.Name, plugin), params.Want)
+	} else {
+		value, via, err = e.throughBridge(ctx, vault, pluginLabel(m.Name, plugin), value)
+	}
 	if err != nil {
-		if errors.Is(err, errNotApproved) {
+		if errors.Is(err, errNotApproved) || errors.Is(err, prompt.ErrCancelled) {
 			_ = e.auditSecretVia(vault, plugin, params.Daemon, params.Channel, params.Label, via, "cancelled")
 			return marshalResp(req.ID, map[string]string{"result": "cancelled"}, 0, "")
 		}

@@ -42,3 +42,7 @@ func (nativeUI) askPIN(context.Context, port.PINRequest) ([]byte, error) {
 func (nativeUI) confirmApproval(context.Context, port.ConfirmRequest) error {
 	return errors.New("prompt: native windows require darwin with cgo")
 }
+
+func (nativeUI) pick(context.Context, port.PickRequest) (int, error) {
+	return 0, port.ErrUnavailable
+}

@@ -6,12 +6,15 @@ package prompt
 #cgo LDFLAGS: -L${SRCDIR} -lcvprompt -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -framework Foundation -framework AppKit -framework Carbon
 #include <stdint.h>
 #include <stdlib.h>
-int cv_prompt_ask_secret(const char *vault, const char *plugin, const char *reason, const char *label, const char *hint, int64_t token, uint8_t **out, long *outLen, char **err);
+int cv_prompt_ask_secret(const char *vault, const char *plugin, const char *reason, const char *label, const char *choose, int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_show_recovery(const char *code, int64_t token, char **err);
 int cv_prompt_ask_recovery(int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_check_recovery(int32_t groupA, int32_t groupB, const char *skipLabel, int64_t token, uint8_t **outA, long *outALen, uint8_t **outB, long *outBLen, char **err);
 int cv_prompt_show_pairing(const char *name, const char *code, int64_t token, char **err);
 int cv_prompt_review_hosts(const char *vault, const char *plugin, const char *hosts, const char *reason, const char *fingerprint, int64_t token, char **err);
+int cv_prompt_pick(const char *title, const char *sub, const char *groups, const char *allGroups, const char *rows, const char *empty, int64_t token, int32_t *out, char **err);
+int cv_prompt_search_finds(const char *query, const char *text);
+int cv_prompt_pick_keys(const char *groups, const char *rows, int32_t group, const char *query, const char *keys);
 int cv_prompt_ask_pin(const char *reason, int32_t retries, int64_t token, uint8_t **out, long *outLen, char **err);
 int cv_prompt_confirm_approval(const char *vault, const char *reason, const char *method, int64_t token, char **err);
 void cv_prompt_confirm_layout(const char *reason, double *textHeight, double *reasonHeight, double *panelHeight);
@@ -26,6 +29,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"unsafe"
@@ -42,22 +46,75 @@ func (nativeUI) askSecret(ctx context.Context, req port.Request) ([]byte, error)
 	cplugin := C.CString(req.Plugin)
 	creason := C.CString(req.Reason)
 	clabel := C.CString(req.Label)
-	chint := C.CString(req.Hint)
+	cchoose := C.CString(req.Choose)
 	defer C.free(unsafe.Pointer(cvault))
 	defer C.free(unsafe.Pointer(cplugin))
 	defer C.free(unsafe.Pointer(creason))
 	defer C.free(unsafe.Pointer(clabel))
-	defer C.free(unsafe.Pointer(chint))
+	defer C.free(unsafe.Pointer(cchoose))
 
 	token := nextToken.Add(1)
 	stop := withdrawOnDone(ctx, token)
 	var out *C.uint8_t
 	var outLen C.long
 	var cerr *C.char
-	rc := C.cv_prompt_ask_secret(cvault, cplugin, creason, clabel, chint, C.int64_t(token), &out, &outLen, &cerr)
+	rc := C.cv_prompt_ask_secret(cvault, cplugin, creason, clabel, cchoose, C.int64_t(token), &out, &outLen, &cerr)
 	stop()
 	detail := takeErr(cerr)
+	if int32(rc) == codeChoose && ctx.Err() == nil {
+		return nil, port.ErrChoose
+	}
 	return finishBytes(ctx, rc, out, outLen, detail)
+}
+
+func (nativeUI) pick(ctx context.Context, req port.PickRequest) (int, error) {
+	groups, rows := pickText(req)
+	var cs [6]*C.char
+	for i, s := range []string{req.Title, req.Sub, groups, req.AllGroups, rows, req.Empty} {
+		cs[i] = C.CString(s)
+		defer C.free(unsafe.Pointer(cs[i]))
+	}
+	token := nextToken.Add(1)
+	stop := withdrawOnDone(ctx, token)
+	var out C.int32_t
+	var cerr *C.char
+	rc := C.cv_prompt_pick(cs[0], cs[1], cs[2], cs[3], cs[4], cs[5], C.int64_t(token), &out, &cerr)
+	stop()
+	detail := takeErr(cerr)
+	return int(out), finishStatus(ctx, rc, detail)
+}
+
+// pickText joins the groups and the rows for the Swift side: one line each.
+// Validate refused control characters, so no name holds a separator.
+func pickText(req port.PickRequest) (groups, rows string) {
+	var b strings.Builder
+	for i, r := range req.Rows {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(strconv.Itoa(r.Group) + "\x1f" + r.Name + "\x1f" + r.Detail)
+	}
+	return strings.Join(req.Groups, "\n"), b.String()
+}
+
+// searchFinds reports whether the picker's search finds text. Tests use it.
+func searchFinds(query, text string) bool {
+	cq, ct := C.CString(query), C.CString(text)
+	defer C.free(unsafe.Pointer(cq))
+	defer C.free(unsafe.Pointer(ct))
+	return C.cv_prompt_search_finds(cq, ct) == 1
+}
+
+// pickKeys types query and then keys in a picker that is not shown, and
+// returns the chosen row (cv_prompt_pick_keys). Tests use it.
+func pickKeys(req port.PickRequest, group int, query, keys string) int {
+	groups, rows := pickText(req)
+	var cs [4]*C.char
+	for i, s := range []string{groups, rows, query, keys} {
+		cs[i] = C.CString(s)
+		defer C.free(unsafe.Pointer(cs[i]))
+	}
+	return int(C.cv_prompt_pick_keys(cs[0], cs[1], C.int32_t(group), cs[2], cs[3]))
 }
 
 func (nativeUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
@@ -287,7 +344,8 @@ func confirmLayout(reason string) (text, box, panel float64) {
 	return float64(t), float64(b), float64(p)
 }
 
-// snapshot draws one native window (kind: secret, pin-8, pin-2, pin-0,
+// snapshot draws one native window (kind: secret, secret-choose, pick and
+// the other pick-… ones, pin-8, pin-2, pin-0,
 // confirm, recovery-show, recovery-check, recovery-ask, pairing, hosts),
 // with stand-in content, to a PNG at out without showing it. theme is
 // "light", "dark" or "" (the app's). icon is a PNG for the app icon, or ""

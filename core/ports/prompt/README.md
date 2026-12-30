@@ -14,7 +14,7 @@ type Prompter interface {
 }
 ```
 
-`Request` is `{Vault, Plugin, Reason, Label}`. Each field is required, at most 300 characters, and must not contain a control character.
+`Request` is `{Vault, Plugin, Reason, Label}`. Each field is required, at most 300 characters, and must not contain a control character. `Choose` is optional: the title of a button next to the field. Pressing it is `ErrChoose`, and the engine then shows its lists.
 
 `AskSecret` returns the typed value, or `ErrCancelled` when the person dismisses the dialog. The caller owns the slice and wipes it after the write.
 
@@ -23,6 +23,8 @@ type Prompter interface {
 `ShowPairingCode` shows an MCP pairing code once. `name` is the paired app. The code never crosses the UI bridge. Cancel is `ErrCancelled`.
 
 `HostReviewer` is optional. `ReviewHosts` shows a `HostReview` (vault, plugin name, every address one per line, the plugin's reason labeled as its words, and a short fingerprint of the list) with Continue and Cancel. It returns nil on Continue, `ErrCancelled` on Cancel, and `ErrUnavailable` when the window cannot be shown here. The rules store uses it when a plugin asks for more addresses than one Touch ID text can name: the person reviews the list in this window, then one Touch ID names the count and the same fingerprint. Without it, the store asks Touch ID in parts that each name their addresses.
+
+`Picker` is optional. `Pick` shows a `PickRequest`, a list with a search field and an optional menu of groups, and returns the index of the chosen row, or `ErrCancelled`. The engine uses it for a password manager's accounts, items and fields. It is plain data: the engine makes names that someone else wrote safe to show.
 
 Tests use `core/fakes/prompt` with `-tags fakes`. This package does not import a fakes package.
 

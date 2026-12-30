@@ -94,8 +94,8 @@ func TestSecretThroughBridge(t *testing.T) {
 		}
 	}
 	reqs := h.prompt.Requests()
-	if !strings.Contains(reqs[len(reqs)-1].Hint, "1Password") {
-		t.Errorf("no hint: %+v", reqs[len(reqs)-1])
+	if !strings.Contains(reqs[len(reqs)-1].Choose, "1Password") {
+		t.Errorf("no button to choose: %+v", reqs[len(reqs)-1])
 	}
 
 	// A typed token needs no approval and no read.
@@ -132,8 +132,8 @@ func TestSecretThroughBridge(t *testing.T) {
 		t.Error("asked for an approval it could not use")
 	}
 	reqs = h.prompt.Requests()
-	if reqs[len(reqs)-1].Hint != "" {
-		t.Error("a hint while the integration is off")
+	if reqs[len(reqs)-1].Choose != "" {
+		t.Error("a button while the integration is off")
 	}
 	br.on = true
 

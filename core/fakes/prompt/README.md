@@ -24,6 +24,8 @@ ShowRecoveryCode confirms by default so setup tests keep working. `SetShowCancel
 
 ShowPairingCode confirms by default and records the code. `SetPairingCancel(true)` makes it return `ErrCancelled`. `ShownPairingCodes` returns copies of every pairing code that was shown.
 
+`Answer{Choose: true}` presses AskSecret's Choose button. `ScriptPick` queues what `Pick` chooses, by a row's name; an empty script cancels. `PickRequests` records every list.
+
 ## Decisions
 
 - The default secret answer is cancel, so a test that forgets to script fails closed.

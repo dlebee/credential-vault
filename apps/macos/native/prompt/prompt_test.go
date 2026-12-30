@@ -32,7 +32,11 @@ type fakeUI struct {
 	lastPIN    port.PINRequest
 	confirmErr error
 	lastConf   port.ConfirmRequest
+	picked     int
+	pickErr    error
 }
+
+func (f *fakeUI) pick(context.Context, port.PickRequest) (int, error) { return f.picked, f.pickErr }
 
 func (f *fakeUI) reviewHosts(ctx context.Context, r port.HostReview) error {
 	f.review = r
@@ -224,6 +228,10 @@ func (c *checkUI) confirmApproval(ctx context.Context, req port.ConfirmRequest) 
 	return errors.New("unused")
 }
 
+func (c *checkUI) pick(context.Context, port.PickRequest) (int, error) {
+	return 0, errors.New("unused")
+}
+
 func (c *checkUI) askPIN(ctx context.Context, req port.PINRequest) ([]byte, error) {
 	return nil, errors.New("unused")
 }
@@ -412,5 +420,28 @@ func TestCheckRecoverySkippedPasses(t *testing.T) {
 	ui.checkErr = errors.New("window failed")
 	if err := p.CheckRecoveryCode(context.Background(), []byte("legal winner thank year wave sausage worth useful legal winner thank yellow")); err == nil {
 		t.Fatal("another failure passed")
+	}
+}
+
+func TestPick(t *testing.T) {
+	ctx := context.Background()
+	req := port.PickRequest{Title: "t", Empty: "none", AllGroups: "all", Groups: []string{"g"}, Rows: []port.PickRow{{Name: "a"}, {Name: "b"}}}
+	if i, err := newWith(&fakeUI{picked: 1}).Pick(ctx, req); err != nil || i != 1 {
+		t.Fatalf("%d, %v", i, err)
+	}
+	if _, err := newWith(&fakeUI{picked: 1, pickErr: port.ErrCancelled}).Pick(ctx, req); !errors.Is(err, port.ErrCancelled) {
+		t.Fatal(err)
+	}
+	for _, i := range []int{-1, 2} {
+		if _, err := newWith(&fakeUI{picked: i}).Pick(ctx, req); err == nil {
+			t.Errorf("row %d of 2 was taken", i)
+		}
+	}
+	for name, bad := range map[string]port.PickRow{"control character": {Name: "a\x1fb"}, "no name": {}, "newline in the detail": {Name: "a", Detail: "b\nc"}, "group": {Name: "a", Group: 1}} {
+		r := req
+		r.Rows = []port.PickRow{bad}
+		if _, err := newWith(&fakeUI{}).Pick(ctx, r); err == nil {
+			t.Errorf("%s: shown", name)
+		}
 	}
 }

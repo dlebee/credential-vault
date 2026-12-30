@@ -26,6 +26,7 @@ type ui interface {
 	reviewHosts(ctx context.Context, r port.HostReview) error
 	askPIN(ctx context.Context, req port.PINRequest) ([]byte, error)
 	confirmApproval(ctx context.Context, req port.ConfirmRequest) error
+	pick(ctx context.Context, req port.PickRequest) (int, error)
 }
 
 // Prompter draws the native windows. Construct with New.
@@ -42,6 +43,7 @@ func New() port.Prompter {
 var (
 	_ port.Prompter     = (*Prompter)(nil)
 	_ port.HostReviewer = (*Prompter)(nil)
+	_ port.Picker       = (*Prompter)(nil)
 )
 
 func newWith(u ui) *Prompter {
@@ -129,6 +131,31 @@ func (p *Prompter) ConfirmApproval(ctx context.Context, req port.ConfirmRequest)
 		return err
 	}
 	return ctx.Err()
+}
+
+// Pick implements core/ports/prompt.Picker: a list with a search field and,
+// with groups, a menu.
+func (p *Prompter) Pick(ctx context.Context, req port.PickRequest) (int, error) {
+	waiting.Notify()
+	if err := p.ready(ctx); err != nil {
+		return 0, err
+	}
+	if err := req.Validate(); err != nil {
+		return 0, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i, err := p.ui.pick(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if i < 0 || i >= len(req.Rows) {
+		return 0, errors.New("prompt: the window chose no row")
+	}
+	return i, nil
 }
 
 // ShowRecoveryCode implements core/ports/prompt.Prompter.

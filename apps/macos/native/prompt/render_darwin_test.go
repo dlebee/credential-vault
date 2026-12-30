@@ -7,7 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
+	"time"
+
+	port "github.com/dlebee/credential-vault/core/ports/prompt"
 )
 
 // These tests draw every native window to PNG files without showing it:
@@ -37,7 +41,17 @@ var windows = []struct {
 	width float64
 }{
 	{"secret", 480},
-	{"secret-hint", 480},
+	{"secret-choose", 480},
+	{"pick", 520},
+	{"pick-search", 520},
+	{"pick-nomatch", 520},
+	{"pick-vault", 520},
+	{"pick-none", 520},
+	{"pick-one", 520},
+	{"pick-many", 520},
+	{"pick-long", 520},
+	{"pick-account", 520},
+	{"pick-field", 520},
 	{"pin-8", 440},
 	{"pin-2", 440},
 	{"pin-0", 440},
@@ -105,5 +119,54 @@ func TestRenderConfirmLayoutMatchesWindow(t *testing.T) {
 	_, _, panel := confirmLayout("Unlock prod for Claude Code: run kubectl get pods in the payments namespace.")
 	if panel != h {
 		t.Fatalf("confirmLayout says %.0f pt, the window is %.0f pt", panel, h)
+	}
+}
+
+// Typing and Return is enough: the first match is always selected, and the
+// arrows move from there.
+func TestRenderPickKeys(t *testing.T) {
+	req := port.PickRequest{Groups: []string{"Employee", "Opérations"}, Rows: []port.PickRow{
+		{Name: "AWS", Detail: "Employee · Login"},
+		{Name: "Linode production", Detail: "Opérations · Login", Group: 1},
+		{Name: "Linode staging", Detail: "Employee · Login"},
+		{Name: "Zoom", Detail: "Opérations · Login", Group: 1},
+	}}
+	for _, c := range []struct {
+		group       int
+		query, keys string
+		want        int
+	}{
+		{-1, "", "e", 0},
+		{-1, "", "dde", 2},
+		{-1, "", "ue", 0},
+		{-1, "", "dddddde", 3},
+		{-1, "lin", "e", 1},
+		{-1, "lin", "de", 2},
+		{-1, "lin", "ddue", 1},
+		{-1, "STAG lin", "e", 2},
+		{-1, "operations", "de", 3}, // by the vault's name, without its accent
+		{1, "", "e", 1},
+		{0, "lin", "e", 2},
+		{-1, "login", "e", -1}, // the kind is not searched
+		{-1, "nothing", "e", -1},
+		{-1, "lin", "x", -1},
+	} {
+		if got := pickKeys(req, c.group, c.query, c.keys); got != c.want {
+			t.Errorf("vault %d, %q, keys %q: row %d, want %d", c.group, c.query, c.keys, got, c.want)
+		}
+	}
+	many := port.PickRequest{}
+	for i := range 2000 {
+		many.Rows = append(many.Rows, port.PickRow{Name: "Server " + strconv.Itoa(i)})
+	}
+	start := time.Now()
+	if got := pickKeys(many, -1, "server 1999", "e"); got != 1999 {
+		t.Errorf("2,000 rows: %d", got)
+	}
+	if d := time.Since(start) / time.Duration(len("server 1999")); d > 100*time.Millisecond {
+		t.Errorf("2,000 rows: %s for each key", d)
+	}
+	if got := pickKeys(port.PickRequest{}, -1, "", "x"); got != -1 {
+		t.Errorf("no rows: %d", got)
 	}
 }

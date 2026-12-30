@@ -1,25 +1,39 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/secretbridge"
+	"github.com/dlebee/credential-vault/core/promptwords"
 )
 
 // errBridgeRead is what a plugin hears when a bridge's error is not one the
 // bridge worded for it.
 var errBridgeRead = errors.New("the secret could not be read")
 
-// bridgeHint is the secure prompt's own line in the empty field while a
-// bridge is on.
-func (e *Engine) bridgeHint() string {
-	if e.secrets == nil || !e.secrets.On() {
+// PickLimit is how long choosing a secret in the password manager may take in
+// all, the approval included. A var so tests can shorten it.
+var PickLimit = 5 * time.Minute
+
+var errPickLimit = errors.New("choosing the secret took too long: start again")
+
+// chooseLabel is the secure prompt's extra button while a bridge is on and
+// the prompter can show what there is to choose from.
+func (e *Engine) chooseLabel() string {
+	if _, ok := e.prompt.(prompt.Picker); !ok || e.secrets == nil || !e.secrets.On() {
 		return ""
 	}
-	return "Paste it, or a " + e.secrets.Name() + " secret reference"
+	return "Choose from " + e.secrets.Name() + "…"
 }
 
 // throughBridge turns what the person gave in the secure prompt into the
@@ -55,13 +69,8 @@ func (e *Engine) throughBridge(ctx context.Context, vault, who string, value []b
 	if err := e.Approve(ctx, vault, reason); err != nil {
 		return nil, b.Name(), err
 	}
-	// The vault may have been locked, or its log damaged, while the prompts
-	// were up: nothing is read then.
-	if e.session(vault) == nil {
-		return nil, b.Name(), errors.New("vault is locked")
-	}
-	if err := e.logHealthy(vault); err != nil {
-		return nil, b.Name(), errors.New(logDamagedText)
+	if err := e.mayRead(vault); err != nil {
+		return nil, b.Name(), err
 	}
 	secret, err = b.Read(ctx, ref)
 	if err != nil {
@@ -72,4 +81,177 @@ func (e *Engine) throughBridge(ctx context.Context, vault, who string, value []b
 		return nil, b.Name(), err
 	}
 	return secret, b.Name(), nil
+}
+
+// mayRead looks again after an approval: the vault may have been locked, or
+// its log damaged, while the prompts were up. Nothing is read then.
+func (e *Engine) mayRead(vault string) error {
+	if e.session(vault) == nil {
+		return errors.New("vault is locked")
+	}
+	if e.logHealthy(vault) != nil {
+		return errors.New(logDamagedText)
+	}
+	return nil
+}
+
+// pickSecret has the person choose an item of the password manager in the
+// app's own windows and approve reading it, and returns its secret. Nothing
+// secret is read before the approval. The plugin hears of none of the names;
+// via is the password manager's name for the log. A cancel in any window is
+// prompt.ErrCancelled. The caller wipes what comes back.
+func (e *Engine) pickSecret(ctx context.Context, vault, who string, want secretbridge.Kind) (secret []byte, via string, err error) {
+	b := e.secrets
+	picker, ok := e.prompt.(prompt.Picker)
+	if b == nil || !ok {
+		return nil, "", errBridgeRead
+	}
+	pctx, cancel := context.WithTimeout(ctx, PickLimit)
+	defer cancel()
+	secret, err = e.pick(pctx, b, picker, vault, who, want)
+	if err == nil {
+		return secret, b.Name(), nil
+	}
+	wipe(secret)
+	switch {
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	case pctx.Err() != nil:
+		err = errPickLimit
+	case errors.Is(err, prompt.ErrCancelled), errors.Is(err, errNotApproved), errors.Is(err, errPickRefused), errors.Is(err, secretbridge.ErrRead):
+	default:
+		err = errBridgeRead
+	}
+	return nil, b.Name(), err
+}
+
+// errPickRefused is wrapped by the engine's own refusals in pick, whose texts
+// name nothing of the password manager's.
+var errPickRefused = errors.New("not read")
+
+func (e *Engine) pick(ctx context.Context, b secretbridge.Bridge, picker prompt.Picker, vault, who string, want secretbridge.Kind) ([]byte, error) {
+	sub := "For " + who + " in vault " + vault
+	accounts, err := b.Accounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var account secretbridge.Account
+	switch len(accounts) {
+	case 0:
+	case 1:
+		account = accounts[0]
+	default:
+		req := prompt.PickRequest{Title: "Choose a " + b.Name() + " account", Sub: sub, Empty: "No accounts."}
+		for _, a := range accounts {
+			req.Rows = append(req.Rows, prompt.PickRow{Name: shownName(a.Name, listedName), Detail: promptwords.Name(a.Detail, listedName)})
+		}
+		i, err := picker.Pick(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		account = accounts[i]
+	}
+	items, err := b.Items(ctx, account, want)
+	if err != nil {
+		return nil, err
+	}
+	i, err := picker.Pick(ctx, itemList(b.Name(), sub, items, want))
+	if err != nil {
+		return nil, err
+	}
+	item := items[i]
+	reason := pickReason(b.Name(), accountName(account, accounts), item, who, vault, want)
+	if reason == "" {
+		return nil, fmt.Errorf("%w: the names of the plugin and the vault are too long for the approval", errPickRefused)
+	}
+	if err := e.Approve(ctx, vault, reason); err != nil {
+		return nil, err
+	}
+	if err := e.mayRead(vault); err != nil {
+		return nil, fmt.Errorf("%w: %w", errPickRefused, err)
+	}
+	return b.ReadItem(ctx, account, item, want, func(ctx context.Context, fields []secretbridge.Field) (int, error) {
+		req := prompt.PickRequest{Title: "Choose which secret of “" + shownName(item.Name, 60) + "”", Sub: sub, Empty: "No secrets."}
+		for _, f := range fields {
+			req.Rows = append(req.Rows, prompt.PickRow{Name: shownName(f.Name, listedName), Detail: promptwords.Name(f.Section, listedName)})
+		}
+		return picker.Pick(ctx, req)
+	})
+}
+
+// listedName is the most characters of a name in a window; longer ones are
+// cut there anyway.
+const listedName = 120
+
+// shownName makes a name someone wrote in the password manager safe to show:
+// nothing invisible, and no quotation mark that could end the app's own.
+func shownName(s string, max int) string {
+	if s = promptwords.Name(s, max); s == "" {
+		return "(no name)"
+	}
+	return s
+}
+
+func itemList(manager, sub string, items []secretbridge.Item, want secretbridge.Kind) prompt.PickRequest {
+	req := prompt.PickRequest{
+		Title:     "Choose an item from " + manager,
+		Sub:       sub,
+		AllGroups: "All vaults",
+		Empty:     manager + " has no items in this account.",
+	}
+	if want == secretbridge.SSHPrivateKey {
+		req.Title = "Choose an SSH key from " + manager
+		req.Empty = manager + " has no SSH Key items in this account. A key kept in another kind of item can be pasted."
+	}
+	// A vault is its ID: two can have the same name.
+	names := map[string]string{}
+	for _, i := range items {
+		names[i.VaultID] = shownName(i.Vault, 60)
+	}
+	ids := slices.SortedFunc(maps.Keys(names), func(a, b string) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(names[a]), strings.ToLower(names[b])), cmp.Compare(a, b))
+	})
+	group := map[string]int{}
+	for n, id := range ids {
+		group[id] = n
+		req.Groups = append(req.Groups, names[id])
+	}
+	for _, i := range items {
+		detail := names[i.VaultID]
+		if kind := promptwords.Name(i.Kind, 40); kind != "" {
+			detail += " · " + kind
+		}
+		req.Rows = append(req.Rows, prompt.PickRow{Name: shownName(i.Name, listedName), Detail: detail, Group: group[i.VaultID]})
+	}
+	return req
+}
+
+// accountName is what the approval calls account: its address, with the email
+// when another account has the same address.
+func accountName(account secretbridge.Account, all []secretbridge.Account) string {
+	for _, a := range all {
+		if a.ID != account.ID && a.Name == account.Name && account.Detail != "" {
+			return account.Detail + " at " + account.Name
+		}
+	}
+	return account.Name
+}
+
+// pickReason is the approval's text. Long names are cut, visibly, until it
+// fits; it is "" when even that does not help.
+func pickReason(manager, account string, item secretbridge.Item, who, vault string, want secretbridge.Kind) string {
+	for max := 70; max >= 20; max -= 10 {
+		from := "“" + shownName(item.Name, max) + "” from the " + manager + " vault “" + shownName(item.Vault, max) + "”"
+		if account != "" {
+			from += " of " + shownName(account, max)
+		}
+		reason := "Read " + from + " and give one secret of it to " + who + " in vault " + vault
+		if want == secretbridge.SSHPrivateKey {
+			reason = "Read the private key of " + from + " and give it to " + who + " in vault " + vault
+		}
+		if utf8.RuneCountInString(reason) <= biometric.MaxReasonLen {
+			return reason
+		}
+	}
+	return ""
 }

@@ -9,4 +9,6 @@ const (
 	// That button only exists when the build asked for it (AllowSkippingRecoveryCheck).
 	codeSkipped  int32 = 4
 	codeMismatch int32 = 4
+	// codeChoose: the person pressed AskSecret's Choose button.
+	codeChoose int32 = 5
 )

@@ -16,6 +16,9 @@ import (
 type Answer struct {
 	// Value is returned when Cancel is false. The fake copies it.
 	Value []byte
+	// Choose presses AskSecret's Choose button. Without such a button it is
+	// an error.
+	Choose bool
 	// Cancel makes AskSecret or AskRecoveryCode return prompt.ErrCancelled.
 	Cancel bool
 	// Wait makes AskSecret stay open until its context ends, like a person
@@ -49,6 +52,18 @@ type Prompter struct {
 	pinShown   []port.PINRequest
 	confirms   []bool
 	confShown  []port.ConfirmRequest
+	picks      []PickAnswer
+	pickShown  []port.PickRequest
+}
+
+// PickAnswer is one scripted Pick result.
+type PickAnswer struct {
+	// Row is the name of the row to choose, the first with that name.
+	Row string
+	// Cancel dismisses the window.
+	Cancel bool
+	// Wait leaves it open until the context ends.
+	Wait bool
 }
 
 // CheckAnswer is one scripted CheckRecoveryCode result.
@@ -65,6 +80,7 @@ var (
 	_ port.HostReviewer = (*Prompter)(nil)
 	_ port.PINAsker     = (*Prompter)(nil)
 	_ port.Confirmer    = (*Prompter)(nil)
+	_ port.Picker       = (*Prompter)(nil)
 )
 
 // Script appends answers. AskSecret consumes them in order.
@@ -168,6 +184,12 @@ func (p *Prompter) AskSecret(ctx context.Context, req port.Request) ([]byte, err
 	}
 	if ans.Cancel {
 		return nil, port.ErrCancelled
+	}
+	if ans.Choose {
+		if req.Choose == "" {
+			return nil, errors.New("prompt: there is no Choose button")
+		}
+		return nil, port.ErrChoose
 	}
 	out := append([]byte(nil), ans.Value...)
 	p.mu.Lock()
@@ -506,4 +528,61 @@ func (p *Prompter) ConfirmApproval(ctx context.Context, req port.ConfirmRequest)
 		return port.ErrCancelled
 	}
 	return nil
+}
+
+// ScriptPick appends answers for Pick. An empty script cancels.
+func (p *Prompter) ScriptPick(answers ...PickAnswer) error {
+	if p == nil {
+		return errors.New("prompt: script pick: nil prompter")
+	}
+	p.mu.Lock()
+	p.picks = append(p.picks, answers...)
+	p.mu.Unlock()
+	return nil
+}
+
+// PickRequests returns a copy of every list that was shown.
+func (p *Prompter) PickRequests() []port.PickRequest {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]port.PickRequest(nil), p.pickShown...)
+}
+
+// Pick implements port.Picker with the ScriptPick answers.
+func (p *Prompter) Pick(ctx context.Context, req port.PickRequest) (int, error) {
+	if p == nil {
+		return 0, errors.New("prompt: nil prompter")
+	}
+	if ctx == nil {
+		return 0, errors.New("prompt: nil context")
+	}
+	if err := req.Validate(); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	p.mu.Lock()
+	p.pickShown = append(p.pickShown, req)
+	ans := PickAnswer{Cancel: true}
+	if len(p.picks) > 0 {
+		ans, p.picks = p.picks[0], p.picks[1:]
+	}
+	p.mu.Unlock()
+	if ans.Wait {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	if ans.Cancel {
+		return 0, port.ErrCancelled
+	}
+	for i, r := range req.Rows {
+		if r.Name == ans.Row {
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("prompt: no row %q", ans.Row)
 }
