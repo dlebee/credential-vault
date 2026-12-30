@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/x509"
 	"encoding/pem"
 	"os"
 	"os/exec"
@@ -18,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/dlebee/credential-vault/core/engine"
+	opfake "github.com/dlebee/credential-vault/core/fakes/op"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	"github.com/dlebee/credential-vault/core/fakes/sshd"
 	"github.com/dlebee/credential-vault/core/onepassword"
@@ -26,8 +26,8 @@ import (
 
 // The computer's own ssh and git log in to a real sshd with a key that only a
 // real vault has, and cannot while it is locked. The sshd is on loopback, and
-// ssh gets a home folder of the test's. A second key comes in by 1Password
-// secret reference, from a stand-in for op.
+// ssh gets a home folder of the test's. A second key is picked from 1Password,
+// from a stand-in for op.
 func TestHostSSHThroughVault(t *testing.T) {
 	if out, err := exec.Command("make", "-C", filepath.Join(repoRoot(), "plugins", "ssh"), "dist").CombinedOutput(); err != nil {
 		t.Fatalf("make ssh dist: %v\n%s", err, out)
@@ -48,9 +48,9 @@ func TestHostSSHThroughVault(t *testing.T) {
 	if err := os.WriteFile(config, []byte(mine), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	op, opKey := opWithKey(t, "op://Lab/server/private key")
+	op, opKey := opWithKey(t, "Lab server")
 	h := NewHarness(t, func(cfg *engine.Config) {
-		cfg.SecretBridge = onepassword.NewWithOp(func() onepassword.Settings { return onepassword.Settings{On: true} }, op)
+		cfg.SecretBridge = onepassword.NewWithOp(func() onepassword.Settings { return onepassword.Settings{On: true} }, op.Path)
 	})
 	h.CreateVault(vault)
 	h.Unlock(vault, "unlock "+vault)
@@ -102,7 +102,10 @@ func TestHostSSHThroughVault(t *testing.T) {
 	if err := srv.Authorize("ssh-ed25519 "+public, opKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Prompt.Script(promptfake.Answer{Value: []byte("op://Lab/server/private key")}); err != nil {
+	if err := h.Prompt.Script(promptfake.Answer{Choose: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Prompt.ScriptPick(promptfake.PickAnswer{Row: "Lab server"}); err != nil {
 		t.Fatal(err)
 	}
 	h.Approve(1)
@@ -111,7 +114,7 @@ func TestHostSSHThroughVault(t *testing.T) {
 	if out, err := login("fromop"); err != nil || out != "in\n" {
 		t.Fatalf("with the key from 1Password: %v %s", err, out)
 	}
-	if err := os.Remove(op); err != nil { // the vault does not need op again
+	if err := os.Remove(op.Path); err != nil { // the vault does not need op again
 		t.Fatal(err)
 	}
 	if out, err := srv.Run(home, nil, "git", "init", "-q", "--bare", "repo.git"); err != nil {
@@ -140,15 +143,15 @@ func TestHostSSHThroughVault(t *testing.T) {
 	}
 }
 
-// opWithKey is a stand-in for 1Password's op that gives a new private key for
-// ref, in the format op gives it, and the public key.
-func opWithKey(t *testing.T, ref string) (op, public string) {
+// opWithKey is a stand-in for 1Password's op with one SSH Key item called
+// title, which holds a new private key in OpenSSH's format, and the public key.
+func opWithKey(t *testing.T, title string) (op *opfake.Op, public string) {
 	t.Helper()
 	pub, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(private)
+	block, err := ssh.MarshalPrivateKey(private, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,11 +159,7 @@ func opWithKey(t *testing.T, ref string) (op, public string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op = filepath.Join(t.TempDir(), "op")
-	body := "#!/bin/sh\nfor ref; do :; done\n[ \"$1\" = read ] && [ \"$ref\" = '" + ref + "' ] || exit 1\ncat <<'END'\n" +
-		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})) + "END\n"
-	if err := os.WriteFile(op, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	op = opfake.New(t, map[string]string{"team.example": strings.Repeat("A", 26)},
+		opfake.Item{ID: strings.Repeat("i", 26), VaultID: strings.Repeat("v", 26), Title: title, Vault: "Lab", Category: "SSH_KEY", Key: pem.EncodeToMemory(block)})
 	return op, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(line)))
 }

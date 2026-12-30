@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	opfake "github.com/dlebee/credential-vault/core/fakes/op"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	"github.com/dlebee/credential-vault/core/onepassword"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -148,5 +149,63 @@ func TestBringByReference(t *testing.T) {
 	}
 	if v := bring("none", "op://Lab/none/private key"); !strings.Contains(v, "1Password did not give the secret") || strings.Contains(v, "no such item") {
 		t.Errorf("no such item: %s", v)
+	}
+}
+
+// A key picked in the app's window: the list has only SSH keys, there is no
+// question about a field, and the vault gets it in OpenSSH's format. Its
+// passphrase can come from any item.
+func TestBringByPicking(t *testing.T) {
+	requireWasip1(t)
+	h := newEngineHarness(t)
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+
+	_, private, _ := ed25519.GenerateKey(rand.Reader)
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte("open sesame"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := pem.EncodeToMemory(block)
+	vault, server, login := strings.Repeat("v", 26), strings.Repeat("s", 26), strings.Repeat("l", 26)
+	op := opfake.New(t, map[string]string{"team.example": strings.Repeat("A", 26)},
+		opfake.Item{ID: server, VaultID: vault, Title: "Lab server", Vault: "Lab vault", Category: "SSH_KEY", Key: key},
+		opfake.Item{ID: login, VaultID: vault, Title: "Lab login", Vault: "Lab vault", Category: "LOGIN", Fields: []opfake.Field{{ID: "password", Type: "CONCEALED", Purpose: "PASSWORD", Label: "password", Value: "open sesame"}}})
+	_ = h.eng.Close()
+	h.refs = onepassword.NewWithOp(func() onepassword.Settings { return onepassword.Settings{On: true} }, op.Path)
+	h.start()
+	h.install(ctx)
+
+	if err := h.prompt.Script(promptfake.Answer{Choose: true}, promptfake.Answer{Choose: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.prompt.ScriptPick(promptfake.PickAnswer{Row: "Lab server"}, promptfake.PickAnswer{Row: "Lab login"}); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(2)
+	before := len(h.bio.Requests())
+	name, err := protocol.NewStringValue("server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := h.eng.PluginEvent(ctx, "prod", "ssh", protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-bring", Values: map[string]protocol.UIValue{"ssh-bring-name": name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.noSecret(view, []string{"open sesame", strings.Split(string(key), "\n")[3], "Lab", "team.example", server, login, vault})
+	if v := string(view); strings.Contains(v, `"level":"error"`) || !strings.Contains(v, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))) {
+		t.Fatalf("the tab: %s", v)
+	}
+	asked := h.bio.Requests()[before:]
+	if len(asked) != 2 || asked[0].Reason != "Read the private key of “Lab server” from the 1Password vault “Lab vault” of team.example and give it to SSH in vault prod" {
+		t.Errorf("approvals: %+v", asked)
+	}
+	lists := h.prompt.PickRequests()
+	if len(lists) != 2 || lists[0].Title != "Choose an SSH key from 1Password" || len(lists[0].Rows) != 1 || len(lists[1].Rows) != 2 {
+		t.Errorf("windows: %+v", lists)
 	}
 }
