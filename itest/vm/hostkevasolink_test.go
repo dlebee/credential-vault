@@ -62,7 +62,7 @@ func signInKevasoAdmin(t *testing.T, h *Harness, vault string) {
 	submitTab(t, h, vault, "ssh", "ssh-make", map[string]string{"ssh-make-name": "work"})
 	h.Approve(1)
 	submitTab(t, h, vault, "kevaso-admin", "kevaso-admin-ssh", map[string]string{"kevaso-admin-ssh-address": "ubuntu@" + kevasoHost, "kevaso-admin-ssh-key": "work", "kevaso-admin-ssh-name": "home"})
-	waitTab(t, h, vault, "kevaso-admin", "Signed in as credential-vault-")
+	waitTab(t, h, vault, "kevaso-admin", `"state":"Signed in"`)
 }
 
 func submitTab(t *testing.T, h *Harness, vault, plugin, form string, values map[string]string) {

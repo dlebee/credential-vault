@@ -30,6 +30,7 @@ func (h *harness) controlHandler() http.Handler {
 	mux.HandleFunc("/__test/entra/approve", h.handleEntraApprove)
 	mux.HandleFunc("/__test/cloudflare/approve", h.handleCloudflareApprove)
 	mux.HandleFunc("/__test/kevaso/invite", h.handleKevasoInvite)
+	mux.HandleFunc("/__test/kevaso/end", h.handleKevasoEnd)
 	mux.HandleFunc("/__test/approval", h.handleApproval)
 	mux.HandleFunc("/__test/nobiometry", h.handleNoBiometry)
 	mux.HandleFunc("/__test/nopassword", h.handleNoPassword)
@@ -291,6 +292,16 @@ func (h *harness) handleKevasoInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"line": h.Kevaso.Login(kevasoAddr), "code": h.Kevaso.Invite("dev", false)})
+}
+
+// handleKevasoEnd ends every sign-in to the Kevaso cluster.
+func (h *harness) handleKevasoEnd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	h.Kevaso.EndSessions()
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 func (h *harness) handleEntraApprove(w http.ResponseWriter, r *http.Request) {

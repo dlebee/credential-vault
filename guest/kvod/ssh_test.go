@@ -195,7 +195,7 @@ func TestSSHSignIn(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	user := st.Clusters[0].User
-	if m := st.Clusters[0].Machine; m == nil || m.Address != l.box.Addr() || m.HostKey != ssh.FingerprintSHA256(l.box.HostKey()) {
+	if m := st.Clusters[0].Machine; m == nil || m.Address != l.box.Addr() || m.HostKey != ssh.FingerprintSHA256(l.box.HostKey()) || m.User != "root" || m.Key != ssh.FingerprintSHA256(l.key.PublicKey()) {
 		t.Fatalf("%+v", m)
 	}
 	if p, _ := l.person(user); p.Disabled || !slices.Equal(p.Groups, []string{adminGroup}) {

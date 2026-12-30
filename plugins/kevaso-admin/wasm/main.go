@@ -24,7 +24,8 @@ const (
 	varError  = "error"
 	varNote   = "note"
 	varSwitch = "switch"
-	varAdding = "adding" // the form is open
+	varForm   = "form"   // what is in the open sign-in form
+	varChosen = "chosen" // the cluster selected in the table
 	varBegun  = "begun"  // a sign-in is under way
 	varKeys   = "keys"   // the SSH plugin's, as the app lists them
 	varFolder = "folder" // the cluster whose folder is being changed
@@ -33,12 +34,15 @@ const (
 	addressID  = "kevaso-admin-ssh-address"
 	keyID      = "kevaso-admin-ssh-key"
 	nameID     = "kevaso-admin-ssh-name"
+	tableID    = "kevaso-admin-clusters"
 	btnAdd     = "kevaso-admin-add"
 	btnClose   = "kevaso-admin-close"
 	btnRefresh = "kevaso-admin-refresh"
 	folderID   = "kevaso-admin-folder"
 	// With the cluster's name behind them:
+	rowID      = "c-"
 	btnOut     = "kevaso-admin-out:"
+	btnAgain   = "kevaso-admin-again:"
 	btnFolder  = "kevaso-admin-change:"
 	formFolder = "kevaso-admin-save:"
 	switchID   = "kevaso-admin-terminal:"
@@ -62,6 +66,61 @@ type cluster struct {
 	Ended   bool     `json:"ended"`
 	Error   string   `json:"error"`
 	Folder  string   `json:"folder"` // the last one chosen
+	// Machine is the control plane it signed in through: host:port, and since
+	// a later version who logged in and the key's fingerprint.
+	Machine struct {
+		Address string `json:"address"`
+		User    string `json:"user"`
+		Key     string `json:"key"`
+	} `json:"machine"`
+}
+
+// login is what the sign-in form has in it.
+type login struct {
+	Address string `json:"address"`
+	Key     string `json:"key"`
+	Name    string `json:"name"`
+	Again   bool   `json:"again"` // for a cluster whose sign-in ended
+}
+
+// controlPlane is what the person gives for it: [user@]host[:port].
+func (c cluster) controlPlane() string {
+	at := strings.TrimSuffix(c.Machine.Address, ":22")
+	if at != "" && c.Machine.User != "" {
+		at = c.Machine.User + "@" + at
+	}
+	return at
+}
+
+// sshKey is the key's name in the SSH plugin now. listed says whether the app
+// could list the keys there.
+func (c cluster) sshKey(keys []sshKey, listed bool) string {
+	if c.Machine.Key == "" {
+		return none
+	}
+	for _, k := range keys {
+		if k.Fingerprint == c.Machine.Key {
+			return k.Name
+		}
+	}
+	if listed {
+		return "removed from SSH"
+	}
+	return c.Machine.Key[:min(len(c.Machine.Key), 15)] + "…"
+}
+
+func (c cluster) state() string {
+	switch {
+	case c.Ended:
+		return "Sign in again"
+	case strings.Contains(c.Error, "could not be reached"):
+		return "Not reachable"
+	case c.Error != "":
+		return "Problem"
+	case !c.Admin:
+		return "Not an administrator"
+	}
+	return "Signed in"
 }
 
 // dir is the folder kvoadm uses for the cluster: where kvoadm puts it, unless
@@ -81,6 +140,9 @@ type hookup struct {
 
 type tree = map[string]any
 
+// none is in the table for what is not known.
+const none = "–"
+
 //go:wasmimport extism:host/user cv
 func cvHost(offset uint64) uint64
 
@@ -99,7 +161,7 @@ func start() int32 {
 
 //go:wasmexport stop
 func stop() int32 {
-	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varAdding, varBegun, varKeys, varFolder} {
+	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varForm, varChosen, varBegun, varKeys, varFolder} {
 		pdk.SetVar(v, nil)
 	}
 	return answer(tree{})
@@ -128,6 +190,8 @@ func ui() int32 {
 			address, _ := ev.Values[addressID].Text()
 			key, _ := ev.Values[keyID].Text()
 			name, _ := ev.Values[nameID].Text()
+			again := form().Again
+			setForm(&login{address, key, name, again})
 			keep(signIn(address, key, name))
 		}
 		if name, ok := strings.CutPrefix(ev.ID, formFolder); ok {
@@ -137,9 +201,11 @@ func ui() int32 {
 	case protocol.UIClick:
 		switch ev.ID {
 		case btnAdd:
-			pdk.SetVar(varAdding, []byte("1"))
+			if len(pdk.GetVar(varBegun)) == 0 {
+				setForm(&login{})
+			}
 		case btnClose:
-			pdk.SetVar(varAdding, nil)
+			setForm(nil)
 			pdk.SetVar(varFolder, nil)
 		case btnRefresh:
 			keep(change("refresh"))
@@ -150,6 +216,21 @@ func ui() int32 {
 			if name, ok := strings.CutPrefix(ev.ID, btnFolder); ok {
 				pdk.SetVar(varFolder, []byte(name))
 			}
+			if name, ok := strings.CutPrefix(ev.ID, btnAgain); ok {
+				c := named(name)
+				keys, _ := sshKeys()
+				setForm(&login{c.controlPlane(), c.sshKey(keys, true), c.Name, true})
+			}
+		}
+	case protocol.UISelect:
+		if ev.ID == tableID {
+			name := ""
+			if len(ev.Rows) > 0 {
+				name = strings.TrimPrefix(ev.Rows[0], rowID)
+			}
+			pdk.SetVar(varChosen, []byte(name))
+			pdk.SetVar(varFolder, nil)
+			setForm(nil)
 		}
 	case protocol.UIToggle:
 		if name, ok := strings.CutPrefix(ev.ID, switchID); ok && ev.On != nil {
@@ -178,11 +259,22 @@ func load() error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("status: %w", err)
 	}
+	before := saved().Clusters
 	pdk.SetVar(varStatus, raw)
 	if len(pdk.GetVar(varBegun)) > 0 && !st.Busy {
 		pdk.SetVar(varBegun, nil)
 		if st.Error == "" {
-			pdk.SetVar(varAdding, nil)
+			// The cluster that is new, or was signed in to again, is selected.
+			name := form().Name
+			for _, c := range st.Clusters {
+				if !slices.ContainsFunc(before, func(b cluster) bool { return b.Name == c.Name }) {
+					name = c.Name
+				}
+			}
+			if name != "" {
+				pdk.SetVar(varChosen, []byte(name))
+			}
+			setForm(nil)
 		}
 	}
 	// Without the SSH plugin in the vault there are none.
@@ -212,6 +304,23 @@ func saved() status {
 	return st
 }
 
+// form is what the open sign-in form has in it.
+func form() login {
+	var l login
+	_ = json.Unmarshal(pdk.GetVar(varForm), &l)
+	return l
+}
+
+// setForm opens the sign-in form with l in it, or closes it.
+func setForm(l *login) {
+	if l == nil {
+		pdk.SetVar(varForm, nil)
+		return
+	}
+	raw, _ := json.Marshal(l)
+	pdk.SetVar(varForm, raw)
+}
+
 func named(name string) cluster {
 	for _, c := range saved().Clusters {
 		if c.Name == name {
@@ -237,12 +346,13 @@ type sshKey struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-func sshKeys() []sshKey {
+// sshKeys are those there are. listed is false when the app could not say.
+func sshKeys() (keys []sshKey, listed bool) {
 	var l struct {
 		Keys []sshKey `json:"keys"`
 	}
-	_ = json.Unmarshal(pdk.GetVar(varKeys), &l)
-	return l.Keys
+	err := json.Unmarshal(pdk.GetVar(varKeys), &l)
+	return l.Keys, err == nil
 }
 
 // tidy takes away the rules for addresses no cluster of this vault uses.
@@ -324,7 +434,6 @@ func switchState() hookup {
 
 func view() tree {
 	st := saved()
-	hook := switchState()
 	var stack []any
 	failed := st.Error
 	if st.Busy {
@@ -341,99 +450,129 @@ func view() tree {
 	if st.Left != "" && !st.Busy {
 		stack = append(stack, line("warning", st.Left))
 	}
-	if st.Busy {
-		stack = append(stack, tree{"progress": tree{"value": 0, "label": progress()}})
-	}
+	signing := len(pdk.GetVar(varBegun)) > 0
 	if len(st.Clusters) == 0 {
-		if st.Busy {
-			return tree{"stack": stack}
+		if signing {
+			return tree{"stack": append(stack, muted("Signing in…"))}
 		}
-		if len(sshKeys()) == 0 {
-			return tree{"stack": append(stack, signIns(false))}
+		if keys, _ := sshKeys(); len(keys) > 0 {
+			stack = append(stack, line("warning", "Not signed in as an administrator of a Kevaso cluster in this vault."))
 		}
-		return tree{"stack": append(stack,
-			line("warning", "Not signed in as an administrator of a Kevaso cluster in this vault."),
-			signIns(false),
-		)}
+		return tree{"stack": append(stack, signIns(false))}
 	}
-	for _, c := range st.Clusters {
-		stack = append(stack, clusterSection(c, hook, st.Busy))
+	chosen, hook := chosenOf(st.Clusters), switchState()
+	row := []any{button(btnAdd, "Add a cluster…"), button(btnRefresh, "Refresh")}
+	switch {
+	case signing:
+		row = append(row, muted("Signing in…"))
+	case st.Busy:
+		row = append(row, muted("Asking the clusters…"))
 	}
-	stack = append(stack, aboutSection(hook))
-	if st.Busy {
-		return tree{"stack": stack}
-	}
-	if len(pdk.GetVar(varAdding)) > 0 {
-		stack = append(stack, signIns(true))
-	} else {
-		stack = append(stack, tree{"row": []any{button(btnAdd, "Sign in to a cluster…"), button(btnRefresh, "Refresh")}})
+	stack = append(stack, clusterTable(st.Clusters, chosen, hook), tree{"row": row})
+	switch {
+	case signing:
+	case len(pdk.GetVar(varForm)) > 0:
+		title := "Add a cluster"
+		if l := form(); l.Again {
+			title = "Sign in again to " + l.Name
+		}
+		stack = append(stack, section(title, signIns(true)))
+	case chosen == "":
+		stack = append(stack, muted("Select a cluster to use it with kvoadm or to sign out."))
+	default:
+		stack = append(stack, clusterSection(named(chosen), hook))
 	}
 	return tree{"stack": stack}
 }
 
-func clusterSection(c cluster, hook hookup, busy bool) tree {
+// chosenOf is the cluster selected in the table: the only one there is, or the
+// one the person chose.
+func chosenOf(list []cluster) string {
+	if len(list) == 1 {
+		return list[0].Name
+	}
+	chosen := string(pdk.GetVar(varChosen))
+	if slices.ContainsFunc(list, func(c cluster) bool { return c.Name == chosen }) {
+		return chosen
+	}
+	return ""
+}
+
+func clusterTable(list []cluster, chosen string, hook hookup) tree {
+	keys, listed := sshKeys()
+	rows, selected := []any{}, []string{}
+	for _, c := range list {
+		at, kvoadm := c.controlPlane(), "Off"
+		if at == "" {
+			at = none
+		}
+		if _, on := hook.On[c.Name]; on {
+			kvoadm = "On"
+		}
+		rows = append(rows, tree{"id": rowID + c.Name, "cells": tree{"cluster": c.Name, "machine": at, "key": c.sshKey(keys, listed), "state": c.state(), "kvoadm": kvoadm}})
+		if c.Name == chosen {
+			selected = []string{rowID + c.Name}
+		}
+	}
+	return tree{"table": tree{
+		"id": tableID, "columns": []any{column("cluster", "Cluster"), column("machine", "Control plane"), column("key", "SSH key"), column("state", "Status"), column("kvoadm", "kvoadm")},
+		"rows": rows, "select": "single", "sortable": true, "searchable": len(rows) > 10, "selected": selected}}
+}
+
+// clusterSection is what can be done with the selected cluster.
+func clusterSection(c cluster, hook hookup) tree {
 	var in []any
 	switch {
 	case c.Ended:
-		in = append(in, line("error", "The sign-in of "+c.User+" has ended. Sign in again, under the same name."))
 	case c.Error != "":
 		in = append(in, line("error", c.Error))
-	default:
-		in = append(in, line("ready", "Signed in as "+c.User+", an administrator"))
-	}
-	if !c.Admin {
+	case !c.Admin:
 		in = append(in, line("warning", c.User+" is no longer an administrator of this cluster: the cluster will refuse most of what kvoadm asks."))
 	}
 	dir, on := hook.On[c.Name]
 	if !on {
 		dir = c.dir()
 	}
-	in = append(in, tree{"keyValue": tree{"items": []any{
-		tree{"key": "Address", "value": strings.Join(c.Servers, ", ")},
-		tree{"key": "kvoadm's folder", "value": dir},
-	}}})
-	hint := "Off: kvoadm cannot use this vault. On sends kvoadm through it for that folder, until the vault locks."
-	if on {
-		hint = "On until the vault locks. Any program you run can administer " + c.Name + " while it is on: switch it off when you are done."
+	editing := !on && string(pdk.GetVar(varFolder)) == c.Name
+	var row []any
+	if c.Ended {
+		row = append(row, button(btnAgain+c.Name, "Sign in again…"))
 	}
-	in = append(in, tree{"switch": tree{
-		"id":       switchID + c.Name,
-		"label":    "Use this sign-in for kvoadm in Terminal",
-		"value":    on,
-		"hint":     hint,
-		"disabled": busy,
-	}})
-	if busy {
-		return tree{"section": tree{"title": c.Name, "children": in}}
+	if on || !c.Ended {
+		hint := "Off. While it is on, any program you run can administer " + c.Name + " through this vault."
+		if on {
+			hint = "On until the vault locks. Any program you run can administer " + c.Name + " meanwhile: switch it off when you are done."
+		}
+		in = append(in, tree{"switch": tree{"id": switchID + c.Name, "label": "Use this sign-in for kvoadm in Terminal", "value": on, "hint": hint}})
+		if !on {
+			in = append(in, muted("Before you switch it on, take the certificate out of local.yaml in kvoadm's folder (the README has the steps), and keep another way in."))
+		}
+		if editing {
+			in = append(in, tree{"form": tree{
+				"id":          formFolder + c.Name,
+				"submitLabel": "Save",
+				"cancel":      tree{"id": btnClose, "label": "Cancel"},
+				"children": []any{
+					tree{"field": tree{"id": folderID, "kind": "text", "label": "The folder with this cluster's cluster.yaml", "value": dir, "placeholder": "~/.kevaso/clusters/" + c.Name}},
+				},
+			}})
+		}
+		if !on && !editing {
+			row = append(row, button(btnFolder+c.Name, "Change folder…"))
+		}
 	}
-	if !on && string(pdk.GetVar(varFolder)) == c.Name {
-		in = append(in, tree{"form": tree{
-			"id":          formFolder + c.Name,
-			"submitLabel": "Save",
-			"cancel":      tree{"id": btnClose, "label": "Cancel"},
-			"children": []any{
-				tree{"field": tree{"id": folderID, "kind": "text", "label": "The folder with this cluster's cluster.yaml", "value": dir, "placeholder": "~/.kevaso/clusters/" + c.Name}},
-			},
-		}})
+	var items []any
+	if (on || !c.Ended) && !editing {
+		items = append(items, tree{"key": "kvoadm's folder", "value": dir})
 	}
-	row := []any{button(btnOut+c.Name, "Sign out of "+c.Name)}
-	if !on {
-		row = append(row, button(btnFolder+c.Name, "Change folder…"))
-	}
-	in = append(in, tree{"row": row})
-	return tree{"section": tree{"title": c.Name, "children": in}}
-}
-
-func progress() string {
-	if len(pdk.GetVar(varBegun)) > 0 {
-		return "Signing in…"
-	}
-	return "Asking the cluster…"
+	items = append(items, tree{"key": "Cluster user", "value": c.User})
+	in = append(in, tree{"keyValue": tree{"items": items}}, tree{"row": append(row, button(btnOut+c.Name, "Sign out"))})
+	return section(c.Name, in...)
 }
 
 // signIns is the way in, or what is missing for it.
 func signIns(cancel bool) tree {
-	keys := sshKeys()
+	keys, _ := sshKeys()
 	if len(keys) == 0 {
 		in := []any{line("warning", "Add the SSH plugin and your key to this vault first: Kevaso Admin signs in over SSH.")}
 		if cancel {
@@ -441,19 +580,22 @@ func signIns(cancel bool) tree {
 		}
 		return tree{"stack": in}
 	}
+	typed, key := form(), keys[0].Name
 	var options []any
 	for _, k := range keys {
 		options = append(options, tree{"value": k.Name, "label": k.Name + " (" + k.Fingerprint + ")"})
+		if k.Name == typed.Key {
+			key = k.Name
+		}
 	}
 	form := tree{
 		"id":          formID,
 		"submitLabel": "Sign in over SSH",
 		"children": []any{
-			text("Give the SSH address of one of the cluster's control planes. You approve the login once; the SSH plugin signs it, and your key stays there."),
-			tree{"field": tree{"id": addressID, "kind": "text", "label": "Control plane", "placeholder": "root@192.0.2.10:22"}},
-			tree{"select": tree{"id": keyID, "label": "SSH key", "value": keys[0].Name, "options": options}},
-			tree{"field": tree{"id": nameID, "kind": "text", "label": "Name (optional)", "placeholder": "the cluster's own"}},
-			muted("The approval shows the machine's server key: compare it with the one you know. The user is root, or one who may use sudo without a password. In the cluster, this vault gets an administrator of its own, named credential-vault-…"),
+			muted("Log in as root, or as a user with sudo without a password. The approval shows the server's key: compare it."),
+			tree{"field": tree{"id": addressID, "kind": "text", "label": "Control plane", "value": typed.Address, "placeholder": "ubuntu@192.0.2.10"}},
+			tree{"select": tree{"id": keyID, "label": "SSH key", "value": key, "options": options}},
+			tree{"field": tree{"id": nameID, "kind": "text", "label": "Name (optional)", "value": typed.Name, "placeholder": "the cluster's own"}},
 		},
 	}
 	if cancel {
@@ -462,26 +604,11 @@ func signIns(cancel bool) tree {
 	return tree{"form": form}
 }
 
-// aboutSection says what kvoadm can do through the vault, and what the person
-// still has to do.
-func aboutSection(hook hookup) tree {
-	in := []any{
-		text("While a cluster is on, kvoadm in its folder has no credential of its own: the vault adds the sign-in. It goes off each time the vault locks, and on again needs a new approval."),
-		text("Works: host list, sync, drain, uncordon and addresses; users list, invite and disable; restore status; and most kvo commands, with kvoadm kvo in front."),
-		text("Does not work: every command that logs in to a machine, such as system install, worker install, upgrade, backup and reset. Switch off first to run those."),
-		line("warning", "kvoadm refuses to run while the folder still has a credential of its own. The app does not touch your files, so do this yourself, once:"),
-		text("1. End the old certificate: kvoadm users resign HOST --name USER --revoke-older. It makes a new one, which goes with the next step."),
-		text("2. In the folder's local.yaml, remove the lines certificate: and key:."),
-		text("3. Delete the two files they name, admin.crt and admin.key, and any copies in backups."),
-		muted("Without a certificate, kvoadm works only while the switch is on. Keep a way back in: another administrator, or SSH to a control plane."),
-	}
-	if hook.File != "" {
-		in = append(in, muted("The app writes "+hook.File+" while a cluster is on. It holds the folder, the cluster's CA fingerprint and a socket, and nothing secret."))
-	}
-	return tree{"section": tree{"title": "kvoadm on this Mac", "children": in}}
+func section(title string, in ...any) tree {
+	return tree{"section": tree{"title": title, "children": in}}
 }
 
-func text(s string) tree { return tree{"text": tree{"value": s}} }
+func column(id, label string) tree { return tree{"id": id, "label": label} }
 
 func muted(s string) tree { return tree{"text": tree{"value": s, "tone": "muted"}} }
 

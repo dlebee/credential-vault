@@ -359,7 +359,7 @@ main.page { padding: 14px 20px; gap: 10px; }
 .cv-table td.clip { overflow: hidden; text-overflow: ellipsis; }
 .cv-table .cv-check { width: 30px; padding-right: 0 !important; }
 .cv-table .cv-check input { margin: 0; cursor: pointer; }
-.cv-table tbody tr.selectable:hover td { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.cv-table tbody tr.selectable:not(.selected):hover td { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .cv-table-wrap { max-height: 52vh; overflow: auto; }
 
 .cv-select-all { font-size: 12px; color: var(--ink-muted); padding: 6px 10px 0; }

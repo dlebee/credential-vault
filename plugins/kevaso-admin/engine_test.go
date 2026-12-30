@@ -153,7 +153,7 @@ func TestEngineFlow(t *testing.T) {
 		t.Fatalf("signed-out view %s", v)
 	}
 	signedIn("home")
-	if v := view(); strings.Contains(v, `"level":"error"`) || !strings.Contains(v, "Signed in as credential-vault-") || !strings.Contains(v, "~/.kevaso/clusters/home") || !strings.Contains(v, `"value":false`) {
+	if v := view(); strings.Contains(v, `"level":"error"`) || !strings.Contains(v, `"state":"Signed in"`) || !strings.Contains(v, "~/.kevaso/clusters/home") || !strings.Contains(v, `"value":false`) {
 		t.Fatalf("signed-in view %s", v)
 	}
 	gone("signing in")

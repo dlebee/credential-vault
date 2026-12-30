@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,7 +65,10 @@ func TestSignInOverSSH(t *testing.T) {
 	}
 	idle := func() {
 		t.Helper()
-		waitUntil(t, func() bool { return !strings.Contains(view(), `"progress"`) })
+		waitUntil(t, func() bool {
+			v := view()
+			return !strings.Contains(v, "Signing in…") && !strings.Contains(v, "Asking the clusters…")
+		})
 	}
 	// nothing is what a sign-in that did not go through leaves.
 	nothing := func(after string) {
@@ -277,6 +281,35 @@ func TestSignInOverSSH(t *testing.T) {
 	if ran := h.box.Ran(); slices.ContainsFunc(ran, func(c string) bool { return c != "root: sh" && !signUserRE.MatchString(c) }) || !strings.HasPrefix(logins[len(logins)-1], "root SHA256:") {
 		t.Fatalf("%v %v", ran, logins)
 	}
+	// The table says which login it was. A record of an earlier version has
+	// no user and no key, and works all the same.
+	if v := view(); !strings.Contains(v, `"key":"work","kvoadm":"Off","machine":"root@192.168.7.20","state":"Signed in"`) {
+		t.Fatalf("the table: %s", v)
+	}
+	must(h.eng.Lock("prod"))
+	files, _ := filepath.Glob(filepath.Join(h.disks, "prod", "data", "*", "*", "clusters", "home*"))
+	if len(files) != 1 {
+		t.Fatalf("the record: %v", files)
+	}
+	var record map[string]any
+	raw, err := os.ReadFile(files[0])
+	must(err)
+	must(json.Unmarshal(raw, &record))
+	machine, _ := record["machine"].(map[string]any)
+	if machine["user"] != "root" || !strings.HasPrefix(fmt.Sprint(machine["key"]), "SHA256:") {
+		t.Fatalf("the record's machine: %v", machine)
+	}
+	delete(machine, "user")
+	delete(machine, "key")
+	raw, err = json.Marshal(record)
+	must(err)
+	must(os.WriteFile(files[0], raw, 0o600))
+	unlock()
+	idle()
+	if v := view(); !strings.Contains(v, `"key":"–","kvoadm":"Off","machine":"192.168.7.20","state":"Signed in"`) {
+		t.Fatalf("a record of an earlier version: %s", v)
+	}
+
 	// Again, the same user in the cluster. kvoadm logs in as ubuntu there, so
 	// that is who an address alone means. The approval says what they become.
 	must(os.WriteFile(filepath.Join(folder, "cluster.yaml"), []byte("hosts:\n  home1:\n    addresses: [\"ubuntu@"+clusterHost+":22\"]\n    hostKey: "+ssh.FingerprintSHA256(h.box.HostKey())+"\n"), 0o600))

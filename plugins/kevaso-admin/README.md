@@ -49,6 +49,22 @@ From there the sign-in is the Kevaso plugin's: the tokens on the vault's disk, r
 
 When both plugins are signed in to one cluster, each has asked for its address, and signing out of one leaves it open for the other.
 
+## The tab
+
+One table has a row for each cluster:
+
+| Column | |
+|---|---|
+| Cluster | its name in this vault |
+| Control plane | who logged in where, `user@address`, with the port when it is not 22 |
+| SSH key | the name the SSH plugin has for that key now, or "removed from SSH". The vault remembers the key's fingerprint only |
+| Status | Signed in, Sign in again (it has ended), Not reachable, Not an administrator, or Problem |
+| kvoadm | whether the switch is on |
+
+A "–" is what a sign-in of an earlier version did not write down; signing in again adds it.
+
+Select a row for that cluster's switch, folder, user and **Sign out**, and what is wrong when something is. **Sign in again…** opens the form with the address, key and name of last time. **Add a cluster…** opens an empty one.
+
 ## kvoadm on the computer
 
 **Use this sign-in for kvoadm in Terminal** is a switch for each cluster, off by default. kvoadm works from a cluster's folder, the one with `cluster.yaml`. The tab proposes `~/.kevaso/clusters/NAME`; choose another with **Change folder…**.

@@ -56,9 +56,9 @@ const (
 	sshFor    = 45 * time.Second // to log in and look around
 	addressIn = 3 * time.Minute  // for the approval of another address
 	signFor   = 45 * time.Second // to have a certificate signed or ended
-	maxFacts  = 256 << 10
-	maxKex    = 256 << 10
-	apiPort   = "6443"
+	maxFacts = 256 << 10
+	maxKex   = 256 << 10
+	apiPort  = "6443"
 )
 
 // vaultUserRE is a user made for a vault.
@@ -98,6 +98,10 @@ type sshLogin struct {
 type machine struct {
 	Address string `json:"address"` // host:port
 	HostKey string `json:"hostKey"` // SHA256:…
+	// Who logged in, and the fingerprint of the SSH plugin's key. A sign-in
+	// of an earlier version has neither.
+	User string `json:"user,omitempty"`
+	Key  string `json:"key,omitempty"`
 }
 
 // leave remembers what a sign-in that went well left in the cluster, for the
@@ -180,7 +184,7 @@ func (d *daemon) overSSH(ctx context.Context, l sshLogin, host, key ssh.PublicKe
 	if err != nil {
 		return err
 	}
-	t.machine = &machine{net.JoinHostPort(l.Host, strconv.Itoa(l.Port)), ssh.FingerprintSHA256(host)}
+	t.machine = &machine{net.JoinHostPort(l.Host, strconv.Itoa(l.Port)), ssh.FingerprintSHA256(host), l.User, ssh.FingerprintSHA256(key)}
 	d.mu.Lock()
 	full := d.clusters[t.Name] == nil && len(d.clusters) >= maxClusters
 	d.mu.Unlock()

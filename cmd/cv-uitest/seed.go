@@ -289,7 +289,7 @@ func (h *harness) signInKevaso() error {
 
 // signInKevasoAdmin signs in over SSH, with the key of makeSSHKey.
 func (h *harness) signInKevasoAdmin() error {
-	return h.submitKevaso("kevaso-admin", "kevaso-admin-ssh", "Signed in as credential-vault-", map[string]string{"kevaso-admin-ssh-address": kevasoHost, "kevaso-admin-ssh-key": "work"})
+	return h.submitKevaso("kevaso-admin", "kevaso-admin-ssh", `"state":"Signed in"`, map[string]string{"kevaso-admin-ssh-address": kevasoHost, "kevaso-admin-ssh-key": "work"})
 }
 
 // submitKevaso fills in the sign-in of a Kevaso plugin, which asks for one

@@ -435,7 +435,7 @@ type clusterStatus struct {
 	// folder's, and for the tab.
 	CA     string `json:"ca,omitempty"`
 	Folder string `json:"folder,omitempty"`
-	// Machine is for the app, which compares the server key.
+	// Machine is for the app, which compares the server key, and for the tab.
 	Machine *machine `json:"machine,omitempty"`
 }
 

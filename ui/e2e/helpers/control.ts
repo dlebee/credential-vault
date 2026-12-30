@@ -57,6 +57,11 @@ export class ControlAPI {
     return this.post("/__test/kevaso/invite", {});
   }
 
+  /** Every sign-in to the Kevaso cluster ends. */
+  async kevasoEnd(): Promise<void> {
+    await this.post("/__test/kevaso/end", {});
+  }
+
   async approveEntra(): Promise<void> {
     await this.post("/__test/entra/approve", {});
   }
