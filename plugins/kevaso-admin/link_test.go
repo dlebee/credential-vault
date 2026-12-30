@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -126,7 +127,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	}
 	click("kevaso-close") // and forget what the failed one had
 	if v := view("kevaso"); !strings.Contains(v, "kevaso-link") || !strings.Contains(v, "Use an invite instead") ||
-		!strings.Contains(v, `"value":"vault-prod"`) || !strings.Contains(v, `"value":"home"`) || strings.Contains(v, "kevaso-line") {
+		proposed(v) == "" || !strings.Contains(v, `"value":"home"`) || strings.Contains(v, "kevaso-line") {
 		t.Fatalf("no offer that needs no typing: %s", v)
 	}
 	// The login line is the second choice, and Cancel leads back.
@@ -297,4 +298,28 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	if strings.Contains(rules(), `"kevaso"`) {
 		t.Fatalf("Kevaso kept the address: %s", rules())
 	}
+
+	// Signed out and in again with another role: the name proposed is a new
+	// one, as the last one still has its role in the cluster.
+	h.kev.BreakLogins(false)
+	click("kevaso-close")
+	last := ""
+	for _, role := range []string{"viewer", "editor"} {
+		name := proposed(view("kevaso"))
+		if name == "" || name == last || name != proposed(view("kevaso")) {
+			t.Fatalf("proposed %q after %q", name, last)
+		}
+		h.approve(1)
+		link("home", name, role)
+		waitUntil(t, func() bool {
+			return strings.Contains(view("kevaso"), `"cluster":"home","role":"`+role+`","state":"Signed in","user":"`+name+`"`)
+		})
+		click("kevaso-out:home")
+		last = name
+	}
+}
+
+// proposed is the user name in Kevaso's form.
+func proposed(view string) string {
+	return strings.Trim(regexp.MustCompile(`"vault-prod-[a-z2-7]{4}"`).FindString(view), `"`)
 }

@@ -63,7 +63,7 @@ test("Kevaso: many clusters in one table, with Kevaso Admin and with an invite",
   // Kevaso Admin makes the invite. A name is made valid while it is typed.
   await main(page).getByRole("link", { name: "Kevaso", exact: true }).click();
   const user = kevaso.getByLabel("User name");
-  await expect(user).toHaveValue("vault-prod");
+  await expect(user).toHaveValue(/^vault-prod-[a-z2-7]{4}$/);
   await shot(page, "kevaso-0-dark");
   await user.fill("");
   await user.pressSequentially("My User");

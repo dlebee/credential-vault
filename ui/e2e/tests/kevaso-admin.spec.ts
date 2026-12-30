@@ -54,12 +54,12 @@ test("Kevaso Admin: add it, sign in over SSH, choose the folder, sign out", asyn
 
   // With Kevaso in the same vault, it signs in with an invite made here.
   const kevaso = await add("Kevaso");
-  await expect(kevaso.getByLabel("User name")).toHaveValue("vault-prod");
+  await expect(kevaso.getByLabel("User name")).toHaveValue(/^vault-prod-[a-z2-7]{4}$/);
   await expect(kevaso.getByLabel("Role, in every namespace")).toHaveValue("viewer");
   await shot(page, "kevaso-link");
   await control.touchID("approve");
   await kevaso.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(kevaso.getByRole("row", { name: /^home .* vault-prod viewer Signed in$/ })).toBeVisible();
+  await expect(kevaso.getByRole("row", { name: /^home .* vault-prod-[a-z2-7]{4} viewer Signed in$/ })).toBeVisible();
 
   await main(page).getByRole("link", { name: "Kevaso Admin", exact: true }).click();
   await admin.getByRole("button", { name: "Sign out", exact: true }).click();

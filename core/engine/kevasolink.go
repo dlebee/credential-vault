@@ -153,7 +153,9 @@ func (e *Engine) hostKevasoAdmin(ctx context.Context, vault string, run *pluginR
 		for _, c := range list {
 			names = append(names, c.Name)
 		}
-		return marshalResp(req.ID, map[string]any{"clusters": names}, 0, "")
+		// tag ends the user name the tab proposes: a cluster keeps the name of
+		// every user it ever had.
+		return marshalResp(req.ID, map[string]any{"clusters": names, "tag": strings.ToLower(rand.Text()[:4])}, 0, "")
 	}
 	servers, err := e.kevasoLink(ctx, vault, sess, run, p.Cluster, p.User, p.Role)
 	if err != nil {

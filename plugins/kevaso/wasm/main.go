@@ -29,6 +29,7 @@ const (
 	varChosen = "chosen" // the cluster selected in the table
 	varHosts  = "hosts"  // a sign-in is under way: addresses to look at when it is done
 	varLink   = "link"   // the clusters Kevaso Admin can invite to
+	varTag    = "tag"    // the end of the user name to propose
 
 	formID     = "kevaso-sign-in"
 	lineID     = "kevaso-line"
@@ -140,7 +141,7 @@ func start() int32 {
 
 //go:wasmexport stop
 func stop() int32 {
-	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varForm, varChosen, varHosts, varLink} {
+	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varForm, varChosen, varHosts, varLink, varTag} {
 		pdk.SetVar(v, nil)
 	}
 	return answer(tree{})
@@ -274,6 +275,9 @@ func load() error {
 		link = nil
 	}
 	pdk.SetVar(varLink, link)
+	if len(pdk.GetVar(varTag)) == 0 {
+		newTag()
+	}
 	if hosts := pdk.GetVar(varHosts); len(hosts) > 0 && !st.Busy {
 		pdk.SetVar(varHosts, nil)
 		if st.Error == "" {
@@ -288,6 +292,7 @@ func load() error {
 				pdk.SetVar(varChosen, []byte(name))
 			}
 			setForm(nil)
+			newTag() // that name is used now
 			audit("signed in")
 		}
 		tidy(strings.Split(string(hosts), "\n"))
@@ -424,8 +429,20 @@ func linkClusters() []string {
 	return slices.DeleteFunc(l.Clusters, func(name string) bool { return slices.Contains(clusterNames(), name) })
 }
 
+// newTag takes the tag the app sent with the clusters. It stays the same while
+// the form is open.
+func newTag() {
+	var l struct {
+		Tag string `json:"tag"`
+	}
+	_ = json.Unmarshal(pdk.GetVar(varLink), &l)
+	pdk.SetVar(varTag, []byte(l.Tag))
+}
+
 // linkUser is the user name to propose: one made from the vault's name, as
-// Kevaso and the app take it, and no longer than the name field keeps.
+// Kevaso and the app take it, and no longer than the name field keeps. Its end
+// is new for each sign-in: the name of the last one is still in the cluster,
+// maybe with another role.
 func linkUser() string {
 	name := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
@@ -433,7 +450,11 @@ func linkUser() string {
 		}
 		return '-'
 	}, strings.ToLower("vault-"+string(pdk.GetVar(varVault))))
-	return strings.TrimRight(name[:min(len(name), 32)], "-")
+	end := ""
+	if tag := pdk.GetVar(varTag); len(tag) > 0 {
+		end = "-" + string(tag)
+	}
+	return strings.TrimRight(name[:min(len(name), 32-len(end))], "-") + end
 }
 
 // tidy takes away the rules for addresses no cluster of this vault uses.
