@@ -655,6 +655,12 @@ func (d *daemon) handle(ctx context.Context, req rpcRequest) *rpcResponse {
 			break
 		}
 		out.Result = map[string]bool{"open": req.Params.Why == ""}
+	case "signInUndone":
+		if err := d.signInUndone(ctx, req.Params.ID, req.Params.Name); err != nil {
+			fail(err)
+			break
+		}
+		out.Result = d.status()
 	case "signInWith":
 		if err := d.signInWith(ctx, req.Params.ID, target{Name: req.Params.Name, Servers: req.Params.Servers, fingerprint: req.Params.CA}, req.Params.User); err != nil {
 			fail(err)

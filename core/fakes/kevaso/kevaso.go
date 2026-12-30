@@ -60,6 +60,7 @@ type Server struct {
 	requests []Request
 	watches  int
 	broken   bool
+	inviting string
 	certs    map[string]*Certificate // by serial
 }
 
@@ -219,11 +220,25 @@ func (s *Server) serve() error {
 		reply(w, http.StatusOK, map[string]any{"items": s.users()})
 	})
 	admins("POST /admin/users/{name}/disable", func(w http.ResponseWriter, r *http.Request) {
+		if !slices.ContainsFunc(s.users(), func(p Person) bool { return p.Name == r.PathValue("name") }) {
+			reply(w, http.StatusNotFound, map[string]any{"code": 404, "reason": "NotFound", "message": "no such user"})
+			return
+		}
 		s.end(r.PathValue("name"))
 		s.AddUser(r.PathValue("name"), true)
 		reply(w, http.StatusOK, map[string]string{"user": r.PathValue("name"), "status": "disabled"})
 	})
 	admins("POST /admin/invites", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		mode := s.inviting
+		s.mu.Unlock()
+		if mode == "refused" {
+			reply(w, http.StatusForbidden, map[string]any{"code": 403, "reason": "Forbidden", "message": "not now"})
+			return
+		}
+		if mode == "cut" {
+			panic(http.ErrAbortHandler)
+		}
 		var req struct {
 			User   string
 			Groups []string
@@ -342,6 +357,14 @@ func (s *Server) BreakLogins(broken bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.broken = broken
+}
+
+// Inviting is how requests for invites go: "" well, "refused", or "cut" without
+// an answer.
+func (s *Server) Inviting(how string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inviting = how
 }
 
 // SetTTL is how long access tokens are good for, from the next one on.

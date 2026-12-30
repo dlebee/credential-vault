@@ -677,6 +677,7 @@ func TestAdminTakesOnlyAdministrators(t *testing.T) {
 
 func TestAdminPaths(t *testing.T) {
 	l := newAdminLab(t)
+	l.kev.AddUser("ann.b@example_x", false)
 	const c = "/clusters/home"
 	for _, ok := range [][2]string{{"GET", c + "/apis/kevaso/v1/hosts"}, {"PATCH", c + "/apis/kevaso/v1/hosts/home1"}, {"GET", c + "/auth/whoami"}, {"GET", c + "/auth/can-i?verb=create&resource=invites"}, {"GET", c + "/healthz"},
 		{"GET", c + "/admin/users"}, {"POST", c + "/admin/users/ann.b@example_x/disable"}, {"POST", c + "/admin/invites"}} {

@@ -3,6 +3,7 @@ package kvod
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -135,6 +136,34 @@ func (d *daemon) signInOverSSH(ctx context.Context, l sshLogin) error {
 	return nil
 }
 
+// signInUndone ends the last sign-in over SSH again: the app could not keep the
+// way to its cluster open.
+func (d *daemon) signInUndone(ctx context.Context, id, name string) error {
+	c := d.cluster(name)
+	d.mu.Lock()
+	last := d.linked
+	d.mu.Unlock()
+	if !d.Admin || id == "" || id != last || c == nil {
+		return errors.New("this sign-in cannot be ended")
+	}
+	s, _ := c.get()
+	off := d.mac.drop(name)
+	d.signMu.Lock()
+	told, err := d.signOut(ctx, name)
+	d.signMu.Unlock()
+	if err = cmp.Or(err, off); err != nil {
+		return err
+	}
+	why := "The way to " + name + " could not be kept open, so this vault signed out of it again. Try once more."
+	if !told {
+		why += " Left in " + name + ": the sign-in of " + s.User + ", which could not be told. It ends there by itself; kvoadm users disable " + s.User + " ends it now."
+	}
+	d.mu.Lock()
+	d.fault = why
+	d.mu.Unlock()
+	return nil
+}
+
 func (d *daemon) overSSH(ctx context.Context, l sshLogin, host, key ssh.PublicKey) error {
 	look, cancel := context.WithTimeout(ctx, sshFor)
 	defer cancel()
@@ -180,10 +209,13 @@ func (d *daemon) overSSH(ctx context.Context, l sshLogin, host, key ssh.PublicKe
 	if t.user, existed, err = d.vaultUser(ctx, root, t.Name, made); err != nil {
 		return err
 	}
-	invited := false
+	invited, answered := false, false
 	err = d.signInTo(ctx, t, func(ctx context.Context) (string, error) {
-		invited = true
-		return root.invite(ctx, t)
+		code, err := root.invite(ctx, t)
+		var no errRefused
+		failed := errors.As(err, &no)
+		invited, answered = !failed || no >= 500, !failed && !errors.Is(err, errUnreachable)
+		return code, err
 	})
 	if errors.Is(err, errCode) || errors.Is(err, errNotAdmin) {
 		err = errors.New(t.Name + " did not sign in the administrator that was made for this vault")
@@ -196,6 +228,8 @@ func (d *daemon) overSSH(ctx context.Context, l sshLogin, host, key ssh.PublicKe
 	if !existed {
 		if root.disable(t.user) == nil {
 			left = "the user " + t.user + ", made for this and switched off again"
+		} else if !answered {
+			left = "perhaps the user " + t.user + ", an administrator without a sign-in. If kvoadm users list shows them, end them with kvoadm users disable " + t.user
 		} else {
 			left = "the user " + t.user + ", an administrator without a sign-in: end it with kvoadm users disable " + t.user
 		}
@@ -694,6 +728,13 @@ func (a *briefAdmin) end() error {
 	return a.replace()
 }
 
+// errRefused is an HTTP status of the cluster's. Below 500 nothing was done.
+type errRefused int
+
+func (e errRefused) Error() string {
+	return fmt.Sprintf("the cluster refused the administrator made for this sign-in (%d)", int(e))
+}
+
 func (a *briefAdmin) do(ctx context.Context, method, path string, in, out any) error {
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -710,7 +751,7 @@ func (a *briefAdmin) do(ctx context.Context, method, path string, in, out any) e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("the cluster refused the administrator made for this sign-in (%d)", resp.StatusCode)
+		return errRefused(resp.StatusCode)
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, maxReply)).Decode(out) != nil {
 		return errors.New("the control plane's answer was not understood")

@@ -60,8 +60,13 @@ type MachineState struct {
 	SignWith *Server
 	SignAs   string
 	SignFor  []byte
-	// OnScript is called when the script runs.
-	OnScript func()
+	// More are other server keys that it has, and Kex, when set, the only key
+	// exchanges.
+	More []ssh.Signer
+	Kex  []string
+	// OnScript is called when the script runs, OnReplace when a certificate
+	// is about to be ended.
+	OnScript, OnReplace func()
 }
 
 // Unit is kevasod's unit on a control plane, with these arguments.
@@ -170,6 +175,11 @@ func (m *Machine) serve(c net.Conn) {
 		return &ssh.Permissions{Extensions: map[string]string{"key": ssh.FingerprintSHA256(k)}}, nil
 	}}
 	cfg.AddHostKey(key)
+	st := m.state()
+	for _, k := range st.More {
+		cfg.AddHostKey(k)
+	}
+	cfg.KeyExchanges = st.Kex
 	conn, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
 		return
@@ -247,6 +257,9 @@ func (m *Machine) exec(ch ssh.Channel, user, command string, in []byte) uint32 {
 		return 0
 	case isSign:
 		name, replace := strings.CutSuffix(name, " --replace")
+		if replace && st.OnReplace != nil {
+			st.OnReplace()
+		}
 		if uid != "0" || st.Down || replace && st.NoReplace || !signedNameRE.MatchString(name) {
 			say("kevasod: no")
 			return 1

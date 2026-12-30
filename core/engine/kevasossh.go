@@ -45,10 +45,19 @@ const (
 	kevasoSSHName    = "kevaso-admin-ssh-name"
 
 	// kevasoSSHFor is longer than all steps of a sign-in may take together.
-	kevasoSSHFor  = 6 * time.Minute
+	kevasoSSHFor  = 9 * time.Minute
 	kevasoSSHLook = 15 * time.Second
+	kevasoSSHUndo = 20 * time.Second
 	kevasoAPIPort = "6443"
 )
+
+// kevasoSSHKexes are those the daemon logs in with (guest/kvod/ssh.go), so a
+// server that has none of them is found out before the approval.
+var kevasoSSHKexes = []string{ssh.KeyExchangeMLKEM768X25519, ssh.KeyExchangeCurve25519, ssh.KeyExchangeECDHP256, ssh.KeyExchangeECDHP384, ssh.KeyExchangeECDHP521}
+
+// kevasoSSHHostKeys are the kinds of server keys to look for. A stock sshd has
+// one of each. The first is what kvoadm asks for.
+var kevasoSSHHostKeys = [][]string{{ssh.KeyAlgoED25519}, {ssh.KeyAlgoECDSA256}, {ssh.KeyAlgoECDSA384}, {ssh.KeyAlgoECDSA521}, {ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}}
 
 var kevasoSSHUserRE = regexp.MustCompile(`^[a-z_][-a-z0-9_.]{0,31}$`)
 
@@ -75,7 +84,8 @@ type kevasoSSHStarted struct {
 
 	mu      sync.Mutex
 	asked   bool
-	servers []string // that the person approved
+	cluster string   // its name, and
+	servers []string // its addresses that the person approved
 	ways    []func() // to close
 	over    bool
 }
@@ -94,6 +104,19 @@ func (s *kevasoSSHStarted) open(e *Engine, vault string, ps egress.Passage) erro
 		s.ways = append(s.ways, end)
 	}
 	return err
+}
+
+// until has end called when the sign-in is over.
+func (s *kevasoSSHStarted) until(end func()) {
+	s.mu.Lock()
+	over := s.over
+	if !over {
+		s.ways = append(s.ways, end)
+	}
+	s.mu.Unlock()
+	if over {
+		end()
+	}
 }
 
 func (s *kevasoSSHStarted) close() {
@@ -233,23 +256,45 @@ func (e *Engine) kevasoSSH(ctx context.Context, vault string, sess *session, run
 	at := net.JoinHostPort(host, strconv.Itoa(port))
 	id := egress.Identity{Vault: vault, Plugin: kevasoAdminPlugin, Daemon: kevasoDaemon}
 	e.auditKevasoSSH(vault, "looked", map[string]string{"address": at})
-	server, err := e.serverKey(ctx, id, host, port)
+	server, err := e.serverKey(ctx, id, host, port, slices.Concat(kevasoSSHHostKeys...))
 	if err != nil {
 		return err
 	}
 	seen := ssh.FingerprintSHA256(server)
+	// The machine may have been seen by another of its keys. The one that is
+	// known is then the one to approve.
+	pins := e.kevasoSSHPins(host, port)
+	was := func(c kevasoCluster) bool { return c.Machine != nil && c.Machine.Address == at }
+	has := map[string]ssh.PublicKey{seen: server}
+	if len(pins) > 0 && !slices.ContainsFunc(pins, func(p kevasoSSHPin) bool { return p.key == seen }) ||
+		slices.ContainsFunc(mine.Clusters, func(c kevasoCluster) bool { return was(c) && c.Machine.HostKey != seen }) {
+		for _, kind := range kevasoSSHHostKeys {
+			if k, err := e.serverKey(ctx, id, host, port, kind); err == nil {
+				has[ssh.FingerprintSHA256(k)] = k
+			}
+		}
+	}
 	for _, c := range mine.Clusters {
-		if c.Machine != nil && c.Machine.Address == at && c.Machine.HostKey != seen {
+		if !was(c) {
+			continue
+		}
+		if k := has[c.Machine.HostKey]; k != nil {
+			server = k
+		} else {
 			return fmt.Errorf("the machine at %s has another server key (%s) than when you signed in to %s (%s): not signing in. If it was set up again, sign out of %s first", at, seen, c.Name, c.Machine.HostKey, c.Name)
 		}
 	}
-	known, err := e.kevasoSSHKnown(host, port, seen)
-	if err != nil {
-		return err
+	if len(pins) > 0 {
+		i := slices.IndexFunc(pins, func(p kevasoSSHPin) bool { return has[p.key] != nil })
+		if i < 0 {
+			return fmt.Errorf("the machine at %s has another server key (%s) than kvoadm has for it in %s (%s): not signing in", at, seen, pins[0].folder, pins[0].key)
+		}
+		server = has[pins[i].key]
+		if !strings.Contains(address, "@") {
+			user = pins[i].user
+		}
 	}
-	if known != "" && !strings.Contains(address, "@") {
-		user = known
-	}
+	seen = ssh.FingerprintSHA256(server)
 	asRoot := ""
 	if user != "root" {
 		asRoot = ", works there as root with sudo,"
@@ -301,8 +346,9 @@ func (e *Engine) kevasoSSH(ctx context.Context, vault string, sess *session, run
 	// Whatever becomes of the daemons, it ends: when the vault locks, and
 	// after its time.
 	giveUp := func() { e.kevasoSSHOver(vault, run, s, false) }
-	context.AfterFunc(run.asks, giveUp)
-	time.AfterFunc(kevasoSSHFor, giveUp)
+	stop := context.AfterFunc(run.asks, giveUp)
+	timer := time.AfterFunc(kevasoSSHFor, giveUp)
+	s.until(func() { stop(); timer.Stop() })
 
 	err = s.open(e, vault, egress.Passage{Host: host, Port: port, Plain: true, Once: true})
 	if err == nil {
@@ -311,9 +357,6 @@ func (e *Engine) kevasoSSH(ctx context.Context, vault string, sess *session, run
 	if err == nil {
 		err = kevasoCall(ctx, sess, kevasoAdminPlugin, "signInOverSSH", map[string]any{"login": map[string]any{
 			"id": s.id, "host": host, "port": port, "user": user, "hostKey": server.Marshal(), "key": key.blob, "name": name}}, nil)
-		if err != nil {
-			err = errors.Join(err, appCall(ctx, sess, sshPlugin, sshDaemon, "dropLogin", map[string]any{"id": s.id}, nil))
-		}
 	}
 	if err != nil {
 		giveUp()
@@ -321,9 +364,9 @@ func (e *Engine) kevasoSSH(ctx context.Context, vault string, sess *session, run
 	return err
 }
 
-// serverKey asks an SSH server for its key and goes away again. It sends no
-// name and no credential.
-func (e *Engine) serverKey(ctx context.Context, id egress.Identity, host string, port int) (ssh.PublicKey, error) {
+// serverKey asks an SSH server for its key of one of these kinds and goes away
+// again. It sends no name and no credential.
+func (e *Engine) serverKey(ctx context.Context, id egress.Identity, host string, port int, kinds []string) (ssh.PublicKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, kevasoSSHLook)
 	defer cancel()
 	at := net.JoinHostPort(host, strconv.Itoa(port))
@@ -336,27 +379,29 @@ func (e *Engine) serverKey(ctx context.Context, id egress.Identity, host string,
 	defer stop()
 	var key ssh.PublicKey
 	_, _, _, err = ssh.NewClientConn(conn, at, &ssh.ClientConfig{
-		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256},
+		Config:            ssh.Config{KeyExchanges: kevasoSSHKexes},
+		HostKeyAlgorithms: kinds,
 		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
 			key = k
 			return errors.New("seen")
 		},
 	})
 	if key == nil || err == nil {
-		return nil, fmt.Errorf("the machine at %s did not answer as an SSH server", at)
+		return nil, fmt.Errorf("the machine at %s did not answer as an SSH server that this app can use", at)
 	}
 	return key, nil
 }
 
-// kevasoSSHKnown compares a server's key with the one that kvoadm keeps for
-// the same address in its cluster folders, when it has one. user is the one
-// that kvoadm logs in as there.
-func (e *Engine) kevasoSSHKnown(host string, port int, key string) (user string, err error) {
+// kevasoSSHPin is a server key that kvoadm keeps for an address, and the user it
+// logs in as there.
+type kevasoSSHPin struct{ key, user, folder string }
+
+// kevasoSSHPins are those in kvoadm's cluster folders for one address.
+func (e *Engine) kevasoSSHPins(host string, port int) (pins []kevasoSSHPin) {
 	home, err := e.hookupHome()
 	if err != nil {
-		return "", nil
+		return nil
 	}
-	other, folder := "", ""
 	_ = e.inHome(func() error {
 		files, _ := filepath.Glob(filepath.Join(home, ".kevaso", "clusters", "*", "cluster.yaml"))
 		for _, file := range files[:min(len(files), 64)] {
@@ -376,24 +421,15 @@ func (e *Engine) kevasoSSHKnown(host string, port int, key string) (user string,
 			}
 			for _, h := range c.Hosts {
 				for _, a := range h.Addresses {
-					as, at, p, err := kevasoSSHTarget(a)
-					if err != nil || at != host || p != port || h.HostKey == "" {
-						continue
+					if as, at, p, err := kevasoSSHTarget(a); err == nil && at == host && p == port && h.HostKey != "" {
+						pins = append(pins, kevasoSSHPin{h.HostKey, as, tildePath(filepath.Dir(file), home)})
 					}
-					if h.HostKey == key {
-						other, user = "", as
-						return nil
-					}
-					other, folder = h.HostKey, tildePath(filepath.Dir(file), home)
 				}
 			}
 		}
 		return nil
 	})
-	if other != "" {
-		return "", fmt.Errorf("the machine at %s has another server key (%s) than kvoadm has for it in %s (%s): not signing in", net.JoinHostPort(host, strconv.Itoa(port)), key, folder, other)
-	}
-	return user, nil
+	return pins
 }
 
 // kevasoSSHAddresses is for the daemon's word on where the cluster's API is. The
@@ -459,25 +495,28 @@ func (e *Engine) kevasoSSHOpen(ctx context.Context, vault string, s *kevasoSSHSt
 		}
 	}
 	s.mu.Lock()
-	s.servers = servers
+	s.cluster, s.servers = name, servers
 	s.mu.Unlock()
 	return nil
 }
 
-// kevasoSSHDone is for the end of a sign-in, as the daemon tells it.
-func (e *Engine) kevasoSSHDone(vault string, run *pluginRun, params json.RawMessage) {
+// kevasoSSHDone is for the end of a sign-in, as the daemon tells it. It returns
+// how things are after it.
+func (e *Engine) kevasoSSHDone(vault string, run *pluginRun, params json.RawMessage) json.RawMessage {
 	var st kevasoStatus
 	s := run.ssh.Load()
 	if s == nil || json.Unmarshal(params, &st) != nil || st.Link != s.id {
-		return
+		return params
 	}
-	e.kevasoSSHOver(vault, run, s, st.Error == "")
+	if now := e.kevasoSSHOver(vault, run, s, st.Error == ""); now != nil {
+		return now
+	}
 	// A cluster can have moved: its old addresses go.
 	left := slices.DeleteFunc(slices.Clone(s.before), func(host string) bool {
 		return slices.ContainsFunc(st.Clusters, func(c kevasoCluster) bool { return slices.Contains(c.Servers, host) })
 	})
 	if st.Error != "" || len(left) == 0 {
-		return
+		return params
 	}
 	if dropped, err := e.rules.DropAsked(vault, kevasoAdminPlugin, left); err != nil {
 		e.appendLog(LogLine{Vault: vault, Plugin: kevasoAdminPlugin, Level: "error", Message: "a cluster's old address: " + err.Error()})
@@ -485,28 +524,48 @@ func (e *Engine) kevasoSSHDone(vault string, run *pluginRun, params json.RawMess
 		e.bump(vault)
 		_ = e.egress.Recheck(vault)
 	}
+	return params
 }
 
 // kevasoSSHOver ends a sign-in, once. Only one that went well leaves something
-// open: the addresses of the cluster's API that the person approved.
-func (e *Engine) kevasoSSHOver(vault string, run *pluginRun, s *kevasoSSHStarted, ok bool) {
+// open: the addresses of the cluster's API that the person approved. When they
+// cannot stay open, the daemon ends the sign-in it just made, and its status
+// after that is returned.
+func (e *Engine) kevasoSSHOver(vault string, run *pluginRun, s *kevasoSSHStarted, ok bool) (now json.RawMessage) {
 	if !run.ssh.CompareAndSwap(s, nil) {
-		return
+		return nil
 	}
 	defer s.close()
 	what := "failed"
 	s.mu.Lock()
-	servers := s.servers
+	servers, cluster := s.servers, s.cluster
 	s.mu.Unlock()
+	sess := e.session(vault)
+	ctx, cancel := context.WithTimeout(context.Background(), kevasoSSHUndo)
+	defer cancel()
 	if ok && len(servers) > 0 {
 		what = "done"
 		if _, err := e.rules.AllowAddresses(vault, kevasoAdminPlugin, kevasoDaemon, servers, "Sign in as an administrator over SSH to "+s.host); err != nil {
 			what = "failed"
 			e.appendLog(LogLine{Vault: vault, Plugin: kevasoAdminPlugin, Level: "error", Message: "the cluster's address stays closed: " + err.Error()})
+			if sess != nil {
+				if err := kevasoCall(ctx, sess, kevasoAdminPlugin, "signInUndone", map[string]any{"id": s.id, "name": cluster}, &now); err != nil {
+					e.appendLog(LogLine{Vault: vault, Plugin: kevasoAdminPlugin, Level: "error", Message: "the sign-in was not ended: " + err.Error()})
+				}
+			}
 		}
 		e.bump(vault)
 	}
 	e.auditKevasoSSH(vault, what, s.fields)
+	if !ok {
+		// Nothing more goes out, and a login that nobody signed for is not
+		// granted any longer.
+		s.close()
+		if sess != nil {
+			_ = appCall(ctx, sess, sshPlugin, sshDaemon, "dropLogin", map[string]any{"id": s.id}, nil)
+		}
+	}
+	return now
 }
 
 func (e *Engine) auditKevasoSSH(vault, what string, fields map[string]string) {

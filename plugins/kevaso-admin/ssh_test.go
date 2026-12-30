@@ -4,6 +4,8 @@ package kevasoadmin_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -231,6 +233,21 @@ func TestSignInOverSSH(t *testing.T) {
 	nothing("a lock on the machine")
 	idle()
 
+	// Logins that fail before they are signed leave no grant behind: the SSH
+	// plugin keeps only 4.
+	must(os.RemoveAll(folder))
+	prompted(h.box.NewHostKey)
+	for range 5 {
+		h.approve(1)
+		try()
+		waitUntil(t, func() bool { return strings.Contains(view(), "another server key than the one you approved") })
+		idle()
+	}
+	must(h.bio.SetOnPrompt(nil))
+	must(os.MkdirAll(folder, 0o700))
+	known(ssh.FingerprintSHA256(h.box.HostKey()))
+	nothing("other server keys")
+
 	// It fails after the user was made.
 	h.kev.BreakLogins(true)
 	h.approve(1)
@@ -291,6 +308,55 @@ func TestSignInOverSSH(t *testing.T) {
 		t.Fatalf("%s: %s", reason(), v)
 	}
 	h.box.Set(func(m *kevaso.MachineState) { m.NoReplace = false })
+
+	// The app may not keep the address: the sign-in ends again, and the tab
+	// says so. The block is there when the daemon is done.
+	h.box.Set(func(m *kevaso.MachineState) {
+		m.OnReplace = func() {
+			if err := h.eng.Block("prod", clusterAddr); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	h.approve(1)
+	try()
+	idle()
+	h.box.Set(func(m *kevaso.MachineState) { m.OnReplace = nil })
+	if v := view(); !strings.Contains(v, "so this vault signed out of it again") || !strings.Contains(v, "which could not be told") || strings.Contains(v, "kevaso-admin-out:home") {
+		t.Fatalf("a blocked address: %s", v)
+	}
+	h.approve(1)
+	must(h.eng.Unblock(ctx, "prod", clusterAddr))
+	h.kev.EndSessions()
+
+	// kvoadm knows the machine by another of its keys, which is then the one to
+	// approve, now and without kvoadm's folder.
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	must(err)
+	older, err := ssh.NewSignerFromKey(private)
+	must(err)
+	h.box.Set(func(m *kevaso.MachineState) { m.More = []ssh.Signer{older} })
+	known(ssh.FingerprintSHA256(older.PublicKey()))
+	for range 2 {
+		h.signIn("prod", "home")
+		idle()
+		if r := reason(); !strings.Contains(r, "(server "+ssh.FingerprintSHA256(older.PublicKey())+")") {
+			t.Fatal(r)
+		}
+		must(os.RemoveAll(folder))
+	}
+	must(os.MkdirAll(folder, 0o700))
+	known("SHA256:something-else")
+	before = asked()
+	if v := try(); !strings.Contains(v, "than kvoadm has for it") || asked() != before {
+		t.Fatalf("none of its keys: %s", v)
+	}
+	// Without a common key exchange nothing is asked.
+	h.box.Set(func(m *kevaso.MachineState) { m.Kex = []string{ssh.InsecureKeyExchangeDH14SHA1} })
+	if v := try(); !strings.Contains(v, "did not answer as an SSH server that this app can use") || asked() != before {
+		t.Fatalf("an old key exchange: %s", v)
+	}
+	h.box.Set(func(m *kevaso.MachineState) { m.More, m.Kex = nil, nil })
 
 	// The machine changes its key later: refused before anything is asked.
 	must(os.RemoveAll(folder))

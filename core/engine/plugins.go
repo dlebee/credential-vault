@@ -752,7 +752,7 @@ func (e *Engine) onDaemonNote(vault, plugin string, run *pluginRun, note protoco
 			e.kevasoSSHAddresses(vault, run, note.Params)
 			return
 		case "signInDone":
-			e.kevasoSSHDone(vault, run, note.Params)
+			note.Params = e.kevasoSSHDone(vault, run, note.Params)
 		}
 	}
 	if run.lock(run.asks) != nil {

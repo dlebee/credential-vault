@@ -41,7 +41,7 @@ var (
 // vault's supervisor.
 func kevasoAppCall(plugin, method string) bool {
 	return (plugin == kevasoPlugin || plugin == kevasoAdminPlugin) &&
-		(slices.Contains([]string{macSwitchCall, "grantInvite", "dropInvite", "signInWith", "signInOverSSH", "addressesOpen"}, method) || strings.HasPrefix(method, "cv/"))
+		(slices.Contains([]string{macSwitchCall, "grantInvite", "dropInvite", "signInWith", "signInOverSSH", "addressesOpen", "signInUndone"}, method) || strings.HasPrefix(method, "cv/"))
 }
 
 // kevasoCluster is one a Kevaso plugin is signed in to.

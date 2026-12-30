@@ -428,8 +428,22 @@ func TestSSHLeftovers(t *testing.T) {
 		}
 	}
 	l.certificatesEnded(1)
-	// One that is signed in keeps its sign-in.
 	l.kev.BreakLogins(false)
+	// Nothing is left of a refused invite, and nobody knows of one without an
+	// answer.
+	l.kev.Inviting("refused")
+	if why := l.over(nil); why != "the cluster refused the administrator made for this sign-in (403)" {
+		t.Fatal(why)
+	}
+	l.kev.Inviting("cut")
+	if why := l.over(nil); !strings.Contains(why, "Left in home: perhaps the user "+madePrefix) || !strings.Contains(why, "If kvoadm users list shows them") {
+		t.Fatal(why)
+	}
+	l.kev.Inviting("")
+	if n := len(l.kev.People()); n != 1 {
+		t.Fatalf("%d people", n)
+	}
+	// One that is signed in keeps its sign-in.
 	if why := l.over(nil); why != "" {
 		t.Fatal(why)
 	}
@@ -438,9 +452,30 @@ func TestSSHLeftovers(t *testing.T) {
 	if why := l.over(nil); !strings.Contains(why, "perhaps an invite for "+user) {
 		t.Fatal(why)
 	}
-	l.certificatesEnded(3)
+	l.certificatesEnded(5)
 	if p, _ := l.person(user); p.Disabled || l.kev.Sessions() != 1 || len(l.status().Clusters) != 1 {
 		t.Fatalf("%+v, %d sessions", p, l.kev.Sessions())
+	}
+}
+
+// The app could not keep the way open: the sign-in ends again.
+func TestSSHUndone(t *testing.T) {
+	l := newSSHLab(t)
+	id := ""
+	if why := l.over(func(in *sshLogin) { id = in.ID }); why != "" {
+		t.Fatal(why)
+	}
+	for _, p := range []map[string]string{{"id": "", "name": "home"}, {"id": "another", "name": "home"}, {"id": id, "name": "lab"}} {
+		if l.rpc("signInUndone", p, nil) == nil || len(l.status().Clusters) != 1 {
+			t.Errorf("%v ended a sign-in", p)
+		}
+	}
+	var st status
+	if err := l.rpc("signInUndone", map[string]string{"id": id, "name": "home"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Error != "The way to home could not be kept open, so this vault signed out of it again. Try once more." || len(st.Clusters) != 0 || l.kev.Sessions() != 0 {
+		t.Fatalf("%+v, %d sessions", st, l.kev.Sessions())
 	}
 }
 
