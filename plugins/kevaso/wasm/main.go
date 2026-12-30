@@ -119,6 +119,9 @@ func ui() int32 {
 		}
 		if ev.ID == linkID {
 			cluster, _ := ev.Values[clusterID].Text()
+			if names := linkClusters(); cluster == "" && len(names) == 1 {
+				cluster = names[0] // the form has no menu for one
+			}
 			user, _ := ev.Values[userID].Text()
 			role, _ := ev.Values[roleID].Text()
 			keep(signInWithAdmin(cluster, strings.TrimSpace(user), role))
@@ -303,13 +306,26 @@ func signInWithAdmin(cluster, user, role string) error {
 	return load()
 }
 
-// linkClusters are those Kevaso Admin can invite to.
+// linkClusters are those Kevaso Admin can invite to and this plugin is not
+// signed in to.
 func linkClusters() []string {
 	var l struct {
 		Clusters []string `json:"clusters"`
 	}
 	_ = json.Unmarshal(pdk.GetVar(varLink), &l)
-	return l.Clusters
+	return slices.DeleteFunc(l.Clusters, func(name string) bool { return slices.Contains(clusterNames(), name) })
+}
+
+// linkUser is the user name to propose: one made from the vault's name, as
+// Kevaso and the app take it.
+func linkUser() string {
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower("vault-"+string(pdk.GetVar(varVault))))
+	return strings.TrimRight(name[:min(len(name), 40)], "-")
 }
 
 // tidy takes away the rules for addresses no cluster of this vault uses.
@@ -456,6 +472,9 @@ func signInForm(cancel bool) tree {
 	if cancel {
 		form["cancel"] = tree{"id": btnClose, "label": "Cancel"}
 	}
+	if len(linkClusters()) > 0 {
+		return tree{"section": tree{"title": "Or with a kvo login line", "children": []any{tree{"form": form}}}}
+	}
 	return tree{"form": form}
 }
 
@@ -465,22 +484,26 @@ func linkForm() []any {
 	if len(names) == 0 {
 		return nil
 	}
-	var clusters []any
-	for _, n := range names {
-		clusters = append(clusters, tree{"value": n, "label": n})
+	in := []any{tree{"text": tree{"value": "Kevaso Admin in this vault invites a plain user, and this plugin signs in as them. You approve it once."}}}
+	label := "Sign in to " + names[0]
+	if len(names) > 1 {
+		label = "Sign in with Kevaso Admin"
+		var clusters []any
+		for _, n := range names {
+			clusters = append(clusters, tree{"value": n, "label": n})
+		}
+		in = append(in, tree{"select": tree{"id": clusterID, "label": "Cluster", "value": names[0], "options": clusters}})
 	}
+	in = append(in,
+		tree{"field": tree{"id": userID, "kind": "text", "label": "User name", "value": linkUser()}},
+		tree{"select": tree{"id": roleID, "label": "Role, in every namespace", "value": "viewer", "options": []any{
+			tree{"value": "viewer", "label": "viewer: look at what runs there"},
+			tree{"value": "editor", "label": "editor: also change it, and open shells"},
+		}}})
 	return []any{tree{"section": tree{"title": "Sign in with Kevaso Admin", "children": []any{tree{"form": tree{
 		"id":          linkID,
-		"submitLabel": "Sign in with Kevaso Admin",
-		"children": []any{
-			tree{"text": tree{"value": "Kevaso Admin in this vault invites a plain user, and this plugin signs in as them. You approve it once."}},
-			tree{"select": tree{"id": clusterID, "label": "Cluster", "value": names[0], "options": clusters}},
-			tree{"field": tree{"id": userID, "kind": "text", "label": "User name", "placeholder": "ann"}},
-			tree{"select": tree{"id": roleID, "label": "Role, in every namespace", "value": "viewer", "options": []any{
-				tree{"value": "viewer", "label": "viewer: look at what runs there"},
-				tree{"value": "editor", "label": "editor: also change it, and open shells"},
-			}}},
-		},
+		"submitLabel": label,
+		"children":    in,
 	}}}}}}
 }
 

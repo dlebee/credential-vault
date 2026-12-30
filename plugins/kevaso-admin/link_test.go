@@ -6,16 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
-	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
-	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/fakes/kevaso"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
-	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
@@ -28,9 +27,9 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	h := newEngineHarness(t)
 	ctx := context.Background()
 	kevasoRoot := filepath.Join(filepath.Dir(pluginRoot(t)), "kevaso")
-	kevasoDist := t.TempDir()
-	runMakeDist(t, kevasoRoot, kevasoDist)
-	h.daemons["kevaso"] = buildDaemon(t, kevasoRoot)
+	h.dists["kevaso"] = t.TempDir()
+	runMakeDist(t, kevasoRoot, h.dists["kevaso"])
+	h.daemons["kevaso"] = buildDaemon(t, kevasoRoot, "kvod")
 
 	must := func(err error) {
 		t.Helper()
@@ -48,16 +47,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 		h.approve(1)
 		must(h.eng.Unlock(ctx, "prod", "unlock prod", 0))
 	}
-	install := func(plugin, dist string) {
-		t.Helper()
-		plan, err := h.eng.Plan(ctx, installer.Source{
-			Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/" + plugin},
-			Folder: &releases.LocalFolder{Dir: dist},
-		}, "prod", nil)
-		must(err)
-		h.approve(1)
-		must(h.eng.Install(ctx, plan, installer.Choices{}, "Add "+plugin+" to vault prod."))
-	}
+	install := func(plugin string) { t.Helper(); h.install("prod", plugin) }
 	event := func(plugin string, ev protocol.UIParams) string {
 		t.Helper()
 		v, err := h.eng.PluginEvent(ctx, "prod", plugin, ev)
@@ -87,13 +77,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	}
 	signInAdmin := func() {
 		t.Helper()
-		code := h.kev.Invite("root", true)
-		h.invites = append(h.invites, code)
-		must(h.prompt.Script(promptfake.Answer{Value: []byte(code)}))
-		h.approve(1)
-		event(id, protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-admin-sign-in", Values: map[string]protocol.UIValue{
-			"kevaso-admin-line": text(h.kev.Login(clusterAddr)), "kevaso-admin-name": text("home")}})
-		waitUntil(t, func() bool { return strings.Contains(view(id), "Signed in as root") })
+		h.signIn("prod", "home")
 	}
 	made := func() int { return len(h.kev.Bindings()) + len(h.kev.Invites()) }
 	rules := func() string {
@@ -123,7 +107,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	}
 
 	unlock()
-	install("kevaso", kevasoDist)
+	install("kevaso")
 	// Kevaso alone: as if the other plugin did not exist.
 	if v := view("kevaso"); strings.Contains(v, "Kevaso Admin") || strings.Contains(v, "kevaso-link") {
 		t.Fatalf("Kevaso alone: %s", v)
@@ -131,19 +115,30 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	if v := link("home", "ann", "viewer"); !strings.Contains(v, "not signed in to that cluster") {
 		t.Fatalf("Kevaso alone: %s", v)
 	}
-	install(id, h.dist)
+	install(id)
+	h.withKey("prod")
 	if v := view("kevaso"); strings.Contains(v, "kevaso-link") {
 		t.Fatalf("Kevaso Admin is not signed in: %s", v)
 	}
 	signInAdmin()
-	if v := view("kevaso"); !strings.Contains(v, "kevaso-link") || !strings.Contains(v, "Sign in with Kevaso Admin") {
-		t.Fatalf("no offer: %s", v)
+	if v := view("kevaso"); !strings.Contains(v, "kevaso-link") || !strings.Contains(v, "Sign in with Kevaso Admin") ||
+		!strings.Contains(v, `"value":"vault-prod"`) || !strings.Contains(v, "Sign in to home") || strings.Contains(v, "kevaso-link-cluster") || strings.Index(v, "kevaso-link") > strings.Index(v, "kevaso-line") {
+		t.Fatalf("no offer that needs no typing: %s", v)
 	}
+	people := h.kev.People()
+	own := people[slices.IndexFunc(people, func(p kevaso.Person) bool { return p.Name != "root" })].Name
+	// With several there is a menu.
+	h.signIn("prod", "lab")
+	if v := view("kevaso"); !strings.Contains(v, "kevaso-link-cluster") || !strings.Contains(v, `"value":"lab"`) {
+		t.Fatalf("no menu: %s", v)
+	}
+	h.submitOut("prod", "lab")
+	view("kevaso")
 
 	// Nothing is asked for what cannot be.
 	asked := len(h.bio.Requests())
 	for _, bad := range [][3]string{{"home", "ann", "admin"}, {"home", "ann", "cluster-admin"}, {"home", "ann", ""}, {"home", "", "viewer"}, {"home", "Ann", "viewer"}, {"home", "system:ann", "viewer"},
-		{"home", "ann, an administrator", "viewer"}, {"home", strings.Repeat("a", 41), "viewer"}, {"home", "root", "viewer"}, {"work", "ann", "viewer"}, {"", "ann", "viewer"}} {
+		{"home", "ann, an administrator", "viewer"}, {"home", strings.Repeat("a", 41), "viewer"}, {"home", own, "viewer"}, {"work", "ann", "viewer"}} {
 		if v := link(bad[0], bad[1], bad[2]); !strings.Contains(v, `"level":"error"`) {
 			t.Errorf("%q: %s", bad, v)
 		}
@@ -227,6 +222,21 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	if started != 1 || done != 1 || failed != 0 {
 		t.Fatalf("the activity: %d started, %d done, %d failed", started, done, failed)
 	}
+	// Only a cluster that Kevaso is not signed in to is offered.
+	add := func() string {
+		return event("kevaso", protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-add"})
+	}
+	if v := add(); strings.Contains(v, "kevaso-link") {
+		t.Fatalf("offered again: %s", v)
+	}
+	h.signIn("prod", "lab")
+	asked++
+	view("kevaso")
+	if v := add(); !strings.Contains(v, "Sign in to lab") || strings.Contains(v, "kevaso-link-cluster") {
+		t.Fatalf("the second cluster: %s", v)
+	}
+	h.submitOut("prod", "lab")
+	view("kevaso")
 	// A second one there would replace it: refused, and nothing asked.
 	if v := link("home", "bob", "viewer"); !strings.Contains(v, "sign out of it first") || len(h.bio.Requests()) != asked+1 {
 		t.Fatalf("over a sign-in: %s", v)
@@ -259,7 +269,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	}
 	entries := ""
 	for _, r := range h.kev.Requests() {
-		if r.Method != "GET" && strings.HasPrefix(r.Path, "/admin/") {
+		if r.Method != "GET" && strings.HasPrefix(r.Path, "/admin/") && r.Proto != "local" {
 			entries += r.Path + " "
 		}
 	}
