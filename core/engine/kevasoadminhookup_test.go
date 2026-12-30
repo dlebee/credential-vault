@@ -372,5 +372,5 @@ func TestKevasoAdminSwitchIsTheApps(t *testing.T) {
 	call, _ := protocol.NewRequest(protocol.NumberID(1), "macSwitch", map[string]any{"on": true, "clusters": map[string]string{"home": r.cas["home"]}})
 	req, _ = protocol.NewRequest(protocol.NumberID(1), protocol.MethodDaemon, protocol.DaemonParams{Daemon: "kvod", Call: call})
 	raw, _ = r.e.hostDaemon(context.Background(), "work", "kevaso-admin", req)
-	r.refused(string(raw), "the switch is the app's")
+	r.refused(string(raw), "this call is the app's")
 }

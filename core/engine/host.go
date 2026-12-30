@@ -126,6 +126,11 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 			return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
 		}
 		return e.hostMacHookup(ctx, vault, plugin, m, req)
+	case "kevasoAdmin":
+		if plugin != kevasoPlugin || !e.officialRun(run) {
+			return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "method not found")
+		}
+		return e.hostKevasoAdmin(ctx, vault, run, req)
 	case "loginBox":
 		// Whether the throwaway login box is installed, so a plugin shows
 		// its "Create one in a throwaway browser" button only when it works.
@@ -221,9 +226,10 @@ func (e *Engine) hostDaemon(ctx context.Context, vault, plugin string, req proto
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
 	}
-	if (plugin == sshPlugin || plugin == kevasoPlugin || plugin == kevasoAdminPlugin) && params.Call.Method == macSwitchCall {
-		// Only the app says this, after the person's approval (tellSwitch).
-		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "the switch is the app's")
+	if plugin == sshPlugin && params.Call.Method == macSwitchCall || kevasoAppCall(plugin, params.Call.Method) {
+		// Only the app says this, after the person's approval (tellSwitch,
+		// kevasoLink).
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "this call is the app's")
 	}
 	sess := e.session(vault)
 	if sess == nil {

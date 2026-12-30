@@ -245,7 +245,7 @@ func TestKevasoSwitchIsTheApps(t *testing.T) {
 	call, _ := protocol.NewRequest(protocol.NumberID(1), "macSwitch", map[string]bool{"on": true})
 	req, _ = protocol.NewRequest(protocol.NumberID(1), protocol.MethodDaemon, protocol.DaemonParams{Daemon: "kvod", Call: call})
 	raw, _ = r.e.hostDaemon(context.Background(), "work", "kevaso", req)
-	if !strings.Contains(string(raw), "the switch is the app's") {
+	if !strings.Contains(string(raw), "this call is the app's") {
 		t.Fatalf("%s", raw)
 	}
 }

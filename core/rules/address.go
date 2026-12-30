@@ -2,8 +2,13 @@ package rules
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
+
+	"github.com/dlebee/credential-vault/core/audit"
 )
 
 // AddressPlugin reports whether plugin may ask for an IP address: only the two
@@ -92,6 +97,80 @@ func (st *fileState) onlyTheOthers(plugin, rule string) bool {
 // is an official AddressPlugin that asks.
 func (s *Store) AskAddresses(ctx context.Context, vault, plugin, daemon string, hosts []string, reason string) ([]string, error) {
 	return s.askMany(ctx, vault, plugin, daemon, hosts, reason, nil, parseAskAddress)
+}
+
+// ShareAddresses lets plugin, one AddressPlugin, count on rules that from, the
+// other one, asked for, without asking again: the engine calls it after an
+// approval of its own that names both plugins. It opens nothing new. Every
+// daemon of the vault can reach these hosts already; from now on they stay
+// open when from signs out. It returns the hosts that are now plugin's too.
+func (s *Store) ShareAddresses(vault, from, plugin, daemon string, hosts []string, reason string) ([]string, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if err := checkVault(vault); err != nil {
+		return nil, fmt.Errorf("rules: share: %w", err)
+	}
+	if !AddressPlugin(from) || !AddressPlugin(plugin) || from == plugin || len(hosts) == 0 || len(hosts) > 64 || strings.TrimSpace(reason) == "" {
+		return nil, errors.New("rules: share: not for these plugins or hosts")
+	}
+	if err := s.needKey(context.Background(), vault, saveReason(vault)); err != nil {
+		return nil, err
+	}
+	h := s.hold()
+	defer h.unlock()
+	st, err := s.load(vault)
+	if err != nil {
+		return nil, err
+	}
+	if st.Plugins[from] == nil || st.Plugins[plugin] == nil {
+		return nil, fmt.Errorf("rules: share: %w", ErrNotInstalled)
+	}
+	var added []string
+	for _, raw := range hosts {
+		canon, err := parseAskAddress(raw)
+		if err != nil {
+			return nil, fmt.Errorf("rules: share: %w", err)
+		}
+		host, p, _ := splitHostPort(canon)
+		port, err := portNumber(p)
+		if err != nil {
+			return nil, fmt.Errorf("rules: share: %w", err)
+		}
+		if dec := st.decide(plugin, daemon, host, port); !dec.Allow {
+			return nil, fmt.Errorf("rules: share %s: %s", canon, dec.Reason)
+		}
+		// What is allowed by a rule that is not from's, a person's own for
+		// one, stays as it is.
+		if st.asked(from, canon) && !st.asked(plugin, canon) && !slices.Contains(added, canon) {
+			added = append(added, canon)
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	now, err := s.now()
+	if err != nil {
+		return nil, err
+	}
+	for _, canon := range added {
+		st.addAsked(plugin, canon, reason, from, s.howName(), now)
+	}
+	if err := s.commit(vault, st, audit.Entry{
+		Vault:  vault,
+		Plugin: plugin,
+		Kind:   EventAsk,
+		Fields: askFields(added, daemon, reason, from, ""),
+	}); err != nil {
+		return nil, err
+	}
+	return added, nil
+}
+
+// asked reports whether plugin asked for rule.
+func (st *fileState) asked(plugin, rule string) bool {
+	i := st.index(rule)
+	return i >= 0 && slices.ContainsFunc(st.Rules[i].Sources, func(src source) bool { return src.Plugin == plugin && src.Kind == Asked })
 }
 
 // matches reports whether the stored rule covers host and port.

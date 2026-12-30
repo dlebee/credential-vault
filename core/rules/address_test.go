@@ -197,3 +197,55 @@ func TestAskAddressesOfBothPlugins(t *testing.T) {
 		t.Fatalf("still open: %v", err)
 	}
 }
+
+func TestShareAddresses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.installSamples(t)
+	if err := errors.Join(h.s.ApplyInstall("prod", kevasoManifest(t), nil), h.s.ApplyInstall("prod", addressManifest(t, "kevaso-admin", "Kevaso Admin"), nil)); err != nil {
+		t.Fatal(err)
+	}
+	hosts := []string{"10.1.2.3:6443", "cp.example.com:6443"}
+	share := func(from, to string, hosts ...string) ([]string, error) {
+		return h.s.ShareAddresses("prod", from, to, "kvod", hosts, "Sign in with Kevaso Admin")
+	}
+	if got, err := share("kevaso-admin", "kevaso", hosts...); err == nil {
+		t.Fatalf("shared what nobody approved: %v", got)
+	}
+	if err := h.bio.Script(biometric.Approved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.s.AskAddresses(ctx, "prod", "kevaso-admin", "kvod", hosts, "Sign in to a cluster"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []func() ([]string, error){
+		func() ([]string, error) { return share("kevaso-admin", "kevaso", hosts[0], "10.9.9.9:6443") },
+		func() ([]string, error) { return share("kevaso-admin", "hello", hosts...) },
+		func() ([]string, error) { return share("hello", "kevaso", hosts...) },
+		func() ([]string, error) { return share("kevaso-admin", "kevaso-admin", hosts...) },
+		func() ([]string, error) { return share("kevaso-admin", "kevaso") },
+	} {
+		if got, err := bad(); err == nil {
+			t.Errorf("shared %v", got)
+		}
+	}
+	for i, want := range []int{2, 0} {
+		if got, err := share("kevaso-admin", "kevaso", hosts...); err != nil || len(got) != want {
+			t.Fatalf("%d: %v %v", i, got, err)
+		}
+	}
+	if n := len(h.bio.Requests()); n != 1 {
+		t.Fatalf("%d prompts", n)
+	}
+	open := func() bool {
+		d, err := h.s.Allowed("prod", "kevaso", "kvod", "10.1.2.3", 6443)
+		return err == nil && d.Allow
+	}
+	if _, err := h.s.DropAsked("prod", "kevaso-admin", hosts); err != nil || !open() {
+		t.Fatalf("the administrator's sign-out closed the address: %v", err)
+	}
+	if _, err := h.s.DropAsked("prod", "kevaso", hosts); err != nil || open() {
+		t.Fatalf("still open: %v", err)
+	}
+}
