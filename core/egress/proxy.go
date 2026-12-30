@@ -238,6 +238,7 @@ type Proxy struct {
 	after    AfterFunc
 	mu       sync.Mutex
 	opts     map[string]Options
+	passages map[*passage]struct{}
 	stats    map[ruleKey]*ruleState
 	refusals map[string][]Refusal
 	buckets  map[refusalKey]*refusalBucket
@@ -257,6 +258,7 @@ type live struct {
 	ip       net.IP
 	gen      uint64
 	plain    bool
+	way      *passage // the passage it went through, if not a rule
 	client   net.Conn
 	up       net.Conn
 	started  time.Time
@@ -495,6 +497,7 @@ func (p *Proxy) Serve(ctx context.Context, conn net.Conn, id Identity) error {
 		ip:       append(net.IP(nil), used...),
 		gen:      dec.gen,
 		plain:    false,
+		way:      dec.way,
 		client:   conn,
 		up:       up,
 		started:  p.now(),
@@ -538,6 +541,7 @@ func (p *Proxy) servePlain(ctx context.Context, conn net.Conn, br *bufio.Reader,
 		ip:       append(net.IP(nil), used...),
 		gen:      dec.gen,
 		plain:    true,
+		way:      dec.way,
 		client:   conn,
 		up:       up,
 		started:  p.now(),
@@ -655,6 +659,7 @@ type decision struct {
 	ip         net.IP
 	ips        []net.IP
 	plain      bool
+	way        *passage
 }
 
 // decide applies the rules, the address policy, and the fail-closed rules.
@@ -682,6 +687,12 @@ func (p *Proxy) decide(ctx context.Context, id Identity, host string, port int) 
 	if d.Rule != nil {
 		dec.rule = d.Rule.Host
 	}
+	if d.Rule == nil || !d.Rule.Blocked {
+		if dec.way = p.passageFor(id, host, port); dec.way != nil {
+			d = rules.Decision{Allow: true, Reason: passageReason}
+			dec.rule = hostPort(host, port)
+		}
+	}
 
 	// An IP literal is refused by the address policy before the rules
 	// reason, so a loopback target is reported as loopback even though
@@ -704,7 +715,7 @@ func (p *Proxy) decide(ctx context.Context, id Identity, host string, port int) 
 	}
 
 	opts := p.options(id.Vault, dec.rule)
-	dec.plain = opts.Plain
+	dec.plain = opts.Plain || dec.way != nil && dec.way.Plain
 	privateOK := (opts.Private || literal) && exactHost(dec.rule, host)
 
 	ips := []net.IP{ip}
@@ -973,8 +984,15 @@ func (p *Proxy) stillAllowed(t *live) (bool, string, uint64) {
 	if err != nil {
 		return false, err.Error(), gen
 	}
+	// A passage that has ended may have a rule in its place.
+	if t.way != nil && (d.Rule == nil || !d.Rule.Blocked) && p.isOpen(t.way) {
+		return true, "", gen
+	}
 	if !d.Allow {
 		reason := d.Reason
+		if t.way != nil {
+			reason = "the sign-in is over"
+		}
 		if reason == "" {
 			reason = "no matching rule"
 		}

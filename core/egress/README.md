@@ -82,6 +82,7 @@ An allowed TLS entry is written after the SNI check and before any client bytes 
 - Rules generation is injected. `core/rules` does not expose a counter, so the rules owner passes one that rises on each change.
 - `Options` live on the proxy. The rules file has no option field.
 - Private ranges follow the deciding rule only. A more specific exact rule can allow a private address that a wildcard would not.
+- `Open` opens a `Passage`: one host and port for one daemon, without a rule, for a while or one connection. A rule that blocks the host still wins, and so does the address policy. When it ends, what went through it is cut unless a rule now allows it. `Dial` is for the app's own look at a server under the same limits.
 - SNI is read from the first TLS record only, with a size cap of one TLS record and a short timeout (5s by default). The proxy does not complete the handshake. With `Options.Plain`, that timeout is not applied: the stream is spliced, and SNI is checked only when the first client bytes are a TLS record.
 - The refusal timer uses `time.AfterFunc` by default. `WithAfterFunc` replaces it. The delay is computed from the injected clock.
 - A refusal after the 200 reply cannot change the status. The proxy closes the connection and audits the refusal.

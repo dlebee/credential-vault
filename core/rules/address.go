@@ -182,3 +182,71 @@ func (r storedRule) matches(host string, port int) bool {
 	}
 	return Match(r.Host, host, port)
 }
+
+// CleanAddress is host, a name or an IPv4 address with a port, as a rule has
+// it. Anything that no AddressPlugin could ask for is an error.
+func CleanAddress(hostport string) (string, error) { return parseAskAddress(hostport) }
+
+// AllowAddresses is AskAddresses after an approval of the engine's own that
+// named each of hosts: it asks nobody. A blocked host is refused. It returns
+// the hosts that were not plugin's before.
+func (s *Store) AllowAddresses(vault, plugin, daemon string, hosts []string, reason string) ([]string, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if err := checkVault(vault); err != nil {
+		return nil, fmt.Errorf("rules: allow: %w", err)
+	}
+	if !AddressPlugin(plugin) || len(hosts) == 0 || len(hosts) > 64 || strings.TrimSpace(reason) == "" {
+		return nil, errors.New("rules: allow: not for this plugin or these hosts")
+	}
+	if err := s.needKey(context.Background(), vault, saveReason(vault)); err != nil {
+		return nil, err
+	}
+	h := s.hold()
+	defer h.unlock()
+	st, err := s.load(vault)
+	if err != nil {
+		return nil, err
+	}
+	if p := st.Plugins[plugin]; p == nil || !p.hasDaemon(daemon) || !p.dynamic() {
+		return nil, fmt.Errorf("rules: allow %s: %w", plugin, ErrNotInstalled)
+	}
+	var added []string
+	for _, raw := range hosts {
+		canon, err := parseAskAddress(raw)
+		if err != nil {
+			return nil, fmt.Errorf("rules: allow: %w", err)
+		}
+		host, p, _ := splitHostPort(canon)
+		port, err := portNumber(p)
+		if err != nil {
+			return nil, fmt.Errorf("rules: allow: %w", err)
+		}
+		if dec := st.decide(plugin, daemon, host, port); dec.Rule != nil && dec.Rule.Blocked {
+			return nil, fmt.Errorf("rules: allow %s: %w", canon, ErrBlocked)
+		}
+		if !st.asked(plugin, canon) && !slices.Contains(added, canon) {
+			added = append(added, canon)
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	now, err := s.now()
+	if err != nil {
+		return nil, err
+	}
+	for _, canon := range added {
+		st.addAsked(plugin, canon, reason, "", s.howName(), now)
+	}
+	if err := s.commit(vault, st, audit.Entry{
+		Vault:  vault,
+		Plugin: plugin,
+		Kind:   EventAsk,
+		Fields: askFields(added, daemon, reason, "", ""),
+	}); err != nil {
+		return nil, err
+	}
+	return added, nil
+}

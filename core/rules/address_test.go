@@ -249,3 +249,37 @@ func TestShareAddresses(t *testing.T) {
 		t.Fatalf("still open: %v", err)
 	}
 }
+
+func TestAllowAddresses(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.installSamples(t)
+	if err := h.s.ApplyInstall("prod", addressManifest(t, "kevaso-admin", "Kevaso Admin"), nil); err != nil {
+		t.Fatal(err)
+	}
+	allow := func(plugin string, hosts ...string) ([]string, error) {
+		return h.s.AllowAddresses("prod", plugin, "kvod", hosts, "Sign in over SSH")
+	}
+	if _, err := allow("kevaso-admin", "blocked.example.com:6443"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.Block("prod", "blocked.example.com:6443"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{{"hello", "10.1.2.3:6443"}, {"kevaso", "10.1.2.3:6443"}, {"kevaso-admin"}, {"kevaso-admin", "127.0.0.1:6443"}, {"kevaso-admin", "*.example.com:6443"}, {"kevaso-admin", "10.1.2.3:6443", "blocked.example.com:6443"}} {
+		if got, err := allow(bad[0], bad[1:]...); err == nil {
+			t.Errorf("%v: %v", bad, got)
+		}
+	}
+	if d, _ := h.s.Allowed("prod", "kevaso-admin", "kvod", "10.1.2.3", 6443); d.Allow {
+		t.Fatal("a refused list opened something")
+	}
+	for i, want := range []int{1, 0} {
+		if got, err := allow("kevaso-admin", "10.1.2.3:6443"); err != nil || len(got) != want {
+			t.Fatalf("%d: %v %v", i, got, err)
+		}
+	}
+	if d, _ := h.s.Allowed("prod", "kevaso-admin", "kvod", "10.1.2.3", 6443); !d.Allow || len(h.bio.Requests()) != 0 {
+		t.Fatalf("%+v, %d prompts", d, len(h.bio.Requests()))
+	}
+}
