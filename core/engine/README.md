@@ -108,7 +108,7 @@ e.ApprovalDone("prod")
   removed and come back the next time the plugin exports from one of them.
 
 - The engine reconstructs `<root>/plugins/<vault>/<id>/<version>/` from the installer record. The installer does not export that path.
-- askSecret params are `{daemon, channel, reason, label}`, and optionally `url`, `box` and `want`. `want: "ssh-private-key"` makes a password manager offer only SSH keys; any other value is the same as none. `spec/protocol` has no type yet; a well-formed envelope is enough.
+- askSecret params are `{daemon, channel, reason, label}`, and optionally `url`, `box` and `want`. `want: "ssh-private-key"` makes a password manager offer SSH keys first and look for a private key in the item; any other value is the same as none. `spec/protocol` has no type yet; a well-formed envelope is enough.
 - askSecret delivery: the engine writes a 4-byte big-endian length and then the secret bytes on the channel pipe. The daemon reads exactly those bytes, writes `ok\n`, and closes. The engine returns `delivered` only after that ack. The value buffer from the prompt is zeroed after the write.
 - askSecret audits `askSecret.delivered` and `askSecret.cancelled` with vault, plugin, daemon, channel, and label; for a secret from a password manager also `from` (its name, not the item's), and `askSecret.failed` when the read failed. The value and its length are not fields. Tests set `CV_HELLO_TEST_SECRET_OUT` so hellod writes the received bytes to a file the test reads; plugin.wasm only ever sees `delivered` or `cancelled`.
 - `waitAgent` retries until the guest answers. A 30s timeout is only a failure guard.

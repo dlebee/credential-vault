@@ -15,7 +15,7 @@ plugins/ssh/
 
 ## Keys
 
-- **Bring in a key** takes one you have. The app's own prompt takes the text and then its passphrase, and hands both to the daemon: the plugin on your computer (`plugin.wasm`) never sees them. A paste that lost its line ends is read too. Ed25519, ECDSA and RSA of at least 2048 bits are taken; PuTTY's format, DSA and keys on a security key are not. Your own file stays where it is.
+- **Bring in a key** takes one you have. The app's own prompt takes the text and then its passphrase, and hands both to the daemon; with the 1Password integration on, either can come from an item there, a file or a note included: the plugin on your computer (`plugin.wasm`) never sees them. A paste that lost its line ends is read too. Ed25519, ECDSA and RSA of at least 2048 bits are taken; PuTTY's format, DSA and keys on a security key are not. Your own file stays where it is.
 - **Make a key** makes an Ed25519 key in the vault.
 
 Keys are in `CV_DATA_DIR/keys/NAME.json` (0600) on the vault's encrypted disk. The vault never gives a private half out again, so a key made here exists nowhere else.

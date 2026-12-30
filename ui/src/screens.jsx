@@ -2231,7 +2231,7 @@ export function SettingsIntegrations({ settings, onSave, pending, error, onDismi
                   </div>
                 </form>
                 <p class="mut small">
-                  Needs 1Password's op tool on this Mac, and "Integrate with 1Password CLI" on in 1Password under Settings, Developer. 1Password asks you too, for the list and for the item, and its question covers the whole account. The app lists item names only while you choose, and reads only the item you approved. A pasted secret reference (op://…) works too.
+                  Needs 1Password's op tool on this Mac, and "Integrate with 1Password CLI" on in 1Password under Settings, Developer. 1Password asks you too, for the list, the item and a file, and its question covers the whole account. The app lists item names only while you choose, and reads only the item you approved, a file in it included. A pasted secret reference (op://…) works too.
                 </p>
               </>
             ) : null}

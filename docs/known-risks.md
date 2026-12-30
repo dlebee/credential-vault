@@ -235,7 +235,7 @@ What's left:
   - Any program running as you can turn the integration on, or name another of your accounts, in the app's settings file. That reads nothing: a read needs an item chosen, or a reference typed, in the app's prompt, and your approval, which names the account when it is known.
   - The reference (the names, not the value), or a chosen item's IDs, is an argument of `op`. Every user of this Mac can see it with `ps` while `op` runs.
   - For a pasted reference, the names in the approval are the ones in it. When two items have the same name, 1Password decides which one is meant, or refuses. A chosen item is read by its ID, but two with the same name in vaults with the same name look the same in the approval too.
-  - A chosen item with several secret fields is in the app's memory, whole, until you say which one. The approval names the item, not the field.
+  - A chosen item is in the app's memory, its fields whole, until you say which field or file; only an SSH Key item, chosen for a key, is not. The approval names the item, not the field or the file. Without a question, the field or file the app took is not named anywhere.
   - A reference with IDs instead of names, which names with other characters need, shows those IDs in the approval: it says what is read, but not in words you know.
   - With several 1Password accounts and none set in Settings, a pasted reference is read from the account `op` decides on, and the approval cannot name it. Set the account there, or choose the item in the app, which asks.
 
