@@ -17,23 +17,27 @@ plugins/kevaso-admin/
 
 Over SSH only, as kvoadm itself works: with a key that the [SSH plugin](../ssh/README.md) of the same vault keeps. Without that plugin, or a key in it, the tab says to add them first.
 
-1. Give a control plane's SSH address, `[user@]address[:port]`: an IPv4 address or a name. The user is `root` unless you say otherwise, and has to be root there. Choose the key. A name for the cluster is optional.
+1. Give a control plane's SSH address, `[user@]address[:port]`: an IPv4 address or a name. The user is `root`, or one who may use `sudo` without a password, such as `ubuntu` on many cloud machines. Without one it is who kvoadm logs in as at that address, when `~/.kevaso/clusters/*/cluster.yaml` has it with the same server key, and otherwise `root`. Choose the key. A name for the cluster is optional.
 2. The app gets the machine's server key, without logging in, and asks for one approval that shows it:
 
    > Kevaso Admin logs in once as root@192.0.2.10:22 (server SHA256:…) with the SSH plugin's key work (SHA256:…), and keeps an administrator's sign-in to the cluster there (port 6443) in vault work.
 
+   For another user than root it also says "works there as root with sudo".
+
    **Compare the server key with the one you know.** The app refuses another key than kvoadm has for that address in `~/.kevaso/clusters/*/cluster.yaml`, or than this plugin saw at the last sign-in there. Otherwise nothing but you checks it. In a text that would be too long the key's own fingerprint is left out; the tab shows it.
 3. The app grants the SSH plugin's daemon one signature for exactly this server key, user and key, for 2 minutes, and opens the way to the SSH port for one connection (`core/engine/kevasossh.go`). The private key stays in that daemon.
-4. This plugin's daemon logs in (`guest/kvod/ssh.go`). It runs one fixed script that reads who it is, the cluster's CA, kevasod's unit and the API's addresses. Then it talks to kevasod's own admin socket (`/run/kevaso/admin.sock`) through the same connection, as `kvoadm` commands on the machine do. No certificate is made.
-5. It takes an administrator of the vault's own, `credential-vault-` and ten random characters, invites them and signs in with that invite. The CA is the one read over SSH. The code is good for 2 minutes, stays in the daemon and is in no view, log or error. The SSH connection ends.
+4. This plugin's daemon logs in (`guest/kvod/ssh.go`). It runs one fixed script that reads who it is, the cluster's CA, kevasod's unit and the API's addresses. A user who is not root runs it with `sudo -n`, which never asks for a password.
+5. It has kevasod sign an administrator's certificate, with `kevasod admin sign-user` as kvoadm does, for a new name of the vault's own: `credential-vault-` and ten random characters. The key is made in the daemon's memory and goes nowhere else.
+6. With that certificate it asks the cluster's API for one invite, for the administrator of this vault, and signs in with it. The CA is the one read over SSH. The code is good for 2 minutes, stays in the daemon and is in no view, log or error.
+7. It ends the certificate: `sign-user --replace` for the same name, which in Kevaso ends every certificate of that name before it, and of no other. That makes one more certificate, whose key is dropped at once. Then the SSH connection ends.
 
 The API is reached at the address you gave, on port 6443, when the machine says that this is one of its addresses. When it names only others, the app asks a second time and shows them all. The addresses get a rule only when the sign-in went well. The way to the SSH port never does.
 
-Signing in again to the same cluster uses the same user, as long as they are enabled and in no other group; otherwise a new one is made. No other user is changed, and no certificate is.
+Signing in again to the same cluster uses the same user, as long as they are enabled and in no other group; otherwise a new one is made. No other user is changed, and no certificate of another name is.
+
+**What stays of the certificates.** kevasod signs them for 30 days and has no way to take one back but a newer one. So the last one of each sign-in is valid for 30 days, and nobody has its key. When the first one could not be ended, the tab says so. When the vault locks in between, or the machine goes away, nothing can say so: then the first one is valid for 30 days too, and its key went with the daemon's memory.
 
 **When it fails** the tab says why, the addresses are closed and the grant is gone. When the user was made for this sign-in, they are switched off again, and the tab names them. When the vault locks in between, or the machine goes away, that user can stay: an administrator without a sign-in, and perhaps an invite nobody has seen that ends in 2 minutes. `kvoadm users list` shows them, and `kvoadm users disable NAME` ends them. The user also stays after a sign-out.
-
-sshd must allow `AllowStreamLocalForwarding`, which it does unless somebody switched it off.
 
 The activity has `kevaso.ssh.looked` with the address, `kevaso.ssh.started` with the server key and the key when you approved it, then `kevaso.ssh.done` or `kevaso.ssh.failed`. The SSH plugin's own `ssh login` is there too.
 

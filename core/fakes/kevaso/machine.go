@@ -4,23 +4,31 @@ package kevaso
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 
 	"golang.org/x/crypto/ssh"
 )
 
-const adminSocket = "/run/kevaso/admin.sock"
+// What a machine runs, besides the script.
+const (
+	sudo     = "env LC_ALL=C sudo -n "
+	signUser = "/usr/local/bin/kevasod admin sign-user --wait 20s --name "
+)
 
-// Machine is the control plane's host as SSH shows it: root logs in, a script
-// reads what it is, and kevasod's admin socket can be reached through it.
+var signedNameRE = regexp.MustCompile(`^credential-vault-[a-z0-9]{10}$`)
+
+// Machine is the control plane's host as SSH shows it: root logs in, or a user
+// who has sudo, a script reads what it is, and kevasod signs certificates.
 type Machine struct {
 	ln  net.Listener
 	kev *Server
@@ -35,15 +43,23 @@ type Machine struct {
 
 // MachineState is what a test can change, with Set.
 type MachineState struct {
-	UID  string // 0
+	UID  string // of root, 0
+	Sudo string // of everyone else: "" works, "password", "denied" or "missing"
 	Unit string // of kevasod; empty is no Kevaso
 	API  string // /etc/kevaso/api-server
 	Raw  string // when set, everything the script prints
 	// Allow says who may log in. Nil is everyone.
 	Allow func(user string, key ssh.PublicKey) bool
-	// NoForwarding is an sshd that forwards nothing, and Down a kevasod
-	// that does not run.
-	NoForwarding, Down bool
+	// NoRoot is a machine that lets root log in only to say who to log in as,
+	// Down a kevasod that does not run, and NoReplace one that ends no
+	// certificate.
+	NoRoot, Down, NoReplace bool
+	// When set: what kevasod prints for a certificate, the cluster that signs
+	// it, the name in it, and the request it is for instead of the one given.
+	Signed   string
+	SignWith *Server
+	SignAs   string
+	SignFor  []byte
 	// OnScript is called when the script runs.
 	OnScript func()
 }
@@ -165,16 +181,14 @@ func (m *Machine) serve(c net.Conn) {
 	for ch := range chans {
 		switch ch.ChannelType() {
 		case "session":
-			go m.session(ch)
-		case "direct-streamlocal@openssh.com":
-			go m.forward(ch)
+			go m.session(ch, conn.User())
 		default:
 			_ = ch.Reject(ssh.UnknownChannelType, "no")
 		}
 	}
 }
 
-func (m *Machine) session(nc ssh.NewChannel) {
+func (m *Machine) session(nc ssh.NewChannel, user string) {
 	ch, reqs, err := nc.Accept()
 	if err != nil {
 		return
@@ -187,80 +201,73 @@ func (m *Machine) session(nc ssh.NewChannel) {
 			continue
 		}
 		_ = req.Reply(true, nil)
-		script, _ := io.ReadAll(ch)
+		in, _ := io.ReadAll(ch)
 		m.mu.Lock()
-		m.ran = append(m.ran, cmd.Command)
+		m.ran = append(m.ran, user+": "+cmd.Command)
 		m.mu.Unlock()
-		st := m.state()
+		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{m.exec(ch, user, cmd.Command, in)}))
+		return
+	}
+}
+
+func (m *Machine) exec(ch ssh.Channel, user, command string, in []byte) uint32 {
+	st := m.state()
+	say := func(text string) { _, _ = io.WriteString(ch.Stderr(), text+"\n") }
+	uid := st.UID
+	switch as, ok := strings.CutPrefix(command, sudo); {
+	case user == "root" && st.NoRoot:
+		_, _ = io.WriteString(ch, "Please login as the user \"ubuntu\" rather than the user \"root\".\n")
+		return 142
+	case user == "root":
+	case !ok:
+		uid = "1000"
+	case st.Sudo == "missing":
+		say("env: 'sudo': No such file or directory")
+		return 127
+	case st.Sudo == "password":
+		say("sudo: a password is required")
+		return 1
+	case st.Sudo == "denied":
+		say("Sorry, user " + user + " may not run sudo on home1.")
+		return 1
+	default:
+		command = as
+	}
+	name, isSign := strings.CutPrefix(command, signUser)
+	switch {
+	case command == "sh" && bytes.HasPrefix(in, []byte("echo '== cv uid'\n")):
 		if st.OnScript != nil {
 			st.OnScript()
 		}
-		status := uint32(0)
-		switch {
-		case cmd.Command != "sh" || !bytes.HasPrefix(script, []byte("echo '== cv uid'\n")):
-			status = 127
-		case st.Raw != "":
+		if st.Raw != "" {
 			_, _ = io.WriteString(ch, st.Raw)
-		default:
-			_, _ = fmt.Fprintf(ch, "== cv uid\n%s\n== cv ca\n%s\n== cv unit\n%s\n== cv api\n%s\n== cv end\n", st.UID, m.kev.CA(), st.Unit, st.API)
+			return 0
 		}
-		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
-		return
+		_, _ = fmt.Fprintf(ch, "== cv uid\n%s\n== cv ca\n%s\n== cv unit\n%s\n== cv api\n%s\n== cv end\n", uid, m.kev.CA(), st.Unit, st.API)
+		return 0
+	case isSign:
+		name, replace := strings.CutSuffix(name, " --replace")
+		if uid != "0" || st.Down || replace && st.NoReplace || !signedNameRE.MatchString(name) {
+			say("kevasod: no")
+			return 1
+		}
+		if st.SignFor != nil {
+			in = st.SignFor
+		}
+		by := cmp.Or(st.SignWith, m.kev)
+		cert, err := by.SignUser(cmp.Or(st.SignAs, name), in, replace)
+		if err != nil {
+			say(err.Error())
+			return 1
+		}
+		if st.Signed != "" {
+			_, _ = io.WriteString(ch, st.Signed)
+			return 0
+		}
+		_ = json.NewEncoder(ch).Encode(map[string]string{"certificate": string(cert), "ca": string(m.kev.CA())})
+		return 0
 	}
-}
-
-// oneConn is a listener with one connection.
-type oneConn struct {
-	c    chan net.Conn
-	done chan struct{}
-}
-
-func (l *oneConn) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.c:
-		return c, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	}
-}
-func (l *oneConn) Close() error   { return nil }
-func (l *oneConn) Addr() net.Addr { return &net.UnixAddr{Name: adminSocket, Net: "unix"} }
-
-func (m *Machine) forward(nc ssh.NewChannel) {
-	var to struct {
-		Path, Reserved string
-		Port           uint32
-	}
-	st := m.state()
-	switch {
-	case ssh.Unmarshal(nc.ExtraData(), &to) != nil || to.Path != adminSocket || st.Down:
-		_ = nc.Reject(ssh.ConnectionFailed, "open failed")
-		return
-	case st.NoForwarding || !strings.HasPrefix(st.UID, "0"):
-		_ = nc.Reject(ssh.Prohibited, "open failed")
-		return
-	}
-	ch, reqs, err := nc.Accept()
-	if err != nil {
-		return
-	}
-	go ssh.DiscardRequests(reqs)
-	// HTTP on a pipe: a channel has no deadlines.
-	here, there := net.Pipe()
-	l := &oneConn{c: make(chan net.Conn, 1), done: make(chan struct{})}
-	l.c <- there
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m.kev.mu.Lock()
-		m.kev.requests = append(m.kev.requests, Request{r.Method, r.URL.RequestURI(), "local", r.Header.Clone()})
-		m.kev.mu.Unlock()
-		m.kev.local.ServeHTTP(w, r)
-	})}
-	go func() { _ = srv.Serve(l) }()
-	go func() { _, _ = io.Copy(ch, here); _ = ch.Close() }()
-	_, _ = io.Copy(here, ch)
-	_ = here.Close()
-	close(l.done)
-	_ = srv.Close()
+	return 127
 }
 
 // State is the machine as it is now.

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -242,12 +243,20 @@ func (e *Engine) kevasoSSH(ctx context.Context, vault string, sess *session, run
 			return fmt.Errorf("the machine at %s has another server key (%s) than when you signed in to %s (%s): not signing in. If it was set up again, sign out of %s first", at, seen, c.Name, c.Machine.HostKey, c.Name)
 		}
 	}
-	if err := e.kevasoSSHKnown(host, port, seen); err != nil {
+	known, err := e.kevasoSSHKnown(host, port, seen)
+	if err != nil {
 		return err
+	}
+	if known != "" && !strings.Contains(address, "@") {
+		user = known
+	}
+	asRoot := ""
+	if user != "root" {
+		asRoot = ", works there as root with sudo,"
 	}
 
 	reason := func(fingerprint string) string {
-		return fmt.Sprintf("Kevaso Admin logs in once as %s@%s (server %s) with the SSH plugin's key %s%s, and keeps an administrator's sign-in to the cluster there (port %s) in vault %s.", user, at, seen, key.Name, fingerprint, kevasoAPIPort, vault)
+		return fmt.Sprintf("Kevaso Admin logs in once as %s@%s (server %s) with the SSH plugin's key %s%s%s and keeps an administrator's sign-in to the cluster there (port %s) in vault %s.", user, at, seen, key.Name, fingerprint, cmp.Or(asRoot, ","), kevasoAPIPort, vault)
 	}
 	text := reason(" (" + key.Fingerprint + ")")
 	if utf8.RuneCountInString(text) > biometric.MaxReasonLen {
@@ -340,11 +349,12 @@ func (e *Engine) serverKey(ctx context.Context, id egress.Identity, host string,
 }
 
 // kevasoSSHKnown compares a server's key with the one that kvoadm keeps for
-// the same address in its cluster folders, when it has one.
-func (e *Engine) kevasoSSHKnown(host string, port int, key string) error {
+// the same address in its cluster folders, when it has one. user is the one
+// that kvoadm logs in as there.
+func (e *Engine) kevasoSSHKnown(host string, port int, key string) (user string, err error) {
 	home, err := e.hookupHome()
 	if err != nil {
-		return nil
+		return "", nil
 	}
 	other, folder := "", ""
 	_ = e.inHome(func() error {
@@ -366,11 +376,12 @@ func (e *Engine) kevasoSSHKnown(host string, port int, key string) error {
 			}
 			for _, h := range c.Hosts {
 				for _, a := range h.Addresses {
-					if _, at, p, err := kevasoSSHTarget(a); err != nil || at != host || p != port || h.HostKey == "" {
+					as, at, p, err := kevasoSSHTarget(a)
+					if err != nil || at != host || p != port || h.HostKey == "" {
 						continue
 					}
 					if h.HostKey == key {
-						other = ""
+						other, user = "", as
 						return nil
 					}
 					other, folder = h.HostKey, tildePath(filepath.Dir(file), home)
@@ -380,9 +391,9 @@ func (e *Engine) kevasoSSHKnown(host string, port int, key string) error {
 		return nil
 	})
 	if other != "" {
-		return fmt.Errorf("the machine at %s has another server key (%s) than kvoadm has for it in %s (%s): not signing in", net.JoinHostPort(host, strconv.Itoa(port)), key, folder, other)
+		return "", fmt.Errorf("the machine at %s has another server key (%s) than kvoadm has for it in %s (%s): not signing in", net.JoinHostPort(host, strconv.Itoa(port)), key, folder, other)
 	}
-	return nil
+	return user, nil
 }
 
 // kevasoSSHAddresses is for the daemon's word on where the cluster's API is. The

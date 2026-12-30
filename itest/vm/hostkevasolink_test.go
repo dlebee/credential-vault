@@ -56,12 +56,12 @@ func (k *kevasoCluster) dial(c *engine.Config) {
 }
 
 // signInKevasoAdmin makes a key in the SSH plugin and signs Kevaso Admin in
-// with it, as home.
+// with it, as home. The user there has sudo.
 func signInKevasoAdmin(t *testing.T, h *Harness, vault string) {
 	t.Helper()
 	submitTab(t, h, vault, "ssh", "ssh-make", map[string]string{"ssh-make-name": "work"})
 	h.Approve(1)
-	submitTab(t, h, vault, "kevaso-admin", "kevaso-admin-ssh", map[string]string{"kevaso-admin-ssh-address": kevasoHost, "kevaso-admin-ssh-key": "work", "kevaso-admin-ssh-name": "home"})
+	submitTab(t, h, vault, "kevaso-admin", "kevaso-admin-ssh", map[string]string{"kevaso-admin-ssh-address": "ubuntu@" + kevasoHost, "kevaso-admin-ssh-key": "work", "kevaso-admin-ssh-name": "home"})
 	waitTab(t, h, vault, "kevaso-admin", "Signed in as credential-vault-")
 }
 
@@ -116,8 +116,11 @@ func TestHostKevasoLinkThroughVault(t *testing.T) {
 
 	ctx := context.Background()
 	signInKevasoAdmin(t, h, vault)
-	if l := kev.box.Logins(); len(l) != 1 || !strings.HasPrefix(l[0], "root SHA256:") || kev.box.Open() != 0 {
+	if l := kev.box.Logins(); len(l) != 1 || !strings.HasPrefix(l[0], "ubuntu SHA256:") || kev.box.Open() != 0 {
 		t.Fatalf("logins %v, %d open", l, kev.box.Open())
+	}
+	if c := kev.Certificates(); len(c) != 2 || c[0].Used && !c[0].Ended || c[1].Used && !c[1].Ended {
+		t.Fatalf("certificates %+v", c)
 	}
 	rules, err := h.Engine.Rules(vault)
 	if raw, _ := json.Marshal(rules); err != nil || !strings.Contains(string(raw), kevasoAddr) || strings.Contains(string(raw), kevasoHost+":22") {

@@ -4,9 +4,13 @@ package kvod
 
 import (
 	"bufio"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net"
 	"path/filepath"
 	"slices"
@@ -197,8 +201,13 @@ func TestSSHSignIn(t *testing.T) {
 	if p, _ := l.person(user); p.Disabled || !slices.Equal(p.Groups, []string{adminGroup}) {
 		t.Fatalf("%+v", p)
 	}
-	if ran := l.box.Ran(); !slices.Equal(ran, []string{"sh"}) || l.signed != 1 || len(l.kev.Invites()) != 0 {
+	sign := "root: " + signUser + user
+	if ran := l.box.Ran(); !slices.Equal(ran, []string{"root: sh", sign, sign + " --replace"}) || l.signed != 1 || len(l.kev.Invites()) != 0 {
 		t.Fatalf("ran %q, %d signatures", ran, l.signed)
+	}
+	l.certificatesEnded(1)
+	if st.Left != "" {
+		t.Fatal(st.Left)
 	}
 	l.wait("the end of the SSH connection", func() bool { return l.box.Open() == 0 })
 	// Again: the same user, and the sign-in before ends.
@@ -225,9 +234,117 @@ func TestSSHSignIn(t *testing.T) {
 	if p, _ := l.person("root"); p.Disabled || !slices.Equal(p.Groups, []string{adminGroup}) {
 		t.Fatalf("%+v", p)
 	}
+	l.certificatesEnded(4)
 	// A second name for it is a second sign-in.
 	if why := l.over(func(in *sshLogin) { in.Name = "lab" }); why != "" || len(l.status().Clusters) != 2 {
 		t.Fatalf("%s %+v", why, l.status())
+	}
+}
+
+// certificatesEnded checks that for each of n sign-ins one certificate was used
+// and ended, and that the one which ended it was never used.
+func (l *sshLab) certificatesEnded(n int) {
+	l.t.Helper()
+	open, names := map[string]int{}, map[string]int{}
+	for _, c := range l.kev.Certificates() {
+		names[c.Name]++
+		if !c.Ended {
+			open[c.Name]++
+		}
+		if c.Used && !c.Ended {
+			l.t.Errorf("a certificate of %s that was used is still good", c.Name)
+		}
+	}
+	if len(names) != n || len(open) != n {
+		l.t.Errorf("%d sign-ins, certificates %v, still good %v", n, names, open)
+	}
+	for name, c := range names {
+		if c != 2 || open[name] != 1 || !vaultUserRE.MatchString(name) {
+			l.t.Errorf("%s has %d certificates, %d still good", name, c, open[name])
+		}
+	}
+}
+
+// A user who is not root works through sudo, and nothing asks for a password.
+func TestSSHSudo(t *testing.T) {
+	l := newSSHLab(t)
+	ubuntu := func(in *sshLogin) { in.User = "ubuntu" }
+	for sudo, want := range map[string]string{
+		"password": "ubuntu needs sudo without a password on that machine, or give root@127.0.0.1",
+		"denied":   "ubuntu may not use sudo on that machine: give a user who may, or root@127.0.0.1",
+		"missing":  "there is no sudo on that machine, so ubuntu cannot work as root there: give root@127.0.0.1",
+	} {
+		l.set(func(m *kevaso.MachineState) { m.Sudo = sudo })
+		if why := l.over(ubuntu); why != want {
+			t.Errorf("%s: %q", sudo, why)
+		}
+	}
+	if n := len(l.kev.Certificates()) + len(l.kev.People()); n != 0 {
+		t.Fatalf("%d things left", n)
+	}
+	before := len(l.box.Ran())
+	l.set(func(m *kevaso.MachineState) { m.Sudo = "" })
+	if why := l.over(ubuntu); why != "" {
+		t.Fatal(why)
+	}
+	sign := "ubuntu: " + withSudo + signUser + l.status().Clusters[0].User
+	if ran := l.box.Ran()[before:]; !slices.Equal(ran, []string{"ubuntu: " + withSudo + "sh", sign, sign + " --replace"}) {
+		t.Fatalf("ran %q", ran)
+	}
+	l.certificatesEnded(1)
+}
+
+// What kevasod answers for a certificate is not trusted, and one that could not
+// be ended is told.
+func TestSSHCertificate(t *testing.T) {
+	l := newSSHLab(t)
+	stranger, err := kevaso.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stranger.Close()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	csr, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	for name, says := range map[string]string{"nothing": "\n", "no certificate": "{}", "the CA": `{"certificate":` + strconv.Quote(string(l.kev.CA())) + `}`} {
+		l.set(func(m *kevaso.MachineState) { m.Signed = says })
+		if why := l.over(nil); !strings.Contains(why, "not understood") {
+			t.Errorf("%s: %q", name, why)
+		}
+	}
+	// kevasod may have signed one all the same: it is ended.
+	l.certificatesEnded(3)
+	if ended := slices.DeleteFunc(l.kev.Certificates(), func(c kevaso.Certificate) bool { return !c.Ended }); len(ended) != 3 {
+		t.Errorf("%d of 3 certificates ended", len(ended))
+	}
+	l.set(func(m *kevaso.MachineState) {
+		m.Signed, m.SignFor = "", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})
+	})
+	if why := l.over(nil); !strings.Contains(why, "not understood") {
+		t.Errorf("of another key: %q", why)
+	}
+	l.set(func(m *kevaso.MachineState) { m.SignFor, m.SignWith = nil, stranger })
+	if why := l.over(nil); !strings.Contains(why, "not understood") {
+		t.Errorf("of another cluster: %q", why)
+	}
+	l.set(func(m *kevaso.MachineState) { m.SignWith, m.SignAs = nil, "ann" })
+	if why := l.over(nil); !strings.Contains(why, "not understood") {
+		t.Errorf("of another user: %q", why)
+	}
+	if n := len(l.kev.People()) + len(l.kev.Invites()); n != 0 {
+		t.Fatalf("%d things left", n)
+	}
+	l.set(func(m *kevaso.MachineState) { m.SignAs, m.NoReplace = "", true })
+	if why := l.over(nil); why != "" {
+		t.Fatal(why)
+	}
+	st := l.status()
+	if !strings.HasPrefix(st.Left, "In home a certificate of "+st.Clusters[0].User+" could not be ended. It is good until ") || !strings.HasSuffix(st.Left, "but its key is gone, so nobody can use it.") {
+		t.Fatalf("%q", st.Left)
+	}
+	// The next sign-in says nothing of it.
+	l.set(func(m *kevaso.MachineState) { m.NoReplace = false })
+	if why := l.over(nil); why != "" || l.status().Left != "" {
+		t.Fatal(why, l.status().Left)
 	}
 }
 
@@ -244,14 +361,14 @@ func TestSSHRefusals(t *testing.T) {
 	}{
 		"another server key":    {in: func(in *sshLogin) { in.HostKey = stranger.PublicKey().Marshal() }, why: "now has another server key than the one you approved"},
 		"nobody there":          {in: func(in *sshLogin) { in.Port = 1 }, why: "could not be reached"},
-		"the key is not let in": {set: func(m *kevaso.MachineState) { m.Allow = func(string, ssh.PublicKey) bool { return false } }, why: "does not let that SSH key in as root"},
+		"the key is not let in": {set: func(m *kevaso.MachineState) { m.Allow = func(string, ssh.PublicKey) bool { return false } }, why: "does not let that SSH key in as root. If you normally log in there as another user, give that one, for example ubuntu@127.0.0.1"},
+		"root is sent away":     {set: func(m *kevaso.MachineState) { m.NoRoot = true }, why: "does not run commands for root. If you normally log in there as another user, give that one, for example ubuntu@127.0.0.1"},
 		"no signature":          {refuse: "nobody approved this login", why: "the SSH key could not be used: nobody approved this login"},
-		"not root":              {set: func(m *kevaso.MachineState) { m.UID = "1000" }, why: "is not root on that machine"},
+		"not root":              {set: func(m *kevaso.MachineState) { m.UID = "1000" }, why: "does not become root on that machine"},
 		"no Kevaso":             {set: func(m *kevaso.MachineState) { m.Unit = "" }, why: "no Kevaso control plane on that machine"},
 		"a worker":              {set: func(m *kevaso.MachineState) { m.Unit = kevaso.Unit("worker --name w --server https://192.0.2.1:6443") }, why: "is a worker"},
 		"only data":             {set: func(m *kevaso.MachineState) { m.Unit = strings.Replace(unit, "--cluster", "--state-only --cluster", 1) }, why: "has no API"},
 		"kevasod is down":       {set: func(m *kevaso.MachineState) { m.Down = true }, why: "is kevasod running?"},
-		"no forwarding":         {set: func(m *kevaso.MachineState) { m.NoForwarding = true }, why: "AllowStreamLocalForwarding"},
 		"far too much":          {set: func(m *kevaso.MachineState) { m.Raw = strings.Repeat("x\n", maxFacts) }, why: "not understood"},
 		"half an answer":        {set: func(m *kevaso.MachineState) { m.Raw = "== cv uid\n0\n== cv ca\n" }, why: "not understood"},
 		"two answers":           {set: func(m *kevaso.MachineState) { m.API = "x\n== cv uid\n0" }, why: "not understood"},
@@ -277,7 +394,7 @@ func TestSSHRefusals(t *testing.T) {
 		t.Error(why)
 	}
 	l.why = ""
-	if n := len(l.kev.People()) + len(l.kev.Invites()) + l.kev.Sessions() + len(l.status().Clusters); n != 0 {
+	if n := len(l.kev.Certificates()) + len(l.kev.People()) + len(l.kev.Invites()) + l.kev.Sessions() + len(l.status().Clusters); n != 0 {
 		t.Fatalf("%d things left: %+v", n, l.kev.People())
 	}
 	for _, bad := range []func(*sshLogin){func(in *sshLogin) { in.ID = "" }, func(in *sshLogin) { in.Name = "../x" }, func(in *sshLogin) { in.HostKey = nil }, func(in *sshLogin) { in.Key = []byte("x") }, func(in *sshLogin) { in.Port = 0 }} {
@@ -310,6 +427,7 @@ func TestSSHLeftovers(t *testing.T) {
 			t.Fatal("the invite code is in the error")
 		}
 	}
+	l.certificatesEnded(1)
 	// One that is signed in keeps its sign-in.
 	l.kev.BreakLogins(false)
 	if why := l.over(nil); why != "" {
@@ -320,6 +438,7 @@ func TestSSHLeftovers(t *testing.T) {
 	if why := l.over(nil); !strings.Contains(why, "perhaps an invite for "+user) {
 		t.Fatal(why)
 	}
+	l.certificatesEnded(3)
 	if p, _ := l.person(user); p.Disabled || l.kev.Sessions() != 1 || len(l.status().Clusters) != 1 {
 		t.Fatalf("%+v, %d sessions", p, l.kev.Sessions())
 	}

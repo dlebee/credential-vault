@@ -14,8 +14,9 @@ import (
 	"github.com/dlebee/credential-vault/core/fakes/sshd"
 )
 
-// The login, the script and the way to the admin socket with the real sshd,
-// which runs as this user: that is as far as a user who is not root gets.
+// The login and a command with the real sshd, which runs as this user: that is
+// as far as a user without sudo gets. The real sudo says no, or on a build
+// machine yes.
 func TestSSHWithOpenSSH(t *testing.T) {
 	srv, err := sshd.Start()
 	if errors.Is(err, sshd.ErrMissing) {
@@ -44,7 +45,7 @@ func TestSSHWithOpenSSH(t *testing.T) {
 		in.Host, in.Port, in.User, in.HostKey = "127.0.0.1", srv.Port, me.Username, host.Marshal()
 	}
 	// The test's SSH plugin has checked the server's signature.
-	if why := l.over(to); !strings.Contains(why, "is not root on that machine") || l.signed != 1 {
+	if why := l.over(to); why != me.Username+" needs sudo without a password on that machine, or give root@127.0.0.1" && !strings.Contains(why, "no Kevaso control plane on that machine") || l.signed != 1 {
 		t.Fatalf("%q, %d signatures", why, l.signed)
 	}
 	in := sshLogin{ID: "x"}
@@ -54,8 +55,8 @@ func TestSSHWithOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if err := newLocalAdmin(c).do(context.Background(), "GET", "/admin/users", nil, &struct{}{}); err == nil || !strings.Contains(err.Error(), "is kevasod running?") {
-		t.Fatalf("a socket that is not there: %v", err)
+	if out, _, err := runThere(context.Background(), c, "sh", factsScript); err != nil || !strings.HasPrefix(out, "== cv uid\n"+me.Uid+"\n") {
+		t.Fatalf("%q %v", out, err)
 	}
 	if err := srv.Authorize(); err != nil {
 		t.Fatal(err)

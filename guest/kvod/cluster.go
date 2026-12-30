@@ -236,6 +236,7 @@ type target struct {
 	Servers     []string `json:"servers"`
 	fingerprint string
 	user        string // who it must be; empty is anyone
+	ca          string // PEM, once the cluster has shown it
 	machine     *machine
 }
 

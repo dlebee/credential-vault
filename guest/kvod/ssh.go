@@ -4,7 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
@@ -14,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,29 +31,40 @@ import (
 
 // Kevaso Admin's sign-in. The person gives a control plane's SSH address and
 // approves it in the app (core/engine/kevasossh.go), which grants the SSH
-// plugin's daemon one signature for that login. This daemon logs in with it,
-// reads the cluster's CA, and through kevasod's own admin socket makes a user
-// for this vault and an invite, which it uses at once like any other. No key,
-// certificate or code of it is ever kept or shown.
+// plugin's daemon one signature for that login. This daemon logs in with it, as
+// root or as a user who may use sudo without a password, reads the cluster's
+// CA, and has kevasod sign a certificate for a user of the vault's own, as
+// kvoadm does. With that it makes one invite, which it uses at once like any
+// other, and then ends the certificate. No key, certificate or code of it is
+// ever kept or shown.
 
 const (
 	sshPlugin = "ssh"
 	callLogin = "v1/login" // {id, server, session, signature, data}: {format, blob}
 
-	// adminSocket is where root of a control plane administers its cluster.
-	adminSocket = "/run/kevaso/admin.sock"
+	// kevasodPath is where kvoadm installs kevasod, and signUser what root runs
+	// for a certificate. A name of vaultUserRE follows.
+	kevasodPath = "/usr/local/bin/kevasod"
+	signUser    = kevasodPath + " admin sign-user --wait 20s --name "
+	// withSudo goes before a command of a user who is not root. It never asks
+	// for a password.
+	withSudo = "env LC_ALL=C sudo -n "
 	// madePrefix begins the names of the users made for vaults.
 	madePrefix = "credential-vault-"
 
 	sshFor    = 45 * time.Second // to log in and look around
 	addressIn = 3 * time.Minute  // for the approval of another address
+	signFor   = 45 * time.Second // to have a certificate signed or ended
 	maxFacts  = 256 << 10
 	maxKex    = 256 << 10
 	apiPort   = "6443"
 )
 
-// factsScript says what the machine is. It is the only thing that is run there,
-// and it takes no arguments.
+// vaultUserRE is a user made for a vault.
+var vaultUserRE = regexp.MustCompile(`^` + madePrefix + `[a-z0-9]{10}$`)
+
+// factsScript says what the machine is. It takes no arguments, and besides it
+// only signUser is run there.
 const factsScript = `echo '== cv uid'
 id -u
 echo '== cv ca'
@@ -82,6 +99,14 @@ type machine struct {
 	HostKey string `json:"hostKey"` // SHA256:…
 }
 
+// leave remembers what a sign-in that went well left in the cluster, for the
+// tab.
+func (d *daemon) leave(text string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.left = text
+}
+
 // signInOverSSH is from the app only, after the approval.
 func (d *daemon) signInOverSSH(ctx context.Context, l sshLogin) error {
 	if !d.Admin || d.integration == "" || l.ID == "" || l.Host == "" || l.Port < 1 || l.Port > 65535 || l.User == "" || l.Name != "" && !nameRE.MatchString(l.Name) {
@@ -96,6 +121,7 @@ func (d *daemon) signInOverSSH(ctx context.Context, l sshLogin) error {
 		return errors.New("this sign-in cannot be made")
 	}
 	if !d.start(ctx, "signInDone", func() {
+		d.leave("")
 		err := d.overSSH(ctx, l, host, key)
 		d.mu.Lock()
 		d.fault, d.linked = "", l.ID
@@ -117,7 +143,7 @@ func (d *daemon) overSSH(ctx context.Context, l sshLogin, host, key ssh.PublicKe
 		return err
 	}
 	defer c.Close()
-	f, err := readFacts(look, c)
+	f, err := readFacts(look, c, l)
 	if err != nil {
 		return err
 	}
@@ -132,13 +158,26 @@ func (d *daemon) overSSH(ctx context.Context, l sshLogin, host, key ssh.PublicKe
 	if full {
 		return fmt.Errorf("a vault holds at most %d clusters", maxClusters)
 	}
-	root := newLocalAdmin(c)
-	defer root.close()
-	existed := false
-	if t.user, existed, err = d.vaultUser(look, root, t.Name); err != nil {
+	// Nobody has this name: it is made here, for this one sign-in.
+	made := madePrefix + strings.ToLower(rand.Text()[:10])
+	if err := d.askAddresses(ctx, l.ID, t); err != nil {
 		return err
 	}
-	if err := d.askAddresses(ctx, l.ID, t); err != nil {
+	// Without the API there is no use for a certificate.
+	if t.ca, err = fetchCA(ctx, t, d.proxy); err != nil {
+		return err
+	}
+	root, err := d.adminFor(ctx, c, l.User, made, t)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if root.end() != nil && root.end() != nil {
+			d.leave("In " + t.Name + " a certificate of " + made + " could not be ended. It is good until " + root.until.UTC().Format("2006-01-02 15:04 MST") + ", but its key is gone, so nobody can use it.")
+		}
+	}()
+	existed := false
+	if t.user, existed, err = d.vaultUser(ctx, root, t.Name, made); err != nil {
 		return err
 	}
 	invited := false
@@ -218,6 +257,9 @@ func (d *daemon) logIn(ctx context.Context, l sshLogin, host, key ssh.PublicKey)
 			return nil, fmt.Errorf("the SSH key could not be used: %w", signer.err)
 		case ctx.Err() != nil || !seen:
 			return nil, errors.New("the machine at " + at + " did not answer as an SSH server with that key")
+		}
+		if l.User == rootUser {
+			return nil, errors.New("the machine at " + at + " does not let that SSH key in as root. " + tryYourUser(l))
 		}
 		return nil, errors.New("the machine at " + at + " does not let that SSH key in as " + l.User)
 	}
@@ -378,21 +420,58 @@ func (l *limited) Write(b []byte) (int, error) {
 	return l.Buffer.Write(b)
 }
 
-func readFacts(ctx context.Context, c *ssh.Client) (facts, error) {
-	odd := errors.New("the machine's answer was not understood")
+const rootUser = "root"
+
+func tryYourUser(l sshLogin) string {
+	return "If you normally log in there as another user, give that one, for example ubuntu@" + l.Host
+}
+
+// asRoot is a constant command as root of the machine.
+func asRoot(user, command string) string {
+	if user == rootUser {
+		return command
+	}
+	return withSudo + command
+}
+
+// runThere runs one command. What it prints is only what the machine says.
+func runThere(ctx context.Context, c *ssh.Client, command, stdin string) (out, errs string, err error) {
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	s, err := c.NewSession()
 	if err != nil {
-		return nil, odd
+		return "", "", err
 	}
 	defer s.Close()
-	out := &limited{max: maxFacts}
-	s.Stdin, s.Stdout = strings.NewReader(factsScript), out
-	if err := s.Run("sh"); err != nil {
-		return nil, odd
+	o, e := &limited{max: maxFacts}, &limited{max: maxFacts}
+	s.Stdin, s.Stdout, s.Stderr = strings.NewReader(stdin), o, e
+	err = s.Run(command)
+	return o.String(), e.String(), err
+}
+
+func readFacts(ctx context.Context, c *ssh.Client, l sshLogin) (facts, error) {
+	out, errs, err := runThere(ctx, c, asRoot(l.User, "sh"), factsScript)
+	var exit *ssh.ExitError
+	if !errors.As(err, &exit) {
+		if err != nil {
+			return nil, errors.New("the machine's answer was not understood")
+		}
+		return parseFacts(out)
 	}
-	return parseFacts(out.String())
+	switch says := strings.ToLower(errs); {
+	case strings.Contains(out, "== cv "):
+		return nil, errors.New("the machine's answer was not understood")
+	case l.User == rootUser:
+		// As cloud images do, which only say who to log in as.
+		return nil, errors.New("that machine does not run commands for root. " + tryYourUser(l))
+	case exit.ExitStatus() == 127:
+		return nil, errors.New("there is no sudo on that machine, so " + l.User + " cannot work as root there: give root@" + l.Host)
+	case strings.Contains(says, "password is required"), strings.Contains(says, "terminal is required"), strings.Contains(says, "authentication is required"):
+		return nil, errors.New(l.User + " needs sudo without a password on that machine, or give root@" + l.Host)
+	case strings.Contains(says, "sudoers"), strings.Contains(says, "not allowed"), strings.Contains(says, "may not run"):
+		return nil, errors.New(l.User + " may not use sudo on that machine: give a user who may, or root@" + l.Host)
+	}
+	return nil, errors.New("sudo did not work for " + l.User + " on that machine: give root@" + l.Host)
 }
 
 func parseFacts(out string) (facts, error) {
@@ -423,7 +502,7 @@ func parseFacts(out string) (facts, error) {
 func (f facts) target(l sshLogin) (target, error) {
 	var t target
 	if strings.TrimSpace(f["uid"]) != "0" {
-		return t, errors.New(l.User + " is not root on that machine: Kevaso lets only root in there. Give root@" + l.Host)
+		return t, errors.New(l.User + " does not become root on that machine, which Kevaso needs: give root@" + l.Host)
 	}
 	var args []string
 	for line := range strings.Lines(f["unit"]) {
@@ -536,42 +615,102 @@ func (d *daemon) addressesOpen(id, why string) error {
 	return nil
 }
 
-// localAdmin speaks to kevasod's admin socket as root of the machine.
-type localAdmin struct {
-	hc *http.Client
-	tr *http.Transport
+// briefAdmin is an administrator for the time of one sign-in. The key of its
+// certificate is in memory here and nowhere else.
+type briefAdmin struct {
+	hc    *http.Client
+	up    *upstream
+	until time.Time
+	// replace has a certificate signed that ends those before it of the same
+	// name.
+	replace func() error
 }
 
-func newLocalAdmin(c *ssh.Client) *localAdmin {
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return c.DialContext(ctx, "unix", adminSocket)
-	}}
-	return &localAdmin{&http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, tr}
+// adminFor has kevasod sign a certificate for made, a name that nobody has. The
+// key never crosses SSH, and only the approved cluster is asked with it.
+func (d *daemon) adminFor(ctx context.Context, c *ssh.Client, user, made string, t target) (*briefAdmin, error) {
+	odd := errors.New("the control plane's answer was not understood")
+	if !vaultUserRE.MatchString(made) {
+		return nil, odd
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM([]byte(t.ca))
+	sign := func(flags string) (tls.Certificate, *x509.Certificate, error) {
+		var none tls.Certificate
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), signFor)
+		defer cancel()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return none, nil, err
+		}
+		csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: made}}, key)
+		if err != nil {
+			return none, nil, err
+		}
+		out, _, err := runThere(ctx, c, asRoot(user, signUser+made+flags), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})))
+		if err != nil {
+			return none, nil, errors.New("the control plane on that machine did not take the sign-in: is kevasod running?")
+		}
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		var got struct{ Certificate, CA string }
+		if json.Unmarshal([]byte(lines[len(lines)-1]), &got) != nil {
+			return none, nil, odd
+		}
+		block, _ := pem.Decode([]byte(got.Certificate))
+		if block == nil {
+			return none, nil, odd
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !key.PublicKey.Equal(cert.PublicKey) {
+			return none, nil, odd
+		}
+		if _, err := cert.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil || cert.Subject.CommonName != "user:"+made {
+			return none, nil, odd
+		}
+		return tls.Certificate{Certificate: [][]byte{block.Bytes}, PrivateKey: key, Leaf: cert}, cert, nil
+	}
+	cert, leaf, err := sign("")
+	if err != nil {
+		if errors.Is(err, odd) { // there may be one all the same
+			_, _, _ = sign(" --replace")
+		}
+		return nil, err
+	}
+	cfg := func() *tls.Config { return &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cert}} }
+	up := &upstream{servers: t.Servers, h2: transport(cfg(), d.proxy, true), h1: transport(cfg(), d.proxy, false)}
+	return &briefAdmin{
+		hc:    &http.Client{Transport: up, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		up:    up,
+		until: leaf.NotAfter,
+		// The key of the new one is dropped here, so nobody has a certificate of
+		// this name that is good.
+		replace: func() error { _, _, err := sign(" --replace"); return err },
+	}, nil
 }
 
-func (a *localAdmin) close() { a.tr.CloseIdleConnections() }
+// end ends the certificate in the cluster.
+func (a *briefAdmin) end() error {
+	a.up.close()
+	return a.replace()
+}
 
-func (a *localAdmin) do(ctx context.Context, method, path string, in, out any) error {
+func (a *briefAdmin) do(ctx context.Context, method, path string, in, out any) error {
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://kevasod"+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.hc.Do(req)
-	var refused *ssh.OpenChannelError
-	switch {
-	case errors.As(err, &refused) && refused.Reason == ssh.Prohibited:
-		return errors.New("that machine's SSH server does not allow forwarding to a socket, which this sign-in needs: see AllowStreamLocalForwarding and DisableForwarding in its sshd_config")
-	case err != nil:
-		return errors.New("the control plane does not answer on that machine: is kevasod running?")
+	if err != nil {
+		return errUnreachable
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("the control plane on that machine refused (%d)", resp.StatusCode)
+		return fmt.Errorf("the cluster refused the administrator made for this sign-in (%d)", resp.StatusCode)
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, maxReply)).Decode(out) != nil {
 		return errors.New("the control plane's answer was not understood")
@@ -580,8 +719,8 @@ func (a *localAdmin) do(ctx context.Context, method, path string, in, out any) e
 }
 
 // vaultUser is the name to sign in as: the one made for this vault before, if
-// that is still as it was made, or else a new one. Nobody else's is touched.
-func (d *daemon) vaultUser(ctx context.Context, root *localAdmin, cluster string) (name string, existed bool, err error) {
+// that is still as it was made, or else made. Nobody else's is touched.
+func (d *daemon) vaultUser(ctx context.Context, root *briefAdmin, cluster, made string) (name string, existed bool, err error) {
 	var users struct {
 		Items []struct {
 			Name     string   `json:"name"`
@@ -600,16 +739,15 @@ func (d *daemon) vaultUser(ctx context.Context, root *localAdmin, cluster string
 			}
 		}
 	}
-	name = madePrefix + strings.ToLower(rand.Text()[:10])
 	for _, u := range users.Items {
-		if u.Name == name {
+		if u.Name == made {
 			return "", false, errors.New("that user is there already: try again")
 		}
 	}
-	return name, false, nil
+	return made, false, nil
 }
 
-func (a *localAdmin) invite(ctx context.Context, t target) (string, error) {
+func (a *briefAdmin) invite(ctx context.Context, t target) (string, error) {
 	var out struct {
 		User string `json:"user"`
 		Code string `json:"code"`
@@ -624,7 +762,7 @@ func (a *localAdmin) invite(ctx context.Context, t target) (string, error) {
 	return out.Code, nil
 }
 
-func (a *localAdmin) disable(user string) error {
+func (a *briefAdmin) disable(user string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return a.do(ctx, http.MethodPost, "/admin/users/"+user+"/disable", nil, &struct{}{})

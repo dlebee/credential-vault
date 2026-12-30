@@ -269,7 +269,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	}
 	entries := ""
 	for _, r := range h.kev.Requests() {
-		if r.Method != "GET" && strings.HasPrefix(r.Path, "/admin/") && r.Proto != "local" {
+		if r.Method != "GET" && strings.HasPrefix(r.Path, "/admin/") && r.Cert == "" {
 			entries += r.Path + " "
 		}
 	}

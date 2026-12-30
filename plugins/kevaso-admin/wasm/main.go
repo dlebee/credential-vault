@@ -51,6 +51,7 @@ type status struct {
 	Clusters []cluster `json:"clusters"`
 	Busy     bool      `json:"busy"`
 	Error    string    `json:"error"`
+	Left     string    `json:"left"`
 }
 
 type cluster struct {
@@ -337,6 +338,9 @@ func view() tree {
 	if note := string(pdk.GetVar(varNote)); note != "" {
 		stack = append(stack, line("warning", note))
 	}
+	if st.Left != "" && !st.Busy {
+		stack = append(stack, line("warning", st.Left))
+	}
 	if st.Busy {
 		stack = append(stack, tree{"progress": tree{"value": 0, "label": progress()}})
 	}
@@ -449,7 +453,7 @@ func signIns(cancel bool) tree {
 			tree{"field": tree{"id": addressID, "kind": "text", "label": "Control plane", "placeholder": "root@192.0.2.10:22"}},
 			tree{"select": tree{"id": keyID, "label": "SSH key", "value": keys[0].Name, "options": options}},
 			tree{"field": tree{"id": nameID, "kind": "text", "label": "Name (optional)", "placeholder": "the cluster's own"}},
-			muted("The approval shows the machine's server key: compare it with the one you know. In the cluster, this vault gets an administrator of its own, named credential-vault-…"),
+			muted("The approval shows the machine's server key: compare it with the one you know. The user is root, or one who may use sudo without a password. In the cluster, this vault gets an administrator of its own, named credential-vault-…"),
 		},
 	}
 	if cancel {

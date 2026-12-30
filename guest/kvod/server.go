@@ -57,6 +57,7 @@ type daemon struct {
 	until    time.Time
 	busy     bool
 	fault    string // how the last sign-in failed
+	left     string // Kevaso Admin: what the last sign-in left in the cluster
 	checked  time.Time
 	linked   string            // the ID of the last sign-in the app started that is over
 	grants   map[string]*grant // Kevaso Admin: invites the app granted
@@ -419,6 +420,7 @@ type status struct {
 	Clusters []clusterStatus `json:"clusters"`
 	Busy     bool            `json:"busy,omitempty"`
 	Error    string          `json:"error,omitempty"` // of the last sign-in
+	Left     string          `json:"left,omitempty"`  // what that left in the cluster
 	Link     string          `json:"link,omitempty"`  // the last sign-in the app started that is over
 }
 
@@ -450,7 +452,7 @@ func (d *daemon) status() status {
 	slices.SortFunc(st.Clusters, func(a, b clusterStatus) int { return strings.Compare(a.Name, b.Name) })
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	st.Busy, st.Error, st.Link = d.busy, d.fault, d.linked
+	st.Busy, st.Error, st.Left, st.Link = d.busy, d.fault, d.left, d.linked
 	return st
 }
 

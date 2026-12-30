@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ import (
 	"github.com/dlebee/credential-vault/core/vaults"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
+
+var signUserRE = regexp.MustCompile(`^root: /usr/local/bin/kevasod admin sign-user --wait 20s --name credential-vault-[a-z0-9]{10}( --replace)?$`)
 
 // Kevaso Admin signs in with a control plane's SSH address and a key that the
 // SSH plugin of the same vault has, after one approval.
@@ -254,10 +257,12 @@ func TestSignInOverSSH(t *testing.T) {
 	}
 	waitUntil(t, func() bool { return h.box.Open() == 0 })
 	logins := h.box.Logins()
-	if ran := h.box.Ran(); slices.ContainsFunc(ran, func(c string) bool { return c != "sh" }) || !strings.HasPrefix(logins[len(logins)-1], "root SHA256:") {
+	if ran := h.box.Ran(); slices.ContainsFunc(ran, func(c string) bool { return c != "root: sh" && !signUserRE.MatchString(c) }) || !strings.HasPrefix(logins[len(logins)-1], "root SHA256:") {
 		t.Fatalf("%v %v", ran, logins)
 	}
-	// Again: the same user.
+	// Again, the same user in the cluster. kvoadm logs in as ubuntu there, so
+	// that is who an address alone means. The approval says what they become.
+	must(os.WriteFile(filepath.Join(folder, "cluster.yaml"), []byte("hosts:\n  home1:\n    addresses: [\"ubuntu@"+clusterHost+":22\"]\n    hostKey: "+ssh.FingerprintSHA256(h.box.HostKey())+"\n"), 0o600))
 	people := len(h.kev.People())
 	h.approve(1)
 	try()
@@ -265,6 +270,27 @@ func TestSignInOverSSH(t *testing.T) {
 	if v := view(); len(h.kev.People()) != people || h.kev.Sessions() != 1 || strings.Contains(v, `"level":"error"`) {
 		t.Fatalf("%+v, %d sessions, %s", h.kev.People(), h.kev.Sessions(), v)
 	}
+	want = "Kevaso Admin logs in once as ubuntu@" + sshAddr + " (server " + ssh.FingerprintSHA256(h.box.HostKey()) + ") with the SSH plugin's key work (" + key + "), works there as root with sudo, and keeps an administrator's sign-in to the cluster there (port 6443) in vault prod."
+	if long := strings.Replace(want, " ("+key+")", "", 1); reason() != want && reason() != long {
+		t.Fatalf("the approval:\n%s\n%s", reason(), want)
+	}
+	if logins := h.box.Logins(); !strings.HasPrefix(logins[len(logins)-1], "ubuntu SHA256:") {
+		t.Fatal(logins)
+	}
+	for _, c := range h.kev.Certificates() {
+		if c.Used && !c.Ended {
+			t.Fatalf("a certificate of %s is still good", c.Name)
+		}
+	}
+	// Whom the person names is who it is, and the tab says what a sign-in left.
+	h.box.Set(func(m *kevaso.MachineState) { m.NoReplace = true })
+	h.approve(1)
+	h.over("prod", "root@"+clusterHost, "work", "home")
+	idle()
+	if v := view(); !strings.Contains(reason(), " as root@") || !strings.Contains(v, "could not be ended. It is good until") {
+		t.Fatalf("%s: %s", reason(), v)
+	}
+	h.box.Set(func(m *kevaso.MachineState) { m.NoReplace = false })
 
 	// The machine changes its key later: refused before anything is asked.
 	must(os.RemoveAll(folder))

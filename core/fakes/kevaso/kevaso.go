@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -42,12 +43,11 @@ type Server struct {
 	// before the first request.
 	Hook func(w http.ResponseWriter, r *http.Request) bool
 
-	ca  []byte // PEM
-	tls tls.Certificate
-	ln  net.Listener
-	srv *http.Server
-	// local answers on the admin socket of its machine (Machine).
-	local *http.ServeMux
+	ca    []byte // PEM
+	caKey *ecdsa.PrivateKey
+	tls   tls.Certificate
+	ln    net.Listener
+	srv   *http.Server
 
 	mu       sync.Mutex
 	invites  map[string]person
@@ -60,11 +60,19 @@ type Server struct {
 	requests []Request
 	watches  int
 	broken   bool
+	certs    map[string]*Certificate // by serial
+}
+
+// Certificate is one that SignUser made.
+type Certificate struct {
+	Name        string
+	Used, Ended bool
 }
 
 // Request is one the server got.
 type Request struct {
 	Method, Path, Proto string
+	Cert                string // the user of the client certificate, if any
 	Header              http.Header
 }
 
@@ -113,8 +121,8 @@ func Start(hosts ...string) (*Server, error) {
 
 // State is a cluster at one moment: its certificate and who is signed in.
 type State struct {
-	CA, Cert, Key []byte
-	SignIns       []SignIn
+	CA, CAKey, Cert, Key []byte
+	SignIns              []SignIn
 }
 
 // SignIn is one person's, with an access token when there is one.
@@ -130,9 +138,13 @@ func (s *Server) State() (State, error) {
 	if err != nil {
 		return State{}, err
 	}
+	caKey, err := x509.MarshalPKCS8PrivateKey(s.caKey)
+	if err != nil {
+		return State{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := State{CA: s.ca, Cert: s.tls.Certificate[0], Key: key}
+	st := State{CA: s.ca, CAKey: caKey, Cert: s.tls.Certificate[0], Key: key}
 	for refresh, ses := range s.sessions {
 		if ses.ended {
 			continue
@@ -154,7 +166,12 @@ func Resume(st State) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	caKey, err := x509.ParsePKCS8PrivateKey(st.CAKey)
+	if err != nil {
+		return nil, err
+	}
 	s := newServer()
+	s.caKey, _ = caKey.(*ecdsa.PrivateKey)
 	s.ca, s.tls = st.CA, tls.Certificate{Certificate: [][]byte{st.Cert}, PrivateKey: key}
 	for _, in := range st.SignIns {
 		ses := &session{person: person{in.Name, in.Admin}}
@@ -167,7 +184,7 @@ func Resume(st State) (*Server, error) {
 }
 
 func newServer() *Server {
-	return &Server{invites: map[string]person{}, people: map[string]*Person{}, bindings: map[string]Binding{}, codes: map[string]grant{}, sessions: map[string]*session{}, access: map[string]access{}, ttl: 15 * time.Minute}
+	return &Server{invites: map[string]person{}, people: map[string]*Person{}, bindings: map[string]Binding{}, codes: map[string]grant{}, sessions: map[string]*session{}, access: map[string]access{}, certs: map[string]*Certificate{}, ttl: 15 * time.Minute}
 }
 
 func (s *Server) serve() error {
@@ -197,11 +214,7 @@ func (s *Server) serve() error {
 	mux.HandleFunc("POST /renew", s.signedIn(func(w http.ResponseWriter, _ *http.Request, _ person) {
 		reply(w, http.StatusOK, map[string]string{"certificate": "a certificate"})
 	}))
-	s.local = http.NewServeMux()
-	admins := func(pattern string, h http.HandlerFunc) {
-		mux.HandleFunc(pattern, s.admins(h))
-		s.local.HandleFunc(pattern, h)
-	}
+	admins := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, s.admins(h)) }
 	admins("GET /admin/users", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"items": s.users()})
 	})
@@ -233,10 +246,12 @@ func (s *Server) serve() error {
 		reply(w, http.StatusOK, map[string]any{"user": req.User, "code": s.Invite(req.User, slices.Contains(req.Groups, adminGroup)), "expires": time.Now().Add(ttl), "caFingerprint": s.Fingerprint()})
 	})
 	mux.HandleFunc("/apis/", s.signedIn(s.apis))
-	s.srv = &http.Server{ErrorLog: log.New(io.Discard, "", 0), TLSConfig: &tls.Config{Certificates: []tls.Certificate{s.tls}, MinVersion: tls.VersionTLS13},
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(s.ca)
+	s.srv = &http.Server{ErrorLog: log.New(io.Discard, "", 0), TLSConfig: &tls.Config{Certificates: []tls.Certificate{s.tls}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool, MinVersion: tls.VersionTLS13},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
-			s.requests = append(s.requests, Request{r.Method, r.URL.RequestURI(), r.Proto, r.Header.Clone()})
+			s.requests = append(s.requests, Request{r.Method, r.URL.RequestURI(), r.Proto, certUser(r), r.Header.Clone()})
 			s.mu.Unlock()
 			mux.ServeHTTP(w, r)
 		})}
@@ -566,13 +581,86 @@ func (s *Server) signedIn(next func(http.ResponseWriter, *http.Request, person))
 
 // admins lets only administrators in.
 func (s *Server) admins(next http.HandlerFunc) http.HandlerFunc {
-	return s.signedIn(func(w http.ResponseWriter, r *http.Request, p person) {
+	token := s.signedIn(func(w http.ResponseWriter, r *http.Request, p person) {
 		if !p.admin {
 			reply(w, http.StatusForbidden, map[string]any{"code": 403, "reason": "Forbidden", "message": "only a cluster-admin may do that"})
 			return
 		}
 		next(w, r)
 	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		if certUser(r) == "" {
+			token(w, r)
+			return
+		}
+		s.mu.Lock()
+		c := s.certs[r.TLS.PeerCertificates[0].SerialNumber.String()]
+		ok := c != nil && !c.Ended
+		if ok {
+			c.Used = true
+		}
+		s.mu.Unlock()
+		if !ok {
+			reply(w, http.StatusUnauthorized, map[string]any{"code": 401, "reason": "UserCertReplaced", "message": "no longer accepted"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func certUser(r *http.Request) string {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return ""
+	}
+	return strings.TrimPrefix(r.TLS.PeerCertificates[0].Subject.CommonName, "user:")
+}
+
+// SignUser is kevasod admin sign-user: an administrator's certificate for the
+// key of a request. With replace the earlier ones of that name end.
+func (s *Server) SignUser(name string, csrPEM []byte, replace bool) ([]byte, error) {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return nil, errors.New("not a request")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, err
+	}
+	caBlock, _ := pem.Decode(s.ca)
+	ca, err := x509.ParseCertificate(caBlock.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "user:" + name},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(30 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, ca, csr.PublicKey, s.caKey)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.certs {
+		c.Ended = c.Ended || replace && c.Name == name
+	}
+	s.certs[serial.String()] = &Certificate{Name: name}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
+}
+
+// Certificates are those SignUser made.
+func (s *Server) Certificates() []Certificate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []Certificate{}
+	for _, c := range s.certs {
+		out = append(out, *c)
+	}
+	return out
 }
 
 func host(name string) map[string]any {
@@ -679,6 +767,7 @@ func (s *Server) certificates(hosts []string) (tls.Certificate, error) {
 	if err != nil {
 		return none, err
 	}
+	s.caKey = caKey
 	s.ca = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
