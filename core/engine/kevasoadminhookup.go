@@ -133,7 +133,7 @@ func (e *Engine) kevasoAdminWrite(vault, home string, uses []kevasoAdminUse) err
 // cluster's name and its CA.
 func (e *Engine) kevasoAdminFolder(folder, home string) (u kevasoAdminUse, err error) {
 	folder = strings.TrimSpace(folder)
-	if folder == "~" || strings.HasPrefix(folder, "~/") {
+	if folder == "~" || strings.HasPrefix(folder, "~") && os.IsPathSeparator(folder[1]) {
 		folder = filepath.Join(home, folder[1:])
 	}
 	// The approval shows it, so it must read as what it is.

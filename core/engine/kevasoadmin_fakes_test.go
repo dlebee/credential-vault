@@ -234,22 +234,19 @@ func (l *kevasoAdminLab) tab() string {
 // so, and the switch is off for that cluster.
 func TestKevasoAdminSignInThatDoesNotEnd(t *testing.T) {
 	l := newKevasoAdminLab(t)
-	var records string
 	l.signInAnd(func() {
 		if err := l.eng.Block("prod", "192.168.7.20:6443"); err != nil {
 			t.Error(err)
 		}
-		files, _ := filepath.Glob(filepath.Join(l.guestDirs["prod"], "data", "*", "*", "clusters"))
+		files, _ := filepath.Glob(filepath.Join(l.guestDirs["prod"], "data", "*", "*", "clusters", "*"))
 		if len(files) != 1 {
 			t.Errorf("the records: %v", files)
 			return
 		}
-		records = files[0]
-		if err := os.Chmod(records, 0o500); err != nil {
+		if err := keepFile(t, files[0]); err != nil {
 			t.Error(err)
 		}
 	})
-	defer func() { _ = os.Chmod(records, 0o700) }()
 	if !within(10*time.Second, func() bool { return strings.Contains(l.tab(), "the sign-in could not be ended. Sign out of home here") }) {
 		t.Fatalf("the tab: %s", l.tab())
 	}

@@ -145,7 +145,7 @@ func TestKevasoAdminHookup(t *testing.T) {
 	}
 	r.must(r.call("work", "get", "", ""))
 	r.yes = false
-	r.refused(r.call("work", "on", "home", "~/.kevaso/clusters/home"), "not approved")
+	r.refused(r.call("work", "on", "home", filepath.FromSlash("~/.kevaso/clusters/home")), "not approved")
 	r.gone("work")
 	r.yes = true
 
