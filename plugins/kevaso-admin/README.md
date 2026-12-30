@@ -51,6 +51,26 @@ clusters:
 
 Only the app says whether it is on, and for which clusters. `plugin.wasm` cannot, and neither can a file: a record that was put back or changed switches nothing on.
 
+## An invite for the Kevaso plugin
+
+With the Kevaso plugin in the same vault, its tab offers **Sign in with Kevaso Admin**. It does not need the switch above.
+
+1. You choose the cluster, a user name and a role: `viewer` or `editor`, Kevaso's own cluster roles, bound in every namespace as `kvoadm users invite NAME --cluster-role ROLE` does.
+2. The app asks for one approval. It writes that text itself, from values it checked: the cluster, the user, the role, the vault and both plugins. The cluster's address needs no second one: this plugin has it open for the vault already, and Kevaso's name is added to that rule.
+3. The app grants this plugin's daemon that one invite, for 2 minutes, and tells Kevaso's daemon to use it (`core/engine/kevasolink.go`). A grant is good for one invite. Without one the daemon makes none, whoever asks, and neither `plugin.wasm` can call for one.
+4. Kevaso's daemon checks the cluster's CA, then asks this one for the invite over the vault's integration socket (`cv/kevaso/v1/invite`), and signs in with it. The code stays in the vault. It is in no view, log, audit entry or error, and the app does not have it either.
+
+The invite is good for 2 minutes and never has a group. A name is refused when it is:
+
+- a disabled user: an invite would let them in again
+- in any group
+- bound to anything but that role, in the cluster or in a namespace, so an administrator too
+- this plugin's own user
+
+An existing user with exactly that role is taken, and gets another sign-in.
+
+**When the sign-in fails** after the invite was made, the daemon deletes the role binding it made, and the tab says what is left in the cluster: a user without a role or a sign-in, and perhaps an invite that nobody has seen and that ends in 2 minutes. When the vault locks in that moment, or the cluster is away, the role binding can stay too. Look with `kvoadm users list` and `kvoadm kvo get clusterrolebindings`; `kvoadm users disable NAME` ends such a user.
+
 ## What you remove yourself
 
 The app does not change or delete your files. While a folder's `local.yaml` still names a certificate, kvoadm refuses to use the vault for it and says to keep one. Do this once, with the switch off:
@@ -101,13 +121,17 @@ As [Kevaso's](../kevaso/README.md#daemon-protocol-control), with these differenc
 | `status` | each cluster also has `ca`, its CA's fingerprint, and `folder` |
 | `folder` | params `{name, folder}`; status. The folder to propose next time |
 | `macSwitch` | params `{on, clusters: {NAME: CA}}`; from the app only |
+| `grantInvite` | params `{id, name, user, role, ca}`; the person approved this invite. From the app only |
+| `dropInvite` | params `{id}`; takes a grant back. From the app only |
+| `cv/kevaso/v1/invite` | params `{id}`; `{code}`, once for each grant. From Kevaso's daemon, through the vault's supervisor |
+| `cv/kevaso/v1/invite-done` | params `{id, ok}`; `{left}`. The sign-in is over; when it failed, what is left in the cluster |
 
 ## Tests
 
 ```
 go test -race -tags fakes ./guest/kvod
-go test -run Kevaso ./core/engine
+go test -tags fakes -run Kevaso ./core/engine
 cd plugins/kevaso-admin && go test -race -tags fakes ./...
 ```
 
-The cluster is `core/fakes/kevaso`. `CV_KVOADM=<path to kvoadm>` also runs the real kvoadm against it, here and in `itest/vm` `TestHostKvoadmThroughVault` through a real vault.
+The cluster is `core/fakes/kevaso`. `CV_KVOADM=<path to kvoadm>` also runs the real kvoadm against it, here and in `itest/vm` `TestHostKvoadmThroughVault` through a real vault. `TestHostKevasoLinkThroughVault` signs Kevaso in with Kevaso Admin there.

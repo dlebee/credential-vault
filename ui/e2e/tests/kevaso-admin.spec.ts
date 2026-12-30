@@ -50,10 +50,27 @@ test("Kevaso Admin: add it, sign in as an administrator, choose the folder, sign
   await expect(toggle).not.toBeChecked();
   await shot(page, "kevaso-admin-no-folder");
 
+  // With Kevaso in the same vault, it signs in with an invite made here.
+  await page.getByRole("link", { name: "Plugin catalog", exact: true }).click();
+  await catalogCard(page, "Kevaso").getByRole("link", { name: "Add to a vault…", exact: true }).click();
+  await main(page).getByRole("button", { name: /^prod\b/ }).click();
+  await control.touchID("approve");
+  await main(page).getByRole("button", { name: "Add with Touch ID", exact: true }).click();
+  const kevaso = page
+    .getByRole("tabpanel", { name: "Plugins", exact: true })
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Kevaso", exact: true }) });
+  await kevaso.getByLabel("User name").fill("ann");
+  await kevaso.getByLabel("Role, in every namespace").selectOption("editor");
+  await shot(page, "kevaso-link");
+  await control.touchID("approve");
+  await kevaso.getByRole("button", { name: "Sign in with Kevaso Admin", exact: true }).click();
+  await expect(kevaso.getByText("Signed in as ann", { exact: true })).toBeVisible();
+
   await admin.getByRole("button", { name: "Sign out of home", exact: true }).click();
   await expect(signedOut).toBeVisible();
 
   for (const frame of wsFrames) {
-    for (const secret of [plain.code, invite.code, "kva_", "kvr_"]) expect(frame).not.toContain(secret);
+    for (const secret of [plain.code, invite.code, "kvi_", "kva_", "kvr_"]) expect(frame).not.toContain(secret);
   }
 });

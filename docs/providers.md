@@ -48,7 +48,7 @@ Stand-in contexts stay in sync with the vault. When a context is added inside th
 
 **Kevaso.** The vault signs in to a cluster the way `kvo login` does, without a browser: it takes the cluster's CA only with the fingerprint in the line, and trusts nothing else for it. Its switch gives kvo a proxied context per cluster, in a file of the app's own (`~/.kevaso/config.d/credential-vault-VAULT-kevaso.yaml`): the vault's socket and no credential. An administrator's invite is not taken. See `plugins/kevaso/README.md`.
 
-**Kevaso Admin.** The same sign-in for administrators, and for nobody else. Its switch sends `kvoadm` in one cluster's folder through the vault, with a file of the app's own (`~/.kevaso/clusters.d/credential-vault-VAULT.yaml`), and goes off each time the vault locks. What kvoadm does over SSH does not go through it. See `plugins/kevaso-admin/README.md`.
+**Kevaso Admin.** The same sign-in for administrators, and for nobody else. Its switch sends `kvoadm` in one cluster's folder through the vault, with a file of the app's own (`~/.kevaso/clusters.d/credential-vault-VAULT.yaml`), and goes off each time the vault locks. What kvoadm does over SSH does not go through it. With the Kevaso plugin in the same vault it can also make the invite Kevaso signs in with, for a plain user, after one approval; the code stays in the vault. See `plugins/kevaso-admin/README.md`.
 
 **Removing a cluster** deletes its context (and its cluster and user entries when nothing else uses them) and drops its approved address when no other cluster in the kubeconfig uses that address.
 

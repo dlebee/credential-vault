@@ -24,6 +24,14 @@ networkRules:
   # No hosts of its own.
   dynamic: true                # each cluster's address; one approval per sign-in
 
+integrations:
+  provides:
+    kevaso:                    # an invite for a plain user, after your approval
+      name: cv/kevaso
+      calls:
+        - v1/invite
+        - v1/invite-done
+
 assets:
   plugin.wasm: "sha256:…"
   kvod-linux-arm64: "sha256:…"

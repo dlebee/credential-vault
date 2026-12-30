@@ -26,10 +26,15 @@ const (
 	varSwitch = "switch"
 	varAdding = "adding" // the form is open
 	varHosts  = "hosts"  // addresses to look at when the sign-in is done
+	varLink   = "link"   // the clusters Kevaso Admin can invite to
 
 	formID     = "kevaso-sign-in"
 	lineID     = "kevaso-line"
 	nameID     = "kevaso-name"
+	linkID     = "kevaso-link"
+	clusterID  = "kevaso-link-cluster"
+	userID     = "kevaso-link-user"
+	roleID     = "kevaso-link-role"
 	btnAdd     = "kevaso-add"
 	btnClose   = "kevaso-close"
 	btnRefresh = "kevaso-refresh"
@@ -82,7 +87,7 @@ func start() int32 {
 
 //go:wasmexport stop
 func stop() int32 {
-	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varAdding, varHosts} {
+	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varAdding, varHosts, varLink} {
 		pdk.SetVar(v, nil)
 	}
 	return answer(tree{})
@@ -111,6 +116,12 @@ func ui() int32 {
 			line, _ := ev.Values[lineID].Text()
 			name, _ := ev.Values[nameID].Text()
 			keep(signIn(line, name))
+		}
+		if ev.ID == linkID {
+			cluster, _ := ev.Values[clusterID].Text()
+			user, _ := ev.Values[userID].Text()
+			role, _ := ev.Values[roleID].Text()
+			keep(signInWithAdmin(cluster, strings.TrimSpace(user), role))
 		}
 	case protocol.UIClick:
 		switch ev.ID {
@@ -156,6 +167,12 @@ func load() error {
 		return fmt.Errorf("status: %w", err)
 	}
 	pdk.SetVar(varStatus, raw)
+	// Without Kevaso Admin in the vault there is nothing to offer.
+	link, err := hostRequest("kevasoAdmin", tree{"op": "get"})
+	if err != nil {
+		link = nil
+	}
+	pdk.SetVar(varLink, link)
 	if hosts := pdk.GetVar(varHosts); len(hosts) > 0 && !st.Busy {
 		pdk.SetVar(varHosts, nil)
 		if st.Error == "" {
@@ -269,6 +286,38 @@ func signIn(line, name string) error {
 	return load()
 }
 
+// signInWithAdmin has the app ask for one approval, and Kevaso Admin in this
+// vault make the invite. The daemon signs in with it and notifies.
+func signInWithAdmin(cluster, user, role string) error {
+	var hosts []string
+	for _, c := range saved().Clusters {
+		if c.Name == cluster {
+			hosts = c.Servers // it may have moved
+		}
+	}
+	raw, err := hostRequest("kevasoAdmin", tree{"op": "signIn", "cluster": cluster, "user": user, "role": role})
+	if err != nil {
+		return err
+	}
+	var to struct {
+		Servers []string `json:"servers"`
+	}
+	if err := json.Unmarshal(raw, &to); err != nil {
+		return err
+	}
+	pdk.SetVar(varHosts, []byte(strings.Join(append(to.Servers, hosts...), "\n")))
+	return load()
+}
+
+// linkClusters are those Kevaso Admin can invite to.
+func linkClusters() []string {
+	var l struct {
+		Clusters []string `json:"clusters"`
+	}
+	_ = json.Unmarshal(pdk.GetVar(varLink), &l)
+	return l.Clusters
+}
+
 // tidy takes away the rules for addresses no cluster of this vault uses.
 func tidy(hosts []string) {
 	used := map[string]bool{}
@@ -359,10 +408,8 @@ func view() tree {
 		if st.Busy {
 			return tree{"stack": stack}
 		}
-		return tree{"stack": append(stack,
-			line("warning", "Not signed in to a Kevaso cluster in this vault."),
-			signInForm(false),
-		)}
+		stack = append(stack, line("warning", "Not signed in to a Kevaso cluster in this vault."))
+		return tree{"stack": append(append(stack, linkForm()...), signInForm(false))}
 	}
 	for _, c := range st.Clusters {
 		stack = append(stack, clusterSection(c, st.Busy))
@@ -372,7 +419,7 @@ func view() tree {
 		return tree{"stack": stack}
 	}
 	if len(pdk.GetVar(varAdding)) > 0 {
-		stack = append(stack, signInForm(true))
+		stack = append(append(stack, linkForm()...), signInForm(true))
 	} else {
 		stack = append(stack, tree{"row": []any{button(btnAdd, "Sign in to a cluster…"), button(btnRefresh, "Refresh")}})
 	}
@@ -416,6 +463,31 @@ func signInForm(cancel bool) tree {
 		form["cancel"] = tree{"id": btnClose, "label": "Cancel"}
 	}
 	return tree{"form": form}
+}
+
+// linkForm offers "Sign in with Kevaso Admin", when it can invite.
+func linkForm() []any {
+	names := linkClusters()
+	if len(names) == 0 {
+		return nil
+	}
+	var clusters []any
+	for _, n := range names {
+		clusters = append(clusters, tree{"value": n, "label": n})
+	}
+	return []any{tree{"section": tree{"title": "Sign in with Kevaso Admin", "children": []any{tree{"form": tree{
+		"id":          linkID,
+		"submitLabel": "Sign in with Kevaso Admin",
+		"children": []any{
+			tree{"text": tree{"value": "Kevaso Admin in this vault invites a plain user, and this plugin signs in as them. You approve it once."}},
+			tree{"select": tree{"id": clusterID, "label": "Cluster", "value": names[0], "options": clusters}},
+			tree{"field": tree{"id": userID, "kind": "text", "label": "User name", "placeholder": "ann"}},
+			tree{"select": tree{"id": roleID, "label": "Role, in every namespace", "value": "viewer", "options": []any{
+				tree{"value": "viewer", "label": "viewer: look at what runs there"},
+				tree{"value": "editor", "label": "editor: also change it, and open shells"},
+			}}},
+		},
+	}}}}}}
 }
 
 // kvoSection is the switch for kvo on the computer.

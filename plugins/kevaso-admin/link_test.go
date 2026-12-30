@@ -1,0 +1,232 @@
+//go:build fakes
+
+package kevasoadmin_test
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
+	"github.com/dlebee/credential-vault/core/installer"
+	"github.com/dlebee/credential-vault/core/ports/biometric"
+	"github.com/dlebee/credential-vault/core/ports/releases"
+	"github.com/dlebee/credential-vault/core/vaults"
+	"github.com/dlebee/credential-vault/spec/protocol"
+)
+
+// Kevaso's tab signs in with an invite Kevaso Admin makes, after one approval.
+func TestSignInWithKevasoAdmin(t *testing.T) {
+	requireWasip1(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	h := newEngineHarness(t)
+	ctx := context.Background()
+	kevasoRoot := filepath.Join(filepath.Dir(pluginRoot(t)), "kevaso")
+	kevasoDist := t.TempDir()
+	runMakeDist(t, kevasoRoot, kevasoDist)
+	h.daemons["kevaso"] = buildDaemon(t, kevasoRoot)
+
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.approve(1)
+	must(h.eng.Setup(ctx))
+	h.approve(1)
+	_, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute})
+	must(err)
+	unlock := func() {
+		t.Helper()
+		h.approve(1)
+		must(h.eng.Unlock(ctx, "prod", "unlock prod", 0))
+	}
+	install := func(plugin, dist string) {
+		t.Helper()
+		plan, err := h.eng.Plan(ctx, installer.Source{
+			Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/" + plugin},
+			Folder: &releases.LocalFolder{Dir: dist},
+		}, "prod", nil)
+		must(err)
+		h.approve(1)
+		must(h.eng.Install(ctx, plan, installer.Choices{}, "Add "+plugin+" to vault prod."))
+	}
+	event := func(plugin string, ev protocol.UIParams) string {
+		t.Helper()
+		v, err := h.eng.PluginEvent(ctx, "prod", plugin, ev)
+		must(err)
+		assertNoSecret(t, h, "prod", v)
+		return string(v)
+	}
+	view := func(plugin string) string {
+		t.Helper()
+		v, err := h.eng.PluginView(ctx, "prod", plugin)
+		must(err)
+		assertNoSecret(t, h, "prod", v)
+		if strings.Contains(string(v), "kvi_") {
+			t.Fatal("an invite code in a view")
+		}
+		return string(v)
+	}
+	text := func(s string) protocol.UIValue {
+		v, err := protocol.NewStringValue(s)
+		must(err)
+		return v
+	}
+	link := func(cluster, user, role string) string {
+		t.Helper()
+		return event("kevaso", protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-link", Values: map[string]protocol.UIValue{
+			"kevaso-link-cluster": text(cluster), "kevaso-link-user": text(user), "kevaso-link-role": text(role)}})
+	}
+	signInAdmin := func() {
+		t.Helper()
+		code := h.kev.Invite("root", true)
+		h.invites = append(h.invites, code)
+		must(h.prompt.Script(promptfake.Answer{Value: []byte(code)}))
+		h.approve(1)
+		event(id, protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-admin-sign-in", Values: map[string]protocol.UIValue{
+			"kevaso-admin-line": text(h.kev.Login(clusterAddr)), "kevaso-admin-name": text("home")}})
+		waitUntil(t, func() bool { return strings.Contains(view(id), "Signed in as root") })
+	}
+	made := func() int { return len(h.kev.Bindings()) + len(h.kev.Invites()) }
+	rules := func() string {
+		t.Helper()
+		list, err := h.eng.Rules("prod")
+		must(err)
+		raw, _ := json.Marshal(list)
+		return string(raw)
+	}
+
+	unlock()
+	install("kevaso", kevasoDist)
+	// Kevaso alone: as if the other plugin did not exist.
+	if v := view("kevaso"); strings.Contains(v, "Kevaso Admin") || strings.Contains(v, "kevaso-link") {
+		t.Fatalf("Kevaso alone: %s", v)
+	}
+	if v := link("home", "ann", "viewer"); !strings.Contains(v, "not signed in to that cluster") {
+		t.Fatalf("Kevaso alone: %s", v)
+	}
+	install(id, h.dist)
+	if v := view("kevaso"); strings.Contains(v, "kevaso-link") {
+		t.Fatalf("Kevaso Admin is not signed in: %s", v)
+	}
+	signInAdmin()
+	if v := view("kevaso"); !strings.Contains(v, "kevaso-link") || !strings.Contains(v, "Sign in with Kevaso Admin") {
+		t.Fatalf("no offer: %s", v)
+	}
+
+	// Nothing is asked for what cannot be.
+	asked := len(h.bio.Requests())
+	for _, bad := range [][3]string{{"home", "ann", "admin"}, {"home", "ann", "cluster-admin"}, {"home", "ann", ""}, {"home", "", "viewer"}, {"home", "Ann", "viewer"}, {"home", "system:ann", "viewer"},
+		{"home", "ann, an administrator", "viewer"}, {"home", strings.Repeat("a", 41), "viewer"}, {"home", "root", "viewer"}, {"work", "ann", "viewer"}, {"", "ann", "viewer"}} {
+		if v := link(bad[0], bad[1], bad[2]); !strings.Contains(v, `"level":"error"`) {
+			t.Errorf("%q: %s", bad, v)
+		}
+	}
+	if n := len(h.bio.Requests()); n != asked || made() != 0 {
+		t.Fatalf("%d prompts, %d things made", n-asked, made())
+	}
+
+	// Turned down.
+	must(h.bio.Script(biometric.Cancelled))
+	if v := link("home", "ann", "viewer"); !strings.Contains(v, "not approved") || made() != 0 {
+		t.Fatalf("turned down: %s", v)
+	}
+	reqs := h.bio.Requests()
+	if why := reqs[len(reqs)-1].Reason; why != "Let the Kevaso Admin plugin invite user ann to cluster home as viewer, which can look at what runs there, in every namespace, and the Kevaso plugin sign in as ann in vault prod." {
+		t.Fatalf("the approval: %s", why)
+	}
+
+	// Kevaso Admin signs out while the person looks at the approval.
+	must(h.bio.SetOnPrompt(func(r biometric.Request) {
+		if strings.Contains(r.Reason, "invite user") {
+			_, _ = h.eng.PluginEvent(ctx, "prod", id, protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-admin-out:home"})
+		}
+	}))
+	h.approve(1)
+	if v := link("home", "ann", "viewer"); !strings.Contains(v, "not signed in to that cluster") || made() != 0 {
+		t.Fatalf("signed out meanwhile: %s", v)
+	}
+	must(h.bio.SetOnPrompt(nil))
+	signInAdmin()
+
+	// The vault locks while the person looks at the approval.
+	locked := make(chan error, 1)
+	must(h.bio.SetOnPrompt(func(r biometric.Request) {
+		if strings.Contains(r.Reason, "invite user") {
+			locked <- h.eng.Lock("prod")
+		}
+	}))
+	h.approve(1)
+	_, _ = h.eng.PluginEvent(ctx, "prod", "kevaso", protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-link", Values: map[string]protocol.UIValue{
+		"kevaso-link-cluster": text("home"), "kevaso-link-user": text("ann"), "kevaso-link-role": text("viewer")}})
+	must(<-locked)
+	must(h.bio.SetOnPrompt(nil))
+	if h.bio.Queued() > 0 { // the prompt was withdrawn before it was answered
+		t.Logf("%d approvals not used", h.bio.Queued())
+	} else {
+		h.approve(1)
+	}
+	must(h.eng.Unlock(ctx, "prod", "unlock prod", 0))
+	if made() != 0 {
+		t.Fatalf("an invite after the lock: %v", h.kev.Bindings())
+	}
+	waitUntil(t, func() bool { return strings.Contains(view("kevaso"), "kevaso-link") })
+
+	// One approval, with the kvoadm switch off.
+	asked = len(h.bio.Requests())
+	h.approve(1)
+	link("home", "ann", "viewer")
+	waitUntil(t, func() bool { return strings.Contains(view("kevaso"), "Signed in as ann") })
+	if n := len(h.bio.Requests()) - asked; n != 1 {
+		t.Fatalf("%d approvals", n)
+	}
+	if b := h.kev.Bindings()["clusterrolebindings/ann-clusterrole-viewer"]; len(h.kev.Bindings()) != 1 || b.User != "ann" || b.Role != "viewer" || len(h.kev.Invites()) != 0 {
+		t.Fatalf("%v", h.kev.Bindings())
+	}
+	if strings.Contains(view("kevaso"), `"level":"error"`) || len(clustersD(home)) != 0 {
+		t.Fatal(view("kevaso"))
+	}
+	// Kevaso Admin signs out: the address stays open for Kevaso.
+	event(id, protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-admin-out:home"})
+	if v := view("kevaso"); strings.Contains(v, "kevaso-link") || !strings.Contains(rules(), clusterHost) {
+		t.Fatalf("Kevaso Admin signed out: %s", v)
+	}
+	event("kevaso", protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-out:home"})
+	if strings.Contains(rules(), clusterHost) {
+		t.Fatalf("the address outlived both: %s", rules())
+	}
+
+	// The sign-in fails after the invite: the role goes, and the tab says what
+	// is left.
+	signInAdmin()
+	h.kev.BreakLogins(true)
+	view("kevaso")
+	h.approve(1)
+	link("home", "bob", "editor")
+	waitUntil(t, func() bool {
+		return strings.Contains(view("kevaso"), "Left in home: the user bob, without a sign-in")
+	})
+	h.invites = append(h.invites, h.kev.Invites()...)
+	assertNoSecret(t, h, "prod", json.RawMessage(view("kevaso")))
+	if _, there := h.kev.Bindings()["clusterrolebindings/bob-clusterrole-editor"]; there {
+		t.Fatal("the role stayed")
+	}
+	entries := ""
+	for _, r := range h.kev.Requests() {
+		if r.Method != "GET" && strings.HasPrefix(r.Path, "/admin/") {
+			entries += r.Path + " "
+		}
+	}
+	if entries != "/admin/invites /admin/invites " {
+		t.Fatalf("an administrator's requests: %s", entries)
+	}
+	if strings.Contains(rules(), `"kevaso"`) {
+		t.Fatalf("Kevaso kept the address: %s", rules())
+	}
+}

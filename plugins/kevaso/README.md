@@ -25,6 +25,8 @@ From then on the daemon trusts that one CA for the cluster, over TLS 1.3, and no
 
 The tokens are in `CV_DATA_DIR/clusters/NAME.json` (0600) on the vault's disk, never in a view, a log or an audit field. An access token is good for minutes and is renewed when it is needed. Each renewal replaces both tokens.
 
+**Sign in with Kevaso Admin.** When the [Kevaso Admin](../kevaso-admin/README.md) plugin is in the same vault and signed in, the tab offers this too. Choose the cluster, a user name and a role, `viewer` or `editor`, which the user gets in every namespace. The app asks once, naming both plugins, the cluster, the user and the role. Then Kevaso Admin makes the invite and this plugin signs in with it, inside the vault: nobody sees the code. How it works is in [its README](../kevaso-admin/README.md#an-invite-for-the-kevaso-plugin). Without Kevaso Admin the tab does not mention it.
+
 **Administrators.** An invite for a cluster administrator (the group `kevaso:cluster-admins`, or anyone who may create invites, join tokens or cluster role bindings) is not taken: the sign-in is ended at once and nothing is kept. When a plain user is made one later, the tab says so.
 
 **Sign out** ends the sign-in at the cluster, removes it from the vault, closes the address when no other cluster of the vault uses it, and takes the context away. When the cluster cannot be reached, the vault's copy goes anyway and the tab says that the cluster was not told. Removing the plugin does the same for every cluster.
@@ -93,6 +95,7 @@ Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`. The invite code comes on 
 | `forget` | status; no invite code is waited for any more |
 | `signOut` | params `{name}`; `{told}`: whether the cluster could be told |
 | `macSwitch` | params `{on}`; from the app only |
+| `signInWith` | params `{id, name, servers, ca, user}`; status, then a `signInDone` notification. Signs in with the invite the app granted as `id`; from the app only |
 | `uninstall` | `{signedOut}` |
 
 ## Tests

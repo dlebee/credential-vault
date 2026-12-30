@@ -49,6 +49,7 @@ func TestEngineFlow(t *testing.T) {
 	t.Setenv("HOME", home)
 	h := newEngineHarness(t)
 	ctx := context.Background()
+	vault := "prod"
 
 	// The person's cluster folders, as kvoadm made them.
 	folder := func(name, cluster string, ca []byte) string {
@@ -77,13 +78,13 @@ func TestEngineFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.approve(1)
-	if _, err := h.eng.CreateVault(ctx, "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+	if _, err := h.eng.CreateVault(ctx, vault, vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	unlock := func() {
 		t.Helper()
 		h.approve(1)
-		if err := h.eng.Unlock(ctx, "prod", "unlock prod", 0); err != nil {
+		if err := h.eng.Unlock(ctx, vault, "unlock "+vault, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,12 +93,12 @@ func TestEngineFlow(t *testing.T) {
 		plan, err := h.eng.Plan(ctx, installer.Source{
 			Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/kevaso-admin"},
 			Folder: &releases.LocalFolder{Dir: h.dist},
-		}, "prod", nil)
+		}, vault, nil)
 		if err != nil {
 			t.Fatalf("plan: %v", err)
 		}
 		h.approve(1)
-		if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add Kevaso Admin to vault prod."); err != nil {
+		if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add Kevaso Admin to vault "+vault+"."); err != nil {
 			t.Fatalf("install: %v", err)
 		}
 	}
@@ -105,20 +106,20 @@ func TestEngineFlow(t *testing.T) {
 	install()
 	event := func(ev protocol.UIParams) string {
 		t.Helper()
-		v, err := h.eng.PluginEvent(ctx, "prod", id, ev)
+		v, err := h.eng.PluginEvent(ctx, vault, id, ev)
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertNoSecret(t, h, v)
+		assertNoSecret(t, h, vault, v)
 		return string(v)
 	}
 	view := func() string {
 		t.Helper()
-		v, err := h.eng.PluginView(ctx, "prod", id)
+		v, err := h.eng.PluginView(ctx, vault, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertNoSecret(t, h, v)
+		assertNoSecret(t, h, vault, v)
 		return string(v)
 	}
 	toggle := func(name string, on bool) string {
@@ -152,7 +153,7 @@ func TestEngineFlow(t *testing.T) {
 	}
 	rules := func() string {
 		t.Helper()
-		list, err := h.eng.Rules("prod")
+		list, err := h.eng.Rules(vault)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -379,6 +380,23 @@ func TestEngineFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone("the vault's removal")
+
+	// And removing them all.
+	vault = "lab"
+	h.approve(1)
+	if _, err := h.eng.CreateVault(ctx, vault, vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	install()
+	h.approve(1)
+	signedIn("home")
+	on()
+	h.approve(1)
+	if err := h.eng.DestroyAll(ctx, "Remove all vaults."); err != nil {
+		t.Fatal(err)
+	}
+	gone("the removal of all vaults")
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if slices.ContainsFunc(h.dials, func(a string) bool { return a != clusterAddr }) {
@@ -423,8 +441,8 @@ type engineHarness struct {
 	dials   []string // where the vault went
 	mu      sync.Mutex
 	dist    string
-	daemon  string
-	start   func() // the app starting: a new engine on the same folder
+	daemons map[string]string // each plugin's kvod, built for this computer
+	start   func()            // the app starting: a new engine on the same folder
 	invites []string
 	machine vm.Machine
 	clock   *skipClock
@@ -502,12 +520,7 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	dist := t.TempDir()
 	runMakeDist(t, rootDir, dist)
 
-	daemon := filepath.Join(t.TempDir(), "kvod")
-	build := exec.Command("go", "build", "-trimpath", "-tags", "fakes", "-o", daemon, "./kvod")
-	build.Dir = rootDir
-	if b, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build kvod: %v\n%s", err, b)
-	}
+	daemon := buildDaemon(t, rootDir)
 
 	root, err := os.MkdirTemp("/tmp", "cvkv")
 	if err != nil {
@@ -525,7 +538,7 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	}
 	t.Cleanup(func() { _ = kev.Close() })
 
-	h := &engineHarness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, kev: kev, clock: &skipClock{}, dist: dist, daemon: daemon, disks: t.TempDir()}
+	h := &engineHarness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, kev: kev, clock: &skipClock{}, dist: dist, daemons: map[string]string{id: daemon}, disks: t.TempDir()}
 	if err := errors.Join(hyper.SetGuest(h.guest), hyper.SetOnStart(func(m vm.Machine) {
 		h.mu.Lock()
 		h.machine = m
@@ -547,8 +560,8 @@ func newEngineHarness(t *testing.T) *engineHarness {
 			Arch:        runtime.GOARCH,
 			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
 			DaemonFile: func(plugin, daemonName, installed string) (string, error) {
-				if plugin == id && daemonName == "kvod" {
-					return daemon, nil
+				if h.daemons[plugin] != "" && daemonName == "kvod" {
+					return h.daemons[plugin], nil
 				}
 				return installed, nil
 			},
@@ -561,6 +574,17 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	}
 	h.start()
 	return h
+}
+
+func buildDaemon(t *testing.T, plugin string) string {
+	t.Helper()
+	daemon := filepath.Join(t.TempDir(), "kvod")
+	build := exec.Command("go", "build", "-trimpath", "-tags", "fakes", "-o", daemon, "./kvod")
+	build.Dir = plugin
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build kvod: %v\n%s", err, b)
+	}
+	return daemon
 }
 
 // crash stops the vault's machine on its own.
@@ -655,13 +679,13 @@ func pluginRoot(t *testing.T) string {
 	return filepath.Dir(file)
 }
 
-func assertNoSecret(t *testing.T, h *engineHarness, view json.RawMessage) {
+func assertNoSecret(t *testing.T, h *engineHarness, vault string, view json.RawMessage) {
 	t.Helper()
 	text := string(view)
 	for _, line := range h.eng.Logs() {
 		text += line.Message
 	}
-	entries, err := h.eng.Audit("prod", audit.Filter{})
+	entries, err := h.eng.Audit(vault, audit.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
