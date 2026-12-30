@@ -164,7 +164,7 @@ func TestEngineFlow(t *testing.T) {
 	h.approve(1)
 	invite(false)
 	submit(h.kev.Login(clusterAddr), "home")
-	waitUntil(t, func() bool { return strings.Contains(view(), "Signed in as dev") })
+	waitUntil(t, func() bool { return strings.Contains(view(), `"role":"–","state":"Signed in","user":"dev"`) })
 	if v := view(); strings.Contains(v, `"level":"error"`) || !strings.Contains(v, clusterAddr) {
 		t.Fatalf("signed-in view %s", v)
 	}
@@ -293,7 +293,7 @@ func TestEngineFlow(t *testing.T) {
 	h.approve(1)
 	invite(false)
 	submit(h.kev.Login(clusterAddr), "home")
-	waitUntil(t, func() bool { return strings.Contains(view(), "Signed in as dev") })
+	waitUntil(t, func() bool { return strings.Contains(view(), `"role":"–","state":"Signed in","user":"dev"`) })
 	h.approve(1)
 	toggle(true)
 	h.approve(1)

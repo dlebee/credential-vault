@@ -77,7 +77,7 @@ func TestHostKvoThroughVault(t *testing.T) {
 	var view []byte
 	wait("the sign-in", func() bool {
 		view, _ = h.Engine.PluginView(ctx, vault, "kevaso")
-		return strings.Contains(string(view), "Signed in as dev") || strings.Contains(string(view), `"level":"error"`)
+		return strings.Contains(string(view), `"state":"Signed in","user":"dev"`) || strings.Contains(string(view), `"level":"error"`)
 	})
 	if strings.Contains(string(view), `"level":"error"`) {
 		t.Fatalf("sign-in: %s", view)

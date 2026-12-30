@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +25,9 @@ const (
 	varError  = "error"
 	varNote   = "note"
 	varSwitch = "switch"
-	varAdding = "adding" // the form is open
-	varHosts  = "hosts"  // addresses to look at when the sign-in is done
+	varForm   = "form"   // the form is open, with what was typed
+	varChosen = "chosen" // the cluster selected in the table
+	varHosts  = "hosts"  // a sign-in is under way: addresses to look at when it is done
 	varLink   = "link"   // the clusters Kevaso Admin can invite to
 
 	formID     = "kevaso-sign-in"
@@ -37,9 +39,14 @@ const (
 	roleID     = "kevaso-link-role"
 	btnAdd     = "kevaso-add"
 	btnClose   = "kevaso-close"
+	btnInvite  = "kevaso-invite"
 	btnRefresh = "kevaso-refresh"
-	btnOut     = "kevaso-out:" // and the cluster's name
 	switchID   = "kevaso-terminal"
+	tableID    = "kevaso-clusters"
+	// With the cluster's name behind them:
+	rowID    = "c-"
+	btnOut   = "kevaso-out:"
+	btnAgain = "kevaso-again:"
 )
 
 var nextID atomic.Int64
@@ -58,6 +65,52 @@ type cluster struct {
 	Admin   bool     `json:"admin"`
 	Ended   bool     `json:"ended"`
 	Error   string   `json:"error"`
+	Role    string   `json:"role"` // that Kevaso Admin invited the user with
+}
+
+// login is what is in the form for a cluster.
+type login struct {
+	Line    string `json:"line,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Again   bool   `json:"again,omitempty"`  // of a sign-in that ended
+	Invite  bool   `json:"invite,omitempty"` // with an invite, though Kevaso Admin could make one
+	Cluster string `json:"cluster,omitempty"`
+	User    string `json:"user,omitempty"`
+	Role    string `json:"role,omitempty"`
+}
+
+// none is in the table for what is not known.
+const none = "–"
+
+// state is the cluster's, in a word or two.
+func (c cluster) state() string {
+	switch {
+	case c.Ended:
+		return "Sign in again"
+	case strings.Contains(c.Error, "could not be reached"):
+		return "Not reachable"
+	case c.Error != "":
+		return "Problem"
+	}
+	return "Signed in"
+}
+
+func (c cluster) role() string {
+	if c.Admin {
+		return "administrator"
+	}
+	return cmp.Or(c.Role, none)
+}
+
+// address is the first of the cluster's, and how many more there are.
+func (c cluster) address() string {
+	switch len(c.Servers) {
+	case 0:
+		return none
+	case 1:
+		return c.Servers[0]
+	}
+	return fmt.Sprintf("%s and %d more", c.Servers[0], len(c.Servers)-1)
 }
 
 // hookup is the app's answer about kvo in Terminal.
@@ -87,7 +140,7 @@ func start() int32 {
 
 //go:wasmexport stop
 func stop() int32 {
-	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varAdding, varHosts, varLink} {
+	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varForm, varChosen, varHosts, varLink} {
 		pdk.SetVar(v, nil)
 	}
 	return answer(tree{})
@@ -114,30 +167,47 @@ func ui() int32 {
 	case protocol.UISubmit:
 		if ev.ID == formID {
 			line, _ := ev.Values[lineID].Text()
-			name, _ := ev.Values[nameID].Text()
+			name := typedName(ev, nameID)
+			l := form()
+			l.Line, l.Name = line, name
+			setForm(&l)
 			keep(signIn(line, name))
 		}
 		if ev.ID == linkID {
 			cluster, _ := ev.Values[clusterID].Text()
-			if names := linkClusters(); cluster == "" && len(names) == 1 {
-				cluster = names[0] // the form has no menu for one
-			}
-			user, _ := ev.Values[userID].Text()
+			user := typedName(ev, userID)
 			role, _ := ev.Values[roleID].Text()
-			keep(signInWithAdmin(cluster, strings.TrimSpace(user), role))
+			setForm(&login{Cluster: cluster, User: user, Role: role})
+			keep(signInWithAdmin(cluster, user, role))
 		}
 	case protocol.UIClick:
 		switch ev.ID {
 		case btnAdd:
-			pdk.SetVar(varAdding, []byte("1"))
+			if len(pdk.GetVar(varHosts)) == 0 {
+				setForm(&login{})
+			}
+		case btnInvite:
+			setForm(&login{Invite: true})
 		case btnClose:
-			pdk.SetVar(varAdding, nil)
+			setForm(nil)
 		case btnRefresh:
 			keep(change("refresh"))
 		default:
 			if name, ok := strings.CutPrefix(ev.ID, btnOut); ok {
 				keep(signOut(name))
 			}
+			if name, ok := strings.CutPrefix(ev.ID, btnAgain); ok {
+				setForm(&login{Name: name, Again: true})
+			}
+		}
+	case protocol.UISelect:
+		if ev.ID == tableID {
+			name := ""
+			if len(ev.Rows) > 0 {
+				name = strings.TrimPrefix(ev.Rows[0], rowID)
+			}
+			pdk.SetVar(varChosen, []byte(name))
+			setForm(nil)
 		}
 	case protocol.UIToggle:
 		if ev.ID == switchID && ev.On != nil {
@@ -147,6 +217,30 @@ func ui() int32 {
 		keep(load())
 	}
 	return answer(view())
+}
+
+// typedName is a name field's. The app leaves small letters, digits and dashes
+// there; one at an end is left over from typing.
+func typedName(ev protocol.UIParams, id string) string {
+	v, _ := ev.Values[id].Text()
+	return strings.Trim(strings.ToLower(strings.TrimSpace(v)), "-")
+}
+
+// form is what was typed into the open form.
+func form() login {
+	var l login
+	_ = json.Unmarshal(pdk.GetVar(varForm), &l)
+	return l
+}
+
+// setForm opens the form with l in it, or closes it.
+func setForm(l *login) {
+	if l == nil {
+		pdk.SetVar(varForm, nil)
+		return
+	}
+	raw, _ := json.Marshal(l)
+	pdk.SetVar(varForm, raw)
 }
 
 // keep remembers an error for the next view.
@@ -169,6 +263,7 @@ func load() error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("status: %w", err)
 	}
+	before := saved().Clusters
 	pdk.SetVar(varStatus, raw)
 	// Without Kevaso Admin in the vault there is nothing to offer.
 	link, err := hostRequest("kevasoAdmin", tree{"op": "get"})
@@ -179,7 +274,17 @@ func load() error {
 	if hosts := pdk.GetVar(varHosts); len(hosts) > 0 && !st.Busy {
 		pdk.SetVar(varHosts, nil)
 		if st.Error == "" {
-			pdk.SetVar(varAdding, nil)
+			// The cluster that is new, or was signed in to again, is selected.
+			name := form().Name
+			for _, c := range st.Clusters {
+				if !slices.ContainsFunc(before, func(b cluster) bool { return b.Name == c.Name }) {
+					name = c.Name
+				}
+			}
+			if name != "" {
+				pdk.SetVar(varChosen, []byte(name))
+			}
+			setForm(nil)
 			audit("signed in")
 		}
 		tidy(strings.Split(string(hosts), "\n"))
@@ -317,7 +422,7 @@ func linkClusters() []string {
 }
 
 // linkUser is the user name to propose: one made from the vault's name, as
-// Kevaso and the app take it.
+// Kevaso and the app take it, and no longer than the name field keeps.
 func linkUser() string {
 	name := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
@@ -325,7 +430,7 @@ func linkUser() string {
 		}
 		return '-'
 	}, strings.ToLower("vault-"+string(pdk.GetVar(varVault))))
-	return strings.TrimRight(name[:min(len(name), 40)], "-")
+	return strings.TrimRight(name[:min(len(name), 32)], "-")
 }
 
 // tidy takes away the rules for addresses no cluster of this vault uses.
@@ -401,9 +506,12 @@ func switchState() hookup {
 
 func view() tree {
 	st := saved()
-	vault := string(pdk.GetVar(varVault))
 	var stack []any
-	for _, text := range []string{string(pdk.GetVar(varError)), st.Error} {
+	failed := st.Error
+	if st.Busy {
+		failed = "" // that was the time before
+	}
+	for _, text := range []string{string(pdk.GetVar(varError)), failed} {
 		if text != "" {
 			stack = append(stack, line("error", text))
 		}
@@ -411,122 +519,163 @@ func view() tree {
 	if note := string(pdk.GetVar(varNote)); note != "" {
 		stack = append(stack, line("warning", note))
 	}
-	if st.Busy {
-		stack = append(stack, tree{"progress": tree{"value": 0, "label": "Asking the cluster…"}})
-	}
+	signing := len(pdk.GetVar(varHosts)) > 0
 	if len(st.Clusters) == 0 {
-		if st.Busy {
-			return tree{"stack": stack}
+		if signing {
+			return tree{"stack": append(stack, muted("Signing in…"))}
 		}
 		stack = append(stack, line("warning", "Not signed in to a Kevaso cluster in this vault."))
-		return tree{"stack": append(append(stack, linkForm()...), signInForm(false))}
+		return tree{"stack": append(stack, signIns(false)...)}
 	}
-	for _, c := range st.Clusters {
-		stack = append(stack, clusterSection(c, st.Busy))
+	chosen, hook := chosenOf(st.Clusters), switchState()
+	row := []any{button(btnAdd, "Add a cluster…"), button(btnRefresh, "Refresh")}
+	switch {
+	case signing:
+		row = append(row, muted("Signing in…"))
+	case st.Busy:
+		row = append(row, muted("Asking the clusters…"))
 	}
-	stack = append(stack, kvoSection(vault)...)
-	if st.Busy {
-		return tree{"stack": stack}
+	stack = append(stack, clusterTable(st.Clusters, chosen), tree{"row": row})
+	if hook.State != "" {
+		stack = append(stack, kvoSwitch(hook.State == "on"))
 	}
-	if len(pdk.GetVar(varAdding)) > 0 {
-		stack = append(append(stack, linkForm()...), signInForm(true))
-	} else {
-		stack = append(stack, tree{"row": []any{button(btnAdd, "Sign in to a cluster…"), button(btnRefresh, "Refresh")}})
+	switch {
+	case signing:
+	case len(pdk.GetVar(varForm)) > 0:
+		title := "Add a cluster"
+		if l := form(); l.Again {
+			title = "Sign in again to " + l.Name
+		}
+		stack = append(stack, section(title, signIns(true)...))
+	case chosen == "":
+		stack = append(stack, muted("Select a cluster to sign out of it."))
+	default:
+		for _, c := range st.Clusters {
+			if c.Name == chosen {
+				stack = append(stack, clusterSection(c, hook.State == "on"))
+			}
+		}
 	}
 	return tree{"stack": stack}
 }
 
-func clusterSection(c cluster, busy bool) tree {
-	var in []any
-	switch {
-	case c.Ended:
-		in = append(in, line("error", "The sign-in of "+c.User+" has ended. Sign in again with a new invite code, under the same name."))
-	case c.Error != "":
-		in = append(in, line("error", c.Error))
-	default:
-		in = append(in, line("ready", "Signed in as "+c.User))
+// chosenOf is the cluster selected in the table: the only one there is, or the
+// one the person chose.
+func chosenOf(list []cluster) string {
+	if len(list) == 1 {
+		return list[0].Name
 	}
-	if c.Admin {
-		in = append(in, line("warning", c.User+" is now an administrator of this cluster. kvo has that power too while this vault is open. Sign out, or ask for a plain user."))
+	chosen := string(pdk.GetVar(varChosen))
+	if slices.ContainsFunc(list, func(c cluster) bool { return c.Name == chosen }) {
+		return chosen
 	}
-	in = append(in, tree{"keyValue": tree{"items": []any{
-		tree{"key": "Address", "value": strings.Join(c.Servers, ", ")},
-	}}})
-	if !busy {
-		in = append(in, tree{"row": []any{button(btnOut+c.Name, "Sign out of "+c.Name)}})
-	}
-	return tree{"section": tree{"title": c.Name, "children": in}}
+	return ""
 }
 
-func signInForm(cancel bool) tree {
+func clusterTable(list []cluster, chosen string) tree {
+	rows, selected := []any{}, []string{}
+	for _, c := range list {
+		rows = append(rows, tree{"id": rowID + c.Name, "cells": tree{"cluster": c.Name, "address": c.address(), "user": c.User, "role": c.role(), "state": c.state()}})
+		if c.Name == chosen {
+			selected = []string{rowID + c.Name}
+		}
+	}
+	return tree{"table": tree{
+		"id": tableID, "columns": []any{column("cluster", "Cluster"), column("address", "Address"), column("user", "User"), column("role", "Role"), column("state", "Status")},
+		"rows": rows, "select": "single", "sortable": true, "searchable": len(rows) > 10, "selected": selected}}
+}
+
+// kvoSwitch is for kvo on the computer, with all clusters of the vault.
+func kvoSwitch(on bool) tree {
+	hint := "Off. While it is on, any program you run can use these clusters through this vault."
+	if on {
+		hint = "On, for every cluster here. Any program you run can use them while the vault is open."
+	}
+	return tree{"switch": tree{"id": switchID, "label": "Use these sign-ins for kvo in Terminal", "value": on, "hint": hint}}
+}
+
+// clusterSection is what can be done with the selected cluster.
+func clusterSection(c cluster, on bool) tree {
+	var in, items, row []any
+	switch {
+	case c.Ended:
+		row = append(row, button(btnAgain+c.Name, "Sign in again…"))
+	case c.Error != "":
+		in = append(in, line("error", c.Error))
+	}
+	if c.Admin {
+		in = append(in, line("warning", c.User+" is now an administrator of this cluster, and so is kvo while this vault is open. Sign out, or ask for a plain user."))
+	}
+	if len(c.Servers) > 1 {
+		items = append(items, tree{"key": "Addresses", "value": strings.Join(c.Servers, ", ")})
+	}
+	if on {
+		items = append(items, tree{"key": "In Terminal", "value": "kvo ctx " + string(pdk.GetVar(varVault)) + "/" + c.Name})
+	}
+	if len(items) > 0 {
+		in = append(in, tree{"keyValue": tree{"items": items}})
+	}
+	return section(c.Name, append(in, tree{"row": append(row, button(btnOut+c.Name, "Sign out"))})...)
+}
+
+// signIns is the one form for a cluster: Kevaso Admin makes the invite when it
+// can, and else, or when the person wants that, the login line is pasted.
+func signIns(cancel bool) []any {
+	typed, names := form(), linkClusters()
+	if len(names) > 0 && !typed.Invite && !typed.Again {
+		return []any{linkForm(typed, names, cancel), tree{"row": []any{button(btnInvite, "Use an invite instead")}}}
+	}
 	form := tree{
 		"id":          formID,
 		"submitLabel": "Continue",
 		"children": []any{
-			tree{"text": tree{"value": "Your administrator makes an invite with kvo users invite NAME and sends you two things: a kvo login line and a one-time code. Paste the line here. You approve its address, then the app asks for the code itself."}},
-			tree{"field": tree{"id": lineID, "kind": "text", "label": "The kvo login line", "placeholder": "kvo login https://192.0.2.10:6443 --ca sha256:…"}},
-			tree{"field": tree{"id": nameID, "kind": "text", "label": "Name (optional)", "placeholder": "home"}},
-			tree{"text": tree{"value": "Only plain users: an administrator's invite is not taken.", "tone": "muted"}},
+			muted("Your administrator runs kvo users invite NAME and sends you a login line and a one-time code. The app asks for the code next."),
+			tree{"field": tree{"id": lineID, "kind": "text", "label": "The kvo login line", "value": typed.Line, "placeholder": "kvo login https://192.0.2.10:6443 --ca sha256:…"}},
+			tree{"field": tree{"id": nameID, "kind": "name", "label": "Name (optional)", "value": typed.Name, "placeholder": "home"}},
+		},
+	}
+	if cancel || typed.Invite {
+		form["cancel"] = tree{"id": btnClose, "label": "Cancel"}
+	}
+	return []any{tree{"form": form}}
+}
+
+// linkForm is for a cluster that Kevaso Admin can invite to.
+func linkForm(typed login, names []string, cancel bool) tree {
+	cluster := names[0]
+	var clusters []any
+	for _, n := range names {
+		clusters = append(clusters, tree{"value": n, "label": n})
+		if n == typed.Cluster {
+			cluster = n
+		}
+	}
+	form := tree{
+		"id":          linkID,
+		"submitLabel": "Add",
+		"children": []any{
+			muted("Kevaso Admin in this vault makes a plain user, and you approve it once."),
+			tree{"select": tree{"id": clusterID, "label": "Cluster", "value": cluster, "options": clusters}},
+			tree{"field": tree{"id": userID, "kind": "name", "label": "User name", "value": cmp.Or(typed.User, linkUser())}},
+			tree{"select": tree{"id": roleID, "label": "Role, in every namespace", "value": cmp.Or(typed.Role, "viewer"), "options": []any{
+				tree{"value": "viewer", "label": "viewer: look at what runs there"},
+				tree{"value": "editor", "label": "editor: also change it, and open shells"},
+			}}},
 		},
 	}
 	if cancel {
 		form["cancel"] = tree{"id": btnClose, "label": "Cancel"}
 	}
-	if len(linkClusters()) > 0 {
-		return tree{"section": tree{"title": "Or with a kvo login line", "children": []any{tree{"form": form}}}}
-	}
 	return tree{"form": form}
 }
 
-// linkForm offers "Sign in with Kevaso Admin", when it can invite.
-func linkForm() []any {
-	names := linkClusters()
-	if len(names) == 0 {
-		return nil
-	}
-	in := []any{tree{"text": tree{"value": "Kevaso Admin in this vault invites a plain user, and this plugin signs in as them. You approve it once."}}}
-	label := "Sign in to " + names[0]
-	if len(names) > 1 {
-		label = "Sign in with Kevaso Admin"
-		var clusters []any
-		for _, n := range names {
-			clusters = append(clusters, tree{"value": n, "label": n})
-		}
-		in = append(in, tree{"select": tree{"id": clusterID, "label": "Cluster", "value": names[0], "options": clusters}})
-	}
-	in = append(in,
-		tree{"field": tree{"id": userID, "kind": "text", "label": "User name", "value": linkUser()}},
-		tree{"select": tree{"id": roleID, "label": "Role, in every namespace", "value": "viewer", "options": []any{
-			tree{"value": "viewer", "label": "viewer: look at what runs there"},
-			tree{"value": "editor", "label": "editor: also change it, and open shells"},
-		}}})
-	return []any{tree{"section": tree{"title": "Sign in with Kevaso Admin", "children": []any{tree{"form": tree{
-		"id":          linkID,
-		"submitLabel": label,
-		"children":    in,
-	}}}}}}
+func section(title string, in ...any) tree {
+	return tree{"section": tree{"title": title, "children": in}}
 }
 
-// kvoSection is the switch for kvo on the computer.
-func kvoSection(vault string) []any {
-	h := switchState()
-	if h.State == "" {
-		return nil
-	}
-	hint := "Off: kvo cannot use this vault. On adds its clusters as kvo contexts, in " + h.File + ". The sign-in stays in the vault."
-	if h.State == "on" {
-		hint = "In Terminal, choose one with kvo ctx: " + strings.Join(h.Contexts, ", ") + ". While " + vault + " is locked, kvo says so. Clusters you sign in to later are added too."
-	}
-	return []any{tree{"section": tree{
-		"title": "On this Mac",
-		"children": []any{tree{"switch": tree{
-			"id":    switchID,
-			"label": "Use these sign-ins for kvo in Terminal",
-			"value": h.State == "on",
-			"hint":  hint,
-		}}},
-	}}}
-}
+func column(id, label string) tree { return tree{"id": id, "label": label} }
+
+func muted(s string) tree { return tree{"text": tree{"value": s, "tone": "muted"}} }
 
 func line(level, text string) tree { return tree{"status": tree{"level": level, "text": text}} }
 

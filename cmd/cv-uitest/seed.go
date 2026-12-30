@@ -284,7 +284,7 @@ func (h *harness) makeSSHKey() error {
 
 func (h *harness) signInKevaso() error {
 	h.Prompt.ScriptSecret(promptfake.Answer{Value: []byte(h.Kevaso.Invite("dev", false))})
-	return h.submitKevaso("kevaso", "kevaso-sign-in", "Signed in as dev", map[string]string{"kevaso-line": h.Kevaso.Login(kevasoAddr), "kevaso-name": "home"})
+	return h.submitKevaso("kevaso", "kevaso-sign-in", `"state":"Signed in"`, map[string]string{"kevaso-line": h.Kevaso.Login(kevasoAddr), "kevaso-name": "home"})
 }
 
 // signInKevasoAdmin signs in over SSH, with the key of makeSSHKey.

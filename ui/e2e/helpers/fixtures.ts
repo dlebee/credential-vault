@@ -93,3 +93,18 @@ export async function waitForEngineClock(page: Page): Promise<void> {
     await expect(nav.getByText("0:00 left", { exact: true })).toHaveCount(0);
   }
 }
+
+// addPlugin adds a plugin to vault prod and returns its tab.
+export async function addPlugin(page: Page, control: ControlAPI, plugin: string) {
+  await page.getByRole("link", { name: "Plugin catalog", exact: true }).click();
+  await catalogCard(page, plugin).getByRole("link", { name: "Add to a vault…", exact: true }).click();
+  await main(page).getByRole("button", { name: /^prod\b/ }).click();
+  await control.touchID("approve");
+  await main(page).getByRole("button", { name: "Add with Touch ID", exact: true }).click();
+  const tab = page
+    .getByRole("tabpanel", { name: "Plugins", exact: true })
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: plugin, exact: true }) });
+  await expect(tab).toBeVisible(); // the app opens it when the install is done
+  return tab;
+}

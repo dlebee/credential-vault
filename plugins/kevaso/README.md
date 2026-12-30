@@ -13,6 +13,12 @@ plugins/kevaso/
 └── dist/        release folder, gitignored
 ```
 
+## The tab
+
+One table has a row for each cluster: its name, its address, the user, the role and the status. The role is known when Kevaso Admin made the invite ("–" otherwise). Status is Signed in, Sign in again (it has ended), Not reachable, or Problem. Select a row for what belongs to that cluster: **Sign out**, **Sign in again…**, what is wrong, and the `kvo ctx` line. The switch for kvo is for all clusters of the vault.
+
+**Add a cluster…** opens one form: with Kevaso Admin when it can make the invite, and with an invite of your administrator's otherwise, or when you choose **Use an invite instead**.
+
 ## Sign-in
 
 An administrator runs `kvo users invite NAME` and sends you two things: a `kvo login SERVER --ca sha256:…` line and a one-time code.
@@ -25,7 +31,7 @@ From then on the daemon trusts that one CA for the cluster, over TLS 1.3, and no
 
 The tokens are in `CV_DATA_DIR/clusters/NAME.json` (0600) on the vault's disk, never in a view, a log or an audit field. An access token is good for minutes and is renewed when it is needed. Each renewal replaces both tokens.
 
-**Sign in with Kevaso Admin.** When the [Kevaso Admin](../kevaso-admin/README.md) plugin is in the same vault and signed in, the tab offers this first, and the login line second. Nothing has to be typed: the cluster is chosen (a menu shows when there are several you are not signed in to here), the user is `vault-` and the vault's name, and the role is `viewer`. You can change the name, and the role to `editor`; the user gets it in every namespace. The app asks once, naming both plugins, the cluster, the user and the role. Then Kevaso Admin makes the invite and this plugin signs in with it, inside the vault: nobody sees the code. How it works is in [its README](../kevaso-admin/README.md#an-invite-for-the-kevaso-plugin). A cluster this plugin is signed in to already is refused: sign out of it first. Without Kevaso Admin the tab does not mention it.
+**With Kevaso Admin.** When the [Kevaso Admin](../kevaso-admin/README.md) plugin is in the same vault and signed in, the form for a cluster is this one, and the login line is the second choice. Nothing has to be typed: the menu has the clusters you are not signed in to here, the user is `vault-` and the vault's name, and the role is `viewer`. You can change the name, and the role to `editor`; the user gets it in every namespace. The app asks once, naming both plugins, the cluster, the user and the role. Then Kevaso Admin makes the invite and this plugin signs in with it, inside the vault: nobody sees the code. How it works is in [its README](../kevaso-admin/README.md#an-invite-for-the-kevaso-plugin). A cluster this plugin is signed in to already is refused: sign out of it first. Without Kevaso Admin the tab does not mention it.
 
 **Administrators.** An invite for a cluster administrator (the group `kevaso:cluster-admins`, or anyone who may create invites, join tokens or cluster role bindings) is not taken: the sign-in is ended at once and nothing is kept. When a plain user is made one later, the tab says so.
 
@@ -89,13 +95,13 @@ Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`. The invite code comes on 
 
 | Method | Result |
 |---|---|
-| `status` | `{clusters: [{name, user, servers, admin, ended, error}], busy, error, link}`; `link` is the `id` of the last `signInWith` that is over; asks the clusters at most every 5 minutes |
+| `status` | `{clusters: [{name, user, servers, admin, role, ended, error}], busy, error, link}`; `link` is the `id` of the last `signInWith` that is over; asks the clusters at most every 5 minutes |
 | `refresh` | status, then a `refreshDone` notification |
 | `prepare` | params `{line, name}`; `{name, servers}`. The next invite code is for this one; a `signInDone` notification follows |
 | `forget` | status; no invite code is waited for any more |
 | `signOut` | params `{name}`; `{told}`: whether the cluster could be told |
 | `macSwitch` | params `{on}`; from the app only |
-| `signInWith` | params `{id, name, servers, ca, user}`; status, then a `signInDone` notification. Signs in with the invite the app granted as `id`; from the app only |
+| `signInWith` | params `{id, name, servers, ca, user, role}`; status, then a `signInDone` notification. Signs in with the invite the app granted as `id`; from the app only |
 | `uninstall` | `{signedOut}` |
 
 ## Tests

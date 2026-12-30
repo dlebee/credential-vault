@@ -230,7 +230,7 @@ func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, ru
 	}
 	e.auditKevasoLink(vault, "started", started.fields)
 	if err = kevasoCall(ctx, sess, kevasoAdminPlugin, "grantInvite", map[string]any{"id": id, "name": cluster, "user": user, "role": role, "ca": to.CA}, nil); err == nil {
-		if err = kevasoCall(ctx, sess, kevasoPlugin, "signInWith", map[string]any{"id": id, "name": cluster, "servers": to.Servers, "ca": to.CA, "user": user}, nil); err != nil {
+		if err = kevasoCall(ctx, sess, kevasoPlugin, "signInWith", map[string]any{"id": id, "name": cluster, "servers": to.Servers, "ca": to.CA, "user": user, "role": role}, nil); err != nil {
 			err = errors.Join(err, kevasoCall(ctx, sess, kevasoAdminPlugin, "dropInvite", map[string]any{"id": id}, nil))
 		}
 	}

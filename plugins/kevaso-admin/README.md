@@ -91,7 +91,7 @@ Only the app says whether it is on, and for which clusters. What you approved is
 
 ## An invite for the Kevaso plugin
 
-With the Kevaso plugin in the same vault, its tab offers **Sign in with Kevaso Admin**. It does not need the switch above.
+With the Kevaso plugin in the same vault, **Add a cluster…** in its tab uses this one: it makes the invite. It does not need the switch above.
 
 1. The cluster is chosen already, and there is a menu only when there are several that Kevaso is not signed in to. The user name is `vault-` and the vault's name; change it if you like. The role is `viewer`; the other one is `editor`: both are Kevaso's own cluster roles, bound in every namespace as `kvoadm users invite NAME --cluster-role ROLE` does.
 2. The app asks for one approval. It writes that text itself, from values it checked: the cluster, the user, the role, the vault and both plugins. The cluster's address needs no second one: this plugin has it open for the vault already, and Kevaso's name is added to that rule.
@@ -162,7 +162,7 @@ As [Kevaso's](../kevaso/README.md#daemon-protocol-control), with these differenc
 
 | Method | Result |
 |---|---|
-| `status` | each cluster also has `ca`, its CA's fingerprint, `folder`, and `machine`, the control plane's address and server key; `link` is the `id` of the last `signInOverSSH` that is over |
+| `status` | each cluster also has `ca`, its CA's fingerprint, `folder`, and `machine`, the control plane's address and server key, who logged in and the SSH key's fingerprint; `link` is the `id` of the last `signInOverSSH` that is over |
 | `signInOverSSH` | params `{login: {id, host, port, user, hostKey, key, name}}`; status, then a `signInDone` notification. From the app only |
 | `addressesOpen` | params `{id, why}`; the answer to the `sshAddresses` notification `{id, name, servers}`; empty `why` is yes. From the app only |
 | `prepare`, `forget`, `signInWith` | not there: it takes no login line and no code |

@@ -132,7 +132,7 @@ func TestHostKevasoLinkThroughVault(t *testing.T) {
 	}
 	h.Approve(1)
 	submitTab(t, h, vault, "kevaso", "kevaso-link", map[string]string{"kevaso-link-cluster": "home", "kevaso-link-user": "ann", "kevaso-link-role": "editor"})
-	waitTab(t, h, vault, "kevaso", "Signed in as ann")
+	waitTab(t, h, vault, "kevaso", `"state":"Signed in","user":"ann"`)
 	if b := kev.Bindings(); len(b) != 1 || b["clusterrolebindings/ann-clusterrole-editor"].User != "ann" || len(kev.Invites()) != 0 {
 		t.Fatalf("%v, %d invites left", b, len(kev.Invites()))
 	}

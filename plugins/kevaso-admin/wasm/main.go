@@ -193,7 +193,10 @@ func ui() int32 {
 		if ev.ID == formID {
 			address, _ := ev.Values[addressID].Text()
 			key, _ := ev.Values[keyID].Text()
+			// The app's name field leaves small letters, digits and dashes;
+			// one at an end is left over from typing.
 			name, _ := ev.Values[nameID].Text()
+			name = strings.Trim(strings.ToLower(strings.TrimSpace(name)), "-")
 			again := form().Again
 			setForm(&login{address, key, name, again})
 			keep(signIn(address, key, name))
@@ -587,7 +590,7 @@ func signIns(cancel bool) tree {
 	if len(keys) == 0 {
 		in := []any{line("warning", "Add the SSH plugin and your key to this vault first: Kevaso Admin signs in over SSH.")}
 		if cancel {
-			in = append(in, button(btnClose, "Cancel"))
+			in = append(in, tree{"row": []any{button(btnClose, "Cancel")}})
 		}
 		return tree{"stack": in}
 	}
@@ -606,7 +609,7 @@ func signIns(cancel bool) tree {
 			muted("Log in as root, or as a user with sudo without a password. The approval shows the server's key: compare it."),
 			tree{"field": tree{"id": addressID, "kind": "text", "label": "Control plane", "value": typed.Address, "placeholder": "ubuntu@192.0.2.10"}},
 			tree{"select": tree{"id": keyID, "label": "SSH key", "value": key, "options": options}},
-			tree{"field": tree{"id": nameID, "kind": "text", "label": "Name (optional)", "value": typed.Name, "placeholder": "the cluster's own"}},
+			tree{"field": tree{"id": nameID, "kind": "name", "label": "Name (optional)", "value": typed.Name, "placeholder": "the cluster's own"}},
 		},
 	}
 	if cancel {

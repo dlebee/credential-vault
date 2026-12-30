@@ -95,7 +95,7 @@ func (p *pair) with(id, name, user, ca string) string {
 	p.t.Helper()
 	var err error
 	p.wait("the check that status may have started", func() bool {
-		err = p.rpc("signInWith", map[string]any{"id": id, "name": name, "servers": []string{p.kev.Addr()}, "ca": ca, "user": user}, nil)
+		err = p.rpc("signInWith", map[string]any{"id": id, "name": name, "servers": []string{p.kev.Addr()}, "ca": ca, "user": user, "role": "viewer"}, nil)
 		return err == nil || err.Error() != errBusy.Error()
 	})
 	if err != nil {
@@ -127,7 +127,7 @@ func TestLink(t *testing.T) {
 		t.Fatal(why)
 	}
 	st := p.status()
-	if len(st.Clusters) != 1 || st.Clusters[0].User != "ann" || st.Clusters[0].Admin {
+	if len(st.Clusters) != 1 || st.Clusters[0].User != "ann" || st.Clusters[0].Role != "viewer" || st.Clusters[0].Admin {
 		t.Fatalf("%+v", st)
 	}
 	if b := p.kev.Bindings(); len(b) != 1 || b["clusterrolebindings/ann-clusterrole-viewer"] != (kevaso.Binding{User: "ann", Role: "viewer"}) {
@@ -140,7 +140,7 @@ func TestLink(t *testing.T) {
 		t.Fatalf("the end of %q is told", st.Link)
 	}
 	// It does not take the place of a sign-in.
-	if err := p.rpc("signInWith", map[string]any{"id": "x", "name": "home", "servers": []string{p.kev.Addr()}, "ca": p.kev.Fingerprint(), "user": "ann"}, nil); err == nil || !strings.Contains(err.Error(), "sign out of it first") {
+	if err := p.rpc("signInWith", map[string]any{"id": "x", "name": "home", "servers": []string{p.kev.Addr()}, "ca": p.kev.Fingerprint(), "user": "ann", "role": "viewer"}, nil); err == nil || !strings.Contains(err.Error(), "sign out of it first") {
 		t.Fatalf("over a sign-in: %v", err)
 	}
 	signOut := func() {
@@ -185,7 +185,7 @@ func TestLinkNeedsAGrant(t *testing.T) {
 	if err := p.rpc("grantInvite", map[string]any{"id": "a", "name": "home", "user": "ann", "role": "viewer", "ca": p.kev.Fingerprint()}, nil); err == nil {
 		t.Error("Kevaso took a grant")
 	}
-	if err := p.admin.rpc("signInWith", map[string]any{"id": "a", "name": "home", "servers": []string{p.kev.Addr()}, "ca": p.kev.Fingerprint(), "user": "ann"}, nil); err == nil {
+	if err := p.admin.rpc("signInWith", map[string]any{"id": "a", "name": "home", "servers": []string{p.kev.Addr()}, "ca": p.kev.Fingerprint(), "user": "ann", "role": "viewer"}, nil); err == nil {
 		t.Error("Kevaso Admin took a sign-in")
 	}
 	// Taken back by the app, when Kevaso did not begin.

@@ -121,15 +121,26 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 		t.Fatalf("Kevaso Admin is not signed in: %s", v)
 	}
 	signInAdmin()
-	if v := view("kevaso"); !strings.Contains(v, "kevaso-link") || !strings.Contains(v, "Sign in with Kevaso Admin") ||
-		!strings.Contains(v, `"value":"vault-prod"`) || !strings.Contains(v, "Sign in to home") || strings.Contains(v, "kevaso-link-cluster") || strings.Index(v, "kevaso-link") > strings.Index(v, "kevaso-line") {
+	click := func(id string) string {
+		return event("kevaso", protocol.UIParams{Kind: protocol.UIClick, ID: id})
+	}
+	click("kevaso-close") // and forget what the failed one had
+	if v := view("kevaso"); !strings.Contains(v, "kevaso-link") || !strings.Contains(v, "Use an invite instead") ||
+		!strings.Contains(v, `"value":"vault-prod"`) || !strings.Contains(v, `"value":"home"`) || strings.Contains(v, "kevaso-line") {
 		t.Fatalf("no offer that needs no typing: %s", v)
+	}
+	// The login line is the second choice, and Cancel leads back.
+	if v := click("kevaso-invite"); !strings.Contains(v, "kevaso-line") || strings.Contains(v, "kevaso-link") {
+		t.Fatalf("with an invite: %s", v)
+	}
+	if v := click("kevaso-close"); strings.Contains(v, "kevaso-line") || !strings.Contains(v, "kevaso-link") {
+		t.Fatalf("back again: %s", v)
 	}
 	people := h.kev.People()
 	own := people[slices.IndexFunc(people, func(p kevaso.Person) bool { return p.Name != "root" })].Name
 	// With several there is a menu.
 	h.signIn("prod", "lab")
-	if v := view("kevaso"); !strings.Contains(v, "kevaso-link-cluster") || !strings.Contains(v, `"value":"lab"`) {
+	if v := view("kevaso"); !strings.Contains(v, `{"label":"home","value":"home"},{"label":"lab","value":"lab"}`) {
 		t.Fatalf("no menu: %s", v)
 	}
 	h.submitOut("prod", "lab")
@@ -137,7 +148,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 
 	// Nothing is asked for what cannot be.
 	asked := len(h.bio.Requests())
-	for _, bad := range [][3]string{{"home", "ann", "admin"}, {"home", "ann", "cluster-admin"}, {"home", "ann", ""}, {"home", "", "viewer"}, {"home", "Ann", "viewer"}, {"home", "system:ann", "viewer"},
+	for _, bad := range [][3]string{{"home", "ann", "admin"}, {"home", "ann", "cluster-admin"}, {"home", "ann", ""}, {"home", "", "viewer"}, {"home", "system:ann", "viewer"},
 		{"home", "ann, an administrator", "viewer"}, {"home", strings.Repeat("a", 41), "viewer"}, {"home", own, "viewer"}, {"work", "ann", "viewer"}} {
 		if v := link(bad[0], bad[1], bad[2]); !strings.Contains(v, `"level":"error"`) {
 			t.Errorf("%q: %s", bad, v)
@@ -202,13 +213,15 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	h.mu.Lock()
 	h.hold = hold
 	h.mu.Unlock()
-	link("home", "ann", "viewer")
+	link("home", "Ann-", "viewer") // a name is made valid
 	// Another one while Kevaso is at it: refused, and nothing asked.
 	if v := link("home", "bob", "viewer"); !strings.Contains(v, "Kevaso is still busy") {
 		t.Fatalf("while busy: %s", v)
 	}
 	free()
-	waitUntil(t, func() bool { return strings.Contains(view("kevaso"), "Signed in as ann") })
+	waitUntil(t, func() bool {
+		return strings.Contains(view("kevaso"), `"cluster":"home","role":"viewer","state":"Signed in","user":"ann"`)
+	})
 	if n := len(h.bio.Requests()) - asked; n != 1 {
 		t.Fatalf("%d approvals", n)
 	}
@@ -232,7 +245,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	h.signIn("prod", "lab")
 	asked++
 	view("kevaso")
-	if v := add(); !strings.Contains(v, "Sign in to lab") || strings.Contains(v, "kevaso-link-cluster") {
+	if v := add(); !strings.Contains(v, `"options":[{"label":"lab","value":"lab"}]`) {
 		t.Fatalf("the second cluster: %s", v)
 	}
 	h.submitOut("prod", "lab")

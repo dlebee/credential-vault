@@ -307,7 +307,7 @@ func send(ctx context.Context, up *upstream, s saved, method, path string, in, o
 // signInWith is the Kevaso plugin's side: it signs in to t as user with the
 // invite the app granted as id.
 func (d *daemon) signInWith(ctx context.Context, id string, t target, user string) error {
-	if d.Admin || d.integration == "" || id == "" || user == "" || !nameRE.MatchString(t.Name) || len(t.Servers) == 0 || len(t.Servers) > maxServers || t.fingerprint == "" {
+	if d.Admin || d.integration == "" || id == "" || user == "" || !nameRE.MatchString(t.Name) || len(t.Servers) == 0 || len(t.Servers) > maxServers || t.fingerprint == "" || !slices.Contains(linkRoles, t.role) {
 		return errors.New("this sign-in cannot be made")
 	}
 	if d.cluster(t.Name) != nil {

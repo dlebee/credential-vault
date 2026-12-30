@@ -40,6 +40,7 @@ type saved struct {
 	CA      string    `json:"ca"`      // the pinned CA certificate, PEM
 	User    string    `json:"user"`
 	Admin   bool      `json:"admin,omitempty"`
+	Role    string    `json:"role,omitempty"` // Kevaso: the one Kevaso Admin's invite gave, for the tab
 	Access  string    `json:"access,omitempty"`
 	Refresh string    `json:"refresh,omitempty"` // empty: the sign-in has ended
 	Expires time.Time `json:"expires,omitzero"`
@@ -235,7 +236,7 @@ type target struct {
 	Name        string   `json:"name"`
 	Servers     []string `json:"servers"`
 	fingerprint string
-	user        string // who it must be; empty is anyone
+	user, role  string // who it must be, empty is anyone, and the role the invite gives
 	ca          string // PEM, once the cluster has shown it
 	machine     *machine
 }

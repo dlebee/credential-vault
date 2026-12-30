@@ -1,21 +1,7 @@
-import type { Page } from "@playwright/test";
-import type { ControlAPI } from "../helpers/control";
-import { test, expect, catalogCard, main, waitForEngineClock } from "../helpers/fixtures";
+import { test, expect, addPlugin, main, waitForEngineClock } from "../helpers/fixtures";
 import { shot } from "../helpers/shot";
 
 test.use({ seed: "two-vaults" });
-
-async function addPlugin(page: Page, control: ControlAPI, plugin: string) {
-  await page.getByRole("link", { name: "Plugin catalog", exact: true }).click();
-  await catalogCard(page, plugin).getByRole("link", { name: "Add to a vault…", exact: true }).click();
-  await main(page).getByRole("button", { name: /^prod\b/ }).click();
-  await control.touchID("approve");
-  await main(page).getByRole("button", { name: "Add with Touch ID", exact: true }).click();
-  return page
-    .getByRole("tabpanel", { name: "Plugins", exact: true })
-    .locator("section")
-    .filter({ has: page.getByRole("heading", { name: plugin, exact: true }) });
-}
 
 test("Kevaso Admin: add it, sign in over SSH, choose the folder, sign out", async ({ page, control, wsFrames }) => {
   await waitForEngineClock(page);
@@ -72,8 +58,8 @@ test("Kevaso Admin: add it, sign in over SSH, choose the folder, sign out", asyn
   await expect(kevaso.getByLabel("Role, in every namespace")).toHaveValue("viewer");
   await shot(page, "kevaso-link");
   await control.touchID("approve");
-  await kevaso.getByRole("button", { name: "Sign in to home", exact: true }).click();
-  await expect(kevaso.getByText("Signed in as vault-prod", { exact: true })).toBeVisible();
+  await kevaso.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(kevaso.getByRole("row", { name: /^home .* vault-prod viewer Signed in$/ })).toBeVisible();
 
   await main(page).getByRole("link", { name: "Kevaso Admin", exact: true }).click();
   await admin.getByRole("button", { name: "Sign out", exact: true }).click();
@@ -114,7 +100,7 @@ test("Kevaso Admin: many clusters in one table, a removed key, an ended sign-in"
     await admin.getByRole("button", { name: "Add a cluster…", exact: true }).click();
     await signIn(name, address, key);
   };
-  const long = "production-europe-west.kevaso.example-org";
+  const long = "production-europe-west-cluster-1";
   await signIn("home", "ubuntu@192.168.7.20", "work");
   await expect(admin.getByText("Asking the clusters…")).toHaveCount(0);
   await shot(page, "kevaso-admin-1-dark");
@@ -123,13 +109,14 @@ test("Kevaso Admin: many clusters in one table, a removed key, an ended sign-in"
   await shot(page, "kevaso-admin-add-dark");
   await admin.getByRole("button", { name: "Cancel", exact: true }).click();
   await addCluster("lab", "192.168.7.20", "work");
-  await addCluster(long.slice(0, 40), "ubuntu@192.168.7.20", "laptop");
+  await addCluster(long, "ubuntu@192.168.7.20", "laptop");
   await expect(admin.getByRole("row")).toHaveCount(4);
 
   // Only the selected cluster's things are there.
   await row("home").click();
   await expect(admin.getByRole("heading", { name: "home", exact: true })).toBeVisible();
   await expect(admin.getByRole("switch")).toHaveCount(1);
+  await page.mouse.move(0, 0);
   await shot(page, "kevaso-admin-3-dark");
   await page.setViewportSize({ width: 640, height: 800 });
   await shot(page, "kevaso-admin-3-narrow");
@@ -151,17 +138,17 @@ test("Kevaso Admin: many clusters in one table, a removed key, an ended sign-in"
   await expect(row("home")).toContainText("removed from SSH");
   await admin.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(row("home")).toContainText("Sign in again");
-  await row(long.slice(0, 40)).click();
+  await row(long).click();
   await expect(admin.getByRole("switch")).toHaveCount(0);
   await shot(page, "kevaso-admin-ended-dark");
   await admin.getByRole("button", { name: "Sign in again…", exact: true }).click();
   await expect(admin.getByLabel("Control plane")).toHaveValue("ubuntu@192.168.7.20");
   await expect(admin.getByLabel("SSH key")).toHaveValue("laptop-of-the-operations-team");
-  await expect(admin.getByLabel("Name (optional)")).toHaveValue(long.slice(0, 40));
+  await expect(admin.getByLabel("Name (optional)")).toHaveValue(long);
   await shot(page, "kevaso-admin-again-dark");
   await control.touchID("approve");
   await admin.getByRole("button", { name: "Sign in over SSH", exact: true }).click();
-  await expect(row(long.slice(0, 40))).toContainText("Signed in");
+  await expect(row(long)).toContainText("Signed in");
 
   for (let i = 1; i <= 9; i++) await addCluster(`site-${i}`, "ubuntu@192.168.7.20", "laptop");
   await expect(admin.getByRole("row")).toHaveCount(13);

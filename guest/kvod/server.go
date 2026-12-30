@@ -238,7 +238,7 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite func(context.Con
 			return errors.New("this vault already has another cluster named " + t.Name + ". Give this one another name, or sign out of that one first")
 		}
 	}
-	s := saved{Name: t.Name, Servers: t.Servers, CA: ca, Machine: t.machine}
+	s := saved{Name: t.Name, Servers: t.Servers, CA: ca, Role: t.role, Machine: t.machine}
 	c, err := openCluster(d.file(t.Name), s, d.proxy)
 	if err != nil {
 		return err
@@ -430,6 +430,7 @@ type clusterStatus struct {
 	User    string   `json:"user"`
 	Servers []string `json:"servers"`
 	Admin   bool     `json:"admin,omitempty"`
+	Role    string   `json:"role,omitempty"`
 	Ended   bool     `json:"ended,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	// Kevaso Admin only: for the app, which compares the CA with the cluster
@@ -444,7 +445,7 @@ func (d *daemon) status() status {
 	st := status{Clusters: []clusterStatus{}}
 	for _, c := range d.all() {
 		s, fault := c.get()
-		cs := clusterStatus{Name: s.Name, User: s.User, Servers: s.Servers, Admin: s.Admin, Ended: s.Refresh == "", Error: fault}
+		cs := clusterStatus{Name: s.Name, User: s.User, Servers: s.Servers, Admin: s.Admin, Role: s.Role, Ended: s.Refresh == "", Error: fault}
 		if d.Admin {
 			cs.CA, cs.Folder, cs.Machine = c.fingerprint(), s.Folder, s.Machine
 		}
@@ -663,7 +664,7 @@ func (d *daemon) handle(ctx context.Context, req rpcRequest) *rpcResponse {
 		}
 		out.Result = d.status()
 	case "signInWith":
-		if err := d.signInWith(ctx, req.Params.ID, target{Name: req.Params.Name, Servers: req.Params.Servers, fingerprint: req.Params.CA}, req.Params.User); err != nil {
+		if err := d.signInWith(ctx, req.Params.ID, target{Name: req.Params.Name, Servers: req.Params.Servers, fingerprint: req.Params.CA, role: req.Params.Role}, req.Params.User); err != nil {
 			fail(err)
 			break
 		}
