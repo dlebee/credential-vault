@@ -289,12 +289,6 @@ func signIn(line, name string) error {
 // signInWithAdmin has the app ask for one approval, and Kevaso Admin in this
 // vault make the invite. The daemon signs in with it and notifies.
 func signInWithAdmin(cluster, user, role string) error {
-	var hosts []string
-	for _, c := range saved().Clusters {
-		if c.Name == cluster {
-			hosts = c.Servers // it may have moved
-		}
-	}
 	raw, err := hostRequest("kevasoAdmin", tree{"op": "signIn", "cluster": cluster, "user": user, "role": role})
 	if err != nil {
 		return err
@@ -305,7 +299,7 @@ func signInWithAdmin(cluster, user, role string) error {
 	if err := json.Unmarshal(raw, &to); err != nil {
 		return err
 	}
-	pdk.SetVar(varHosts, []byte(strings.Join(append(to.Servers, hosts...), "\n")))
+	pdk.SetVar(varHosts, []byte(strings.Join(to.Servers, "\n")))
 	return load()
 }
 

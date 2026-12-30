@@ -352,6 +352,22 @@ func TestEngineFlow(t *testing.T) {
 	}
 	gone("a look at the tab")
 
+	// The daemon stops and starts again: it is told what is on, without a look
+	// at the tab.
+	on()
+	h.killDaemon()
+	for end := time.Now().Add(time.Minute); !strings.HasPrefix(get(), "200"); time.Sleep(time.Second) {
+		if time.Now().After(end) {
+			t.Fatal("a daemon that started again was not told that the switch is on")
+		}
+	}
+	if v := view(); !strings.Contains(v, `"value":true`) {
+		t.Fatalf("a daemon that started again: %s", v)
+	}
+	if v := toggle("home", false); strings.Contains(v, `"level":"error"`) {
+		t.Fatal(v)
+	}
+
 	// Signing out, and removing the plugin, end it too.
 	on()
 	if v := out("home"); strings.Contains(v, `"level":"error"`) || h.kev.Sessions() != 0 || strings.Contains(rules(), clusterHost) {
@@ -445,6 +461,7 @@ type engineHarness struct {
 	start   func()            // the app starting: a new engine on the same folder
 	invites []string
 	machine vm.Machine
+	sup     *supervisor.Supervisor // of the vault that opened last
 	clock   *skipClock
 	disks   string // each vault's disk outlives a lock
 }
@@ -576,6 +593,26 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	return h
 }
 
+// killDaemon ends Kevaso Admin's daemon, which the vault then starts again.
+func (h *engineHarness) killDaemon() {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, d := range h.sup.Status() {
+		if d.Plugin == id && d.PID > 0 {
+			p, err := os.FindProcess(d.PID)
+			if err == nil {
+				err = p.Kill()
+			}
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			return
+		}
+	}
+	h.t.Fatal("no daemon to stop")
+}
+
 func buildDaemon(t *testing.T, plugin string) string {
 	t.Helper()
 	daemon := filepath.Join(t.TempDir(), "kvod")
@@ -621,6 +658,9 @@ func (h *engineHarness) guest(g vmfake.GuestEnv) {
 	if err != nil {
 		return
 	}
+	h.mu.Lock()
+	h.sup = sup
+	h.mu.Unlock()
 	ag, err := agent.New(agent.Config{
 		Vault:      g.Vault(),
 		ToolsDir:   filepath.Join(dir, "tools"),

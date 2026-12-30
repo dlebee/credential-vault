@@ -49,7 +49,7 @@ clusters:
 
 **It goes off each time the vault locks**: with **Lock**, when its time runs out, when its machine stops, and when the app quits. After a crash the app removes the file when it starts again. Switching off, signing out, removing the plugin and removing the vault do the same. On again needs a new approval. The app remembers the folder, in the vault (`core/engine/kevasoadminhookup.go`).
 
-Only the app says whether it is on, and for which clusters. `plugin.wasm` cannot, and neither can a file: a record that was put back or changed switches nothing on.
+Only the app says whether it is on, and for which clusters. What you approved is in the app's memory and nowhere else: `plugin.wasm` cannot add to it, and neither can a file that was put back or changed. A sign-out takes its cluster away, and signed in again it needs a new approval. The daemon starts with the switch off, also when it stopped and starts again in an open vault, until the app tells it what is on, within half a minute or when you open the tab.
 
 ## An invite for the Kevaso plugin
 
@@ -67,9 +67,13 @@ The invite is good for 2 minutes and never has a group. A name is refused when i
 - bound to anything but that role, in the cluster or in a namespace, so an administrator too
 - this plugin's own user
 
-An existing user with exactly that role is taken, and gets another sign-in.
+Any other existing user is taken and gets another sign-in: one with exactly that role, and one without any rights, who then has the role.
 
-**When the sign-in fails** after the invite was made, the daemon deletes the role binding it made, and the tab says what is left in the cluster: a user without a role or a sign-in, and perhaps an invite that nobody has seen and that ends in 2 minutes. When the vault locks in that moment, or the cluster is away, the role binding can stay too. Look with `kvoadm users list` and `kvoadm kvo get clusterrolebindings`; `kvoadm users disable NAME` ends such a user.
+When Kevaso is already signed in to a cluster under that name, the app refuses before it asks: sign out there first.
+
+The activity has `kevaso.link.started` when you approved it, then `kevaso.link.done` or `kevaso.link.failed`. Only the start is there when the vault locked in between.
+
+**When the sign-in fails** the app takes the cluster's address away from Kevaso again. After the invite was made, the daemon also deletes the role binding it made, and the tab says what is left in the cluster: a user without a role or a sign-in, and perhaps an invite that nobody has seen and that ends in 2 minutes. When the vault locks in that moment, or the cluster is away, the role binding can stay too. Look with `kvoadm users list` and `kvoadm kvo get clusterrolebindings`; `kvoadm users disable NAME` ends such a user.
 
 ## What you remove yourself
 
@@ -96,10 +100,12 @@ What the vault passes on (`guest/kvod/proxy.go`) is what it does for kvo, and th
 
 | Request | Answer |
 |---|---|
-| `/clusters/NAME/apis…`, `…/auth/whoami`, `…/auth/can-i`, `…/healthz` | goes to that cluster with its access token |
+| `/clusters/NAME/apis…`, `…/auth/whoami`, `…/auth/can-i`, `…/healthz` | goes to that cluster with its access token, whatever the method |
 | `GET …/admin/users`, `POST …/admin/users/USER/disable`, `POST …/admin/invites` | goes to that cluster with its access token |
 | any other path: `/renew`, `/enroll`, `/oidc/`, `/join/`, `/agent/`, `/admin/certs`, `/admin/backup`, `/admin/kms/…`, `/admin/join-tokens` | `ProxyRefused`, not sent |
 | a cluster the switch is not on for | `ProxyOff` |
+
+**Everything under `/apis/` passes.** That is every kind the cluster has, to read, make, change and delete: silos and shells in them, the values of secrets, hosts, policies, roles and role bindings, and tokens for service accounts. So the refused paths above are not a limit on what an administrator's rights can do: with a role binding or a service account's token, a program can keep every right in the cluster without this vault. What is refused are requests that kvoadm does not need here, and that make certificates, join tokens and backups or touch the encryption keys. In Kevaso those are at the paths above only, not under `/apis/`.
 
 The other answers, the refused spellings of a path, the upgrades, the headers that are dropped and the search of every answer for the vault's tokens are in the [Kevaso README](../kevaso/README.md#kvo-on-the-computer).
 

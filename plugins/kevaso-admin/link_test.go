@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/audit"
 	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -102,6 +103,24 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 		return string(raw)
 	}
 
+	// links counts the sign-ins with Kevaso Admin in the activity.
+	links := func() (started, done, failed int) {
+		t.Helper()
+		entries, err := h.eng.Audit("prod", audit.Filter{})
+		must(err)
+		for _, e := range entries {
+			switch e.Kind {
+			case "kevaso.link.started":
+				started++
+			case "kevaso.link.done":
+				done++
+			case "kevaso.link.failed":
+				failed++
+			}
+		}
+		return
+	}
+
 	unlock()
 	install("kevaso", kevasoDist)
 	// Kevaso alone: as if the other plugin did not exist.
@@ -192,6 +211,14 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	if strings.Contains(view("kevaso"), `"level":"error"`) || len(clustersD(home)) != 0 {
 		t.Fatal(view("kevaso"))
 	}
+	started, done, failed := links()
+	if started != 1 || done != 1 || failed != 0 {
+		t.Fatalf("the activity: %d started, %d done, %d failed", started, done, failed)
+	}
+	// A second one there would replace it: refused, and nothing asked.
+	if v := link("home", "bob", "viewer"); !strings.Contains(v, "sign out of it first") || len(h.bio.Requests()) != asked+1 {
+		t.Fatalf("over a sign-in: %s", v)
+	}
 	// Kevaso Admin signs out: the address stays open for Kevaso.
 	event(id, protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-admin-out:home"})
 	if v := view("kevaso"); strings.Contains(v, "kevaso-link") || !strings.Contains(rules(), clusterHost) {
@@ -212,6 +239,7 @@ func TestSignInWithKevasoAdmin(t *testing.T) {
 	waitUntil(t, func() bool {
 		return strings.Contains(view("kevaso"), "Left in home: the user bob, without a sign-in")
 	})
+	waitUntil(t, func() bool { started, done, failed := links(); return started == 2 && done == 1 && failed == 1 })
 	h.invites = append(h.invites, h.kev.Invites()...)
 	assertNoSecret(t, h, "prod", json.RawMessage(view("kevaso")))
 	if _, there := h.kev.Bindings()["clusterrolebindings/bob-clusterrole-editor"]; there {
