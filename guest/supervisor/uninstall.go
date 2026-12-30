@@ -8,9 +8,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"syscall"
+
+	"gopkg.in/yaml.v3"
 )
 
 // signInFiles is what each plugin's tool keeps of a sign-in in the vault's
@@ -57,9 +60,16 @@ var signInFiles = map[string][]string{
 		".kevaso/contexts",                       // certificates and keys, the same way
 	},
 	"kevaso-admin": {
-		".kevaso/clusters.d/credential-vault.yaml", // where kvoadm finds the plugin; no folder of the person's
+		kvoadmClusters, // where kvoadm finds the plugin, and the cluster folders it names
 	},
 }
+
+// kvoadmClusters is where Kevaso Admin names the cluster folders it made for
+// kvoadm in the vault's shell.
+const kvoadmClusters = ".kevaso/clusters.d/credential-vault.yaml"
+
+// kvoadmNameRE is a cluster's name there: one part of a path, and never "..".
+var kvoadmNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,38}[a-z0-9])?$`)
 
 // homeKubeconfig is where the Kubernetes plugin merges its clusters, with
 // their credentials, for kubectl in the vault's shell.
@@ -145,6 +155,10 @@ func (s *Supervisor) removeSignIn(plugin string) (removed bool, err error) {
 				continue
 			}
 		}
+		if err == nil && name == kvoadmClusters {
+			// First what it names: without it nothing knows these folders.
+			err = dropClusterFolders(home)
+		}
 		if err == nil {
 			if err = home.RemoveAll(name); err == nil {
 				removed = true
@@ -158,6 +172,45 @@ func (s *Supervisor) removeSignIn(plugin string) (removed bool, err error) {
 		}
 	}
 	return removed, errors.Join(errs...)
+}
+
+// dropClusterFolders deletes what Kevaso Admin made in the cluster folders that
+// its file names, as its daemon does at a sign-out (guest/kvod/shell.go): that
+// one does not run when the plugin was removed from a locked vault. A folder
+// with a credential of its own is the person's and stays.
+func dropClusterFolders(home *os.Root) error {
+	raw, err := home.ReadFile(kvoadmClusters)
+	if err != nil {
+		return err
+	}
+	var made struct{ Clusters map[string]any }
+	if yaml.Unmarshal(raw, &made) != nil {
+		return nil // it names none
+	}
+	var errs []error
+	for name := range made.Clusters {
+		if !kvoadmNameRE.MatchString(name) {
+			continue
+		}
+		folder := path.Join(".kevaso/clusters", name)
+		local := map[string]any{}
+		raw, err := home.ReadFile(path.Join(folder, "local.yaml"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) || yaml.Unmarshal(raw, &local) != nil || local["certificate"] != nil || local["key"] != nil {
+			continue
+		}
+		files := []string{"cluster.yaml", "kvo-admin.yaml"}
+		if len(local) == 0 {
+			files = append(files, "local.yaml")
+		}
+		for _, file := range files {
+			if err := home.Remove(path.Join(folder, file)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+		_ = home.Remove(folder) // stays with anything else in it
+	}
+	syncDir(home.Open(".kevaso/clusters"))
+	return errors.Join(errs...)
 }
 
 // ownKubeconfig reports whether the kubeconfig in the home is the one the

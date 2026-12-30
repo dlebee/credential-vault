@@ -63,7 +63,7 @@ One table has a row for each cluster:
 
 A "–" is what a sign-in of an earlier version did not write down; signing in again adds it.
 
-Select a row for that cluster's switch, folder, user and **Sign out**, and what is wrong when something is. **Sign in again…** opens the form with the address, key and name of last time. **Add a cluster…** opens an empty one.
+Select a row for that cluster's switch, folder, user and **Sign out**, and what is wrong when something is. **Sign in again…** opens the form with the address and key of last time, and the name is fixed. **Add a cluster…** opens an empty one.
 
 ## kvoadm on the computer
 
@@ -98,7 +98,7 @@ The daemon makes a cluster folder of the vault's own for each cluster, `~/.kevas
 - **There is no switch and no approval for it**, as for kubectl with an administrator's kubeconfig: the switch above is for the programs of your computer. While the vault is open, whatever runs in it can administer the cluster: the shell, and the daemons and tools of its other plugins (R24 and R12 in [docs/known-risks.md](../../docs/known-risks.md)).
 - What the vault passes on is the same as for the computer, and so is [what works](#what-works). Commands that log in to a machine are refused by kvoadm, which says that a proxy holds the sign-in. Run them on your computer, in a folder that does not go through the vault.
 - The version is `>=0.1.0-rc.31 <0.2`, as for [kvo](../kevaso/README.md#kvo-in-the-vaults-shell). A vault that had the plugin before it brought kvoadm gets it with **Check for updates**.
-- Removing the plugin deletes these files. A folder with a credential that you made in the shell stays in the vault.
+- Removing the plugin deletes these files, also from a vault that is locked then: at its next unlock. A folder with a credential that you made in the shell stays in the vault.
 
 ## An invite for the Kevaso plugin
 

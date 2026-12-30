@@ -65,11 +65,17 @@ func (d *daemon) tellKvo() {
 		names = append(names, s.Name)
 	}
 	dir := filepath.Join(d.home, ".kevaso")
-	if writeYAML(filepath.Join(dir, "config.d", shellFile), map[string]any{"contexts": contexts}, len(names) == 0) != nil {
+	mine := filepath.Join(dir, "config.d", shellFile)
+	var was struct{ Contexts map[string]context }
+	if raw, err := os.ReadFile(mine); err == nil {
+		_ = yaml.Unmarshal(raw, &was)
+	}
+	if writeYAML(mine, map[string]any{"contexts": contexts}, len(names) == 0) != nil {
 		return
 	}
 	// kvo takes no context for the current one by itself. The person's choice
-	// (kvo ctx) stays for as long as that cluster is there.
+	// (kvo ctx) stays for as long as that cluster is there, and a context that
+	// was never one of these is not this plugin's to change.
 	file := filepath.Join(dir, "config.yaml")
 	config := map[string]any{}
 	raw, err := os.ReadFile(file)
@@ -83,6 +89,9 @@ func (d *daemon) tellKvo() {
 		want = names[0]
 	}
 	if _, there := own[now]; there || slices.Contains(names, now) || now == want {
+		return
+	}
+	if _, ours := was.Contexts[now]; now != "" && !ours {
 		return
 	}
 	if config == nil {
@@ -107,9 +116,10 @@ func (d *daemon) tellKvoadm() {
 	if raw, err := os.ReadFile(file); err == nil {
 		_ = yaml.Unmarshal(raw, &was)
 	}
-	clusters := map[string]entry{}
+	clusters, signedIn := map[string]entry{}, map[string]bool{}
 	for _, c := range d.all() {
 		s, _ := c.get()
+		signedIn[s.Name] = true
 		if folder := filepath.Join(folders, s.Name); makeFolder(folder, s) {
 			clusters[s.Name] = entry{folder, c.fingerprint(), proxyAt{d.shell, s.Name}}
 		}
@@ -117,8 +127,10 @@ func (d *daemon) tellKvoadm() {
 	if writeYAML(file, map[string]any{"clusters": clusters}, len(clusters) == 0) != nil {
 		return
 	}
+	// Only a sign-out takes a folder away: one that makeFolder just left alone is
+	// the person's by now.
 	for name := range was.Clusters {
-		if _, there := clusters[name]; !there && nameRE.MatchString(name) {
+		if !signedIn[name] && nameRE.MatchString(name) {
 			dropFolder(filepath.Join(folders, name))
 		}
 	}

@@ -213,6 +213,13 @@ func TestShellContext(t *testing.T) {
 	write("current-context: mine\ncontexts:\n    mine:\n        server: https://192.0.2.1\n        login: true\n")
 	in("lab")
 	is("one of their own", "mine")
+	// One of another program's file in config.d.
+	write("current-context: theirs\n")
+	in("lab3")
+	out("lab3")
+	l.stop()
+	l.start()
+	is("another program's", "theirs")
 	write("current-context: [\n")
 	in("lab2")
 	if raw, _ := os.ReadFile(config); string(raw) != "current-context: [\n" {
@@ -315,6 +322,28 @@ func TestShellAdmin(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(l.kevasoFile("cluster*/*")); len(left) != 0 {
 		t.Fatalf("signed out: %v", left)
+	}
+
+	// A folder that was the vault's and is another cluster's now is the person's,
+	// though the vault is still signed in under that name.
+	const now = "cluster: turned\nserver: https://192.0.2.9:6443\nca: x\nhosts: {}\n"
+	in("turned")
+	put("turned", "cluster.yaml", now)
+	put("turned", "kvo-admin.yaml", "current-context: turned\n")
+	in("last")
+	if read("turned") != now {
+		t.Fatal("a folder the person changed was taken")
+	}
+	if _, err := os.Stat(filepath.Join(folder("turned"), "kvo-admin.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"last", "turned"} {
+		if err := l.rpc("signOut", map[string]string{"name": name}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if read("turned") != now {
+		t.Fatal("a sign-out took a folder the person changed")
 	}
 
 	// A folder of the person's own is left alone: another cluster's, or one with
