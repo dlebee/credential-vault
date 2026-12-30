@@ -136,6 +136,20 @@ func TestLink(t *testing.T) {
 	if len(p.kev.Invites()) != 0 || len(p.codes) != 1 {
 		t.Fatal("not one invite, used")
 	}
+	if st.Link != "one" {
+		t.Fatalf("the end of %q is told", st.Link)
+	}
+	// It does not take the place of a sign-in.
+	if err := p.rpc("signInWith", map[string]any{"id": "x", "name": "home", "servers": []string{p.kev.Addr()}, "ca": p.kev.Fingerprint(), "user": "ann"}, nil); err == nil || !strings.Contains(err.Error(), "sign out of it first") {
+		t.Fatalf("over a sign-in: %v", err)
+	}
+	signOut := func() {
+		t.Helper()
+		if err := p.rpc("signOut", map[string]string{"name": "home"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signOut()
 	// A grant is good for one invite, and its sign-in is over.
 	if why := p.with("one", "home", "ann", p.kev.Fingerprint()); why != "nobody approved this invite" {
 		t.Fatalf("again: %q", why)

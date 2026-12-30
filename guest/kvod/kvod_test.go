@@ -785,11 +785,19 @@ func TestAdminSwitchIsPerCluster(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 	_ = homeC.Close()
-	// A daemon that starts again in the open vault knows the same list.
+	// A daemon that starts again in the open vault is off, until the app
+	// tells it again.
 	l.stop()
+	if files, _ := filepath.Glob(filepath.Join(l.dir, "*.switch")); len(files) != 0 {
+		t.Fatalf("the switch is kept in %v", files)
+	}
 	l.start()
-	if a, b := get(silos), get(lab); a != 200 || b != 403 {
+	if a, b := get(silos), get(lab); a != 403 || b != 403 {
 		t.Fatalf("started again: %d %d", a, b)
+	}
+	l.onFor("home")
+	if a, b := get(silos), get(lab); a != 200 || b != 403 {
+		t.Fatalf("told again: %d %d", a, b)
 	}
 	// Signed out and in again: that is a new approval.
 	if err := l.rpc("signOut", map[string]string{"name": "home"}, nil); err != nil {
@@ -804,7 +812,6 @@ func TestAdminSwitchIsPerCluster(t *testing.T) {
 	// The vault locks: what is in memory is gone, and it starts off.
 	l.onFor("home")
 	l.stop()
-	_ = os.Remove(l.d.mac.file)
 	l.start()
 	if code := get(silos); code != 403 {
 		t.Fatalf("after a lock: %d", code)

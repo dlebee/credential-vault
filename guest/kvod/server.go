@@ -58,6 +58,7 @@ type daemon struct {
 	busy     bool
 	fault    string // how the last sign-in failed
 	checked  time.Time
+	linked   string            // Kevaso: the ID of the last sign-in with Kevaso Admin that is over
 	grants   map[string]*grant // Kevaso Admin: invites the app granted
 }
 
@@ -77,7 +78,11 @@ func newDaemon(p Plugin, getenv func(string) string) (*daemon, error) {
 		return nil, fmt.Errorf("data dir: %w", err)
 	}
 	d.load()
-	d.mac = newMacSwitch(d.control)
+	remember := d.control + ".switch"
+	if p.Admin {
+		remember = ""
+	}
+	d.mac = newMacSwitch(remember)
 	return d, nil
 }
 
@@ -412,6 +417,7 @@ type status struct {
 	Clusters []clusterStatus `json:"clusters"`
 	Busy     bool            `json:"busy,omitempty"`
 	Error    string          `json:"error,omitempty"` // of the last sign-in
+	Link     string          `json:"link,omitempty"`  // the last sign-in with Kevaso Admin that is over
 }
 
 type clusterStatus struct {
@@ -440,7 +446,7 @@ func (d *daemon) status() status {
 	slices.SortFunc(st.Clusters, func(a, b clusterStatus) int { return strings.Compare(a.Name, b.Name) })
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	st.Busy, st.Error = d.busy, d.fault
+	st.Busy, st.Error, st.Link = d.busy, d.fault, d.linked
 	return st
 }
 

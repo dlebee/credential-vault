@@ -310,6 +310,9 @@ func (d *daemon) signInWith(ctx context.Context, id string, t target, user strin
 	if d.Admin || d.integration == "" || id == "" || user == "" || !nameRE.MatchString(t.Name) || len(t.Servers) == 0 || len(t.Servers) > maxServers || t.fingerprint == "" {
 		return errors.New("this sign-in cannot be made")
 	}
+	if d.cluster(t.Name) != nil {
+		return errors.New("Kevaso is signed in to " + t.Name + " already: sign out of it first")
+	}
 	t.user = user
 	if err := d.room(t.Name); err != nil {
 		return err
@@ -336,7 +339,7 @@ func (d *daemon) signInWith(ctx context.Context, id string, t target, user strin
 			err = errors.New(sentence(err) + " Kevaso Admin did not say what is left in " + t.Name + ": look for the user " + user + " and their role with kvoadm.")
 		}
 		d.mu.Lock()
-		d.fault = ""
+		d.fault, d.linked = "", id
 		if err != nil {
 			d.fault = err.Error()
 		}

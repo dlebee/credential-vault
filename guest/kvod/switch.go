@@ -2,11 +2,9 @@ package kvod
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"os"
-	"strings"
 	"sync"
 	"time"
 )
@@ -20,7 +18,8 @@ const switchWait = 10 * time.Second
 type macSwitch struct {
 	// file remembers "on" for a daemon that is started again while the vault
 	// is open: the app does not say it again then. It is next to the control
-	// socket, in memory, so it is gone when the vault locks.
+	// socket, in memory, so it is gone when the vault locks. Kevaso Admin has
+	// none: it starts off, and the app tells it again.
 	file string
 	wait time.Duration
 
@@ -33,13 +32,10 @@ type macSwitch struct {
 	told    chan struct{}     // closed once known
 }
 
-func newMacSwitch(controlSocket string) *macSwitch {
-	s := &macSwitch{file: controlSocket + ".switch", wait: switchWait, told: make(chan struct{})}
-	raw, err := os.ReadFile(s.file)
-	list, on := strings.CutPrefix(string(raw), "on")
-	var only map[string]string
-	if err == nil && on && (list == "" || json.Unmarshal([]byte(list), &only) == nil) {
-		s.say(true, only)
+func newMacSwitch(file string) *macSwitch {
+	s := &macSwitch{file: file, wait: switchWait, told: make(chan struct{})}
+	if raw, err := os.ReadFile(s.file); err == nil && string(raw) == "on" {
+		s.say(true, nil)
 	}
 	return s
 }
@@ -67,19 +63,17 @@ func (s *macSwitch) change(on bool, only map[string]string) error {
 		return errors.New("the plugin is being removed")
 	}
 	s.say(on, only)
-	if on && only == nil {
+	if s.file == "" {
+		return nil
+	}
+	if on {
 		// Without the file a daemon that is started again serves nothing until
 		// the app speaks to it: no reason to fail here.
 		_ = os.WriteFile(s.file, []byte("on"), 0o600)
 		return nil
 	}
-	// Away first: a list that cannot be written must not leave a longer one.
 	if err := os.Remove(s.file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("the switch could not be saved in the vault")
-	}
-	if on {
-		raw, _ := json.Marshal(only)
-		_ = os.WriteFile(s.file, append([]byte("on"), raw...), 0o600)
 	}
 	return nil
 }
