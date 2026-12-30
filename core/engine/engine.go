@@ -275,7 +275,9 @@ type pluginRun struct {
 	eventGate auditGate
 	callGate  auditGate
 	// link is the sign-in with Kevaso Admin that is under way (kevasolink.go).
-	link     atomic.Pointer[kevasoLinkStarted]
+	link atomic.Pointer[kevasoLinkStarted]
+	// ssh is Kevaso Admin's sign-in that is under way (kevasossh.go).
+	ssh      atomic.Pointer[kevasoSSHStarted]
 	wasm     *wasmhost.Plugin
 	manifest *manifest.Manifest
 	record   installer.Record

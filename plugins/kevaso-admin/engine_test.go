@@ -39,7 +39,7 @@ import (
 )
 
 // The cluster is on a home network, by address.
-const clusterHost, clusterAddr = "192.168.7.20", "192.168.7.20:6443"
+const clusterHost, clusterAddr, sshAddr = "192.168.7.20", "192.168.7.20:6443", "192.168.7.20:22"
 
 const id = "kevaso-admin"
 
@@ -90,20 +90,11 @@ func TestEngineFlow(t *testing.T) {
 	}
 	install := func() {
 		t.Helper()
-		plan, err := h.eng.Plan(ctx, installer.Source{
-			Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/kevaso-admin"},
-			Folder: &releases.LocalFolder{Dir: h.dist},
-		}, vault, nil)
-		if err != nil {
-			t.Fatalf("plan: %v", err)
-		}
-		h.approve(1)
-		if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add Kevaso Admin to vault "+vault+"."); err != nil {
-			t.Fatalf("install: %v", err)
-		}
+		h.install(vault, id)
 	}
 	unlock()
 	install()
+	h.withKey(vault)
 	event := func(ev protocol.UIParams) string {
 		t.Helper()
 		v, err := h.eng.PluginEvent(ctx, vault, id, ev)
@@ -136,20 +127,9 @@ func TestEngineFlow(t *testing.T) {
 		event(protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-admin-change:" + name})
 		return event(protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-admin-save:" + name, Values: map[string]protocol.UIValue{"kevaso-admin-folder": text(folder)}})
 	}
-	signIn := func(name string, admin bool) {
-		t.Helper()
-		code := h.kev.Invite("root", admin)
-		h.invites = append(h.invites, code)
-		if err := h.prompt.Script(promptfake.Answer{Value: []byte(code)}); err != nil {
-			t.Fatal(err)
-		}
-		event(protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-admin-sign-in", Values: map[string]protocol.UIValue{
-			"kevaso-admin-line": text(h.kev.Login(clusterAddr)), "kevaso-admin-name": text(name)}})
-	}
 	signedIn := func(name string) {
 		t.Helper()
-		signIn(name, true)
-		waitUntil(t, func() bool { return strings.Contains(view(), "kevaso-admin-out:"+name) })
+		h.signIn(vault, name)
 	}
 	rules := func() string {
 		t.Helper()
@@ -172,16 +152,8 @@ func TestEngineFlow(t *testing.T) {
 	if v := view(); !strings.Contains(v, "Not signed in as an administrator") {
 		t.Fatalf("signed-out view %s", v)
 	}
-	// A plain user's invite: refused, and the address closed again.
-	h.approve(1)
-	signIn("home", false)
-	waitUntil(t, func() bool { return strings.Contains(view(), "takes only cluster administrators") })
-	if r := rules(); strings.Contains(r, clusterHost) || h.kev.Sessions() != 0 {
-		t.Fatalf("%d sessions, rules %s", h.kev.Sessions(), r)
-	}
-	h.approve(1)
 	signedIn("home")
-	if v := view(); strings.Contains(v, `"level":"error"`) || !strings.Contains(v, "Signed in as root") || !strings.Contains(v, "~/.kevaso/clusters/home") || !strings.Contains(v, `"value":false`) {
+	if v := view(); strings.Contains(v, `"level":"error"`) || !strings.Contains(v, "Signed in as credential-vault-") || !strings.Contains(v, "~/.kevaso/clusters/home") || !strings.Contains(v, `"value":false`) {
 		t.Fatalf("signed-in view %s", v)
 	}
 	gone("signing in")
@@ -374,7 +346,6 @@ func TestEngineFlow(t *testing.T) {
 		t.Fatalf("signed out: %d sessions, %s", h.kev.Sessions(), v)
 	}
 	gone("signing out")
-	h.approve(1)
 	signedIn("home")
 	on()
 	h.approve(1)
@@ -388,7 +359,6 @@ func TestEngineFlow(t *testing.T) {
 
 	// And so does removing the vault.
 	install()
-	h.approve(1)
 	signedIn("home")
 	on()
 	h.approve(1)
@@ -405,7 +375,7 @@ func TestEngineFlow(t *testing.T) {
 	}
 	unlock()
 	install()
-	h.approve(1)
+	h.withKey(vault)
 	signedIn("home")
 	on()
 	h.approve(1)
@@ -415,7 +385,7 @@ func TestEngineFlow(t *testing.T) {
 	gone("the removal of all vaults")
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if slices.ContainsFunc(h.dials, func(a string) bool { return a != clusterAddr }) {
+	if slices.ContainsFunc(h.dials, func(a string) bool { return a != clusterAddr && a != sshAddr }) {
 		t.Fatalf("the vault went to %v", h.dials)
 	}
 }
@@ -454,11 +424,12 @@ type engineHarness struct {
 	prompt  *promptfake.Prompter
 	hyper   *vmfake.Hypervisor
 	kev     *kevaso.Server
-	dials   []string      // where the vault went
-	hold    chan struct{} // when set, connections wait until it is closed
+	box     *kevaso.Machine // the cluster's control plane, over SSH
+	dials   []string        // where the vault went
+	hold    chan struct{}   // when set, connections wait until it is closed
 	mu      sync.Mutex
-	dist    string
-	daemons map[string]string // each plugin's kvod, built for this computer
+	dists   map[string]string
+	daemons map[string]string // each plugin's daemon, built for this computer
 	start   func()            // the app starting: a new engine on the same folder
 	invites []string
 	machine vm.Machine
@@ -534,11 +505,13 @@ func (nopUnlock) Unlock(context.Context, []byte) error { return nil }
 
 func newEngineHarness(t *testing.T) *engineHarness {
 	t.Helper()
-	rootDir := pluginRoot(t)
-	dist := t.TempDir()
-	runMakeDist(t, rootDir, dist)
-
-	daemon := buildDaemon(t, rootDir)
+	dists, daemons := map[string]string{}, map[string]string{}
+	for plugin, daemon := range map[string]string{id: "kvod", "ssh": "agent"} {
+		dir := filepath.Join(filepath.Dir(pluginRoot(t)), plugin)
+		dists[plugin] = t.TempDir()
+		runMakeDist(t, dir, dists[plugin])
+		daemons[plugin] = buildDaemon(t, dir, daemon)
+	}
 
 	root, err := os.MkdirTemp("/tmp", "cvkv")
 	if err != nil {
@@ -556,7 +529,14 @@ func newEngineHarness(t *testing.T) *engineHarness {
 	}
 	t.Cleanup(func() { _ = kev.Close() })
 
-	h := &engineHarness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, kev: kev, clock: &skipClock{}, dist: dist, daemons: map[string]string{id: daemon}, disks: t.TempDir()}
+	kev.AddUser("root", false, "kevaso:cluster-admins") // the owner's own
+	box, err := kevaso.StartMachine(kev, clusterHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = box.Close() })
+
+	h := &engineHarness{t: t, box: box, root: root, bio: bio, prompt: pr, hyper: hyper, kev: kev, clock: &skipClock{}, dists: dists, daemons: daemons, disks: t.TempDir()}
 	if err := errors.Join(hyper.SetGuest(h.guest), hyper.SetOnStart(func(m vm.Machine) {
 		h.mu.Lock()
 		h.machine = m
@@ -577,8 +557,8 @@ func newEngineHarness(t *testing.T) *engineHarness {
 			Resolver:    pubDNS{},
 			Arch:        runtime.GOARCH,
 			Sources:     &toolsrc.Resolver{GitHubAPI: "http://127.0.0.1:1"}, // no tools, no downloads
-			DaemonFile: func(plugin, daemonName, installed string) (string, error) {
-				if h.daemons[plugin] != "" && daemonName == "kvod" {
+			DaemonFile: func(plugin, _, installed string) (string, error) {
+				if h.daemons[plugin] != "" {
 					return h.daemons[plugin], nil
 				}
 				return installed, nil
@@ -614,13 +594,13 @@ func (h *engineHarness) killDaemon() {
 	h.t.Fatal("no daemon to stop")
 }
 
-func buildDaemon(t *testing.T, plugin string) string {
+func buildDaemon(t *testing.T, plugin, name string) string {
 	t.Helper()
-	daemon := filepath.Join(t.TempDir(), "kvod")
-	build := exec.Command("go", "build", "-trimpath", "-tags", "fakes", "-o", daemon, "./kvod")
+	daemon := filepath.Join(t.TempDir(), name)
+	build := exec.Command("go", "build", "-trimpath", "-tags", "fakes", "-o", daemon, "./"+name)
 	build.Dir = plugin
 	if b, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build kvod: %v\n%s", err, b)
+		t.Fatalf("build %s: %v\n%s", name, err, b)
 	}
 	return daemon
 }
@@ -644,7 +624,90 @@ func (h *engineHarness) dial(ctx context.Context, network, address string) (net.
 	if hold != nil {
 		<-hold
 	}
-	return (&net.Dialer{}).DialContext(ctx, network, h.kev.Addr())
+	to := h.kev.Addr()
+	if strings.HasSuffix(address, ":22") {
+		to = h.box.Addr()
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, to)
+}
+
+// install adds an official plugin to an open vault.
+func (h *engineHarness) install(vault, plugin string) {
+	h.t.Helper()
+	ctx := context.Background()
+	plan, err := h.eng.Plan(ctx, installer.Source{
+		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/" + plugin},
+		Folder: &releases.LocalFolder{Dir: h.dists[plugin]},
+	}, vault, nil)
+	if err != nil {
+		h.t.Fatalf("plan: %v", err)
+	}
+	h.approve(1)
+	if err := h.eng.Install(ctx, plan, installer.Choices{}, "Add "+plugin+" to vault "+vault+"."); err != nil {
+		h.t.Fatalf("install: %v", err)
+	}
+}
+
+// submit fills in a form of a tab.
+func (h *engineHarness) submit(vault, plugin, form string, values map[string]string) string {
+	h.t.Helper()
+	in := map[string]protocol.UIValue{}
+	for k, s := range values {
+		v, err := protocol.NewStringValue(s)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		in[k] = v
+	}
+	v, err := h.eng.PluginEvent(context.Background(), vault, plugin, protocol.UIParams{Kind: protocol.UISubmit, ID: form, Values: in})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	assertNoSecret(h.t, h, vault, v)
+	return string(v)
+}
+
+func (h *engineHarness) view(vault, plugin string) string {
+	h.t.Helper()
+	v, err := h.eng.PluginView(context.Background(), vault, plugin)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	assertNoSecret(h.t, h, vault, v)
+	return string(v)
+}
+
+// withKey adds the SSH plugin, and makes the key work in it.
+func (h *engineHarness) withKey(vault string) {
+	h.t.Helper()
+	h.install(vault, "ssh")
+	if v := h.submit(vault, "ssh", "ssh-make", map[string]string{"ssh-make-name": "work"}); strings.Contains(v, `"level":"error"`) {
+		h.t.Fatal(v)
+	}
+}
+
+// over asks for a sign-in over SSH.
+func (h *engineHarness) over(vault, address, key, name string) string {
+	h.t.Helper()
+	return h.submit(vault, id, "kevaso-admin-ssh", map[string]string{"kevaso-admin-ssh-address": address, "kevaso-admin-ssh-key": key, "kevaso-admin-ssh-name": name})
+}
+
+func (h *engineHarness) submitOut(vault, name string) string {
+	h.t.Helper()
+	if _, err := h.eng.PluginEvent(context.Background(), vault, id, protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-admin-out:" + name}); err != nil {
+		h.t.Fatal(err)
+	}
+	return h.view(vault, id)
+}
+
+// signIn signs in to the cluster under name, with one approval.
+func (h *engineHarness) signIn(vault, name string) {
+	h.t.Helper()
+	h.approve(1)
+	if v := h.over(vault, clusterHost, "work", name); strings.Contains(v, `"level":"error"`) {
+		h.t.Fatal(v)
+	}
+	waitUntil(h.t, func() bool { return strings.Contains(h.view(vault, id), "kevaso-admin-out:"+name) })
 }
 
 func (h *engineHarness) guest(g vmfake.GuestEnv) {

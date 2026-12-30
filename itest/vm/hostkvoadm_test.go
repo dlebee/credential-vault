@@ -5,17 +5,13 @@ package vmtest
 import (
 	"context"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/fakes/kevaso"
-	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
@@ -25,71 +21,32 @@ import (
 // test's dialer. CV_KVOADM names a real kvoadm to run as well.
 func TestHostKvoadmThroughVault(t *testing.T) {
 	const id = "kevaso-admin"
-	if out, err := exec.Command("make", "-C", filepath.Join(repoRoot(), "plugins", id), "dist").CombinedOutput(); err != nil {
-		t.Fatalf("make %s dist: %v\n%s", id, err, out)
+	for _, plugin := range []string{"ssh", id} {
+		if out, err := exec.Command("make", "-C", filepath.Join(repoRoot(), "plugins", plugin), "dist").CombinedOutput(); err != nil {
+			t.Fatalf("make %s dist: %v\n%s", plugin, err, out)
+		}
 	}
-	const host, addr, vault = "192.168.7.20", "192.168.7.20:6443", "vka"
-	kev, err := kevaso.Start(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer kev.Close()
+	const vault = "vka"
+	kev := startKevaso(t)
+	kev.AddUser("root", false, "kevaso:cluster-admins")
 	home := t.TempDir()
 	t.Setenv("HOME", home) // the switch writes in ~/.kevaso/clusters.d
 	dir := filepath.Join(home, ".kevaso", "clusters", "home")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	folder := "cluster: home\nserver: https://" + addr + "\nca: |\n    " + strings.ReplaceAll(strings.TrimSpace(string(kev.CA())), "\n", "\n    ") + "\n"
+	folder := "cluster: home\nserver: https://" + kevasoAddr + "\nca: |\n    " + strings.ReplaceAll(strings.TrimSpace(string(kev.CA())), "\n", "\n    ") + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "cluster.yaml"), []byte(folder), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHarness(t, func(c *engine.Config) {
-		dial := c.DialContext
-		c.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			if address == addr {
-				address = kev.Addr()
-			}
-			return dial(ctx, network, address)
-		}
-	})
+	h := NewHarness(t, kev.dial)
 	h.CreateVault(vault)
 	h.Unlock(vault, "unlock "+vault)
+	h.InstallPlugin(vault, "ssh")
 	h.InstallPlugin(vault, id)
+	signInKevasoAdmin(t, h, vault)
 
 	ctx := context.Background()
-	text := func(s string) protocol.UIValue {
-		v, err := protocol.NewStringValue(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	h.Approve(1)
-	if err := h.Prompt.Script(promptfake.Answer{Value: []byte(kev.Invite("root", true))}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.Engine.PluginEvent(ctx, vault, id, protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-admin-sign-in",
-		Values: map[string]protocol.UIValue{"kevaso-admin-line": text(kev.Login(addr)), "kevaso-admin-name": text("home")}}); err != nil {
-		t.Fatal(err)
-	}
-	wait := func(what string, ok func() bool) {
-		t.Helper()
-		for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-			if ok() {
-				return
-			}
-		}
-		t.Fatalf("timed out waiting for %s", what)
-	}
-	var view []byte
-	wait("the sign-in", func() bool {
-		view, _ = h.Engine.PluginView(ctx, vault, id)
-		return strings.Contains(string(view), "Signed in as root") || strings.Contains(string(view), `"level":"error"`)
-	})
-	if strings.Contains(string(view), `"level":"error"`) {
-		t.Fatalf("sign-in: %s", view)
-	}
 	left := func() []string {
 		found, _ := filepath.Glob(filepath.Join(home, ".kevaso", "clusters.d", "*"))
 		return found

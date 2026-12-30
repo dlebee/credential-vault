@@ -175,10 +175,10 @@ func (h *harness) seedAllPlugins() error {
 	if err := h.makeSSHKey(); err != nil {
 		return err
 	}
-	if err := h.signInKevaso("kevaso", "dev", false); err != nil {
+	if err := h.signInKevaso(); err != nil {
 		return err
 	}
-	if err := h.signInKevaso("kevaso-admin", "root", true); err != nil {
+	if err := h.signInKevasoAdmin(); err != nil {
 		return err
 	}
 	return h.addLabCluster()
@@ -282,24 +282,33 @@ func (h *harness) makeSSHKey() error {
 	return nil
 }
 
-// signInKevaso signs in with one of the two Kevaso plugins, as user.
-func (h *harness) signInKevaso(plugin, user string, admin bool) error {
+func (h *harness) signInKevaso() error {
+	h.Prompt.ScriptSecret(promptfake.Answer{Value: []byte(h.Kevaso.Invite("dev", false))})
+	return h.submitKevaso("kevaso", "kevaso-sign-in", "Signed in as dev", map[string]string{"kevaso-line": h.Kevaso.Login(kevasoAddr), "kevaso-name": "home"})
+}
+
+// signInKevasoAdmin signs in over SSH, with the key of makeSSHKey.
+func (h *harness) signInKevasoAdmin() error {
+	return h.submitKevaso("kevaso-admin", "kevaso-admin-ssh", "Signed in as credential-vault-", map[string]string{"kevaso-admin-ssh-address": kevasoHost, "kevaso-admin-ssh-key": "work"})
+}
+
+// submitKevaso fills in the sign-in of a Kevaso plugin, which asks for one
+// approval.
+func (h *harness) submitKevaso(plugin, form, done string, values map[string]string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	line, err := protocol.NewStringValue(h.Kevaso.Login(kevasoAddr))
-	if err != nil {
+	in := map[string]protocol.UIValue{}
+	for k, s := range values {
+		v, err := protocol.NewStringValue(s)
+		if err != nil {
+			return err
+		}
+		in[k] = v
+	}
+	if err := h.scriptApprove(1); err != nil {
 		return err
 	}
-	name, err := protocol.NewStringValue("home")
-	if err != nil {
-		return err
-	}
-	if err := h.scriptApprove(1); err != nil { // its address
-		return err
-	}
-	h.Prompt.ScriptSecret(promptfake.Answer{Value: []byte(h.Kevaso.Invite(user, admin))})
-	if _, err := h.Engine.PluginEvent(ctx, "prod", plugin, protocol.UIParams{Kind: protocol.UISubmit, ID: plugin + "-sign-in",
-		Values: map[string]protocol.UIValue{plugin + "-line": line, plugin + "-name": name}}); err != nil {
+	if _, err := h.Engine.PluginEvent(ctx, "prod", plugin, protocol.UIParams{Kind: protocol.UISubmit, ID: form, Values: in}); err != nil {
 		return fmt.Errorf("cv-uitest: %s sign-in: %w", plugin, err)
 	}
 	for ; ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
@@ -307,7 +316,7 @@ func (h *harness) signInKevaso(plugin, user string, admin bool) error {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(string(view), "Signed in as "+user) {
+		if strings.Contains(string(view), done) {
 			return nil
 		}
 	}

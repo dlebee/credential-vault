@@ -39,23 +39,24 @@ func (nopUnlock) Unlock(context.Context, []byte) error { return nil }
 
 // harness is one fresh engine on fakes, wrapped in the UI bridge.
 type harness struct {
-	Root     string
-	UIDir    string
-	Seed     string
-	Plugins  *pluginSet
-	Engine   *engine.Engine
-	Bridge   *bridge.Bridge
-	Settings *bridge.FileSettings
-	Bio      *gateBio
-	Prompt   *gatePrompt
-	Sealer   *sealfake.Enclave
-	Hyper    *vmfake.Hypervisor
-	Inet     *inetfake.Internet
-	Kevaso   *kevaso.Server // the cluster at kevasoAddr
-	Clock    *fakeClock
-	Tools    *toolServers
-	Releases *fakereleases.Server
-	innerBio *biofake.Approver
+	Root      string
+	UIDir     string
+	Seed      string
+	Plugins   *pluginSet
+	Engine    *engine.Engine
+	Bridge    *bridge.Bridge
+	Settings  *bridge.FileSettings
+	Bio       *gateBio
+	Prompt    *gatePrompt
+	Sealer    *sealfake.Enclave
+	Hyper     *vmfake.Hypervisor
+	Inet      *inetfake.Internet
+	Kevaso    *kevaso.Server  // the cluster at kevasoAddr
+	KevasoSSH *kevaso.Machine // its control plane, at kevasoSSH
+	Clock     *fakeClock
+	Tools     *toolServers
+	Releases  *fakereleases.Server
+	innerBio  *biofake.Approver
 	// Touch is the fake Touch ID availability (POST /__test/nobiometry).
 	Touch    *biofake.Checker
 	keepRoot bool
@@ -220,6 +221,9 @@ func openHarness(opt harnessOpts) (*harness, error) {
 		return nil, fmt.Errorf("cv-uitest: fake kevaso: %w", err)
 	}
 	h.Kevaso = kev
+	if h.KevasoSSH, err = kevaso.StartMachine(kev, kevasoHost); err != nil {
+		return nil, fmt.Errorf("cv-uitest: fake kevaso machine: %w", err)
+	}
 	h.Clock = newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
 
 	caFile := filepath.Join(root, "fake-ca.pem")
@@ -379,12 +383,16 @@ users:
 `, base64.StdEncoding.EncodeToString(ca), host, token)
 }
 
-// kevasoAddr is where the fake Kevaso cluster is, on a home network.
-const kevasoHost, kevasoAddr = "192.168.7.20", "192.168.7.20:6443"
+// kevasoAddr is where the fake Kevaso cluster is, on a home network, and
+// kevasoSSH where its control plane takes SSH.
+const kevasoHost, kevasoAddr, kevasoSSH = "192.168.7.20", "192.168.7.20:6443", "192.168.7.20:22"
 
 func (h *harness) dial(ctx context.Context, network, address string) (net.Conn, error) {
-	if address == kevasoAddr {
+	switch address {
+	case kevasoAddr:
 		return (&net.Dialer{}).DialContext(ctx, network, h.Kevaso.Addr())
+	case kevasoSSH:
+		return (&net.Dialer{}).DialContext(ctx, network, h.KevasoSSH.Addr())
 	}
 	host, ok := egress.DialHost(ctx)
 	if !ok {
@@ -448,6 +456,11 @@ func (h *harness) Close() error {
 	}
 	if h.Inet != nil {
 		if err := h.Inet.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if h.KevasoSSH != nil {
+		if err := h.KevasoSSH.Close(); err != nil && first == nil {
 			first = err
 		}
 	}

@@ -746,6 +746,15 @@ func (e *Engine) onDaemonNote(vault, plugin string, run *pluginRun, note protoco
 	if plugin == kevasoPlugin && note.Method == "signInDone" {
 		e.kevasoLinkDone(vault, run, note.Params)
 	}
+	if plugin == kevasoAdminPlugin {
+		switch note.Method {
+		case "sshAddresses":
+			e.kevasoSSHAddresses(vault, run, note.Params)
+			return
+		case "signInDone":
+			e.kevasoSSHDone(vault, run, note.Params)
+		}
+	}
 	if run.lock(run.asks) != nil {
 		return
 	}

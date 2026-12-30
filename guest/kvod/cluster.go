@@ -43,7 +43,8 @@ type saved struct {
 	Access  string    `json:"access,omitempty"`
 	Refresh string    `json:"refresh,omitempty"` // empty: the sign-in has ended
 	Expires time.Time `json:"expires,omitzero"`
-	Folder  string    `json:"folder,omitempty"` // Kevaso Admin: the cluster folder last chosen for kvoadm
+	Folder  string    `json:"folder,omitempty"`  // Kevaso Admin: the cluster folder last chosen for kvoadm
+	Machine *machine  `json:"machine,omitempty"` // Kevaso Admin: the control plane it signed in through
 }
 
 // cluster is one the vault is, or was, signed in to.
@@ -235,6 +236,7 @@ type target struct {
 	Servers     []string `json:"servers"`
 	fingerprint string
 	user        string // who it must be; empty is anyone
+	machine     *machine
 }
 
 // parseLogin reads the line an administrator sends: kvo login SERVER[,SERVER…]

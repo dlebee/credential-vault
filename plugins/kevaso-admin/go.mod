@@ -7,6 +7,7 @@ replace github.com/dlebee/credential-vault => ../..
 require (
 	github.com/dlebee/credential-vault v0.0.0
 	github.com/extism/go-pdk v1.1.3
+	golang.org/x/crypto v0.62.0
 )
 
 require (

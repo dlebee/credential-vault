@@ -167,6 +167,18 @@ func (l *lab) status() status {
 // signIn signs in to the fake as name and returns how it went.
 func (l *lab) signIn(line, name, invite string) string {
 	l.t.Helper()
+	if l.plugin.Admin {
+		// It signs in over SSH only (ssh_test.go). For the rest of the tests
+		// it is enough that it is signed in.
+		to, err := parseLogin(line, name)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		if err := l.d.signInTo(context.Background(), to, func(context.Context) (string, error) { return invite, nil }); err != nil {
+			return err.Error()
+		}
+		return ""
+	}
 	var err error
 	l.wait("the check that status may have started", func() bool {
 		err = l.rpc("prepare", map[string]string{"line": line, "name": name}, nil)

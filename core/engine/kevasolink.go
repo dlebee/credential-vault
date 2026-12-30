@@ -41,7 +41,7 @@ var (
 // vault's supervisor.
 func kevasoAppCall(plugin, method string) bool {
 	return (plugin == kevasoPlugin || plugin == kevasoAdminPlugin) &&
-		(slices.Contains([]string{macSwitchCall, "grantInvite", "dropInvite", "signInWith"}, method) || strings.HasPrefix(method, "cv/"))
+		(slices.Contains([]string{macSwitchCall, "grantInvite", "dropInvite", "signInWith", "signInOverSSH", "addressesOpen"}, method) || strings.HasPrefix(method, "cv/"))
 }
 
 // kevasoCluster is one a Kevaso plugin is signed in to.
@@ -49,6 +49,7 @@ type kevasoCluster struct {
 	Name, User, CA string
 	Servers        []string
 	Admin, Ended   bool
+	Machine        *kevasoMachine // Kevaso Admin: the control plane it signed in through
 }
 
 // kevasoStatus is what a Kevaso plugin's daemon says.
@@ -56,7 +57,7 @@ type kevasoStatus struct {
 	Clusters []kevasoCluster
 	Busy     bool
 	Error    string // of the last sign-in
-	Link     string // the last sign-in with Kevaso Admin that is over
+	Link     string // the last sign-in the app started that is over
 }
 
 // kevasoLinkStarted is a sign-in with Kevaso Admin the daemons are at.
@@ -83,11 +84,35 @@ func (e *Engine) kevasoLinkClusters(ctx context.Context, vault string, sess *ses
 
 // kevasoCall is a call of the app's own to a Kevaso plugin's daemon.
 func kevasoCall(ctx context.Context, sess *session, plugin, method string, params, out any) error {
+	return appCall(ctx, sess, plugin, kevasoDaemon, method, params, out)
+}
+
+// kevasoIdle is a plugin's status when it is not busy, or after 5 seconds.
+// Busy is mostly a look at the clusters that this very question began.
+func (e *Engine) kevasoIdle(ctx context.Context, sess *session, plugin string, st *kevasoStatus) error {
+	for end := time.Now().Add(5 * time.Second); ; {
+		*st = kevasoStatus{}
+		if err := kevasoCall(ctx, sess, plugin, "status", nil, st); err != nil {
+			return err
+		}
+		if !st.Busy || time.Now().After(end) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// appCall is a call of the app's own to a plugin's daemon.
+func appCall(ctx context.Context, sess *session, plugin, daemon, method string, params, out any) error {
 	call, err := protocol.NewRequest(protocol.NumberID(1), method, params)
 	if err != nil {
 		return err
 	}
-	resp, err := sess.control.Call(ctx, plugin, kevasoDaemon, call)
+	resp, err := sess.control.Call(ctx, plugin, daemon, call)
 	if err != nil {
 		return err
 	}
@@ -162,20 +187,8 @@ func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, ru
 		return nil, err
 	}
 	var mine kevasoStatus
-	// Busy is mostly a look at the clusters that this very question began.
-	for end := time.Now().Add(5 * time.Second); ; {
-		mine = kevasoStatus{}
-		if err := kevasoCall(ctx, sess, kevasoPlugin, "status", nil, &mine); err != nil {
-			return nil, err
-		}
-		if !mine.Busy || time.Now().After(end) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
-		}
+	if err := e.kevasoIdle(ctx, sess, kevasoPlugin, &mine); err != nil {
+		return nil, err
 	}
 	if slices.ContainsFunc(mine.Clusters, func(c kevasoCluster) bool { return c.Name == cluster }) {
 		return nil, errors.New("Kevaso is signed in to " + cluster + " already: sign out of it first")

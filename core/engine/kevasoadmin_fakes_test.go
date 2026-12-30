@@ -4,7 +4,6 @@ package engine_test
 
 import (
 	"context"
-	"encoding/binary"
 	"io"
 	"net"
 	"net/http"
@@ -16,10 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dlebee/credential-vault/core/audit"
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/fakes/kevaso"
 	"github.com/dlebee/credential-vault/core/fakes/plugindist"
-	promptfake "github.com/dlebee/credential-vault/core/fakes/prompt"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/spec/protocol"
@@ -30,6 +29,7 @@ import (
 type kevasoAdminLab struct {
 	*harness
 	home, dir string
+	logins    int
 	kev       *kevaso.Server
 	kvoadm    *kevaso.Kvo
 }
@@ -51,45 +51,50 @@ func newKevasoAdminLab(t *testing.T, opts ...func(*engine.Config)) *kevasoAdminL
 	must(err)
 	t.Cleanup(func() { _ = l.kev.Close() })
 
-	bin := filepath.Join(t.TempDir(), "kvod")
-	build := exec.Command("go", "build", "-tags", "fakes", "-o", bin, "./kvod")
-	build.Dir = filepath.Join(repoRoot(t), "plugins", "kevaso-admin")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build kvod: %v\n%s", err, out)
+	box, err := kevaso.StartMachine(l.kev, address)
+	must(err)
+	t.Cleanup(func() { _ = box.Close() })
+
+	bins, dists := map[string]string{}, map[string]string{}
+	for plugin, daemon := range map[string]string{"kevaso-admin": "kvod", "ssh": "agent"} {
+		bins[plugin] = filepath.Join(t.TempDir(), daemon)
+		build := exec.Command("go", "build", "-tags", "fakes", "-o", bins[plugin], "./"+daemon)
+		build.Dir = filepath.Join(repoRoot(t), "plugins", plugin)
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", daemon, err, out)
+		}
+		dists[plugin] = filepath.Join(t.TempDir(), "dist")
+		must(plugindist.Build(repoRoot(t), plugin, dists[plugin]))
 	}
-	dist := filepath.Join(t.TempDir(), "dist")
-	must(plugindist.Build(repoRoot(t), "kevaso-admin", dist))
 
 	l.harness = newHarness(t, append(opts, func(cfg *engine.Config) {
-		cfg.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, l.kev.Addr())
+		cfg.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
+			at := l.kev.Addr()
+			if strings.HasSuffix(to, ":22") {
+				at = box.Addr()
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, at)
 		}
-		cfg.DaemonFile = func(string, string, string) (string, error) { return bin, nil }
+		cfg.DaemonFile = func(plugin, _, _ string) (string, error) { return bins[plugin], nil }
 	})...)
 	l.createAndUnlock()
 	ctx := context.Background()
-	plan, err := l.eng.Plan(ctx, installer.Source{
-		Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/kevaso-admin"},
-		Folder: &releases.LocalFolder{Dir: dist},
-	}, "prod", nil)
-	must(err)
-	l.approve(1)
-	must(l.eng.Install(ctx, plan, installer.Choices{}, "Add Kevaso Admin to vault prod."))
+	for _, plugin := range []string{"ssh", "kevaso-admin"} {
+		plan, err := l.eng.Plan(ctx, installer.Source{
+			Repo:   releases.Repo{Owner: "dlebee", Name: "credential-vault", Path: "plugins/" + plugin},
+			Folder: &releases.LocalFolder{Dir: dists[plugin]},
+		}, "prod", nil)
+		must(err)
+		l.approve(1)
+		must(l.eng.Install(ctx, plan, installer.Choices{}, "Add "+plugin+" to vault prod."))
+	}
+	l.submit("ssh", "ssh-make", map[string]string{"ssh-make-name": "work"})
 
 	must(os.MkdirAll(l.dir, 0o700))
 	ca := strings.ReplaceAll(strings.TrimSpace(string(l.kev.CA())), "\n", "\n    ")
 	must(os.WriteFile(filepath.Join(l.dir, "cluster.yaml"), []byte("cluster: home\nserver: https://"+address+":6443\nca: |\n    "+ca+"\n"), 0o600))
 
-	must(l.prompt.Script(promptfake.Answer{Value: []byte(l.kev.Invite("root", true))}))
-	l.approve(1)
-	line, err := protocol.NewStringValue(l.kev.Login(address + ":6443"))
-	must(err)
-	name, err := protocol.NewStringValue("home")
-	must(err)
-	_, err = l.eng.PluginEvent(ctx, "prod", "kevaso-admin", protocol.UIParams{Kind: protocol.UISubmit, ID: "kevaso-admin-sign-in",
-		Values: map[string]protocol.UIValue{"kevaso-admin-line": line, "kevaso-admin-name": name}})
-	must(err)
-	l.signedIn()
+	l.signIn()
 	l.approve(1)
 	if got := l.eng.KevasoAdminHookup(ctx, "prod", "on", "home", l.dir); strings.Contains(got, `"error"`) {
 		t.Fatal(got)
@@ -102,13 +107,40 @@ func newKevasoAdminLab(t *testing.T, opts ...func(*engine.Config)) *kevasoAdminL
 	return l
 }
 
-func (l *kevasoAdminLab) signedIn() {
+func (l *kevasoAdminLab) submit(plugin, form string, values map[string]string) {
 	l.t.Helper()
+	ev := protocol.UIParams{Kind: protocol.UISubmit, ID: form, Values: map[string]protocol.UIValue{}}
+	for k, s := range values {
+		v, err := protocol.NewStringValue(s)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		ev.Values[k] = v
+	}
+	if v, err := l.eng.PluginEvent(context.Background(), "prod", plugin, ev); err != nil || strings.Contains(string(v), `"level":"error"`) {
+		l.t.Fatalf("%v %s", err, v)
+	}
+}
+
+func (l *kevasoAdminLab) signIn() {
+	l.t.Helper()
+	l.approve(1)
+	l.submit("kevaso-admin", "kevaso-admin-ssh", map[string]string{"kevaso-admin-ssh-address": "192.168.7.20", "kevaso-admin-ssh-key": "work", "kevaso-admin-ssh-name": "home"})
 	if !within(10*time.Second, func() bool {
-		return strings.Contains(l.eng.DaemonCall("prod", "kevaso-admin", "kvod", "status", nil), `"user":"root"`)
+		return strings.Contains(l.eng.DaemonCall("prod", "kevaso-admin", "kvod", "status", nil), `"user":"credential-vault-`)
 	}) {
 		l.t.Fatal("not signed in")
 	}
+	// The tab hears of it too, and looks at the switch: that is over before a
+	// test goes on.
+	if !within(10*time.Second, func() bool {
+		done, err := l.eng.Audit("prod", audit.Filter{Kind: "kevaso.ssh.done"})
+		return err == nil && len(done) > l.logins
+	}) {
+		l.t.Fatal("the end of the sign-in was not told")
+	}
+	l.logins++
+	time.Sleep(300 * time.Millisecond)
 }
 
 // get is a request to the socket the switch opened.
@@ -163,31 +195,8 @@ func TestKevasoAdminSignOutEndsTheSwitch(t *testing.T) {
 		}
 	}
 	call("signOut", map[string]string{"name": "home"})
-	call("prepare", map[string]string{"line": l.kev.Login("192.168.7.20:6443"), "name": "home"})
-	l.secret(l.kev.Invite("root", true))
-	l.signedIn()
+	l.signIn()
 	l.refusedAfterReconcile("signed in again")
-}
-
-// secret gives the daemon an invite code, without the tab.
-func (l *kevasoAdminLab) secret(code string) {
-	l.t.Helper()
-	l.guestMu.Lock()
-	sup := l.guestSups["prod"]
-	l.guestMu.Unlock()
-	path, err := sup.ChannelSocket("kevaso-admin", "kvod", "secret")
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	c, err := net.Dial("unix", path)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	defer c.Close()
-	_, _ = c.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(code))), code...))
-	if raw, _ := io.ReadAll(c); string(raw) != "ok\n" {
-		l.t.Fatalf("the code was not taken: %q", raw)
-	}
 }
 
 // A lock that hangs does not keep kvoadm's file there, nor its record.

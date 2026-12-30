@@ -17,14 +17,14 @@ daemons:
       kvoadm:                  # kvoadm's API calls and streams: the vault adds the sign-in
         type: unix             # only this user can open it
         http: true             # locked: kvoadm gets "vault <name> is locked", not a dropped connection
-      secret:                  # the invite code, from the app's own prompt
-        type: unix
 
 networkRules:
   # No hosts of its own.
   dynamic: true                # each cluster's address; one approval per sign-in
 
 integrations:
+  accepts:                     # the SSH plugin, in the same vault, signs the login
+    - v1/login
   provides:
     kevaso:                    # an invite for a plain user, after your approval
       name: cv/kevaso

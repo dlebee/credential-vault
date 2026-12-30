@@ -46,6 +46,8 @@ type Server struct {
 	tls tls.Certificate
 	ln  net.Listener
 	srv *http.Server
+	// local answers on the admin socket of its machine (Machine).
+	local *http.ServeMux
 
 	mu       sync.Mutex
 	invites  map[string]person
@@ -195,15 +197,20 @@ func (s *Server) serve() error {
 	mux.HandleFunc("POST /renew", s.signedIn(func(w http.ResponseWriter, _ *http.Request, _ person) {
 		reply(w, http.StatusOK, map[string]string{"certificate": "a certificate"})
 	}))
-	mux.HandleFunc("GET /admin/users", s.admins(func(w http.ResponseWriter, _ *http.Request) {
+	s.local = http.NewServeMux()
+	admins := func(pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(pattern, s.admins(h))
+		s.local.HandleFunc(pattern, h)
+	}
+	admins("GET /admin/users", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"items": s.users()})
-	}))
-	mux.HandleFunc("POST /admin/users/{name}/disable", s.admins(func(w http.ResponseWriter, r *http.Request) {
+	})
+	admins("POST /admin/users/{name}/disable", func(w http.ResponseWriter, r *http.Request) {
 		s.end(r.PathValue("name"))
 		s.AddUser(r.PathValue("name"), true)
 		reply(w, http.StatusOK, map[string]string{"user": r.PathValue("name"), "status": "disabled"})
-	}))
-	mux.HandleFunc("POST /admin/invites", s.admins(func(w http.ResponseWriter, r *http.Request) {
+	})
+	admins("POST /admin/invites", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			User   string
 			Groups []string
@@ -224,7 +231,7 @@ func (s *Server) serve() error {
 		// The user is there, and enabled, from now on.
 		s.AddUser(req.User, false, req.Groups...)
 		reply(w, http.StatusOK, map[string]any{"user": req.User, "code": s.Invite(req.User, slices.Contains(req.Groups, adminGroup)), "expires": time.Now().Add(ttl), "caFingerprint": s.Fingerprint()})
-	}))
+	})
 	mux.HandleFunc("/apis/", s.signedIn(s.apis))
 	s.srv = &http.Server{ErrorLog: log.New(io.Discard, "", 0), TLSConfig: &tls.Config{Certificates: []tls.Certificate{s.tls}, MinVersion: tls.VersionTLS13},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -280,6 +287,17 @@ func (s *Server) AddUser(name string, disabled bool, groups ...string) {
 	if p.Disabled = disabled; len(groups) > 0 {
 		p.Groups = groups
 	}
+}
+
+// People are the users there are, those who were made or invited by request.
+func (s *Server) People() []Person {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []Person{}
+	for _, p := range s.people {
+		out = append(out, *p)
+	}
+	return out
 }
 
 // Bind gives a user a role, through a binding of the kind clusterrolebindings
@@ -467,6 +485,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(s.invites, invite)
+	if who := s.people[p.name]; who != nil && who.Disabled {
+		http.Error(w, "invite code is not valid", http.StatusUnauthorized)
+		return
+	}
 	code := random()
 	s.codes[code] = grant{p, r.PostFormValue("code_challenge"), r.PostFormValue("redirect_uri")}
 	http.Redirect(w, r, r.PostFormValue("redirect_uri")+"?code="+code+"&state="+r.PostFormValue("state"), http.StatusFound)

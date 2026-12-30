@@ -15,13 +15,29 @@ plugins/kevaso-admin/
 
 ## Sign-in
 
-Make an invite for an administrator with what you have now:
+Over SSH only, as kvoadm itself works: with a key that the [SSH plugin](../ssh/README.md) of the same vault keeps. Without that plugin, or a key in it, the tab says to add them first.
 
-```
-kvoadm users invite NAME --group kevaso:cluster-admins
-```
+1. Give a control plane's SSH address, `[user@]address[:port]`: an IPv4 address or a name. The user is `root` unless you say otherwise, and has to be root there. Choose the key. A name for the cluster is optional.
+2. The app gets the machine's server key, without logging in, and asks for one approval that shows it:
 
-It prints a `kvo login` line and a one-time code. Paste the line in the tab, approve the address, and type the code in the app's own prompt. From there the sign-in is the Kevaso plugin's: the CA pinned by its fingerprint, the tokens on the vault's disk, renewal, sign-out, addresses and limits are as [its README](../kevaso/README.md#sign-in) says.
+   > Kevaso Admin logs in once as root@192.0.2.10:22 (server SHA256:…) with the SSH plugin's key work (SHA256:…), and keeps an administrator's sign-in to the cluster there (port 6443) in vault work.
+
+   **Compare the server key with the one you know.** The app refuses another key than kvoadm has for that address in `~/.kevaso/clusters/*/cluster.yaml`, or than this plugin saw at the last sign-in there. Otherwise nothing but you checks it. In a text that would be too long the key's own fingerprint is left out; the tab shows it.
+3. The app grants the SSH plugin's daemon one signature for exactly this server key, user and key, for 2 minutes, and opens the way to the SSH port for one connection (`core/engine/kevasossh.go`). The private key stays in that daemon.
+4. This plugin's daemon logs in (`guest/kvod/ssh.go`). It runs one fixed script that reads who it is, the cluster's CA, kevasod's unit and the API's addresses. Then it talks to kevasod's own admin socket (`/run/kevaso/admin.sock`) through the same connection, as `kvoadm` commands on the machine do. No certificate is made.
+5. It takes an administrator of the vault's own, `credential-vault-` and ten random characters, invites them and signs in with that invite. The CA is the one read over SSH. The code is good for 2 minutes, stays in the daemon and is in no view, log or error. The SSH connection ends.
+
+The API is reached at the address you gave, on port 6443, when the machine says that this is one of its addresses. When it names only others, the app asks a second time and shows them all. The addresses get a rule only when the sign-in went well. The way to the SSH port never does.
+
+Signing in again to the same cluster uses the same user, as long as they are enabled and in no other group; otherwise a new one is made. No other user is changed, and no certificate is.
+
+**When it fails** the tab says why, the addresses are closed and the grant is gone. When the user was made for this sign-in, they are switched off again, and the tab names them. When the vault locks in between, or the machine goes away, that user can stay: an administrator without a sign-in, and perhaps an invite nobody has seen that ends in 2 minutes. `kvoadm users list` shows them, and `kvoadm users disable NAME` ends them. The user also stays after a sign-out.
+
+sshd must allow `AllowStreamLocalForwarding`, which it does unless somebody switched it off.
+
+The activity has `kevaso.ssh.looked` with the address, `kevaso.ssh.started` with the server key and the key when you approved it, then `kevaso.ssh.done` or `kevaso.ssh.failed`. The SSH plugin's own `ssh login` is there too.
+
+From there the sign-in is the Kevaso plugin's: the tokens on the vault's disk, renewal, sign-out, addresses and limits are as [its README](../kevaso/README.md#sign-in) says.
 
 **Only administrators.** The user must be allowed to create invites, which in Kevaso only cluster administrators are. Any other sign-in is ended at once and nothing is kept. When an administrator is made a plain user later, the tab says so.
 
@@ -55,7 +71,7 @@ Only the app says whether it is on, and for which clusters. What you approved is
 
 With the Kevaso plugin in the same vault, its tab offers **Sign in with Kevaso Admin**. It does not need the switch above.
 
-1. You choose the cluster, a user name and a role: `viewer` or `editor`, Kevaso's own cluster roles, bound in every namespace as `kvoadm users invite NAME --cluster-role ROLE` does.
+1. The cluster is chosen already, and there is a menu only when there are several that Kevaso is not signed in to. The user name is `vault-` and the vault's name; change it if you like. The role is `viewer`; the other one is `editor`: both are Kevaso's own cluster roles, bound in every namespace as `kvoadm users invite NAME --cluster-role ROLE` does.
 2. The app asks for one approval. It writes that text itself, from values it checked: the cluster, the user, the role, the vault and both plugins. The cluster's address needs no second one: this plugin has it open for the vault already, and Kevaso's name is added to that rule.
 3. The app grants this plugin's daemon that one invite, for 2 minutes, and tells Kevaso's daemon to use it (`core/engine/kevasolink.go`). A grant is good for one invite. Without one the daemon makes none, whoever asks, and neither `plugin.wasm` can call for one.
 4. Kevaso's daemon checks the cluster's CA, then asks this one for the invite over the vault's integration socket (`cv/kevaso/v1/invite`), and signs in with it. The code stays in the vault. It is in no view, log, audit entry or error, and the app does not have it either.
@@ -124,7 +140,10 @@ As [Kevaso's](../kevaso/README.md#daemon-protocol-control), with these differenc
 
 | Method | Result |
 |---|---|
-| `status` | each cluster also has `ca`, its CA's fingerprint, and `folder` |
+| `status` | each cluster also has `ca`, its CA's fingerprint, `folder`, and `machine`, the control plane's address and server key; `link` is the `id` of the last `signInOverSSH` that is over |
+| `signInOverSSH` | params `{login: {id, host, port, user, hostKey, key, name}}`; status, then a `signInDone` notification. From the app only |
+| `addressesOpen` | params `{id, why}`; the answer to the `sshAddresses` notification `{id, name, servers}`; empty `why` is yes. From the app only |
+| `prepare`, `forget`, `signInWith` | not there: it takes no login line and no code |
 | `folder` | params `{name, folder}`; status. The folder to propose next time |
 | `macSwitch` | params `{on, clusters: {NAME: CA}}`; from the app only |
 | `grantInvite` | params `{id, name, user, role, ca}`; the person approved this invite. From the app only |
@@ -140,4 +159,4 @@ go test -tags fakes -run Kevaso ./core/engine
 cd plugins/kevaso-admin && go test -race -tags fakes ./...
 ```
 
-The cluster is `core/fakes/kevaso`. `CV_KVOADM=<path to kvoadm>` also runs the real kvoadm against it, here and in `itest/vm` `TestHostKvoadmThroughVault` through a real vault. `TestHostKevasoLinkThroughVault` signs Kevaso in with Kevaso Admin there.
+The cluster and its control plane's SSH server are `core/fakes/kevaso`. `CV_KVOADM=<path to kvoadm>` also runs the real kvoadm against it, here and in `itest/vm` `TestHostKvoadmThroughVault` through a real vault. `TestHostKevasoLinkThroughVault` signs Kevaso Admin in over SSH there, and Kevaso with it.

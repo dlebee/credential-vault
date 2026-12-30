@@ -324,13 +324,13 @@ func (d *daemon) signInWith(ctx context.Context, id string, t target, user strin
 			var got struct {
 				Code string `json:"code"`
 			}
-			err := d.ask(ctx, callInvite, map[string]any{"id": id}, &got)
+			err := d.askPlugin(ctx, adminPlugin, "Kevaso Admin", callInvite, map[string]any{"id": id}, &got)
 			return got.Code, err
 		})
 		var end struct {
 			Left string `json:"left"`
 		}
-		told := d.ask(context.WithoutCancel(ctx), callInviteDone, map[string]any{"id": id, "ok": err == nil}, &end)
+		told := d.askPlugin(context.WithoutCancel(ctx), adminPlugin, "Kevaso Admin", callInviteDone, map[string]any{"id": id, "ok": err == nil}, &end)
 		switch {
 		case err == nil:
 		case end.Left != "":
@@ -352,13 +352,13 @@ func (d *daemon) signInWith(ctx context.Context, id string, t target, user strin
 
 func sentence(err error) string { return strings.TrimSuffix(err.Error(), ".") + "." }
 
-// ask calls Kevaso Admin's daemon through the vault's supervisor, which lets
-// only this plugin make these calls. No error has the code: the answer with it
-// is not an error.
-func (d *daemon) ask(ctx context.Context, call string, params map[string]any, out any) error {
+// askPlugin calls the daemon of another plugin, to, through the vault's
+// supervisor, which lets only this plugin make these calls. No error has the
+// code of an invite: the answer with it is not an error.
+func (d *daemon) askPlugin(ctx context.Context, to, title, call string, params map[string]any, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	away := errors.New("Kevaso Admin did not answer in this vault")
+	away := errors.New(title + " did not answer in this vault")
 	c, err := (&net.Dialer{}).DialContext(ctx, "unix", d.integration)
 	if err != nil {
 		return away
@@ -366,7 +366,7 @@ func (d *daemon) ask(ctx context.Context, call string, params map[string]any, ou
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
-	raw, err := json.Marshal(map[string]any{"id": 1, "to": adminPlugin, "call": call, "params": params})
+	raw, err := json.Marshal(map[string]any{"id": 1, "to": to, "call": call, "params": params})
 	if err != nil {
 		return err
 	}
@@ -386,7 +386,7 @@ func (d *daemon) ask(ctx context.Context, call string, params map[string]any, ou
 	}
 	if resp.Error != nil {
 		// The supervisor puts the plugin's ID in front of what it said.
-		if why, ok := strings.CutPrefix(resp.Error.Message, adminPlugin+": "); ok {
+		if why, ok := strings.CutPrefix(resp.Error.Message, to+": "); ok {
 			return errors.New(why)
 		}
 		return away

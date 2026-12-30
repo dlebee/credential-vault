@@ -25,12 +25,14 @@ const (
 	varNote   = "note"
 	varSwitch = "switch"
 	varAdding = "adding" // the form is open
-	varHosts  = "hosts"  // addresses to look at when the sign-in is done
+	varBegun  = "begun"  // a sign-in is under way
+	varKeys   = "keys"   // the SSH plugin's, as the app lists them
 	varFolder = "folder" // the cluster whose folder is being changed
 
-	formID     = "kevaso-admin-sign-in"
-	lineID     = "kevaso-admin-line"
-	nameID     = "kevaso-admin-name"
+	formID     = "kevaso-admin-ssh"
+	addressID  = "kevaso-admin-ssh-address"
+	keyID      = "kevaso-admin-ssh-key"
+	nameID     = "kevaso-admin-ssh-name"
 	btnAdd     = "kevaso-admin-add"
 	btnClose   = "kevaso-admin-close"
 	btnRefresh = "kevaso-admin-refresh"
@@ -96,7 +98,7 @@ func start() int32 {
 
 //go:wasmexport stop
 func stop() int32 {
-	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varAdding, varHosts, varFolder} {
+	for _, v := range []string{varVault, varStatus, varError, varNote, varSwitch, varAdding, varBegun, varKeys, varFolder} {
 		pdk.SetVar(v, nil)
 	}
 	return answer(tree{})
@@ -122,9 +124,10 @@ func ui() int32 {
 		keep(load())
 	case protocol.UISubmit:
 		if ev.ID == formID {
-			line, _ := ev.Values[lineID].Text()
+			address, _ := ev.Values[addressID].Text()
+			key, _ := ev.Values[keyID].Text()
 			name, _ := ev.Values[nameID].Text()
-			keep(signIn(line, name))
+			keep(signIn(address, key, name))
 		}
 		if name, ok := strings.CutPrefix(ev.ID, formFolder); ok {
 			folder, _ := ev.Values[folderID].Text()
@@ -164,8 +167,7 @@ func keep(err error) {
 	}
 }
 
-// load reads the clusters and the switches, and closes the addresses that are
-// not needed any more.
+// load reads the clusters, the switches and the SSH plugin's keys.
 func load() error {
 	raw, err := daemonCall("status", tree{})
 	if err != nil {
@@ -176,14 +178,18 @@ func load() error {
 		return fmt.Errorf("status: %w", err)
 	}
 	pdk.SetVar(varStatus, raw)
-	if hosts := pdk.GetVar(varHosts); len(hosts) > 0 && !st.Busy {
-		pdk.SetVar(varHosts, nil)
+	if len(pdk.GetVar(varBegun)) > 0 && !st.Busy {
+		pdk.SetVar(varBegun, nil)
 		if st.Error == "" {
 			pdk.SetVar(varAdding, nil)
-			audit("signed in")
 		}
-		tidy(strings.Split(string(hosts), "\n"))
 	}
+	// Without the SSH plugin in the vault there are none.
+	keys, err := hostRequest("kevasoSSH", tree{"op": "get"})
+	if err != nil {
+		keys = nil
+	}
+	pdk.SetVar(varKeys, keys)
 	return macHookup(tree{"op": "get"})
 }
 
@@ -214,50 +220,28 @@ func named(name string) cluster {
 	return cluster{Name: name}
 }
 
-// signIn reads the kvo login line, has the app ask for the addresses in it and
-// then for the invite code, which goes from the app's prompt to the daemon.
-// The daemon does the rest and notifies.
-func signIn(line, name string) error {
-	raw, err := daemonCall("prepare", tree{"line": line, "name": name})
-	if err != nil {
+// signIn has the app look at the machine, ask for one approval, and have the
+// SSH plugin sign the login. The daemon does the rest and notifies.
+func signIn(address, key, name string) error {
+	if _, err := hostRequest("kevasoSSH", tree{"op": "signIn", "address": address, "key": key, "name": name}); err != nil {
 		return err
 	}
-	var to struct {
-		Name    string   `json:"name"`
-		Servers []string `json:"servers"`
-	}
-	if err := json.Unmarshal(raw, &to); err != nil {
-		return err
-	}
-	hosts := slices.Concat(to.Servers, named(to.Name).Servers) // it may have moved
-	stop := func(err error) error {
-		_ = change("forget")
-		tidy(hosts)
-		return err
-	}
-	if _, err := hostRequest("askHosts", tree{"hosts": to.Servers, "reason": "Sign in as an administrator to Kevaso cluster " + to.Name}); err != nil {
-		return stop(err)
-	}
-	raw, err = hostRequest("askSecret", tree{
-		"daemon":  "kvod",
-		"channel": "secret",
-		"reason":  "The one-time code for " + to.Name + ". It goes straight into vault " + string(pdk.GetVar(varVault)) + ": the Kevaso Admin plugin on your computer never sees it.",
-		"label":   "Invite code",
-	})
-	if err != nil {
-		return stop(err)
-	}
-	var got struct {
-		Result string `json:"result"`
-	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		return stop(err)
-	}
-	if got.Result != "delivered" {
-		return stop(nil)
-	}
-	pdk.SetVar(varHosts, []byte(strings.Join(hosts, "\n")))
+	pdk.SetVar(varBegun, []byte("1"))
 	return load()
+}
+
+// sshKey is a key of the SSH plugin.
+type sshKey struct {
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func sshKeys() []sshKey {
+	var l struct {
+		Keys []sshKey `json:"keys"`
+	}
+	_ = json.Unmarshal(pdk.GetVar(varKeys), &l)
+	return l.Keys
 }
 
 // tidy takes away the rules for addresses no cluster of this vault uses.
@@ -341,7 +325,11 @@ func view() tree {
 	st := saved()
 	hook := switchState()
 	var stack []any
-	for _, text := range []string{string(pdk.GetVar(varError)), st.Error} {
+	failed := st.Error
+	if st.Busy {
+		failed = "" // that was the time before
+	}
+	for _, text := range []string{string(pdk.GetVar(varError)), failed} {
 		if text != "" {
 			stack = append(stack, line("error", text))
 		}
@@ -350,15 +338,18 @@ func view() tree {
 		stack = append(stack, line("warning", note))
 	}
 	if st.Busy {
-		stack = append(stack, tree{"progress": tree{"value": 0, "label": "Asking the cluster…"}})
+		stack = append(stack, tree{"progress": tree{"value": 0, "label": progress()}})
 	}
 	if len(st.Clusters) == 0 {
 		if st.Busy {
 			return tree{"stack": stack}
 		}
+		if len(sshKeys()) == 0 {
+			return tree{"stack": append(stack, signIns(false))}
+		}
 		return tree{"stack": append(stack,
 			line("warning", "Not signed in as an administrator of a Kevaso cluster in this vault."),
-			signInForm(false),
+			signIns(false),
 		)}
 	}
 	for _, c := range st.Clusters {
@@ -369,7 +360,7 @@ func view() tree {
 		return tree{"stack": stack}
 	}
 	if len(pdk.GetVar(varAdding)) > 0 {
-		stack = append(stack, signInForm(true))
+		stack = append(stack, signIns(true))
 	} else {
 		stack = append(stack, tree{"row": []any{button(btnAdd, "Sign in to a cluster…"), button(btnRefresh, "Refresh")}})
 	}
@@ -380,7 +371,7 @@ func clusterSection(c cluster, hook hookup, busy bool) tree {
 	var in []any
 	switch {
 	case c.Ended:
-		in = append(in, line("error", "The sign-in of "+c.User+" has ended. Sign in again with a new invite code, under the same name."))
+		in = append(in, line("error", "The sign-in of "+c.User+" has ended. Sign in again, under the same name."))
 	case c.Error != "":
 		in = append(in, line("error", c.Error))
 	default:
@@ -429,17 +420,36 @@ func clusterSection(c cluster, hook hookup, busy bool) tree {
 	return tree{"section": tree{"title": c.Name, "children": in}}
 }
 
-func signInForm(cancel bool) tree {
+func progress() string {
+	if len(pdk.GetVar(varBegun)) > 0 {
+		return "Signing in…"
+	}
+	return "Asking the cluster…"
+}
+
+// signIns is the way in, or what is missing for it.
+func signIns(cancel bool) tree {
+	keys := sshKeys()
+	if len(keys) == 0 {
+		in := []any{line("warning", "Add the SSH plugin and your key to this vault first: Kevaso Admin signs in over SSH.")}
+		if cancel {
+			in = append(in, button(btnClose, "Cancel"))
+		}
+		return tree{"stack": in}
+	}
+	var options []any
+	for _, k := range keys {
+		options = append(options, tree{"value": k.Name, "label": k.Name + " (" + k.Fingerprint + ")"})
+	}
 	form := tree{
 		"id":          formID,
-		"submitLabel": "Continue",
+		"submitLabel": "Sign in over SSH",
 		"children": []any{
-			text("Make an administrator for this vault, in your cluster's folder:"),
-			tree{"copyLine": tree{"label": "In Terminal", "value": "kvoadm users invite vault-admin --group kevaso:cluster-admins"}},
-			text("It prints two things: a kvo login line and a one-time code. Paste the line here. You approve its address, then the app asks for the code itself."),
-			tree{"field": tree{"id": lineID, "kind": "text", "label": "The kvo login line", "placeholder": "kvo login https://192.0.2.10:6443 --ca sha256:…"}},
-			tree{"field": tree{"id": nameID, "kind": "text", "label": "Name (optional)", "placeholder": "home"}},
-			muted("Only administrators: for a plain user, use the Kevaso plugin."),
+			text("Give the SSH address of one of the cluster's control planes. You approve the login once; the SSH plugin signs it, and your key stays there."),
+			tree{"field": tree{"id": addressID, "kind": "text", "label": "Control plane", "placeholder": "root@192.0.2.10:22"}},
+			tree{"select": tree{"id": keyID, "label": "SSH key", "value": keys[0].Name, "options": options}},
+			tree{"field": tree{"id": nameID, "kind": "text", "label": "Name (optional)", "placeholder": "the cluster's own"}},
+			muted("The approval shows the machine's server key: compare it with the one you know. In the cluster, this vault gets an administrator of its own, named credential-vault-…"),
 		},
 	}
 	if cancel {

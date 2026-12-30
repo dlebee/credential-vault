@@ -196,6 +196,8 @@ func (e *Engine) approveHookup(ctx context.Context, vault, plugin string, m *man
 	return e.approveUse(ctx, vault, fmt.Sprintf("Let plugin %s (%s) be used by %s on "+device.This+": the app adds it to %s.", name, plugin, tool, file))
 }
 
+var errUseNotApproved = errors.New("Use on " + device.This + " was not approved")
+
 // approveUse asks the person for a "Use on this Mac" switch. Only Approved
 // passes.
 func (e *Engine) approveUse(ctx context.Context, vault, reason string) error {
@@ -207,7 +209,7 @@ func (e *Engine) approveUse(ctx context.Context, vault, reason string) error {
 		return err
 	}
 	if res != biometric.Approved {
-		return errors.New("Use on " + device.This + " was not approved")
+		return errUseNotApproved
 	}
 	return nil
 }

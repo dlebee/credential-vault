@@ -65,7 +65,7 @@ func (e *Engine) PluginEvent(ctx context.Context, vault, plugin string, ev proto
 	if err != nil {
 		return errorView(err.Error()), nil
 	}
-	raw, err := e.callPlugin(ctx, vault, plugin, run, protocol.MethodUI, params)
+	raw, err := e.callPlugin(context.WithValue(ctx, typedKey{}, ev), vault, plugin, run, protocol.MethodUI, params)
 	if err != nil {
 		return errorView(err.Error()), nil
 	}

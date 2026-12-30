@@ -41,7 +41,7 @@ type daemon struct {
 	Plugin
 	vault                 string
 	control, tool, secret string // sockets
-	integration           string // the supervisor's, for the link with Kevaso Admin
+	integration           string // the supervisor's, for calls between plugins
 	dir                   string // the clusters' files
 	proxy                 func(*http.Request) (*url.URL, error)
 	mac                   *macSwitch
@@ -58,8 +58,10 @@ type daemon struct {
 	busy     bool
 	fault    string // how the last sign-in failed
 	checked  time.Time
-	linked   string            // Kevaso: the ID of the last sign-in with Kevaso Admin that is over
+	linked   string            // the ID of the last sign-in the app started that is over
 	grants   map[string]*grant // Kevaso Admin: invites the app granted
+	opening  string            // Kevaso Admin: the sign-in that waits for its addresses
+	opened   chan error
 }
 
 func newDaemon(p Plugin, getenv func(string) string) (*daemon, error) {
@@ -234,7 +236,7 @@ func (d *daemon) signInTo(ctx context.Context, t target, invite func(context.Con
 			return errors.New("this vault already has another cluster named " + t.Name + ". Give this one another name, or sign out of that one first")
 		}
 	}
-	s := saved{Name: t.Name, Servers: t.Servers, CA: ca}
+	s := saved{Name: t.Name, Servers: t.Servers, CA: ca, Machine: t.machine}
 	c, err := openCluster(d.file(t.Name), s, d.proxy)
 	if err != nil {
 		return err
@@ -417,7 +419,7 @@ type status struct {
 	Clusters []clusterStatus `json:"clusters"`
 	Busy     bool            `json:"busy,omitempty"`
 	Error    string          `json:"error,omitempty"` // of the last sign-in
-	Link     string          `json:"link,omitempty"`  // the last sign-in with Kevaso Admin that is over
+	Link     string          `json:"link,omitempty"`  // the last sign-in the app started that is over
 }
 
 type clusterStatus struct {
@@ -431,6 +433,8 @@ type clusterStatus struct {
 	// folder's, and for the tab.
 	CA     string `json:"ca,omitempty"`
 	Folder string `json:"folder,omitempty"`
+	// Machine is for the app, which compares the server key.
+	Machine *machine `json:"machine,omitempty"`
 }
 
 func (d *daemon) status() status {
@@ -439,7 +443,7 @@ func (d *daemon) status() status {
 		s, fault := c.get()
 		cs := clusterStatus{Name: s.Name, User: s.User, Servers: s.Servers, Admin: s.Admin, Ended: s.Refresh == "", Error: fault}
 		if d.Admin {
-			cs.CA, cs.Folder = c.fingerprint(), s.Folder
+			cs.CA, cs.Folder, cs.Machine = c.fingerprint(), s.Folder, s.Machine
 		}
 		st.Clusters = append(st.Clusters, cs)
 	}
@@ -549,6 +553,9 @@ type rpcRequest struct {
 		CA      string   `json:"ca"`
 		Servers []string `json:"servers"`
 		OK      bool     `json:"ok"`
+		// Kevaso Admin's sign-in (ssh.go).
+		Login sshLogin `json:"login"`
+		Why   string   `json:"why"`
 	} `json:"params"`
 }
 
@@ -563,6 +570,9 @@ func parse(line []byte) (req rpcRequest, bad *rpcResponse) {
 func (d *daemon) handle(ctx context.Context, req rpcRequest) *rpcResponse {
 	out := &rpcResponse{JSONRPC: "2.0", ID: req.ID}
 	fail := func(err error) { out.Error = &rpcError{codeInternalError, err.Error()} }
+	if d.Admin && (req.Method == "prepare" || req.Method == "forget") {
+		req.Method = "" // it takes no login line
+	}
 	switch req.Method {
 	case "status":
 		out.Result = d.look(ctx)
@@ -630,6 +640,19 @@ func (d *daemon) handle(ctx context.Context, req rpcRequest) *rpcResponse {
 	case "dropInvite":
 		d.settle(req.Params.ID, false)
 		out.Result = map[string]bool{"granted": false}
+	case "signInOverSSH":
+		// From the app only, as addressesOpen is.
+		if err := d.signInOverSSH(ctx, req.Params.Login); err != nil {
+			fail(err)
+			break
+		}
+		out.Result = d.status()
+	case "addressesOpen":
+		if err := d.addressesOpen(req.Params.ID, req.Params.Why); err != nil {
+			fail(err)
+			break
+		}
+		out.Result = map[string]bool{"open": req.Params.Why == ""}
 	case "signInWith":
 		if err := d.signInWith(ctx, req.Params.ID, target{Name: req.Params.Name, Servers: req.Params.Servers, fingerprint: req.Params.CA}, req.Params.User); err != nil {
 			fail(err)
