@@ -42,12 +42,17 @@ type Account struct {
 type Item struct {
 	ID, VaultID       string
 	Name, Vault, Kind string
+	// SSHKey is an item made for an SSH key: with SSHPrivateKey, ReadItem
+	// reads its private key and nothing else of it.
+	SSHKey bool
 }
 
-// Field is one field of an item that holds a secret. Its names are someone
-// else's words, as in Item.
+// Field is one field of an item that holds a secret, or one of its files. Its
+// names are someone else's words, as in Item.
 type Field struct {
 	Name, Section string
+	File          bool
+	Size          int64 // of a file, in bytes; 0 when it is not known
 }
 
 // Bridge reads secrets from one password manager.
@@ -71,12 +76,15 @@ type Bridge interface {
 	// when that is set, and none when the password manager names none.
 	Accounts(ctx context.Context) ([]Account, error)
 	// Items lists what the person may pick in account, sorted by name. It
-	// reads no secret. With SSHPrivateKey it lists only SSH keys.
+	// reads no secret. With SSHPrivateKey, SSH keys come first, then
+	// documents.
 	Items(ctx context.Context, account Account, want Kind) ([]Item, error)
 	// ReadItem returns the secret of an item from Items. The caller has the
-	// person's approval for it, and wipes the bytes after use. When the item
-	// has several, choose says which one by its index; an error of choose
-	// comes back as it is. Other errors are as in Read.
+	// person's approval for it, and wipes the bytes after use. The secret is
+	// a field or a file. When the item has several, choose says which one by
+	// its index; an error of choose comes back as it is. With SSHPrivateKey
+	// it does not ask when only one looks like a key. Other errors are as in
+	// Read.
 	ReadItem(ctx context.Context, account Account, item Item, want Kind, choose func(context.Context, []Field) (int, error)) ([]byte, error)
 }
 

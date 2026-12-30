@@ -41,8 +41,10 @@ func (b *Bridge) op(ctx context.Context, account string, max int, failed error, 
 		if !errors.Is(err, secretbridge.ErrRead) {
 			err = failed
 		}
-	case len(out) > max:
+	case len(out) > max && max == valueMax:
 		err = errTooLong
+	case len(out) > max:
+		err = errTooBig // a list or an item, not a value
 	}
 	if err != nil {
 		clear(out)

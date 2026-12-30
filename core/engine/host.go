@@ -218,9 +218,10 @@ func eventFields(event string, fields map[string]string) map[string]string {
 	return out
 }
 
-// SecretPromptLimit is how long a token prompt stays open. A var so tests
-// can shorten it.
-var SecretPromptLimit = 5 * time.Minute
+// SecretPromptLimit is how long asking for one secret may take in all: the
+// prompt, and choosing it in the password manager and the approval that follow.
+// A var so tests can shorten it.
+var SecretPromptLimit = 10 * time.Minute
 
 func (e *Engine) hostDaemon(ctx context.Context, vault, plugin string, req protocol.Request) (json.RawMessage, error) {
 	params, err := req.DecodeDaemon()
@@ -594,8 +595,8 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 		// and the daemon goes on from there.
 		Box bool `json:"box"`
 		// Want says what the plugin needs when it is more than any secret:
-		// "ssh-private-key". A password manager then offers only that. An
-		// unknown one is the same as none.
+		// "ssh-private-key". A password manager then offers what can be one
+		// first. An unknown one is the same as none.
 		Want secretbridge.Kind `json:"want"`
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -611,11 +612,12 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 	if name == "" {
 		name = plugin
 	}
-	// The secure prompt waits at most SecretPromptLimit; the page counts
-	// down to it. Running out closes the prompt like a cancel.
+	// The secure prompt, and what follows it, wait at most
+	// SecretPromptLimit; the page counts down to it. Running out closes the
+	// prompt like a cancel.
 	askCtx, cancelAsk := context.WithTimeout(ctx, SecretPromptLimit)
+	defer cancelAsk()
 	if params.Box {
-		cancelAsk()
 		if !e.offerBox(params.URL, name) {
 			return marshalResp(req.ID, map[string]string{"result": "unavailable"}, 0, "")
 		}
@@ -635,11 +637,10 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 		Label:  params.Label,
 		Choose: e.chooseLabel(),
 	})
-	timedOut := askCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
-	cancelAsk()
+	timedOut := func() bool { return askCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil }
 	choose := errors.Is(err, prompt.ErrChoose)
 	if err != nil && !choose {
-		if errors.Is(err, prompt.ErrCancelled) || timedOut {
+		if errors.Is(err, prompt.ErrCancelled) || timedOut() {
 			_ = e.auditSecret(vault, plugin, params.Daemon, params.Channel, params.Label, "cancelled")
 			return marshalResp(req.ID, map[string]string{"result": "cancelled"}, 0, "")
 		}
@@ -647,11 +648,14 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 	}
 	var via string
 	if choose {
-		value, via, err = e.pickSecret(ctx, vault, pluginLabel(m.Name, plugin), params.Want)
+		value, via, err = e.pickSecret(askCtx, vault, pluginLabel(m.Name, plugin), params.Want)
 	} else {
-		value, via, err = e.throughBridge(ctx, vault, pluginLabel(m.Name, plugin), value)
+		value, via, err = e.throughBridge(askCtx, vault, pluginLabel(m.Name, plugin), value)
 	}
 	if err != nil {
+		if timedOut() {
+			err = errSecretLimit
+		}
 		if errors.Is(err, errNotApproved) || errors.Is(err, prompt.ErrCancelled) {
 			_ = e.auditSecretVia(vault, plugin, params.Daemon, params.Channel, params.Label, via, "cancelled")
 			return marshalResp(req.ID, map[string]string{"result": "cancelled"}, 0, "")

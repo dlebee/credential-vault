@@ -1420,7 +1420,7 @@ describe("wait timers by default", () => {
     expect(text(root)).toMatch(/expires in 1[45]:\d\d/);
     render(h(SecretWait, {}), root);
     expect(text(root)).toContain("Waiting for the secure prompt");
-    expect(text(root)).toMatch(/expires in [45]:\d\d/);
+    expect(text(root)).toMatch(/expires in (10|9):\d\d/);
   });
 });
 

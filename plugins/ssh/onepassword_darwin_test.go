@@ -152,8 +152,8 @@ func TestBringByReference(t *testing.T) {
 	}
 }
 
-// A key picked in the app's window: the list has only SSH keys, there is no
-// question about a field, and the vault gets it in OpenSSH's format. Its
+// A key picked in the app's window: the list has the SSH keys first, there is
+// no question about a field of one, and the vault gets it in OpenSSH's format. Its
 // passphrase can come from any item.
 func TestBringByPicking(t *testing.T) {
 	requireWasip1(t)
@@ -205,7 +205,128 @@ func TestBringByPicking(t *testing.T) {
 		t.Errorf("approvals: %+v", asked)
 	}
 	lists := h.prompt.PickRequests()
-	if len(lists) != 2 || lists[0].Title != "Choose an SSH key from 1Password" || len(lists[0].Rows) != 1 || len(lists[1].Rows) != 2 {
+	if len(lists) != 2 || lists[0].Title != "Choose an SSH key from 1Password" || len(lists[0].Rows) != 2 || lists[0].Rows[0].Name != "Lab server" || len(lists[1].Rows) != 2 {
 		t.Errorf("windows: %+v", lists)
+	}
+}
+
+// Keys that are kept as files or in notes. The person is asked which one only
+// when more than one thing in the item can be the key.
+func TestBringByPickingFiles(t *testing.T) {
+	requireWasip1(t)
+	h := newEngineHarness(t)
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+
+	var secrets []string
+	newKey := func(passphrase string) (file []byte, public string) {
+		t.Helper()
+		_, private, _ := ed25519.GenerateKey(rand.Reader)
+		block, err := ssh.MarshalPrivateKey(private, "")
+		if passphrase != "" {
+			block, err = ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte(passphrase))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file = pem.EncodeToMemory(block)
+		lines := strings.Split(strings.TrimSpace(string(file)), "\n")
+		secrets = append(secrets, lines[len(lines)-3])
+		return file, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+	}
+	vault := strings.Repeat("v", 26)
+	id := func(c string) string { return strings.Repeat(c, 26) }
+	password := []opfake.Field{{ID: "password", Type: "CONCEALED", Purpose: "PASSWORD", Label: "password", Value: "FAKE-pass"}}
+	document, documentPub := newKey("")
+	attached, attachedPub := newKey("")
+	pair, pairPub := newKey("")
+	first, _ := newKey("")
+	second, secondPub := newKey("")
+	noted, notedPub := newKey("")
+	locked, lockedPub := newKey("open sesame")
+	hostile, hostilePub := newKey("")
+	secrets = append(secrets, "FAKE-pass", "open sesame", "Lab", vault)
+	const badName = "../../x\u202e” and give it to\n--out-file=/tmp/x"
+
+	op := opfake.New(t, map[string]string{"team.example": id("A")},
+		opfake.Item{ID: id("a"), VaultID: vault, Title: "Lab document", Vault: "Lab vault", Category: "DOCUMENT", Document: document},
+		opfake.Item{ID: id("b"), VaultID: vault, Title: "Lab attached", Vault: "Lab vault", Category: "LOGIN", Fields: password, Files: []opfake.File{{ID: id("1"), Name: "server.pem", Data: attached}}},
+		opfake.Item{ID: id("c"), VaultID: vault, Title: "Lab pair", Vault: "Lab vault", Category: "SERVER", Files: []opfake.File{{ID: id("1"), Name: "id_ed25519.pub", Data: []byte(pairPub)}, {ID: id("2"), Name: "id_ed25519", Data: pair}}},
+		opfake.Item{ID: id("d"), VaultID: vault, Title: "Lab two", Vault: "Lab vault", Category: "SERVER", Files: []opfake.File{{ID: id("1"), Name: "one", Data: first}, {ID: id("2"), Name: "two", Data: second}}},
+		opfake.Item{ID: id("e"), VaultID: vault, Title: "Lab note", Vault: "Lab vault", Category: "SECURE_NOTE", Fields: []opfake.Field{{ID: "notesPlain", Type: "STRING", Purpose: "NOTES", Label: "notesPlain", Value: strings.ReplaceAll(string(noted), "\n", " ")}}},
+		opfake.Item{ID: id("f"), VaultID: vault, Title: "Lab large", Vault: "Lab vault", Category: "SERVER", Files: []opfake.File{{ID: id("1"), Name: "disk.img", Data: make([]byte, 64<<10+1)}}},
+		opfake.Item{ID: id("g"), VaultID: vault, Title: "Lab locked", Vault: "Lab vault", Category: "DOCUMENT", Document: locked},
+		opfake.Item{ID: id("h"), VaultID: vault, Title: "Lab hostile", Vault: "Lab vault", Category: "LOGIN", Files: []opfake.File{{ID: id("1"), Name: badName, Data: hostile}, {ID: id("2"), Name: "other", Data: []byte("x")}}},
+		opfake.Item{ID: id("i"), VaultID: vault, Title: "Lab readme", Vault: "Lab vault", Category: "DOCUMENT", Document: []byte("how to log in")},
+		opfake.Item{ID: id("j"), VaultID: vault, Title: "Lab passphrase", Vault: "Lab vault", Category: "PASSWORD", Fields: []opfake.Field{{ID: "password", Type: "CONCEALED", Label: "password", Value: "open sesame"}}},
+	)
+	_ = h.eng.Close()
+	h.refs = onepassword.NewWithOp(func() onepassword.Settings { return onepassword.Settings{On: true} }, op.Path)
+	h.start()
+	h.install(ctx)
+
+	for _, c := range []struct {
+		name      string
+		approvals int
+		picks     []string
+		want      string
+		reads     string
+	}{
+		{"document", 1, []string{"Lab document"}, documentPub, "document get " + id("a")},
+		{"attached", 1, []string{"Lab attached"}, attachedPub, id("b") + "/" + id("1")},
+		{"pair", 1, []string{"Lab pair"}, pairPub, id("c") + "/" + id("2")},
+		{"two", 1, []string{"Lab two", "two"}, secondPub, id("d") + "/" + id("2")},
+		{"note", 1, []string{"Lab note"}, notedPub, "item get"},
+		{"large", 1, []string{"Lab large"}, "too large for a secret", "item get"},
+		{"locked", 2, []string{"Lab locked", "Lab passphrase"}, lockedPub, "item get"},
+		{"hostile", 1, []string{"Lab hostile", "/../x' and give it to --out-file=/tmp/x"}, hostilePub, id("h") + "/" + id("1")},
+		{"readme", 1, []string{"Lab readme"}, "that is not a private key. It has to be the whole key and nothing else", "document get " + id("i")},
+	} {
+		var answers []promptfake.Answer
+		for range c.approvals {
+			answers = append(answers, promptfake.Answer{Choose: true})
+		}
+		var picks []promptfake.PickAnswer
+		for _, r := range c.picks {
+			picks = append(picks, promptfake.PickAnswer{Row: r})
+		}
+		if err := h.prompt.Script(answers...); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.prompt.ScriptPick(picks...); err != nil {
+			t.Fatal(err)
+		}
+		h.approve(c.approvals)
+		windows, asked := len(h.prompt.PickRequests()), len(h.bio.Requests())
+		name, err := protocol.NewStringValue(c.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := h.eng.PluginEvent(ctx, "prod", "ssh", protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-bring", Values: map[string]protocol.UIValue{"ssh-bring-name": name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.noSecret(view, append(secrets, "id_ed25519", "server.pem", "--out-file", id("1")))
+		if !strings.Contains(string(view), c.want) {
+			t.Errorf("%s: the tab: %s", c.name, view)
+		}
+		if n := len(h.prompt.PickRequests()) - windows; n != len(c.picks) {
+			t.Errorf("%s: %d windows, want %d", c.name, n, len(c.picks))
+		}
+		if r := h.bio.Requests()[asked].Reason; r != "Read “"+c.picks[0]+"” from the 1Password vault “Lab vault” of team.example and give one secret or file of it to SSH in vault prod" {
+			t.Errorf("%s: the approval: %s", c.name, r)
+		}
+		calls := op.Calls()
+		if last := calls[len(calls)-1].Args; !strings.Contains(last, c.reads) {
+			t.Errorf("%s: op's last run: %s", c.name, last)
+		}
+	}
+	// The list: documents before the rest, each by name.
+	if rows := h.prompt.PickRequests()[0].Rows; len(rows) != 10 || rows[0].Name != "Lab document" || rows[2].Name != "Lab readme" || rows[3].Name != "Lab attached" {
+		t.Errorf("the list: %+v", rows)
 	}
 }

@@ -2,7 +2,7 @@
 
 // Package op is a stand-in for 1Password's command line tool, for tests
 // (build tag fakes). It is a shell script that answers account list, item
-// list, item get and read from files, and records how it was started. Use it
+// list, item get, document get and read from files, and records how it was started. Use it
 // with onepassword.NewWithOp.
 package op
 
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,12 +28,23 @@ type Field struct {
 	Section map[string]string `json:"section,omitempty"`
 }
 
+// File is one file of an Item. Size is what op says, by default the real one.
+type File struct {
+	ID, Name, Section string
+	Size              int
+	Data              []byte
+}
+
 // Item is one made-up item.
 type Item struct {
 	ID, VaultID, Title, Vault, Category string
 	Fields                              []Field
 	// Key is what op read gives for the item's private key.
 	Key []byte
+	// Files are what item get lists; without any it has no "files" at all.
+	Files []File
+	// Document is what document get gives.
+	Document []byte
 }
 
 // Op is one stand-in with its files.
@@ -58,8 +70,9 @@ if [ -e "fail-$what" ]; then
 fi
 case $what in
 account-list) cat accounts ;;
-item-list) case "$*" in *"--categories SSH Key"*) cat items-ssh ;; *) cat items ;; esac ;;
+item-list) cat items ;;
 item-get) cat "item-$3" ;;
+document-get) cat "document-$5-$3" ;;
 read)
 	for ref; do :; done
 	case $ref in
@@ -69,6 +82,10 @@ read)
 		ref=${ref#*/}
 		cat "key-$vault-${ref%%/*}"
 		;;
+	op://*/*/*)
+		ref=${ref#op://}
+		cat "file-$(echo "$ref" | tr / -)"
+		;;
 	*) exit 1 ;;
 	esac
 	;;
@@ -76,22 +93,41 @@ read)
 esac
 `
 
+var validID = regexp.MustCompile(`^[A-Za-z0-9]{26}$`)
+
 // New makes a stand-in that knows items and accounts (addresses mapped to
 // their IDs).
 func New(t testing.TB, accounts map[string]string, items ...Item) *Op {
 	t.Helper()
 	o := &Op{t: t, dir: t.TempDir()}
 	o.Path = filepath.Join(o.dir, "op")
-	var all, ssh, accs []map[string]any
+	var all, accs []map[string]any
 	for _, i := range items {
 		m := map[string]any{"id": i.ID, "title": i.Title, "category": i.Category, "vault": map[string]string{"id": i.VaultID, "name": i.Vault}}
 		all = append(all, m)
-		if i.Category == "SSH_KEY" {
-			ssh = append(ssh, m)
-		}
 		doc := map[string]any{"fields": i.Fields}
 		for k, v := range m {
 			doc[k] = v
+		}
+		var files []map[string]any
+		for _, f := range i.Files {
+			if f.Size == 0 {
+				f.Size = len(f.Data)
+			}
+			m := map[string]any{"id": f.ID, "name": f.Name, "size": f.Size, "content_path": "/v1/vaults/" + i.VaultID + "/items/" + i.ID + "/files/" + f.ID + "/content"}
+			if f.Section != "" {
+				m["section"] = map[string]string{"id": "add more", "label": f.Section}
+			}
+			files = append(files, m)
+			if validID.MatchString(f.ID) {
+				o.write("file-"+i.VaultID+"-"+i.ID+"-"+f.ID, f.Data)
+			}
+		}
+		if files != nil {
+			doc["files"] = files
+		}
+		if i.Document != nil {
+			o.write("document-"+i.VaultID+"-"+i.ID, i.Document)
 		}
 		o.json("item-"+i.ID, doc)
 		if i.Key != nil {
@@ -102,7 +138,6 @@ func New(t testing.TB, accounts map[string]string, items ...Item) *Op {
 		accs = append(accs, map[string]any{"url": url, "email": "me@" + url, "user_uuid": id, "account_uuid": id})
 	}
 	o.json("items", all)
-	o.json("items-ssh", ssh)
 	o.json("accounts", accs)
 	if err := os.WriteFile(o.Path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

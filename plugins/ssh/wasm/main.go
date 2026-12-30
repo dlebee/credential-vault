@@ -273,7 +273,7 @@ func bring(name string) error {
 	}
 	vault := string(pdk.GetVar(varVault))
 	ask, label := "Paste the private key "+name+": the whole file, from the BEGIN line to the END line. It goes straight into vault "+vault+": the SSH plugin on your computer never sees it.", "Private key"
-	want := "ssh-private-key" // a password manager offers only its SSH keys
+	want := "ssh-private-key" // a password manager offers its SSH keys first
 	for range 1 + passphraseTries {
 		raw, err := hostRequest("askSecret", tree{"daemon": "agent", "channel": "secret", "reason": ask, "label": label, "want": want})
 		if err != nil {

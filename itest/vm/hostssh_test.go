@@ -26,8 +26,8 @@ import (
 
 // The computer's own ssh and git log in to a real sshd with a key that only a
 // real vault has, and cannot while it is locked. The sshd is on loopback, and
-// ssh gets a home folder of the test's. A second key is picked from 1Password,
-// from a stand-in for op.
+// ssh gets a home folder of the test's. Two more are picked from
+// 1Password, an SSH Key item and a file, from a stand-in for op.
 func TestHostSSHThroughVault(t *testing.T) {
 	if out, err := exec.Command("make", "-C", filepath.Join(repoRoot(), "plugins", "ssh"), "dist").CombinedOutput(); err != nil {
 		t.Fatalf("make ssh dist: %v\n%s", err, out)
@@ -41,14 +41,14 @@ func TestHostSSHThroughVault(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	config := filepath.Join(home, ".ssh", "config")
-	mine := srv.Aliases(home, "one", "other", "fromop")
+	mine := srv.Aliases(home, "one", "other", "fromop", "fromfile")
 	if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(config, []byte(mine), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	op, opKey := opWithKey(t, "Lab server")
+	op, opKey, fileKey := opWithKeys(t)
 	h := NewHarness(t, func(cfg *engine.Config) {
 		cfg.SecretBridge = onepassword.NewWithOp(func() onepassword.Settings { return onepassword.Settings{On: true} }, op.Path)
 	})
@@ -99,20 +99,22 @@ func TestHostSSHThroughVault(t *testing.T) {
 		t.Fatalf("a server that was not chosen: %s", out)
 	}
 
-	if err := srv.Authorize("ssh-ed25519 "+public, opKey); err != nil {
+	if err := srv.Authorize("ssh-ed25519 "+public, opKey, fileKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Prompt.Script(promptfake.Answer{Choose: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.Prompt.ScriptPick(promptfake.PickAnswer{Row: "Lab server"}); err != nil {
-		t.Fatal(err)
-	}
-	h.Approve(1)
-	event(protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-bring"}, map[string]string{"ssh-bring-name": "server"})
-	event(protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-add-host"}, map[string]string{"ssh-host-name": "fromop", "ssh-host-key": "server"})
-	if out, err := login("fromop"); err != nil || out != "in\n" {
-		t.Fatalf("with the key from 1Password: %v %s", err, out)
+	for host, item := range map[string]string{"fromop": "Lab server", "fromfile": "Lab file"} {
+		if err := h.Prompt.Script(promptfake.Answer{Choose: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Prompt.ScriptPick(promptfake.PickAnswer{Row: item}); err != nil {
+			t.Fatal(err)
+		}
+		h.Approve(1)
+		event(protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-bring"}, map[string]string{"ssh-bring-name": host})
+		event(protocol.UIParams{Kind: protocol.UISubmit, ID: "ssh-add-host"}, map[string]string{"ssh-host-name": host, "ssh-host-key": host})
+		if out, err := login(host); err != nil || out != "in\n" {
+			t.Fatalf("with the key of %s from 1Password: %v %s", item, err, out)
+		}
 	}
 	if err := os.Remove(op.Path); err != nil { // the vault does not need op again
 		t.Fatal(err)
@@ -143,23 +145,32 @@ func TestHostSSHThroughVault(t *testing.T) {
 	}
 }
 
-// opWithKey is a stand-in for 1Password's op with one SSH Key item called
-// title, which holds a new private key in OpenSSH's format, and the public key.
-func opWithKey(t *testing.T, title string) (op *opfake.Op, public string) {
+// opWithKeys is a stand-in for 1Password's op with an SSH Key item, "Lab
+// server", and a login with a key file, "Lab file". It returns their public keys.
+func opWithKeys(t *testing.T) (op *opfake.Op, server, file string) {
 	t.Helper()
-	pub, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	newKey := func() (private []byte, public string) {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := ssh.MarshalPrivateKey(key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, err := ssh.NewPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(block), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(line)))
 	}
-	block, err := ssh.MarshalPrivateKey(private, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	line, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key, server := newKey()
+	data, file := newKey()
+	vault := strings.Repeat("v", 26)
 	op = opfake.New(t, map[string]string{"team.example": strings.Repeat("A", 26)},
-		opfake.Item{ID: strings.Repeat("i", 26), VaultID: strings.Repeat("v", 26), Title: title, Vault: "Lab", Category: "SSH_KEY", Key: pem.EncodeToMemory(block)})
-	return op, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(line)))
+		opfake.Item{ID: strings.Repeat("i", 26), VaultID: vault, Title: "Lab server", Vault: "Lab", Category: "SSH_KEY", Key: key},
+		opfake.Item{ID: strings.Repeat("l", 26), VaultID: vault, Title: "Lab file", Vault: "Lab", Category: "LOGIN",
+			Fields: []opfake.Field{{ID: "password", Type: "CONCEALED", Label: "password", Value: "FAKE-pass"}},
+			Files:  []opfake.File{{ID: strings.Repeat("f", 26), Name: "id_ed25519.pub", Data: []byte(file)}, {ID: strings.Repeat("k", 26), Name: "id_ed25519", Data: data}}})
+	return op, server, file
 }

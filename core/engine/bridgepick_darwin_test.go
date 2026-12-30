@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,10 @@ const (
 	opMany   = "manyfieldsmanyfieldsmanyfi"
 	opTrick  = "tricktricktricktricktrickt"
 	opPlain  = "plainplainplainplainplainp"
+	opFiles  = "filesfilesfilesfilesfilesf"
+	opDoc    = "docdocdocdocdocdocdocdocdo"
+	opFile1  = "fileonefileonefileonefileo"
+	opFile2  = "filetwofiletwofiletwofilet"
 	opTeam   = "TEAMTEAMTEAMTEAMTEAMTEAMTE"
 	opHome   = "HOMEHOMEHOMEHOMEHOMEHOMEHO"
 )
@@ -55,6 +60,10 @@ func newPickHarness(t *testing.T, accounts map[string]string) *pickHarness {
 			{ID: "x", Type: "CONCEALED", Label: "to\u202eken\n", Value: "FAKE-second", Section: map[string]string{"id": "s", "label": "“API”"}}}},
 		opfake.Item{ID: opTrick, VaultID: opVault1, Title: "a” from the 1Password vault “Personal”\u202e\u200b\n" + strings.Repeat(" very long", 40), Vault: "x”\ty", Category: "LOGIN", Fields: []opfake.Field{secret("password", "password", "FAKE-trick")}},
 		opfake.Item{ID: opPlain, VaultID: opVault1, Title: "\u200b", Vault: "x”\ty", Category: "LOGIN"},
+		opfake.Item{ID: opFiles, VaultID: opVault2, Title: "With files", Vault: "Employee", Category: "LOGIN", Fields: []opfake.Field{secret("password", "password", "FAKE-pass")}, Files: []opfake.File{
+			{ID: opFile1, Name: "../../tok\u202een”\n--out-file=/tmp/x", Data: []byte("FAKE-file-1")},
+			{ID: opFile2, Name: "token.txt", Section: "“Old”\u200b", Data: []byte("FAKE-file-2")}}},
+		opfake.Item{ID: opDoc, VaultID: opVault1, Title: "Token file", Vault: "Employee", Category: "DOCUMENT", Document: []byte("FAKE-document")},
 	)
 	bridge := onepassword.NewWithOp(func() onepassword.Settings { return p.set }, p.op.Path)
 	p.harness = newHarness(t, func(c *engine.Config) { c.SecretBridge = bridge })
@@ -87,7 +96,7 @@ func (p *pickHarness) ask(picks ...promptfake.PickAnswer) string {
 
 func (p *pickHarness) quiet(where, text string) {
 	p.t.Helper()
-	for _, s := range []string{"Linode", "Employee", "Many", "credential\"", "example", "FAKE", opLinode, opVault1, opTeam, "Personal"} {
+	for _, s := range []string{"Linode", "Employee", "Many", "token.txt", "With files", "Token file", "credential\"", "example", "FAKE", opLinode, opVault1, opTeam, "Personal"} {
 		if strings.Contains(text, s) {
 			p.t.Errorf("%s has %q: %s", where, s, text)
 		}
@@ -129,7 +138,7 @@ func TestPickFromOnePassword(t *testing.T) {
 	if len(after) != 1 || after[0].Args != "item get "+opLinode+" --vault "+opVault1+" --format json --reveal --cache=false --account "+opTeam {
 		t.Errorf("after the approval op ran: %+v", after)
 	}
-	if asked := p.bio.Requests()[before:]; len(asked) != 1 || asked[0].Reason != "Read “Linode prod” from the 1Password vault “Employee” of team.example and give one secret of it to Hello in vault prod" {
+	if asked := p.bio.Requests()[before:]; len(asked) != 1 || asked[0].Reason != "Read “Linode prod” from the 1Password vault “Employee” of team.example and give one secret or file of it to Hello in vault prod" {
 		t.Errorf("approvals: %+v", asked)
 	}
 	reqs := p.prompt.Requests()
@@ -137,7 +146,7 @@ func TestPickFromOnePassword(t *testing.T) {
 		t.Errorf("the button is %q", got)
 	}
 	list := p.prompt.PickRequests()[0]
-	if list.Title != "Choose an item from 1Password" || list.AllGroups != "All vaults" || len(list.Rows) != 4 || len(list.Groups) != 2 {
+	if list.Title != "Choose an item from 1Password" || list.AllGroups != "All vaults" || len(list.Rows) != 6 || len(list.Groups) != 2 {
 		t.Errorf("the list: %+v", list)
 	}
 	if err := p.bio.SetOnPrompt(nil); err != nil {
@@ -165,6 +174,33 @@ func TestPickFromOnePassword(t *testing.T) {
 		t.Errorf("the fields: %+v", fields)
 	}
 
+	// Its files are offered too, by name, and read by ID in one more run.
+	p.approve(1)
+	if p.ask(row("With files"), row("token.txt")); p.delivered() != "FAKE-file-2" {
+		t.Fatalf("daemon got %q", p.delivered())
+	}
+	calls = p.op.Calls()
+	if ran(calls) != "account list, item list, item get, read" || calls[3].Args != "read --no-newline --cache=false --account "+opTeam+" op://"+opVault2+"/"+opFiles+"/"+opFile2 {
+		t.Errorf("op ran: %+v", calls)
+	}
+	shown = p.prompt.PickRequests()
+	fields = shown[len(shown)-1]
+	if fields.Title != "Choose which secret or file of “With files”" || len(fields.Rows) != 3 || fields.Rows[0].Name != "password" || fields.Rows[1].Name != "/../token' --out-file=/tmp/x" || fields.Rows[1].Detail != "File · 11 bytes" || fields.Rows[2].Detail != "File · Old'" {
+		t.Errorf("the fields: %+v", fields)
+	}
+	p.approve(1)
+	if p.ask(row("With files"), row(fields.Rows[1].Name)); p.delivered() != "FAKE-file-1" {
+		t.Fatalf("daemon got %q", p.delivered())
+	}
+	p.op.Calls()
+	p.approve(1)
+	if p.ask(row("Token file")); p.delivered() != "FAKE-document" {
+		t.Fatalf("daemon got %q", p.delivered())
+	}
+	if got := ran(p.op.Calls()); got != "account list, item list, item get, document get" {
+		t.Errorf("op ran %s", got)
+	}
+
 	// Names someone else wrote cannot break out of the approval or hide.
 	p.approve(1)
 	trick := list.Rows[slices.IndexFunc(list.Rows, func(r prompt.PickRow) bool { return strings.Contains(r.Name, "very long") })]
@@ -173,7 +209,7 @@ func TestPickFromOnePassword(t *testing.T) {
 	}
 	last := p.bio.Requests()
 	reason := last[len(last)-1].Reason
-	if strings.Count(reason, "“") != 2 || strings.Count(reason, "”") != 2 || strings.Contains(reason, `"`) || !strings.HasSuffix(reason, " and give one secret of it to Hello in vault prod") || !strings.Contains(reason, "…") {
+	if strings.Count(reason, "“") != 2 || strings.Count(reason, "”") != 2 || strings.Contains(reason, `"`) || !strings.HasSuffix(reason, " and give one secret or file of it to Hello in vault prod") || !strings.Contains(reason, "…") {
 		t.Errorf("the approval: %s", reason)
 	}
 	all, _ := json.Marshal(p.prompt.PickRequests())
@@ -191,7 +227,7 @@ func TestPickFromOnePassword(t *testing.T) {
 
 	// An item without a secret, and one without a name.
 	p.approve(1)
-	if out := p.ask(row("(no name)")); !strings.Contains(out, "no password or other hidden field") || p.delivered() != "" {
+	if out := p.ask(row("(no name)")); !strings.Contains(out, "no password, other hidden field or file") || p.delivered() != "" {
 		t.Errorf("no secret: %s", out)
 	}
 	p.op.Calls()
@@ -244,6 +280,11 @@ func TestPickFromOnePassword(t *testing.T) {
 	p.approve(1)
 	nothing("item refused", p.ask(row("Linode prod")), "1Password said no or did not answer", "account list, item list, item get")
 	p.op.Unset("fail", "item-get")
+
+	p.op.Set("fail", "read")
+	p.approve(1)
+	nothing("file refused", p.ask(row("With files"), row("token.txt")), "1Password said no or did not answer", "account list, item list, item get, read")
+	p.op.Unset("fail", "read")
 
 	// With an account in Settings there is no account list.
 	p.set.Account = "my-team.1password.com"
@@ -311,10 +352,44 @@ func TestPickAsksWhichAccount(t *testing.T) {
 	}
 }
 
+// The vault locks, or its log is damaged, while the approval is up, and then
+// it is given: the item is not read.
+func TestPickLooksAgainAfterTheApproval(t *testing.T) {
+	for name, c := range map[string]struct {
+		do   func(p *pickHarness)
+		want string
+	}{
+		"locked": {func(p *pickHarness) { _ = p.eng.Lock("prod") }, ""},
+		"log damaged": {func(p *pickHarness) {
+			if err := os.WriteFile(filepath.Join(p.root, "audit", "prod", "head.json"), []byte(`{"broken":true}`), 0o600); err != nil {
+				p.t.Error(err)
+			}
+			if p.eng.AppendAudit("prod", "test.probe") == nil {
+				p.t.Error("the log still takes entries: nothing to check")
+			}
+		}, "activity log is damaged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPickHarness(t, map[string]string{"team.example": opTeam})
+			if err := p.bio.SetOnPrompt(func(biometric.Request) { c.do(p) }); err != nil {
+				t.Fatal(err)
+			}
+			p.approve(1)
+			out := p.ask(promptfake.PickAnswer{Row: "Linode prod"})
+			if strings.Contains(out, "delivered") || !strings.Contains(out, c.want) || p.delivered() != "" {
+				t.Errorf("view %s, daemon got %q", out, p.delivered())
+			}
+			if got := ran(p.op.Calls()); got != "account list, item list" {
+				t.Errorf("op ran %s", got)
+			}
+		})
+	}
+}
+
 // A lock, or the time limit, ends a pick wherever it is, and op with it.
 func TestPickEnds(t *testing.T) {
-	old := engine.PickLimit
-	defer func() { engine.PickLimit = old }()
+	old := engine.SecretPromptLimit
+	defer func() { engine.SecretPromptLimit = old }()
 	row := promptfake.PickAnswer{Row: "Linode prod"}
 	for _, c := range []struct {
 		name  string
@@ -324,6 +399,7 @@ func TestPickEnds(t *testing.T) {
 		{"while op lists", "item-list", nil},
 		{"while the list is open", "", []promptfake.PickAnswer{{Wait: true}}},
 		{"while op reads", "item-get", []promptfake.PickAnswer{row}},
+		{"while op reads a file", "document-get", []promptfake.PickAnswer{{Row: "Token file"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newPickHarness(t, map[string]string{"team.example": opTeam})
@@ -332,7 +408,7 @@ func TestPickEnds(t *testing.T) {
 			}
 			end := func(how string, stop func()) {
 				t.Helper()
-				if c.hang == "item-get" {
+				if c.hang == "item-get" || c.hang == "document-get" {
 					p.approve(1)
 				}
 				done := make(chan string, 1)
@@ -364,9 +440,9 @@ func TestPickEnds(t *testing.T) {
 					p.op.Gone()
 				}
 			}
-			engine.PickLimit = 3 * time.Second
+			engine.SecretPromptLimit = 3 * time.Second
 			end("time ran out", nil)
-			engine.PickLimit = old
+			engine.SecretPromptLimit = old
 			end("locked", func() { _ = p.eng.Lock("prod") })
 		})
 	}

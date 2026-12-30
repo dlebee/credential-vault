@@ -316,11 +316,11 @@ export function Form({ id, submitLabel, cancel, children, host }) {
 }
 
 // SECRET_PROMPT_MS matches the engine's SecretPromptLimit: the secure
-// prompt closes after it.
-export const SECRET_PROMPT_MS = 5 * 60 * 1000;
+// prompt, and choosing from a password manager after it, end then.
+export const SECRET_PROMPT_MS = 10 * 60 * 1000;
 
 /** SecretWait is the token sign-in's wait: the token is typed in the Mac's
- * secure prompt, never on this page, and the prompt closes after 5 min. */
+ * secure prompt, never on this page, and the prompt closes after 10 min. */
 export function SecretWait() {
   const [shownAt] = useState(() => Date.now());
   return (

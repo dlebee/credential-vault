@@ -1538,8 +1538,8 @@ private func snapshotPick(_ kind: String) -> PickPanel? {
         p.selectGroup(2)
         return p
     case "pick-none": return panel([], groups: [])
-    case "pick-one":
-        return PickPanel(title: "Choose an SSH key from 1Password", sub: "For SSH in vault prod", groups: ["Employee"], allGroups: "All vaults", rows: [PickRow(name: "GitHub", detail: "Employee · SSH Key", group: 0)], empty: "none")
+    case "pick-key":
+        return PickPanel(title: "Choose an SSH key from 1Password", sub: "For SSH in vault prod", groups: ["Employee"], allGroups: "All vaults", rows: [PickRow(name: "GitHub", detail: "Employee · SSH Key", group: 0), PickRow(name: "Backup server key", detail: "Employee · Document", group: 0), PickRow(name: "AWS", detail: "Employee · Login", group: 0)], empty: "none")
     case "pick-many":
         return panel((1...2000).map { PickRow(name: "Server \($0)", detail: "\(vaults[$0 % 3]) · Server", group: $0 % 3) })
     case "pick-long":
@@ -1549,6 +1549,8 @@ private func snapshotPick(_ kind: String) -> PickPanel? {
         return PickPanel(title: "Choose a 1Password account", sub: "For SSH in vault prod", groups: [], allGroups: "", rows: [PickRow(name: "my-team.1password.com", detail: "me@example.com", group: 0), PickRow(name: "my.1password.com", detail: "me@home.example", group: 0)], empty: "none")
     case "pick-field":
         return PickPanel(title: "Choose which secret of “Linode production”", sub: "For Linode in vault prod", groups: [], allGroups: "", rows: [PickRow(name: "password", detail: "", group: 0), PickRow(name: "token", detail: "API", group: 0), PickRow(name: "recovery code", detail: "Backup", group: 0)], empty: "none")
+    case "pick-file":
+        return PickPanel(title: "Choose which secret or file of “Lab server”", sub: "For SSH in vault prod", groups: [], allGroups: "", rows: [PickRow(name: "id_ed25519", detail: "File · 411 bytes", group: 0), PickRow(name: "id_rsa_backup_of_the_old_server_in_the_basement_2019.pem", detail: "File · Old keys", group: 0), PickRow(name: "password", detail: "", group: 0)], empty: "none")
     default: return nil
     }
 }

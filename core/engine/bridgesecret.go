@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/ports/biometric"
@@ -21,11 +20,7 @@ import (
 // bridge worded for it.
 var errBridgeRead = errors.New("the secret could not be read")
 
-// PickLimit is how long choosing a secret in the password manager may take in
-// all, the approval included. A var so tests can shorten it.
-var PickLimit = 5 * time.Minute
-
-var errPickLimit = errors.New("choosing the secret took too long: start again")
+var errSecretLimit = errors.New("that took too long: start again")
 
 // chooseLabel is the secure prompt's extra button while a bridge is on and
 // the prompter can show what there is to choose from.
@@ -106,9 +101,7 @@ func (e *Engine) pickSecret(ctx context.Context, vault, who string, want secretb
 	if b == nil || !ok {
 		return nil, "", errBridgeRead
 	}
-	pctx, cancel := context.WithTimeout(ctx, PickLimit)
-	defer cancel()
-	secret, err = e.pick(pctx, b, picker, vault, who, want)
+	secret, err = e.pick(ctx, b, picker, vault, who, want)
 	if err == nil {
 		return secret, b.Name(), nil
 	}
@@ -116,8 +109,6 @@ func (e *Engine) pickSecret(ctx context.Context, vault, who string, want secretb
 	switch {
 	case ctx.Err() != nil:
 		err = ctx.Err()
-	case pctx.Err() != nil:
-		err = errPickLimit
 	case errors.Is(err, prompt.ErrCancelled), errors.Is(err, errNotApproved), errors.Is(err, errPickRefused), errors.Is(err, secretbridge.ErrRead):
 	default:
 		err = errBridgeRead
@@ -160,7 +151,7 @@ func (e *Engine) pick(ctx context.Context, b secretbridge.Bridge, picker prompt.
 		return nil, err
 	}
 	item := items[i]
-	reason := pickReason(b.Name(), accountName(account, accounts), item, who, vault, want)
+	reason := pickReason(b.Name(), accountName(account, accounts), item, who, vault, want == secretbridge.SSHPrivateKey && item.SSHKey)
 	if reason == "" {
 		return nil, fmt.Errorf("%w: the names of the plugin and the vault are too long for the approval", errPickRefused)
 	}
@@ -171,12 +162,32 @@ func (e *Engine) pick(ctx context.Context, b secretbridge.Bridge, picker prompt.
 		return nil, fmt.Errorf("%w: %w", errPickRefused, err)
 	}
 	return b.ReadItem(ctx, account, item, want, func(ctx context.Context, fields []secretbridge.Field) (int, error) {
-		req := prompt.PickRequest{Title: "Choose which secret of “" + shownName(item.Name, 60) + "”", Sub: sub, Empty: "No secrets."}
+		what := "secret"
+		req := prompt.PickRequest{Sub: sub, Empty: "No secrets."}
 		for _, f := range fields {
-			req.Rows = append(req.Rows, prompt.PickRow{Name: shownName(f.Name, listedName), Detail: promptwords.Name(f.Section, listedName)})
+			detail := promptwords.Name(f.Section, listedName)
+			if f.File {
+				what = "secret or file"
+				detail = fileDetail(detail, f.Size)
+			}
+			req.Rows = append(req.Rows, prompt.PickRow{Name: shownName(f.Name, listedName), Detail: detail})
 		}
+		req.Title = "Choose which " + what + " of “" + shownName(item.Name, 60) + "”"
 		return picker.Pick(ctx, req)
 	})
+}
+
+// fileDetail is what a file's row says beside its name.
+func fileDetail(section string, size int64) string {
+	switch {
+	case section != "":
+		return "File · " + section
+	case size >= 1000:
+		return fmt.Sprintf("File · %d KB", (size+500)/1000)
+	case size > 0:
+		return fmt.Sprintf("File · %d bytes", size)
+	}
+	return "File"
 }
 
 // listedName is the most characters of a name in a window; longer ones are
@@ -201,7 +212,6 @@ func itemList(manager, sub string, items []secretbridge.Item, want secretbridge.
 	}
 	if want == secretbridge.SSHPrivateKey {
 		req.Title = "Choose an SSH key from " + manager
-		req.Empty = manager + " has no SSH Key items in this account. A key kept in another kind of item can be pasted."
 	}
 	// A vault is its ID: two can have the same name.
 	names := map[string]string{}
@@ -238,15 +248,16 @@ func accountName(account secretbridge.Account, all []secretbridge.Account) strin
 }
 
 // pickReason is the approval's text. Long names are cut, visibly, until it
-// fits; it is "" when even that does not help.
-func pickReason(manager, account string, item secretbridge.Item, who, vault string, want secretbridge.Kind) string {
+// fits; it is "" when even that does not help. onlyKey is for an SSH key item,
+// of which nothing but the private key is read.
+func pickReason(manager, account string, item secretbridge.Item, who, vault string, onlyKey bool) string {
 	for max := 70; max >= 20; max -= 10 {
 		from := "“" + shownName(item.Name, max) + "” from the " + manager + " vault “" + shownName(item.Vault, max) + "”"
 		if account != "" {
 			from += " of " + shownName(account, max)
 		}
-		reason := "Read " + from + " and give one secret of it to " + who + " in vault " + vault
-		if want == secretbridge.SSHPrivateKey {
+		reason := "Read " + from + " and give one secret or file of it to " + who + " in vault " + vault
+		if onlyKey {
 			reason = "Read the private key of " + from + " and give it to " + who + " in vault " + vault
 		}
 		if utf8.RuneCountInString(reason) <= biometric.MaxReasonLen {

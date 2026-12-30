@@ -1,6 +1,7 @@
 // Package onepassword is the 1Password integration's secret bridge: it lists
-// items for the person to pick one, and reads one field of one item, with 1Password's own command line tool, op, which
-// asks the 1Password app on this computer.
+// items for the person to pick one, and reads one field or file of one item, with
+// 1Password's own command line tool, op, which asks the 1Password app on this
+// computer.
 //
 // The app keeps no 1Password sign-in. 1Password asks the person itself, and
 // what it then allows is the whole account for one terminal session, so each
@@ -126,9 +127,12 @@ const (
 	errTimeout  = secretbridge.Error("1Password did not answer in time")
 	errEmpty    = secretbridge.Error("1Password gave an empty value")
 	errTooLong  = secretbridge.Error("the value in 1Password is too long for a secret")
+	errTooBig   = secretbridge.Error("1Password's answer is too long for the app: paste the value instead")
 	errChanged  = secretbridge.Error("the 1Password account in Settings → Integrations changed in the meantime")
-	errNoSecret = secretbridge.Error("that 1Password item has no password or other hidden field to use")
+	errNoSecret = secretbridge.Error("that 1Password item has no password, other hidden field or file to use")
+	errNoKey    = secretbridge.Error("that 1Password item has no private key: no field or file of it can be one")
+	errBigFile  = secretbridge.Error("the file in that 1Password item is too large for a secret: at most 64 KB are taken")
 	errOdd      = secretbridge.Error("1Password answered in a form the app does not know: update its command line tool (op), or paste the value instead")
-	errPick     = secretbridge.Error("1Password said no or did not answer: check that the 1Password app is open with “Integrate with 1Password CLI” on (Settings → Developer there), and try again")
+	errPick     = secretbridge.Error("1Password said no or did not answer: check that the 1Password app is open with “Integrate with 1Password CLI” on (Settings → Developer there) and that its op tool is up to date, and try again")
 	errFailed   = secretbridge.Error("1Password did not give the secret: check the reference, that the 1Password app is open with “Integrate with 1Password CLI” on (Settings → Developer there), and, with more than one account, the account in Settings → Integrations here")
 )
