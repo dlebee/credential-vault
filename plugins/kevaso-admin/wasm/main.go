@@ -434,7 +434,9 @@ func signInForm(cancel bool) tree {
 		"id":          formID,
 		"submitLabel": "Continue",
 		"children": []any{
-			text("Make an invite with kvoadm users invite NAME --group kevaso:cluster-admins. It prints two things: a kvo login line and a one-time code. Paste the line here. You approve its address, then the app asks for the code itself."),
+			text("Make an administrator for this vault, in your cluster's folder:"),
+			tree{"copyLine": tree{"label": "In Terminal", "value": "kvoadm users invite vault-admin --group kevaso:cluster-admins"}},
+			text("It prints two things: a kvo login line and a one-time code. Paste the line here. You approve its address, then the app asks for the code itself."),
 			tree{"field": tree{"id": lineID, "kind": "text", "label": "The kvo login line", "placeholder": "kvo login https://192.0.2.10:6443 --ca sha256:…"}},
 			tree{"field": tree{"id": nameID, "kind": "text", "label": "Name (optional)", "placeholder": "home"}},
 			muted("Only administrators: for a plain user, use the Kevaso plugin."),

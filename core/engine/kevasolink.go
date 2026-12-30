@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -161,8 +162,20 @@ func (e *Engine) kevasoLink(ctx context.Context, vault string, sess *session, ru
 		return nil, err
 	}
 	var mine kevasoStatus
-	if err := kevasoCall(ctx, sess, kevasoPlugin, "status", nil, &mine); err != nil {
-		return nil, err
+	// Busy is mostly a look at the clusters that this very question began.
+	for end := time.Now().Add(5 * time.Second); ; {
+		mine = kevasoStatus{}
+		if err := kevasoCall(ctx, sess, kevasoPlugin, "status", nil, &mine); err != nil {
+			return nil, err
+		}
+		if !mine.Busy || time.Now().After(end) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 	if slices.ContainsFunc(mine.Clusters, func(c kevasoCluster) bool { return c.Name == cluster }) {
 		return nil, errors.New("Kevaso is signed in to " + cluster + " already: sign out of it first")
