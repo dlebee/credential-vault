@@ -67,6 +67,7 @@ test("Kevaso Admin: add it, sign in as an administrator, choose the folder, sign
   await kevaso.getByRole("button", { name: "Sign in with Kevaso Admin", exact: true }).click();
   await expect(kevaso.getByText("Signed in as ann", { exact: true })).toBeVisible();
 
+  await main(page).getByRole("link", { name: "Kevaso Admin", exact: true }).click();
   await admin.getByRole("button", { name: "Sign out of home", exact: true }).click();
   await expect(signedOut).toBeVisible();
 
