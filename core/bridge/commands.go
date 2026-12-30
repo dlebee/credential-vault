@@ -16,6 +16,7 @@ import (
 	"github.com/dlebee/credential-vault/core/engine"
 	"github.com/dlebee/credential-vault/core/installer"
 	"github.com/dlebee/credential-vault/core/mcp"
+	"github.com/dlebee/credential-vault/core/onepassword"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
@@ -154,6 +155,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.settingsGeneral(args)
 	case "settings.buddy":
 		return b.settingsBuddy(args)
+	case "settings.integrations":
+		return b.settingsIntegrations(args)
 	case "settings.catalog":
 		return b.settingsCatalog(ctx, args)
 	case "state.trust":
@@ -1339,6 +1342,26 @@ func (b *Bridge) settingsBuddy(args json.RawMessage) (any, error) {
 	}
 	b.settingsChanged(s)
 	return s.Buddy, nil
+}
+
+func (b *Bridge) settingsIntegrations(args json.RawMessage) (any, error) {
+	var g IntegrationSettings
+	if err := decodeArgs(args, &g); err != nil {
+		return nil, err
+	}
+	if g.OnePassword.On && !onepassword.Supported {
+		return nil, errf("the 1Password integration is only on macOS for now")
+	}
+	s, err := b.settings.Get()
+	if err != nil {
+		return nil, err
+	}
+	s.Integrations = g
+	if err := b.settings.Put(s); err != nil {
+		return nil, err
+	}
+	b.settingsChanged(s)
+	return s.Integrations, nil
 }
 
 // settingsChanged tells every window the saved settings: the buddy is a

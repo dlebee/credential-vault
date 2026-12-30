@@ -240,6 +240,16 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 				return fmt.Errorf("engine: ssh's settings: %w", err)
 			}
 		}
+		if m.ID == kevasoPlugin && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.kevasoHookupDrop(vault); err != nil {
+				return fmt.Errorf("engine: kvo's contexts: %w", err)
+			}
+		}
+		if m.ID == kevasoAdminPlugin && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.kevasoAdminHookupDrop(vault); err != nil {
+				return fmt.Errorf("engine: kvoadm's settings: %w", err)
+			}
+		}
 	}
 	e.bump(vault)
 	_ = e.egress.Recheck(vault)
@@ -732,6 +742,18 @@ func (e *Engine) onDaemonNote(vault, plugin string, run *pluginRun, note protoco
 	}
 	if run == nil || run.wasm == nil || run.asks.Err() != nil {
 		return
+	}
+	if plugin == kevasoPlugin && note.Method == "signInDone" {
+		e.kevasoLinkDone(vault, run, note.Params)
+	}
+	if plugin == kevasoAdminPlugin {
+		switch note.Method {
+		case "sshAddresses":
+			e.kevasoSSHAddresses(vault, run, note.Params)
+			return
+		case "signInDone":
+			note.Params = e.kevasoSSHDone(vault, run, note.Params)
+		}
 	}
 	if run.lock(run.asks) != nil {
 		return

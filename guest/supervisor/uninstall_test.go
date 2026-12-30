@@ -44,8 +44,10 @@ func TestUninstallDeletesTheSignIn(t *testing.T) {
 		"digitalocean": {".config/doctl/config.yaml", ".config/doctl/cache/exec-credential/c1.json"},
 		"linode":       {".config/linode-cli"},
 		"kubernetes":   {".kube/cache/kubelogin/token.json"},
+		"kevaso":       {".kevaso/config.d/credential-vault.yaml", ".kevaso/tokens/lab", ".kevaso/contexts/lab/client.key"},
+		"kevaso-admin": {".kevaso/clusters.d/credential-vault.yaml"},
 	}
-	settings := []string{".azure/config", ".azure/cliextensions/x/METADATA", ".azure/azuredevops/config", ".config/gh/config.yml", ".config/other", ".ssh/config"}
+	settings := []string{".azure/config", ".azure/cliextensions/x/METADATA", ".azure/azuredevops/config", ".config/gh/config.yml", ".config/other", ".kevaso/config.yaml", ".kevaso/clusters/mine/local.yaml", ".ssh/config"}
 	for id := range signIns {
 		t.Run(id, func(t *testing.T) {
 			sup, home := newUninstallSup(t)
@@ -147,5 +149,44 @@ func TestUninstallOthers(t *testing.T) {
 	}
 	if !there(filepath.Join(home, ".azure", "azureProfile.json")) || !there(filepath.Join(sup.dataDir, "git", "proxy", "tokens")) {
 		t.Fatal("an installed plugin lost its files")
+	}
+}
+
+// Kevaso Admin's cluster folders go with it when its daemon could not take them
+// back. One with a credential, or that the plugin did not name, stays, and a
+// name is one folder's.
+func TestUninstallKevasoAdminFolders(t *testing.T) {
+	sup, home := newUninstallSup(t)
+	dir := filepath.Join(home, ".kevaso")
+	put(t, filepath.Join(dir, "clusters.d", "credential-vault.yaml"),
+		"clusters:\n  home.lab: {dir: /elsewhere}\n  notes: {}\n  mine: {}\n  broken: {}\n  ../up: {}\n  ..: {}\n  linked: {}\n")
+	for _, name := range []string{"home.lab", "notes", "mine", "broken", "other", "../up", ".."} {
+		put(t, filepath.Join(dir, "clusters", name, "cluster.yaml"), "x")
+		put(t, filepath.Join(dir, "clusters", name, "kvo-admin.yaml"), "x")
+	}
+	put(t, filepath.Join(dir, "clusters", "home.lab", "local.yaml"), "{}\n")
+	put(t, filepath.Join(dir, "clusters", "notes", "local.yaml"), "sshKey: work\n")
+	put(t, filepath.Join(dir, "clusters", "mine", "local.yaml"), "certificate: admin.crt\nkey: admin.key\n")
+	put(t, filepath.Join(dir, "clusters", "broken", "local.yaml"), "[")
+	outside := t.TempDir()
+	put(t, filepath.Join(outside, "cluster.yaml"), "x")
+	if err := os.Symlink(outside, filepath.Join(dir, "clusters", "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := sup.Uninstall("kevaso-admin"); err != nil || !removed {
+		t.Fatalf("uninstall: %v %v", removed, err)
+	}
+	for name, stays := range map[string]bool{
+		"clusters.d/credential-vault.yaml": false, "clusters/home.lab": false,
+		"clusters/notes/cluster.yaml": false, "clusters/notes/kvo-admin.yaml": false, "clusters/notes/local.yaml": true,
+		"clusters/mine/cluster.yaml": true, "clusters/broken/cluster.yaml": true, "clusters/other/cluster.yaml": true,
+		"up/cluster.yaml": true, "cluster.yaml": true,
+	} {
+		if there(filepath.Join(dir, name)) != stays {
+			t.Errorf("%s: there %v", name, !stays)
+		}
+	}
+	if !there(filepath.Join(outside, "cluster.yaml")) {
+		t.Error("a file outside the home was deleted")
 	}
 }

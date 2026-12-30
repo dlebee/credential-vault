@@ -173,6 +173,7 @@ function defaultState() {
       general: { lockOnSleep: true, maxUnlock: "8h", startAtLogin: true, appearance: "dark", menuBar: true },
       buddy: { show: "always", vaults: "all", size: "normal", keepOpenAdds: "15m", remindBefore: "2m", notify: false },
       catalog: { checkUpdates: "daily", installUpdates: "ask", developerFolder: false },
+      integrations: { onePassword: { on: false, account: "" } },
     },
     activity: {
       vault: "prod",
@@ -555,6 +556,9 @@ export function createFakeBridge(overrides = {}) {
       case "mcp.unpair":
         state.mcp.apps = state.mcp.apps.filter((a) => a.name !== args.name);
         return {};
+      case "settings.integrations":
+        state.settings.integrations = args;
+        return state.settings.integrations;
       case "settings.catalog":
         state.settings.catalog = args;
         return state.settings.catalog;

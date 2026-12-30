@@ -8,6 +8,7 @@ import {
   SettingsAbout,
   SettingsBuddy,
   SettingsGeneral,
+  SettingsIntegrations,
   SettingsPaired,
   SettingsRecovery,
   title,
@@ -98,6 +99,24 @@ export function SettingsBuddyContainer({ settings, setSettings, vaults, now, bri
       onLock={onLock}
       onUnlock={onUnlock}
       onKeep={onKeep}
+    />
+  );
+}
+
+export function SettingsIntegrationsContainer({ settings, setSettings, bridge }) {
+  const screen = useScreenState();
+  return (
+    <SettingsIntegrations
+      settings={settings}
+      pending={screen.busy === "save"}
+      error={screen.error}
+      onDismissError={screen.dismiss}
+      onSave={(integrations) =>
+        screen.run("save", async () => {
+          const next = await bridge.call("settings.integrations", integrations);
+          setSettings((s) => ({ ...s, integrations: next }));
+        })
+      }
     />
   );
 }

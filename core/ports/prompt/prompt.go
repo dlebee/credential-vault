@@ -31,6 +31,10 @@ var ErrCancelled = errors.New("prompt cancelled")
 // not match the recovery code.
 var ErrMismatch = errors.New("recovery code check did not match")
 
+// ErrChoose means the person pressed the Request.Choose button instead of
+// giving the secret.
+var ErrChoose = errors.New("prompt: the person wants to choose it")
+
 // Request is one secure prompt.
 type Request struct {
 	// Vault is the vault the secret is for.
@@ -41,6 +45,10 @@ type Request struct {
 	Reason string
 	// Label is the field name shown above the input, such as "token".
 	Label string
+	// Choose is the title of a button next to the field, such as "Choose
+	// from 1Password…", or "" for none. Pressing it is ErrChoose. A prompter
+	// without a Picker leaves it out.
+	Choose string
 }
 
 // Validate reports whether the request can be shown.
@@ -56,6 +64,11 @@ func (r Request) Validate() error {
 	}
 	if err := checkField(r.Label, "label"); err != nil {
 		return err
+	}
+	if r.Choose != "" {
+		if err := checkField(r.Choose, "choose button"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -77,7 +90,8 @@ func checkField(s, name string) error {
 
 // Prompter shows the native secure prompt and returns the typed bytes.
 //
-// AskSecret returns ErrCancelled when the person dismisses the dialog.
+// AskSecret returns ErrCancelled when the person dismisses the dialog, and
+// ErrChoose when they press the Choose button.
 // The caller owns the returned slice and should wipe it after writing it
 // to the daemon. A nil context is an error.
 //

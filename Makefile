@@ -86,6 +86,8 @@ vm-plugins-test:
 	$(MAKE) -C plugins/linode dist
 	$(MAKE) -C plugins/wrangler dist
 	$(MAKE) -C plugins/ssh dist
+	$(MAKE) -C plugins/kevaso dist
+	$(MAKE) -C plugins/kevaso-admin dist
 	go test -c -tags "$(VM_PLUGIN_TAGS)" -o itest/vm/vm-plugins.test ./itest/vm
 	codesign -s - -f --entitlements apps/macos/vz/vm.entitlements itest/vm/vm-plugins.test
 	./itest/vm/vm-plugins.test -test.v -test.timeout 60m

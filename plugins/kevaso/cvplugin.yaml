@@ -1,0 +1,45 @@
+manifest: 1
+id: kevaso
+name: Kevaso
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/kevaso
+description: kvo on your computer and in the vault's shell, signed in to your Kevaso clusters; the sign-in stays in the vault
+
+runtimes:
+  - certs
+
+tools:
+  kvo:                         # for the vault's shell
+    version: ">=0.1.0-rc.31 <0.2"  # the first that knows proxied contexts; Kevaso has pre-releases only
+    from: "github:dlebee/kevaso"
+    asset: "kvo-v{version}-linux-{arch}.tar.gz"
+    checksum: "SHA256SUMS"
+    kind: tar.gz
+    member: "kvo-v{version}-linux-{arch}/kvo"
+    check: ["kvo", "ctx"]      # it has no version command; this lists the contexts
+
+daemons:
+  kvod:                        # signs in, keeps the sign-ins, answers kvo
+    channels:
+      kvo:                     # kvo's API calls and streams: the vault adds the sign-in
+        type: unix             # only this user can open it
+        http: true             # locked: kvo gets "vault <name> is locked", not a dropped connection
+      secret:                  # the invite code, from the app's own prompt
+        type: unix
+
+networkRules:
+  # No hosts of its own.
+  dynamic: true                # each cluster's address; one approval per sign-in
+
+integrations:
+  accepts:                     # Kevaso Admin, in the same vault, can make the invite
+    - v1/invite
+    - v1/invite-done
+
+assets:
+  plugin.wasm: "sha256:…"
+  kvod-linux-arm64: "sha256:…"
+  kvod-linux-amd64: "sha256:…"

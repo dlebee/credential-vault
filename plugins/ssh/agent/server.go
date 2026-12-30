@@ -27,8 +27,10 @@ const (
 	maxSecret          = 64 << 10
 	maxClients         = 64
 	// pendingFor is how long a key that is being brought in is waited for.
-	// The app's prompt is open for a shorter time.
-	pendingFor = 6 * time.Minute
+	// It is longer than the app's prompt and what follows it, a choice in a
+	// password manager and an approval, may take together (10 minutes). A passphrase gets as
+	// long again.
+	pendingFor = 15 * time.Minute
 	// silentFor is how long a connection may ask nothing before it can be
 	// closed for a new one. A login asks twice, with the server in between.
 	silentFor = 30 * time.Second
@@ -38,6 +40,7 @@ type daemon struct {
 	control, agent, secret string // sockets
 	store                  *store
 	mac                    *macSwitch
+	grants                 grants // logins for Kevaso Admin
 
 	mu      sync.Mutex
 	conns   map[*controlConn]struct{}
@@ -312,9 +315,11 @@ func (d *daemon) brought() (need string, err error) {
 		return "", errors.New("another program sent something at the same time, so nothing was kept. Try again")
 	case p.err == errNeedPass:
 		p.got = false
+		d.stop.Reset(pendingFor)
 		return "passphrase", nil
 	case p.err == errPassphrase:
 		p.got = false
+		d.stop.Reset(pendingFor)
 		return "again", nil
 	}
 	if err = p.err; err == nil {
@@ -433,6 +438,12 @@ func (d *daemon) handle(line []byte) *rpcResponse {
 			Name string `json:"name"`
 			Host string `json:"host"`
 			Key  string `json:"key"`
+			// A login for Kevaso Admin (grant.go).
+			User      string `json:"user"`
+			Server    []byte `json:"server"`
+			Session   []byte `json:"session"`
+			Signature []byte `json:"signature"`
+			Data      []byte `json:"data"`
 		} `json:"params"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
@@ -462,6 +473,19 @@ func (d *daemon) handle(line []byte) *rpcResponse {
 		var need string
 		if need, err = d.brought(); err == nil {
 			out.Result = map[string]string{"need": need}
+		}
+	case "grantLogin":
+		// From the app only, after the person's approval, as dropLogin is.
+		err = d.grants.add(p.ID, p.Server, p.User, p.Key)
+		out.Result = map[string]bool{"granted": true}
+	case "dropLogin":
+		d.grants.drop(p.ID)
+		out.Result = map[string]bool{"granted": false}
+	case callLogin:
+		// From Kevaso Admin's daemon, through the vault's supervisor.
+		var sig *ssh.Signature
+		if sig, err = d.login(p.ID, p.Server, p.Session, p.Signature, p.Data); err == nil {
+			out.Result = map[string]any{"format": sig.Format, "blob": sig.Blob}
 		}
 	case "macSwitch":
 		if p.On == nil {

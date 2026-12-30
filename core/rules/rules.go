@@ -42,7 +42,7 @@ var (
 	ErrNotBlocked = errors.New("host is not blocked")
 	// ErrIP means a rule or an ask used an IP address. That includes the
 	// short, octal, and 0x-hex forms the system resolver accepts, and any
-	// name whose last label is only digits.
+	// name whose last label is only digits. AskAddresses is the exception.
 	ErrIP = errors.New("IP addresses are refused in rules")
 	// ErrConflict means the approved variable change no longer matches the
 	// vault, because the vault changed while the prompt was up. Nothing
@@ -525,7 +525,7 @@ func (s *Store) Block(vault, host string) error {
 	if err := checkVault(vault); err != nil {
 		return fmt.Errorf("rules: block: %w", err)
 	}
-	canon, err := canonical(host)
+	canon, err := canonicalRule(host)
 	if err != nil {
 		return fmt.Errorf("rules: block: %w", err)
 	}
@@ -539,6 +539,9 @@ func (s *Store) Block(vault, host string) error {
 		return err
 	}
 	idx := st.index(canon)
+	if idx < 0 && addressRule(canon) {
+		return fmt.Errorf("rules: block %s: %w", canon, ErrIP)
+	}
 	if idx < 0 {
 		return fmt.Errorf("rules: block %s: %w", canon, ErrNoRule)
 	}
@@ -578,7 +581,7 @@ func (s *Store) Unblock(ctx context.Context, vault, host string) error {
 	if err := checkVault(vault); err != nil {
 		return fmt.Errorf("rules: unblock: %w", err)
 	}
-	canon, err := canonical(host)
+	canon, err := canonicalRule(host)
 	if err != nil {
 		return fmt.Errorf("rules: unblock: %w", err)
 	}
@@ -592,6 +595,9 @@ func (s *Store) Unblock(ctx context.Context, vault, host string) error {
 		return err
 	}
 	idx := st.index(canon)
+	if idx < 0 && addressRule(canon) {
+		return fmt.Errorf("rules: unblock %s: %w", canon, ErrIP)
+	}
 	if idx < 0 {
 		return fmt.Errorf("rules: unblock %s: %w", canon, ErrNoRule)
 	}
@@ -762,10 +768,21 @@ func (s *Store) prepareVariable(vault, plugin, name string, values []string) (va
 // RemovePlugin drops the plugin and its fixed and variable rules.
 //
 // Asked rules stay, including the plugin id on them, so installing the
-// plugin again does not ask for those hosts a second time. A blocked host
+// plugin again does not ask for those hosts a second time. Those on
+// addresses go. A blocked host
 // with no plugin left also stays blocked. There is no call that deletes a
 // single rule.
 func (s *Store) RemovePlugin(vault, plugin string) error {
+	return s.removePlugin(vault, plugin, true)
+}
+
+// ReplacePlugin is RemovePlugin for a plugin whose next version is installed
+// right after: the addresses it asked for stay too.
+func (s *Store) ReplacePlugin(vault, plugin string) error {
+	return s.removePlugin(vault, plugin, false)
+}
+
+func (s *Store) removePlugin(vault, plugin string, forget bool) error {
 	if err := s.ready(); err != nil {
 		return err
 	}
@@ -787,7 +804,7 @@ func (s *Store) RemovePlugin(vault, plugin string) error {
 	if _, ok := st.Plugins[plugin]; !ok {
 		return fmt.Errorf("rules: remove %s: %w", plugin, ErrNotInstalled)
 	}
-	dropped := st.removePlugin(plugin)
+	dropped := st.removePlugin(plugin, forget)
 	return s.commit(vault, st, audit.Entry{
 		Vault:  vault,
 		Plugin: plugin,
@@ -816,7 +833,7 @@ func (s *Store) DropAsked(vault, plugin string, hosts []string) ([]string, error
 	}
 	want := map[string]bool{}
 	for _, raw := range hosts {
-		canon, err := parseAsk(raw)
+		canon, err := parseAskAddress(raw)
 		if err != nil {
 			return nil, fmt.Errorf("rules: drop: %w", err)
 		}
@@ -1080,6 +1097,11 @@ func (s *Store) Refresh(vault string, m *manifest.Manifest) error {
 // in the vault and provide an integration to plugin; the prompt and the
 // rule then say so.
 func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts []string, reason string, via map[string]string) ([]string, error) {
+	return s.askMany(ctx, vault, plugin, daemon, hosts, reason, via, parseAsk)
+}
+
+// askMany is AskMany with the hosts it takes left to parse.
+func (s *Store) askMany(ctx context.Context, vault, plugin, daemon string, hosts []string, reason string, via map[string]string, parse func(string) (string, error)) ([]string, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
@@ -1108,7 +1130,7 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 	var dests []dest
 	seen := map[string]bool{}
 	for _, raw := range hosts {
-		canon, err := parseAsk(raw)
+		canon, err := parse(raw)
 		if err != nil {
 			return nil, fmt.Errorf("rules: ask: %w", err)
 		}
@@ -1128,7 +1150,7 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 	}
 	viaOf := map[string]string{}
 	for raw, from := range via {
-		canon, err := parseAsk(raw)
+		canon, err := parse(raw)
 		if err != nil {
 			return nil, fmt.Errorf("rules: ask: via: %w", err)
 		}
@@ -1165,7 +1187,7 @@ func (s *Store) AskMany(ctx context.Context, vault, plugin, daemon string, hosts
 				continue
 			}
 			dec := st.decide(plugin, daemon, d.host, d.port)
-			if dec.Allow {
+			if dec.Allow && !st.onlyTheOthers(plugin, d.canon) {
 				continue
 			}
 			if dec.Rule != nil && dec.Rule.Blocked {

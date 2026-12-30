@@ -152,7 +152,9 @@ func (e *Engine) reconcileLoop(ctx context.Context) {
 }
 
 // reconcile closes every running vault whose window the vault manager no
-// longer reports open. An unlock that is under way is left alone.
+// longer reports open. An unlock that is under way is left alone. For the
+// others it tells Kevaso Admin's daemon again what its switch is on for: one
+// that stopped and started again is off.
 func (e *Engine) reconcile() {
 	e.mu.Lock()
 	var running []string
@@ -177,6 +179,7 @@ func (e *Engine) reconcile() {
 	}
 	for _, name := range running {
 		if open[name] {
+			go e.kevasoAdminRetell(name, e.kevasoAdminTell(context.Background(), name))
 			continue
 		}
 		e.clearKeyTokens()

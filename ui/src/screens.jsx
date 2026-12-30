@@ -17,6 +17,7 @@ import {
   pluginId,
   pluginName,
   vaultKey,
+  vaultSlug,
   vaultLabel,
   vaultName,
   vaultState, vaultLockingSoon,
@@ -2178,6 +2179,69 @@ function CommandLine({ text }) {
   );
 }
 
+export function SettingsIntegrations({ settings, onSave, pending, error, onDismissError }) {
+  const op = (settings && settings.integrations && settings.integrations.onePassword) || {};
+  const saved = op.account || "";
+  const [account, setAccount] = useState(saved);
+  useEffect(() => setAccount(saved), [saved]);
+  const save = (change) => onSave({ onePassword: { on: !!op.on, account: saved, ...change } });
+  return (
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1 class="h">Settings</h1>
+          <p>For the whole app and every vault. A vault's own settings are on its Settings tab.</p>
+        </div>
+      </div>
+      <SettingsTabs screen="DSetIntegrations" />
+      <TabPanel labelledBy={settingsTabId("DSetIntegrations")}>
+        {error ? <ErrorBox text={error} onDismiss={onDismissError} /> : null}
+        <div style={{ maxWidth: "820px", display: "flex", flexDirection: "column", gap: "20px" }}>
+          <section>
+            <h2 class="h" style={{ fontSize: "16px" }}>
+              1Password
+            </h2>
+            <div class="setting-row">
+              <div class="copy">
+                <div class="body-strong">Give secrets to plugins</div>
+                <div class="mut small">
+                  When a plugin asks for a token or a key, press Choose from 1Password… and pick the item. You approve each one by name. The plugin never sees which item it came from.
+                </div>
+              </div>
+              <button type="button" class="switch" role="switch" aria-label="Give secrets to plugins from 1Password" aria-checked={op.on ? "true" : "false"} disabled={pending} onClick={() => save({ on: !op.on })} />
+            </div>
+            {op.on ? (
+              <>
+                <form
+                  class="setting-row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    save({ account: account.trim() });
+                  }}
+                >
+                  <div class="copy">
+                    <div class="body-strong">Account</div>
+                    <div class="mut small">Its sign-in address, such as my-team.1password.com. Left empty, the app asks which one when 1Password has more than one.</div>
+                  </div>
+                  <div class="ctrl" style={{ display: "flex", gap: "8px" }}>
+                    <input class="inp" aria-label="1Password account" value={account} onInput={(e) => setAccount(e.currentTarget.value)} autocomplete="off" spellcheck={false} />
+                    <button type="submit" class="btn q" disabled={pending || account.trim() === saved}>
+                      Save
+                    </button>
+                  </div>
+                </form>
+                <p class="mut small">
+                  Needs 1Password's op tool on this Mac, and "Integrate with 1Password CLI" on in 1Password under Settings, Developer. 1Password asks you too, once for each time you choose, and its question covers the whole account. The app lists item names only while you choose, and reads only the item you approved, a file in it included. A pasted secret reference (op://…) works too.
+                </p>
+              </>
+            ) : null}
+          </section>
+        </div>
+      </TabPanel>
+    </main>
+  );
+}
+
 export function SettingsPaired({ onInstallDesktop, revealed, onHide, sub, mcp, pending, error, onDismissError, onToggle, onShowNames, onPair, onUnpair, pairShown, onReveal, onAddClaudeCode, installing }) {
   const p = mcp || { enabled: false, showVaultNames: true, apps: [] };
   const apps = asArray(p.apps);
@@ -3165,17 +3229,6 @@ export function SettingsAbout() {
       </TabPanel>
     </main>
   );
-}
-
-/** vaultSlug turns typed text into a vault name: lowercase letters,
- * digits and hyphens, at most 32 characters. */
-export function vaultSlug(text) {
-  return String(text || "")
-    .toLowerCase()
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^a-z0-9-]/g, "")
-    .replace(/-{2,}/g, "-")
-    .slice(0, 32);
 }
 
 /** validVaultName matches the core rule: starts with a letter, then

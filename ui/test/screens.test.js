@@ -714,6 +714,22 @@ describe("screens", () => {
     await waitFor(() => buddy.root.querySelector(".buddy-wrap.slim"));
   });
 
+  it("turns on 1Password and keeps its account", async () => {
+    const { root, bridge } = await mount("#/DSetIntegrations");
+    const sw = () => root.querySelector("[role=switch][aria-label='Give secrets to plugins from 1Password']");
+    expect(sw().getAttribute("aria-checked")).toBe("false");
+    expect(root.querySelector("[aria-label='1Password account']")).toBeNull();
+    sw().click();
+    await waitFor(() => root.querySelector("[aria-label='1Password account']"));
+    const input = root.querySelector("[aria-label='1Password account']");
+    input.value = " my-team.1password.com ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => !root.querySelector("form button[type=submit]").disabled);
+    root.querySelector("form button[type=submit]").click();
+    await waitFor(() => bridge.state.settings.integrations.onePassword.account !== "");
+    expect(bridge.state.settings.integrations).toEqual({ onePassword: { on: true, account: "my-team.1password.com" } });
+  });
+
   it("changes the size of a buddy that is already showing", async () => {
     const { root, bridge } = await mount("#/buddy");
     await waitFor(() => root.querySelector(".buddy-wrap"));
@@ -1177,7 +1193,8 @@ describe("all vaults launcher", () => {
 
 describe("new vault name", () => {
   it("turns typed text into a vault name", async () => {
-    const { vaultSlug, validVaultName } = await import("../src/screens.jsx");
+    const { vaultSlug } = await import("../src/format.js");
+    const { validVaultName } = await import("../src/screens.jsx");
     expect(vaultSlug("Dev")).toBe("dev");
     expect(vaultSlug("My Prod_EU!")).toBe("my-prod-eu");
     expect(vaultSlug("a".repeat(40)).length).toBe(32);
@@ -1403,7 +1420,7 @@ describe("wait timers by default", () => {
     expect(text(root)).toMatch(/expires in 1[45]:\d\d/);
     render(h(SecretWait, {}), root);
     expect(text(root)).toContain("Waiting for the secure prompt");
-    expect(text(root)).toMatch(/expires in [45]:\d\d/);
+    expect(text(root)).toMatch(/expires in (10|9):\d\d/);
   });
 });
 

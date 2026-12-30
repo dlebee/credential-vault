@@ -425,6 +425,8 @@ func (e *Engine) unlock(ctx context.Context, vault, reason string, d time.Durati
 		_ = e.vaults.AbortUnlock(vault, "check", err)
 		return err
 	}
+	// This also has kvoadm's switch off: a teardown ends only after that, and
+	// without a session nothing switches it on.
 	if err := e.awaitClosed(ctx, vault); err != nil {
 		_ = e.vaults.AbortUnlock(vault, "vm", err)
 		return err
@@ -680,6 +682,12 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 	if err := e.sshHookupDrop(vault); err != nil {
 		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: ssh's settings: %w", vault, err))
 	}
+	if err := e.kevasoHookupDrop(vault); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: kvo's contexts: %w", vault, err))
+	}
+	if err := e.kevasoAdminHookupDrop(vault); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: kvoadm's settings: %w", vault, err))
+	}
 	return failed
 }
 
@@ -698,8 +706,9 @@ func (e *Engine) macSwitches(vault string) []string {
 }
 
 // switchesOffIfLast does for a destroyed vault what Remove does for each of
-// its plugins in ids. The switches of Wrangler and SSH are tied to a
-// vault and have their own (wranglerHookupDrop, sshHookupDrop).
+// its plugins in ids. The switches of Wrangler, SSH, Kevaso and Kevaso Admin
+// are tied to a vault and have their own (wranglerHookupDrop, sshHookupDrop,
+// kevasoHookupDrop, kevasoAdminHookupDrop).
 func (e *Engine) switchesOffIfLast(vault string, ids []string) {
 	for _, id := range ids {
 		switch id {
@@ -743,6 +752,12 @@ func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 	var failed error
 	for _, v := range e.sshVaults() {
 		failed = errors.Join(failed, e.sshHookupDrop(v))
+	}
+	for _, v := range e.kevasoVaults() {
+		failed = errors.Join(failed, e.kevasoHookupDrop(v))
+	}
+	for _, v := range e.kevasoAdminVaults() {
+		failed = errors.Join(failed, e.kevasoAdminHookupDrop(v))
 	}
 	if v := e.wranglerVault(); v != "" {
 		failed = errors.Join(failed, e.wranglerHookupDrop(ctx, v))
@@ -1136,6 +1151,13 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	})
 	defer late.Stop()
 
+	// Beside the rest: a step below that hangs does not keep kvoadm's file
+	// there, and a home folder that hangs does not keep the machine running.
+	// The daemon is not told: it serves nothing once the channels are locked,
+	// and ends with the machine, after CloseLimit at the latest.
+	kvoadmOff := make(chan struct{})
+	go func() { defer close(kvoadmOff); e.kevasoAdminLocked(vault) }()
+
 	for _, p := range stopping {
 		p.endAsks()
 	}
@@ -1158,6 +1180,7 @@ func (e *Engine) teardown(vault string, lockChannels bool) error {
 	_ = sess.control.Close()
 	late.Stop()
 	e.stopMachine(vault, sess.machine)
+	<-kvoadmOff
 	if before != nil {
 		<-before
 	}

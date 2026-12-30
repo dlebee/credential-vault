@@ -46,6 +46,7 @@ Hash routes are named after the approved screen files in `docs/rewrite/screens/`
 | `#/DSettings` | General settings |
 | `#/DSetBuddy` | Vault buddy settings |
 | `#/DSetPaired` | Paired apps and the MCP switch |
+| `#/DSetIntegrations` | Integrations: 1Password (not in the Windows app) |
 | `#/DSetRecovery` | Recovery and Destroy all vaults |
 | `#/DSetAbout` | About |
 | `#/buddy` | Vault buddy window |

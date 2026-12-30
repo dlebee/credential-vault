@@ -49,6 +49,17 @@ func TestHTTP503(t *testing.T) {
 		t.Fatalf("locked request reached the vault: opens = %d", n)
 	}
 
+	// A proxied context of kvo is told in its own terms.
+	k := dialRaw(t, got["api"])
+	defer k.Close()
+	_ = k.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = io.WriteString(k, "GET /clusters/home/apis HTTP/1.1\r\nHost: kevaso-proxy\r\n\r\n")
+	if resp, err := http.ReadResponse(bufio.NewReader(k), nil); err != nil {
+		t.Fatal(err)
+	} else if body, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), `"reason":"ProxyLocked"`) || !strings.Contains(string(body), `"code":503`) || resp.Header.Get("Kevaso-Proxy-Answer") != "ProxyLocked" {
+		t.Fatalf("kvo: status %d body %s", resp.StatusCode, body)
+	}
+
 	if err := env.svc.SetLocked("v", false); err != nil {
 		t.Fatal(err)
 	}

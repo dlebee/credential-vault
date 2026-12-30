@@ -183,7 +183,7 @@ func stopProxy(t *testing.T, cancel context.CancelFunc, errc <-chan error) {
 		if err != nil {
 			t.Errorf("serve: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second): // serve itself gives open connections two
 		t.Error("serve did not stop")
 	}
 }

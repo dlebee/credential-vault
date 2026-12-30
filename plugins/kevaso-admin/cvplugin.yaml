@@ -1,0 +1,48 @@
+manifest: 1
+id: kevaso-admin
+name: Kevaso Admin
+version: "0.1.0"
+protocol: cv.plugin.v1
+author: credential-vault
+repository: github.com/dlebee/credential-vault
+path: plugins/kevaso-admin
+description: kvoadm on your computer and in the vault's shell, signed in as an administrator of your Kevaso clusters; the sign-in stays in the vault
+
+runtimes:
+  - certs
+
+tools:
+  kvoadm:                      # for the vault's shell
+    version: ">=0.1.0-rc.31 <0.2"  # as kvo in the Kevaso plugin
+    from: "github:dlebee/kevaso"
+    asset: "kvoadm-v{version}-linux-{arch}.tar.gz"
+    checksum: "SHA256SUMS"
+    kind: tar.gz
+    member: "kvoadm-v{version}-linux-{arch}/kvoadm"
+    # No check: without a cluster, every kvoadm command ends with an error.
+
+daemons:
+  kvod:                        # signs in, keeps the sign-ins, answers kvoadm
+    channels:
+      kvoadm:                  # kvoadm's API calls and streams: the vault adds the sign-in
+        type: unix             # only this user can open it
+        http: true             # locked: kvoadm gets "vault <name> is locked", not a dropped connection
+
+networkRules:
+  # No hosts of its own.
+  dynamic: true                # each cluster's address; one approval per sign-in
+
+integrations:
+  accepts:                     # the SSH plugin, in the same vault, signs the login
+    - v1/login
+  provides:
+    kevaso:                    # an invite for a user, after your approval
+      name: cv/kevaso
+      calls:
+        - v1/invite
+        - v1/invite-done
+
+assets:
+  plugin.wasm: "sha256:…"
+  kvod-linux-arm64: "sha256:…"
+  kvod-linux-amd64: "sha256:…"

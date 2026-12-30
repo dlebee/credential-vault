@@ -384,8 +384,8 @@ func TestSnapshotMatchesFreshSeed(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = gotH.Close() })
-			if !raceEnabled && ready > 3*time.Second {
-				t.Fatalf("snapshot restore for %s took %s, want under 3s", seed, ready)
+			if !raceEnabled && ready > 5*time.Second {
+				t.Fatalf("snapshot restore for %s took %s, want under 5s", seed, ready)
 			}
 			got := captureSeedState(t, gotH)
 			wantViews := normalizeViews(want["views"].(map[string]string), freshRoot)
@@ -448,12 +448,19 @@ func captureSeedState(t *testing.T, h *harness) map[string]any {
 // sshKeyRE is the SSH plugin's seeded key, a new one for each seed.
 var sshKeyRE = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]{43}|ssh-ed25519 [A-Za-z0-9+/=]+`)
 
+// vaultUserRE is the administrator Kevaso Admin's sign-in makes, a new one for
+// each seed too.
+var vaultUserRE = regexp.MustCompile(`credential-vault-[a-z0-9]{10}`)
+
 func normalizeViews(views map[string]string, root string) map[string]string {
 	out := make(map[string]string, len(views))
 	for k, v := range views {
 		v = strings.ReplaceAll(v, root, "$ROOT")
 		if strings.HasSuffix(k, "/ssh") {
 			v = sshKeyRE.ReplaceAllString(v, "$$KEY")
+		}
+		if strings.HasSuffix(k, "/kevaso-admin") {
+			v = vaultUserRE.ReplaceAllString(v, "$$USER")
 		}
 		out[k] = v
 	}

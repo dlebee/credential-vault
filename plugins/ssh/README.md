@@ -15,7 +15,7 @@ plugins/ssh/
 
 ## Keys
 
-- **Bring in a key** takes one you have. The app's own prompt takes the text and then its passphrase, and hands both to the daemon: the plugin on your computer (`plugin.wasm`) never sees them. A paste that lost its line ends is read too. Ed25519, ECDSA and RSA of at least 2048 bits are taken; PuTTY's format, DSA and keys on a security key are not. Your own file stays where it is.
+- **Bring in a key** takes one you have. The app's own prompt takes the text and then its passphrase, and hands both to the daemon; with the 1Password integration on, either can come from an item there, a file or a note included: the plugin on your computer (`plugin.wasm`) never sees them. A paste that lost its line ends is read too. Ed25519, ECDSA and RSA of at least 2048 bits are taken; PuTTY's format, DSA and keys on a security key are not. Your own file stays where it is.
 - **Make a key** makes an Ed25519 key in the vault.
 
 Keys are in `CV_DATA_DIR/keys/NAME.json` (0600) on the vault's encrypted disk. The vault never gives a private half out again, so a key made here exists nowhere else.
@@ -67,6 +67,14 @@ Limits:
 - `session-bind` comes from OpenSSH 8.9 and later. Without it the agent cannot tell a forwarded request from a login.
 - Commits are signed by the Git plugin, not by this one.
 
+## A login of Kevaso Admin
+
+The [Kevaso Admin](../kevaso-admin/README.md#sign-in) plugin of the same vault signs in to a control plane with a key from here. It does not need the switch above, and it never gets the key. After your approval the app grants this daemon one signature (`grantLogin`, `agent/grant.go`). Kevaso Admin's daemon asks for it through the vault's supervisor, with the server's key and the server's signature over the SSH session. The daemon signs only when all of this holds, and uses the grant up either way:
+
+- the grant is there, unused and not older than 2 minutes
+- it is the granted server key, and that key signed this very session
+- what is to be signed is an SSH login to that session, for the granted user and the granted key
+
 ## Where keys come from
 
 `agent/policy.go` decides what is signed and knows keys only through the small `source` interface: their public halves, and signatures. `agent/store.go` is the one source there is.
@@ -84,6 +92,9 @@ Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`. Private keys and passphra
 | `brought` | `{need}` after a value came: `passphrase`, `again` (it was wrong) or empty (the key is in) |
 | `forget` | no value is waited for any more |
 | `macSwitch` | params `{on}`; from the app only |
+| `grantLogin` | params `{id, server, user, key}`; the person approved this login. From the app only |
+| `dropLogin` | params `{id}`; takes a grant back. From the app only |
+| `cv/kevaso-admin/v1/login` | params `{id, server, session, signature, data}`; `{format, blob}`, once for each grant. From Kevaso Admin's daemon, through the vault's supervisor |
 
 The daemon sends `used` with `{event: login or refused, key, user, host, why}`.
 

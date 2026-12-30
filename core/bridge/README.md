@@ -74,6 +74,7 @@ App → UI, push:
 | `settings.get` | settings store | `{}` |
 | `settings.general` | settings store | `lockOnSleep`, `startAtLogin`, `menuBar`, `appearance`, `maxUnlock` |
 | `settings.buddy` | settings store | buddy fields |
+| `settings.integrations` | settings store | `onePassword`: `on`, `account` (sign-in address or ID, may be empty). On is refused where the app cannot read from 1Password |
 | `settings.catalog` | settings store | update and developer-folder fields |
 | `mcp.state` | `core/mcp` pairings | `{}`; result `{enabled, showVaultNames, apps:[{name, created, lastUsed}]}` |
 | `mcp.setEnabled` | `Pairings.SetEnabled` | `enabled` (turning on asks Touch ID) |
@@ -177,7 +178,7 @@ A wrong recovery code is shown as
 - `plugin.update` asks Touch ID when the update asks for anything new, and only after the page was told what is new.
   A plugin that is already current returns `{updated: false}`.
 - Hello is not in the catalog.
-- The catalog ids (`kubernetes`, `azure-cli`, `github-cli`, `git`, `digitalocean`, `linode`, `wrangler`, `ssh`) belong to `OfficialRepository` (`github.com/dlebee/credential-vault`). The installer refuses those ids from any other repository, including a development folder whose manifest names a different repository.
+- The catalog ids (`kubernetes`, `azure-cli`, `github-cli`, `git`, `digitalocean`, `linode`, `wrangler`, `ssh`, `kevaso`, `kevaso-admin`) belong to `OfficialRepository` (`github.com/dlebee/credential-vault`). The installer refuses those ids from any other repository, including a development folder whose manifest names a different repository.
 - Activity ticks are produced by the bridge. The engine event channel
   does not carry them.
 - Standard library only. The test WebSocket is a small RFC 6455

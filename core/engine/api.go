@@ -65,7 +65,7 @@ func (e *Engine) PluginEvent(ctx context.Context, vault, plugin string, ev proto
 	if err != nil {
 		return errorView(err.Error()), nil
 	}
-	raw, err := e.callPlugin(ctx, vault, plugin, run, protocol.MethodUI, params)
+	raw, err := e.callPlugin(context.WithValue(ctx, typedKey{}, ev), vault, plugin, run, protocol.MethodUI, params)
 	if err != nil {
 		return errorView(err.Error()), nil
 	}
@@ -141,6 +141,9 @@ func (e *Engine) isInstalled(vault, plugin string) bool {
 	return false
 }
 
+// errNotApproved is what Approve returns when the person said no.
+var errNotApproved = errors.New("engine: not approved")
+
 // Approve asks Touch ID for an action that is not a vault unlock, such as
 // turning on the development folder. vault may be empty. reason is the
 // sentence shown, so it must be the app's own words: never text from a
@@ -165,7 +168,7 @@ func (e *Engine) Approve(ctx context.Context, vault, reason string) error {
 		return err
 	}
 	if res != biometric.Approved {
-		return errors.New("engine: not approved")
+		return errNotApproved
 	}
 	return nil
 }

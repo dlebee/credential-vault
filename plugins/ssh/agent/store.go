@@ -267,7 +267,7 @@ func (s *store) sign(blob, data []byte, algorithm string) (*ssh.Signature, error
 
 var (
 	errKind       = errors.New("this kind of key is not taken: only Ed25519, RSA and ECDSA keys are")
-	errNoKey      = errors.New("that is not a private key. Copy the whole file, from the BEGIN line to the END line")
+	errNoKey      = errors.New("that is not a private key. It has to be the whole key and nothing else, from the BEGIN line to the END line")
 	errPassphrase = errors.New("that passphrase does not open the key")
 	errNeedPass   = errors.New("the key has a passphrase")
 )
@@ -278,11 +278,11 @@ func parseKey(text, passphrase []byte) (any, error) {
 	s := strings.TrimSpace(strings.ReplaceAll(string(text), "\r\n", "\n"))
 	switch {
 	case strings.HasPrefix(s, "PuTTY-User-Key-File"):
-		return nil, errors.New("that is a PuTTY key. In PuTTYgen choose Conversions, Export OpenSSH key, and paste that one")
+		return nil, errors.New("that is a PuTTY key. In PuTTYgen choose Conversions, Export OpenSSH key, and bring in that one")
 	case strings.HasPrefix(s, "ssh-"), strings.HasPrefix(s, "ecdsa-"), strings.HasPrefix(s, "sk-"), strings.Contains(s, "PUBLIC KEY"):
-		return nil, errors.New("that is the public half of a key. Paste the private one, from the file without .pub")
+		return nil, errors.New("that is the public half of a key. Bring in the private one, from the file without .pub")
 	case strings.Contains(s, "BEGIN ENCRYPTED PRIVATE KEY"):
-		return nil, errors.New("this key's format cannot be read with its passphrase. Change a copy of it with ssh-keygen -p -f FILE, then paste that")
+		return nil, errors.New("this key's format cannot be read with its passphrase. Change a copy of it with ssh-keygen -p -f FILE, then bring that in")
 	}
 	const dash = "-----"
 	p := strings.Split(s, dash)
@@ -293,7 +293,7 @@ func parseKey(text, passphrase []byte) (any, error) {
 	if strings.Contains(body, "Proc-Type:") {
 		// The old encrypted format has header lines, which need their ends.
 		if !strings.Contains(strings.TrimSpace(body), "\n") {
-			return nil, errors.New("the key lost its line ends on the way. Change a copy of it with ssh-keygen -p -f FILE, then paste that")
+			return nil, errors.New("the key lost its line ends on the way. Change a copy of it with ssh-keygen -p -f FILE, then bring that in")
 		}
 	} else {
 		body = "\n" + strings.Join(strings.Fields(body), "") + "\n"

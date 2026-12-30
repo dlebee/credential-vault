@@ -20,6 +20,13 @@ networkRules:
   # Nothing: ssh on the computer makes the connections.
   dynamic: false
 
+integrations:
+  provides:
+    kevaso-admin:              # one login to a control plane, after your approval
+      name: cv/kevaso-admin
+      calls:
+        - v1/login
+
 assets:
   plugin.wasm: "sha256:…"
   agent-linux-arm64: "sha256:…"

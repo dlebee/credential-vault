@@ -130,7 +130,7 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 			time.Sleep(1500 * time.Millisecond)
 			e.box.Close()
 		}()
-		e.auditDelivered(vault, plugin, daemon, channel, label, "delivered.loginbox")
+		e.auditDelivered(vault, plugin, daemon, channel, label, "", "delivered.loginbox")
 		return "delivered", nil
 	case <-closed:
 	case <-limit.C:
@@ -141,7 +141,7 @@ func (e *Engine) secretViaBox(ctx context.Context, vault, plugin, name, url, dae
 	// The box may have delivered just as it closed.
 	select {
 	case <-delivered:
-		e.auditDelivered(vault, plugin, daemon, channel, label, "delivered.loginbox")
+		e.auditDelivered(vault, plugin, daemon, channel, label, "", "delivered.loginbox")
 		return "delivered", nil
 	default:
 	}

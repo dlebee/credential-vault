@@ -908,13 +908,13 @@ func (s *Service) serveConn(ep *endpoint, raw net.Conn) {
 		// A tls channel has had no handshake yet: plain bytes there would
 		// be noise, so only plain channels answer here.
 		if reason == ReasonLocked && ep.tlsCfg == nil {
-			s.httpRefuse(ep, client, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
+			s.httpRefuse(ep, client, ReasonLocked, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
 		}
 		if reason == ReasonOff {
-			s.httpRefuse(ep, client, "vault "+ep.vault+" is not running: unlock it in Credential Vault")
+			s.httpRefuse(ep, client, ReasonOff, "vault "+ep.vault+" is not running: unlock it in Credential Vault")
 		}
 		if reason == ReasonStopped && ep.tlsCfg == nil {
-			s.httpRefuse(ep, client, "plugin "+ep.plugin+" is not running in vault "+ep.vault+": see Credential Vault")
+			s.httpRefuse(ep, client, ReasonStopped, "plugin "+ep.plugin+" is not running in vault "+ep.vault+": see Credential Vault")
 		}
 		if reason == ReasonBusy {
 			s.refuseBusy(ep, client)
@@ -983,14 +983,14 @@ func (s *Service) serveConn(ep *endpoint, raw net.Conn) {
 	}
 	if s.isLocked(ep.vault) {
 		_ = s.audit(ep, KindRefuse, pipeFields(ep, 0, 0, ReasonLocked))
-		s.httpRefuse(ep, client, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
+		s.httpRefuse(ep, client, ReasonLocked, "vault "+ep.vault+" is locked: unlock it in Credential Vault")
 		return
 	}
 	machine := s.machineOf(ep.vault)
 	if machine == nil {
 		if p.alive() {
 			_ = s.audit(ep, KindRefuse, pipeFields(ep, 0, 0, ReasonOff))
-			s.httpRefuse(ep, client, "vault "+ep.vault+" is not running: unlock it in Credential Vault")
+			s.httpRefuse(ep, client, ReasonOff, "vault "+ep.vault+" is not running: unlock it in Credential Vault")
 		}
 		return
 	}
@@ -1340,7 +1340,7 @@ func (s *Service) throttleRefuse(key string) (bool, int) {
 func (s *Service) refuseBusy(ep *endpoint, raw net.Conn) {
 	msg := "vault " + ep.vault + " has too many connections open from this Mac; try again shortly"
 	if ep.tlsCfg == nil {
-		s.httpRefuse(ep, raw, msg)
+		s.httpRefuse(ep, raw, ReasonBusy, msg)
 		return
 	}
 	if !s.refusalSlot(ep) {
@@ -1355,7 +1355,7 @@ func (s *Service) refuseBusy(ep *endpoint, raw net.Conn) {
 	if tc.Handshake() != nil {
 		return
 	}
-	writeRefusal(tc, msg)
+	writeRefusal(tc, ReasonBusy, msg)
 	_ = tc.Close()
 }
 
@@ -1465,7 +1465,7 @@ func copyChannels(in map[string]protocol.Channel) map[string]protocol.Channel {
 // is not cut off mid-write. Anyone on the computer can connect and be
 // refused, so only refusalsPerChannel are answered at once on one channel:
 // the rest get no bytes and the caller closes them.
-func (s *Service) httpRefuse(ep *endpoint, c net.Conn, msg string) {
+func (s *Service) httpRefuse(ep *endpoint, c net.Conn, reason, msg string) {
 	if !ep.http || c == nil {
 		return
 	}
@@ -1473,22 +1473,30 @@ func (s *Service) httpRefuse(ep *endpoint, c net.Conn, msg string) {
 		return
 	}
 	defer s.refusalDone(ep)
-	writeRefusal(c, msg)
+	writeRefusal(c, reason, msg)
 }
 
 // writeRefusal reads the client's request and answers 503 with msg. At
 // most refusalReadMax bytes are read, for at most refusalWait, whatever
 // the client sends: a request that is longer, or has no end, gets the
 // plain answer.
-func writeRefusal(c net.Conn, msg string) {
+func writeRefusal(c net.Conn, reason, msg string) {
 	_ = c.SetDeadline(time.Now().Add(refusalWait))
 	req, _ := http.ReadRequest(bufio.NewReader(io.LimitReader(c, refusalReadMax)))
-	answer := map[string]any{"message": "credential-vault: " + msg}
+	answer, header := map[string]any{"message": "credential-vault: " + msg}, ""
 	if req != nil && strings.HasPrefix(req.URL.Path, "/client/v4/") {
 		// Cloudflare's API: wrangler shows only errors in its own shape.
 		answer = map[string]any{"success": false, "result": nil, "messages": []any{},
 			"errors": []any{map[string]any{"code": http.StatusServiceUnavailable, "message": "credential-vault: " + msg}}}
 	}
+	if req != nil && strings.HasPrefix(req.URL.Path, "/clusters/") {
+		// A proxied context of kvo (Kevaso ADR 0016), which tells these apart.
+		answer["code"], answer["reason"] = http.StatusServiceUnavailable, "ProxyNotRunning"
+		if reason == ReasonLocked || reason == ReasonOff {
+			answer["reason"] = "ProxyLocked"
+		}
+		header = fmt.Sprintf("Kevaso-Proxy-Answer: %s\r\n", answer["reason"])
+	}
 	body, _ := json.Marshal(answer)
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n%sContent-Length: %d\r\nConnection: close\r\n\r\n%s", header, len(body), body)
 }

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/dlebee/credential-vault/core/fakes/kevaso"
 	sealfake "github.com/dlebee/credential-vault/core/fakes/sealer"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/resolver"
@@ -26,14 +27,15 @@ import (
 const snapshotFile = "cv-uitest-snapshot.json"
 
 // snapshotMeta is the live fake state that is not on the engine disk:
-// software-enclave keys, recovery codes shown at create, and which vaults
-// were open when the seed finished.
+// software-enclave keys, recovery codes shown at create, which vaults were
+// open when the seed finished, and the fake Kevaso cluster.
 type snapshotMeta struct {
 	Seed          string        `json:"seed"`
 	OpenVaults    []string      `json:"openVaults"`
 	RecoveryCodes []string      `json:"recoveryCodes"`
 	SealerGen     uint64        `json:"sealerGen"`
 	SealerKeys    []snapshotKey `json:"sealerKeys"`
+	Kevaso        *kevaso.State `json:"kevaso,omitempty"`
 }
 
 type snapshotKey struct {
@@ -115,6 +117,13 @@ func collectSnapshot(h *harness) (snapshotMeta, error) {
 		}
 		meta.SealerGen = gen
 		meta.SealerKeys = keys
+	}
+	if h.Kevaso != nil {
+		st, err := h.Kevaso.State()
+		if err != nil {
+			return snapshotMeta{}, err
+		}
+		meta.Kevaso = &st
 	}
 	return meta, nil
 }

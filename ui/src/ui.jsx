@@ -3,7 +3,7 @@ import { createContext } from "preact";
 import { useContext, useState } from "preact/hooks";
 import { VERSION_LABEL } from "./version.js";
 import { href } from "./routes.js";
-import { shellPost } from "./shell.js";
+import { onWindows, shellPost } from "./shell.js";
 import { BrandLock, Lock, toneColor, VaultLock } from "./lock.jsx";
 import {
   asArray,
@@ -326,6 +326,8 @@ export function SettingsTabs({ screen }) {
     ["DSettings", "General"],
     ["DSetBuddy", "Vault buddy"],
     ["DSetPaired", "MCP"],
+    // The Windows app has no integration yet.
+    ...(onWindows() ? [] : [["DSetIntegrations", "Integrations"]]),
     ["DSetRecovery", "Recovery"],
     ["DSetAbout", "About"],
   ];

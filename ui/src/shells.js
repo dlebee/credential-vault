@@ -34,6 +34,36 @@ export function base64ToBytes(b64) {
   return out;
 }
 
+// The most typed bytes that go to the app in one call. It takes 256 KB.
+const maxInput = 64 << 10;
+
+/** inOrder returns a function that hands typed bytes to send, one call at a
+ * time. The app works on several commands at once, so two calls under way
+ * together could swap letters. What is typed meanwhile goes in the next call. */
+export function inOrder(send) {
+  const waiting = [];
+  let busy = false;
+  return async (bytes) => {
+    for (let i = 0; i < bytes.length; i += maxInput) waiting.push(bytes.subarray(i, i + maxInput));
+    if (busy) return;
+    busy = true;
+    while (waiting.length) {
+      const next = new Uint8Array(maxInput);
+      let size = 0;
+      while (waiting.length && size + waiting[0].length <= maxInput) {
+        next.set(waiting[0], size);
+        size += waiting.shift().length;
+      }
+      try {
+        await send(next.subarray(0, size));
+      } catch {
+        /* the shell ended */
+      }
+    }
+    busy = false;
+  };
+}
+
 function theme() {
   const css = getComputedStyle(document.documentElement);
   const v = (name, fallback) => (css.getPropertyValue(name) || "").trim() || fallback;
@@ -91,10 +121,10 @@ export async function open(bridge, vault) {
   entry.n = ++counter;
   shells.set(key(vault, id), entry);
   const enc = new TextEncoder();
-  term.onData((data) => {
-    if (entry.ended) return;
-    bridge.call("shell.input", { vault, id, data: bytesToBase64(enc.encode(data)) }).catch(() => {});
+  const type = inOrder((bytes) => {
+    if (!entry.ended) return bridge.call("shell.input", { vault, id, data: bytesToBase64(bytes) });
   });
+  term.onData((data) => type(enc.encode(data)));
   term.onResize(({ cols, rows }) => {
     if (entry.ended) return;
     bridge.call("shell.resize", { vault, id, cols, rows }).catch(() => {});

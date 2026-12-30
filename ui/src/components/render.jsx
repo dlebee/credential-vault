@@ -77,7 +77,7 @@ export function PluginScreen({ tree, onEvent, loginBox }) {
   }, [tree]);
 
   const [values, setValues] = useState(() => (checked.ok ? seedValues(tree) : {}));
-  const [selections, setSelections] = useState({});
+  const [selections, setSelections] = useState(() => (checked.ok ? keepSelections({}, tree) : {}));
   const [tabState, setTabState] = useState({});
   const treeRef = useRef(tree);
 

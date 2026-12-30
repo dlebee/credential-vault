@@ -135,15 +135,19 @@ func handle(ev protocol.UIParams) error {
 		}
 	case protocol.UISubmit:
 		text := func(id string) string { v, _ := ev.Values[id].Text(); return strings.TrimSpace(v) }
+		// The app's name field leaves small letters, digits and dashes; one
+		// at an end is left over from typing.
+		keyName := func(id string) string { return strings.Trim(strings.ToLower(text(id)), "-") }
 		var err error
 		switch ev.ID {
 		case formBring:
-			err = bring(text("ssh-bring-name"))
+			err = bring(keyName("ssh-bring-name"))
 		case formMake:
-			err = change("makeKey", tree{"name": text("ssh-make-name")})
+			name := keyName("ssh-make-name")
+			err = change("makeKey", tree{"name": name})
 			if err == nil {
-				pdk.SetVar(varKey, []byte(text("ssh-make-name")))
-				audit("key made", map[string]string{"key": text("ssh-make-name")})
+				pdk.SetVar(varKey, []byte(name))
+				audit("key made", map[string]string{"key": name})
 			}
 		case formHost:
 			err = addHost(text("ssh-host-name"), text("ssh-host-key"))
@@ -269,8 +273,9 @@ func bring(name string) error {
 	}
 	vault := string(pdk.GetVar(varVault))
 	ask, label := "Paste the private key "+name+": the whole file, from the BEGIN line to the END line. It goes straight into vault "+vault+": the SSH plugin on your computer never sees it.", "Private key"
+	want := "ssh-private-key" // a password manager offers its SSH keys first
 	for range 1 + passphraseTries {
-		raw, err := hostRequest("askSecret", tree{"daemon": "agent", "channel": "secret", "reason": ask, "label": label})
+		raw, err := hostRequest("askSecret", tree{"daemon": "agent", "channel": "secret", "reason": ask, "label": label, "want": want})
 		if err != nil {
 			return stop(err)
 		}
@@ -299,7 +304,7 @@ func bring(name string) error {
 		default:
 			ask = "The key " + name + " has a passphrase. It is needed once, to read the key: the vault protects it from now on."
 		}
-		label = "Passphrase"
+		label, want = "Passphrase", ""
 	}
 	return stop(errors.New("that passphrase does not open the key"))
 }
@@ -410,11 +415,11 @@ func keySection(st status) tree {
 		in = append(in, line("warning", warn), tree{"row": []any{button(btnDelete, "Remove "+chosen+" for good"), button(btnClose, "Keep it")}})
 	case open == formBring:
 		in = append(in, form(formBring, "Continue",
-			field("ssh-bring-name", "Name", "work"),
+			nameField("ssh-bring-name", "work"),
 			text("The app then asks for the private key, and its passphrase if it has one. Your file stays where it is: delete it yourself once this works.")))
 	case open == formMake:
 		in = append(in, form(formMake, "Make key",
-			field("ssh-make-name", "Name", "work"),
+			nameField("ssh-make-name", "work"),
 			text("A new Ed25519 key. Its private half never leaves this vault, so there is no copy of it anywhere else.")))
 	default:
 		row := []any{button(btnBring, "Bring in a key…"), button(btnMake, "Make a key…")}
@@ -508,6 +513,11 @@ func form(id, submit string, in ...any) tree {
 
 func field(id, label, placeholder string) tree {
 	return tree{"field": tree{"id": id, "kind": "text", "label": label, "placeholder": placeholder}}
+}
+
+// nameField is a name the app makes valid while it is typed.
+func nameField(id, placeholder string) tree {
+	return tree{"field": tree{"id": id, "kind": "name", "label": "Name", "placeholder": placeholder}}
 }
 
 func text(s string) tree { return tree{"text": tree{"value": s, "tone": "muted"}} }

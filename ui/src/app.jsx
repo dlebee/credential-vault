@@ -9,7 +9,7 @@ import { BuddyContainer } from "./containers/buddy.jsx";
 import { CatalogContainer } from "./containers/catalog.jsx";
 import { UnlockContainer } from "./containers/unlock.jsx";
 import { InstallContainer } from "./containers/install.jsx";
-import { SettingsAboutContainer, SettingsBuddyContainer, SettingsGeneralContainer, SettingsPairedContainer, SettingsRecoveryContainer } from "./containers/settings.jsx";
+import { SettingsAboutContainer, SettingsBuddyContainer, SettingsGeneralContainer, SettingsIntegrationsContainer, SettingsPairedContainer, SettingsRecoveryContainer } from "./containers/settings.jsx";
 import { SetupContainer } from "./containers/setup.jsx";
 import { useScreenState } from "./containers/state.js";
 import { findVault, VAULT_SCREENS } from "./containers/util.js";
@@ -380,6 +380,8 @@ export function App({ bridge }) {
     );
   } else if (route.screen === "DSetPaired" || route.screen === "DSetPairedApps") {
     page = <SettingsPairedContainer bridge={bridge} onTouchId={onTouchId} sub={route.screen === "DSetPairedApps" ? "apps" : "general"} />;
+  } else if (route.screen === "DSetIntegrations") {
+    page = <SettingsIntegrationsContainer settings={settings} setSettings={setSettings} bridge={bridge} />;
   } else if (route.screen === "DSetRecovery") {
     page = <SettingsRecoveryContainer bridge={bridge} setupDone={setupDone} refreshVaults={refreshVaults} onTouchId={onTouchId} />;
   } else if (route.screen === "DSetAbout") {

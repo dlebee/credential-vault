@@ -151,7 +151,7 @@ func (h *harness) seedAllPlugins() error {
 	if err := h.unlockVault("prod"); err != nil {
 		return err
 	}
-	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "wrangler", "ssh", "git", "kubernetes"}
+	order := []string{"azure-cli", "github-cli", "digitalocean", "linode", "wrangler", "ssh", "kevaso", "kevaso-admin", "git", "kubernetes"}
 	for _, id := range order {
 		if err := h.installPlugin("prod", id, nil); err != nil {
 			return err
@@ -173,6 +173,12 @@ func (h *harness) seedAllPlugins() error {
 		return err
 	}
 	if err := h.makeSSHKey(); err != nil {
+		return err
+	}
+	if err := h.signInKevaso(); err != nil {
+		return err
+	}
+	if err := h.signInKevasoAdmin(); err != nil {
 		return err
 	}
 	return h.addLabCluster()
@@ -274,6 +280,47 @@ func (h *harness) makeSSHKey() error {
 		return fmt.Errorf("cv-uitest: ssh key: %w", err)
 	}
 	return nil
+}
+
+func (h *harness) signInKevaso() error {
+	h.Prompt.ScriptSecret(promptfake.Answer{Value: []byte(h.Kevaso.Invite("dev", false))})
+	return h.submitKevaso("kevaso", "kevaso-sign-in", `"state":"Signed in"`, map[string]string{"kevaso-line": h.Kevaso.Login(kevasoAddr), "kevaso-name": "home"})
+}
+
+// signInKevasoAdmin signs in over SSH, with the key of makeSSHKey.
+func (h *harness) signInKevasoAdmin() error {
+	return h.submitKevaso("kevaso-admin", "kevaso-admin-ssh", `"state":"Signed in"`, map[string]string{"kevaso-admin-ssh-address": kevasoHost, "kevaso-admin-ssh-key": "work"})
+}
+
+// submitKevaso fills in the sign-in of a Kevaso plugin, which asks for one
+// approval.
+func (h *harness) submitKevaso(plugin, form, done string, values map[string]string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	in := map[string]protocol.UIValue{}
+	for k, s := range values {
+		v, err := protocol.NewStringValue(s)
+		if err != nil {
+			return err
+		}
+		in[k] = v
+	}
+	if err := h.scriptApprove(1); err != nil {
+		return err
+	}
+	if _, err := h.Engine.PluginEvent(ctx, "prod", plugin, protocol.UIParams{Kind: protocol.UISubmit, ID: form, Values: in}); err != nil {
+		return fmt.Errorf("cv-uitest: %s sign-in: %w", plugin, err)
+	}
+	for ; ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
+		view, err := h.Engine.PluginView(ctx, "prod", plugin)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(view), done) {
+			return nil
+		}
+	}
+	return fmt.Errorf("cv-uitest: %s did not sign in", plugin)
 }
 
 func (h *harness) signInToken(plugin, clickID, token string) error {

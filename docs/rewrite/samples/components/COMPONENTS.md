@@ -130,10 +130,12 @@ Submit emits `{kind:"submit", id, values}` with the current `field`, `select`, a
 | Prop | Type | Required |
 |---|---|---|
 | `id` | id | yes |
-| `kind` | `text` \| `secret` \| `number` | yes |
+| `kind` | `text` \| `secret` \| `number` \| `name` | yes |
 | `label` | string | yes |
 | `value` | string, or number when `kind` is `number` | no |
 | `placeholder` | string | no |
+
+A `name` is made valid while it is typed, like a vault's key: small letters, digits and dashes, at most 32.
 
 ### `select`
 | Prop | Type | Required |

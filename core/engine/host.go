@@ -20,7 +20,9 @@ import (
 	"github.com/dlebee/credential-vault/core/exports"
 	"github.com/dlebee/credential-vault/core/ports/biometric"
 	"github.com/dlebee/credential-vault/core/ports/prompt"
+	"github.com/dlebee/credential-vault/core/ports/secretbridge"
 	"github.com/dlebee/credential-vault/core/ports/vm"
+	"github.com/dlebee/credential-vault/core/rules"
 	"github.com/dlebee/credential-vault/spec/manifest"
 	"github.com/dlebee/credential-vault/spec/protocol"
 	"github.com/dlebee/credential-vault/spec/wire"
@@ -125,6 +127,16 @@ func (e *Engine) handleReq(ctx context.Context, vault, plugin string, m *manifes
 			return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
 		}
 		return e.hostMacHookup(ctx, vault, plugin, m, req)
+	case "kevasoAdmin":
+		if plugin != kevasoPlugin || !e.officialRun(run) {
+			return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "method not found")
+		}
+		return e.hostKevasoAdmin(ctx, vault, run, req)
+	case "kevasoSSH":
+		if plugin != kevasoAdminPlugin || !e.officialRun(run) {
+			return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "method not found")
+		}
+		return e.hostKevasoSSH(ctx, vault, run, req)
 	case "loginBox":
 		// Whether the throwaway login box is installed, so a plugin shows
 		// its "Create one in a throwaway browser" button only when it works.
@@ -211,24 +223,36 @@ func eventFields(event string, fields map[string]string) map[string]string {
 	return out
 }
 
-// SecretPromptLimit is how long a token prompt stays open. A var so tests
-// can shorten it.
-var SecretPromptLimit = 5 * time.Minute
+// SecretPromptLimit is how long asking for one secret may take in all: the
+// prompt, and choosing it in the password manager and the approval that follow.
+// A var so tests can shorten it.
+var SecretPromptLimit = 10 * time.Minute
 
 func (e *Engine) hostDaemon(ctx context.Context, vault, plugin string, req protocol.Request) (json.RawMessage, error) {
 	params, err := req.DecodeDaemon()
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, err.Error())
 	}
-	if plugin == sshPlugin && params.Call.Method == macSwitchCall {
-		// Only the app says this, after the person's approval (tellSwitch).
-		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "the switch is the app's")
+	if sshAppCall(plugin, params.Call.Method) || kevasoAppCall(plugin, params.Call.Method) {
+		// Only the app says this, after the person's approval (tellSwitch,
+		// kevasoLink, kevasoSSH).
+		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "this call is the app's")
 	}
 	sess := e.session(vault)
 	if sess == nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, "vault is locked")
 	}
 	resp, err := sess.control.Call(ctx, plugin, params.Daemon, params.Call)
+	if plugin == kevasoAdminPlugin && (params.Call.Method == "signOut" || params.Call.Method == "uninstall") {
+		// Whatever the answer: the daemon may have done it.
+		var p struct {
+			Name string `json:"name"`
+		}
+		if params.Call.Method == "signOut" {
+			_ = json.Unmarshal(params.Call.Params, &p)
+		}
+		e.kevasoAdminSignedOut(vault, p.Name, e.kevasoAdminTell(ctx, vault))
+	}
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
@@ -575,6 +599,10 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 		// at once; the token reaches the daemon channel when it is sent,
 		// and the daemon goes on from there.
 		Box bool `json:"box"`
+		// Want says what the plugin needs when it is more than any secret:
+		// "ssh-private-key". A password manager then offers what can be one
+		// first. An unknown one is the same as none.
+		Want secretbridge.Kind `json:"want"`
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "invalid askSecret params")
@@ -589,11 +617,12 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 	if name == "" {
 		name = plugin
 	}
-	// The secure prompt waits at most SecretPromptLimit; the page counts
-	// down to it. Running out closes the prompt like a cancel.
+	// The secure prompt, and what follows it, wait at most
+	// SecretPromptLimit; the page counts down to it. Running out closes the
+	// prompt like a cancel.
 	askCtx, cancelAsk := context.WithTimeout(ctx, SecretPromptLimit)
+	defer cancelAsk()
 	if params.Box {
-		cancelAsk()
 		if !e.offerBox(params.URL, name) {
 			return marshalResp(req.ID, map[string]string{"result": "unavailable"}, 0, "")
 		}
@@ -611,14 +640,32 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 		Plugin: pluginLabel(m.Name, plugin),
 		Reason: params.Reason,
 		Label:  params.Label,
+		Choose: e.chooseLabel(),
 	})
-	timedOut := askCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
-	cancelAsk()
-	if err != nil {
-		if errors.Is(err, prompt.ErrCancelled) || timedOut {
+	timedOut := func() bool { return askCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil }
+	choose := errors.Is(err, prompt.ErrChoose)
+	if err != nil && !choose {
+		if errors.Is(err, prompt.ErrCancelled) || timedOut() {
 			_ = e.auditSecret(vault, plugin, params.Daemon, params.Channel, params.Label, "cancelled")
 			return marshalResp(req.ID, map[string]string{"result": "cancelled"}, 0, "")
 		}
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	var via string
+	if choose {
+		value, via, err = e.pickSecret(askCtx, vault, pluginLabel(m.Name, plugin), params.Want)
+	} else {
+		value, via, err = e.throughBridge(askCtx, vault, pluginLabel(m.Name, plugin), value)
+	}
+	if err != nil {
+		if timedOut() {
+			err = errSecretLimit
+		}
+		if errors.Is(err, errNotApproved) || errors.Is(err, prompt.ErrCancelled) {
+			_ = e.auditSecretVia(vault, plugin, params.Daemon, params.Channel, params.Label, via, "cancelled")
+			return marshalResp(req.ID, map[string]string{"result": "cancelled"}, 0, "")
+		}
+		_ = e.auditSecretVia(vault, plugin, params.Daemon, params.Channel, params.Label, via, "failed")
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
 	defer wipe(value)
@@ -635,7 +682,7 @@ func (e *Engine) hostSecret(ctx context.Context, vault, plugin string, m *manife
 	if err := writeSecret(ctx, sess.machine, plugin, params.Daemon, params.Channel, value); err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
-	e.auditDelivered(vault, plugin, params.Daemon, params.Channel, params.Label, "delivered")
+	e.auditDelivered(vault, plugin, params.Daemon, params.Channel, params.Label, via, "delivered")
 	return marshalResp(req.ID, map[string]string{"result": "delivered"}, 0, "")
 }
 
@@ -657,13 +704,27 @@ func (e *Engine) askDaemon(vault, plugin string) string {
 // auditDelivered records a secret that reached its daemon. When the entry
 // cannot be written (the log failed after the last check), the app's own
 // log says so: the delivery cannot be taken back.
-func (e *Engine) auditDelivered(vault, plugin, daemon, channel, label, result string) {
-	if err := e.auditSecret(vault, plugin, daemon, channel, label, result); err != nil {
+func (e *Engine) auditDelivered(vault, plugin, daemon, channel, label, via, result string) {
+	if err := e.auditSecretVia(vault, plugin, daemon, channel, label, via, result); err != nil {
 		e.appendLog(LogLine{Vault: vault, Plugin: plugin, Level: "error", Message: "a secret was delivered to " + daemon + " but the activity log could not record it: " + err.Error()})
 	}
 }
 
 func (e *Engine) auditSecret(vault, plugin, daemon, channel, label, result string) error {
+	return e.auditSecretVia(vault, plugin, daemon, channel, label, "", result)
+}
+
+// auditSecretVia also records the password manager the secret came through.
+// The item's name is not recorded: the log is readable while locked.
+func (e *Engine) auditSecretVia(vault, plugin, daemon, channel, label, via, result string) error {
+	fields := map[string]string{
+		"daemon":  daemon,
+		"channel": channel,
+		"label":   label,
+	}
+	if via != "" {
+		fields["from"] = via
+	}
 	log, err := e.logFor(vault)
 	if err != nil {
 		return err
@@ -672,11 +733,7 @@ func (e *Engine) auditSecret(vault, plugin, daemon, channel, label, result strin
 		Vault:  vault,
 		Plugin: plugin,
 		Kind:   "askSecret." + result,
-		Fields: map[string]string{
-			"daemon":  daemon,
-			"channel": channel,
-			"label":   label,
-		},
+		Fields: fields,
 	})
 	return err
 }
@@ -788,7 +845,13 @@ func (e *Engine) hostAskMany(ctx context.Context, vault, plugin string, req prot
 	if daemon == "" {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, "plugin has no daemon")
 	}
-	added, err := e.rules.AskMany(ctx, vault, plugin, daemon, params.Hosts, params.Reason, params.Via)
+	var added []string
+	var err error
+	if rules.AddressPlugin(plugin) && e.officialRun(e.plugin(vault, plugin)) {
+		added, err = e.rules.AskAddresses(ctx, vault, plugin, daemon, params.Hosts, params.Reason)
+	} else {
+		added, err = e.rules.AskMany(ctx, vault, plugin, daemon, params.Hosts, params.Reason, params.Via)
+	}
 	if err == nil || len(added) > 0 {
 		e.bump(vault)
 		_ = e.egress.Recheck(vault)

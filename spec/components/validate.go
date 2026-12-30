@@ -699,7 +699,7 @@ func checkField(v value, path string, w *walk) error {
 	if err := w.remember(path+".id", v.get("id").s); err != nil {
 		return err
 	}
-	if err := checkEnum(path+".kind", v.get("kind"), "text", "secret", "number"); err != nil {
+	if err := checkEnum(path+".kind", v.get("kind"), "text", "secret", "number", "name"); err != nil {
 		return err
 	}
 	if err := checkString(path+".label", v.get("label"), true); err != nil {

@@ -68,6 +68,8 @@ const catalogNameByDescription: Record<string, string> = {
   "linode-cli, your account and LKE clusters": "Linode",
   "Cloudflare's wrangler on your computer; its login stays in the vault": "Wrangler",
   "SSH keys that stay in the vault, for ssh, git and scp on your computer": "SSH",
+  "kvo on your computer and in the vault's shell; its sign-ins stay in the vault": "Kevaso",
+  "kvoadm on your computer and in the vault's shell; its administrator sign-ins stay in the vault": "Kevaso Admin",
 };
 
 /** Catalog card named by the plugin, matching DCatalog. */
@@ -90,4 +92,19 @@ export async function waitForEngineClock(page: Page): Promise<void> {
   if (await open.count()) {
     await expect(nav.getByText("0:00 left", { exact: true })).toHaveCount(0);
   }
+}
+
+// addPlugin adds a plugin to vault prod and returns its tab.
+export async function addPlugin(page: Page, control: ControlAPI, plugin: string) {
+  await page.getByRole("link", { name: "Plugin catalog", exact: true }).click();
+  await catalogCard(page, plugin).getByRole("link", { name: "Add to a vault…", exact: true }).click();
+  await main(page).getByRole("button", { name: /^prod\b/ }).click();
+  await control.touchID("approve");
+  await main(page).getByRole("button", { name: "Add with Touch ID", exact: true }).click();
+  const tab = page
+    .getByRole("tabpanel", { name: "Plugins", exact: true })
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: plugin, exact: true }) });
+  await expect(tab).toBeVisible(); // the app opens it when the install is done
+  return tab;
 }

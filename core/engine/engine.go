@@ -31,6 +31,7 @@ import (
 	"github.com/dlebee/credential-vault/core/ports/prompt"
 	"github.com/dlebee/credential-vault/core/ports/releases"
 	"github.com/dlebee/credential-vault/core/ports/sealer"
+	"github.com/dlebee/credential-vault/core/ports/secretbridge"
 	"github.com/dlebee/credential-vault/core/ports/toolsrc"
 	"github.com/dlebee/credential-vault/core/ports/vm"
 	"github.com/dlebee/credential-vault/core/rules"
@@ -97,6 +98,10 @@ type Config struct {
 	// secure prompt offers it for tokens a plugin says where to create.
 	// Nil never offers it.
 	LoginBox loginbox.Box
+	// SecretBridge reads a secret from the person's password manager when
+	// they give a reference to it in the secure prompt instead of the
+	// secret. Nil takes everything typed there as the secret itself.
+	SecretBridge secretbridge.Bridge
 	// DialContext is the egress dialer. Required. Tests pass the fake internet.
 	DialContext DialContext
 	// Resolver looks up CONNECT names. Required. Tests return a public IP.
@@ -173,17 +178,25 @@ type Engine struct {
 	hyper        vm.Hypervisor
 	prompt       prompt.Prompter
 	box          loginbox.Box
-	daemonFile   func(plugin, daemon, installedPath string) (string, error)
-	helper       string
-	home         func() (string, error)
-	asUser       func(func() error) error
-	azPath       func(context.Context) error
-	wranglerEnv  func(ctx context.Context, base, token string) error
-	sshMu        sync.Mutex // ssh's settings and the records of its switch
-	agentPipe    func(name, socket string, open bool) error
-	systemSSH    string
-	clock        vaults.Clock
-	sources      *toolsrc.Resolver
+	// secrets is the password manager the secure prompt takes references
+	// to. Nil when there is none.
+	secrets       secretbridge.Bridge
+	daemonFile    func(plugin, daemon, installedPath string) (string, error)
+	helper        string
+	home          func() (string, error)
+	asUser        func(func() error) error
+	azPath        func(context.Context) error
+	wranglerEnv   func(ctx context.Context, base, token string) error
+	sshMu         sync.Mutex // ssh's settings and the records of its switch
+	agentPipe     func(name, socket string, open bool) error
+	systemSSH     string
+	kevasoMu      sync.Mutex                  // kvo's contexts and the records of its switch
+	kevasoOffs    map[string]bool             // vaults it was switched off for since the app started
+	kevasoAdminMu sync.Mutex                  // kvoadm's files and its switch
+	kevasoAdminOn map[string][]kevasoAdminUse // what it was approved for since each vault opened
+	kevasoUntold  map[string]bool             // vaults whose Kevaso Admin did not take the last word on it
+	clock         vaults.Clock
+	sources       *toolsrc.Resolver
 
 	vaults    *vaults.Manager
 	rules     *rules.Store
@@ -261,9 +274,15 @@ type pluginRun struct {
 	// daemons can cause.
 	eventGate auditGate
 	callGate  auditGate
-	wasm      *wasmhost.Plugin
-	manifest  *manifest.Manifest
-	record    installer.Record
+	// link is the sign-in with Kevaso Admin that is under way (kevasolink.go).
+	link atomic.Pointer[kevasoLinkStarted]
+	// ssh is Kevaso Admin's sign-in that is under way (kevasossh.go).
+	// lastSSH is the last one, also after it is over.
+	ssh      atomic.Pointer[kevasoSSHStarted]
+	lastSSH  atomic.Pointer[kevasoSSHStarted]
+	wasm     *wasmhost.Plugin
+	manifest *manifest.Manifest
+	record   installer.Record
 	// channels are the channel addresses the app gave this plugin at start.
 	channels map[string]protocol.Channel
 	pending  []pendingExport
@@ -344,6 +363,7 @@ func New(cfg Config) (*Engine, error) {
 		hyper:        cfg.Hypervisor,
 		prompt:       cfg.Prompt,
 		box:          cfg.LoginBox,
+		secrets:      cfg.SecretBridge,
 		daemonFile:   cfg.DaemonFile,
 		helper:       cfg.Helper,
 		clock:        clock,
@@ -476,6 +496,10 @@ func New(cfg Config) (*Engine, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
+	// The app did not get to lock these: it crashed, or the computer stopped.
+	for _, v := range e.kevasoAdminVaults() {
+		e.kevasoAdminLocked(v)
+	}
 	wctx, stopWatch := context.WithCancel(ctx)
 	e.stopWatch = stopWatch
 	go e.watchVaults(wctx)

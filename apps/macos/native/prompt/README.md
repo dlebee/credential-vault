@@ -18,7 +18,15 @@ err = p.ShowPairingCode(ctx, "Cursor", code)
   from the plugin (`Plugin`, `Label`). The vault name and reason are
   shown. The field is `NSSecureTextField`. Secure Keyboard Entry is on
   while the panel has focus. The value is returned as `[]byte`. Copies
-  inside this package are zeroed. The value is never logged.
+  inside this package are zeroed. The value is never logged. With
+  `Choose` set there is a button of that name next to the field; pressing
+  it is `ErrChoose`.
+- **Pick** — a list to choose one row from, such as 1Password's items.
+  The cursor starts and stays in the search field. Every key narrows the
+  list to the rows with all the typed words, in any order, anywhere in the
+  name or the group (the second line, without groups), ignoring case and
+  accents. The first row is always selected; arrows move it; Return or a
+  double-click chooses, Esc cancels. With groups, a menu narrows it too.
 - **ShowRecoveryCode** — a sheet showing the 12 recovery words once,
   numbered in a grid. The words stay hidden until **Show (make sure no one is watching)**.
   Continue stays disabled until **I've written it down somewhere that

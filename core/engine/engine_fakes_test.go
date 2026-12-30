@@ -167,9 +167,10 @@ type harness struct {
 	daemon    func(plugin, daemonName, installed string) (string, error)
 	opts      []func(*engine.Config)
 	// guestDirs is, by vault, the folder its running fake guest keeps its
-	// tools in (tools under it).
+	// tools in (tools under it), and guestSups its supervisor.
 	guestMu   sync.Mutex
 	guestDirs map[string]string
+	guestSups map[string]*supervisor.Supervisor
 }
 
 var (
@@ -272,7 +273,7 @@ func newHarness(t *testing.T, opts ...func(*engine.Config)) *harness {
 	secretOut := filepath.Join(root, "hello-secret-out")
 	t.Setenv("CV_HELLO_TEST_SECRET_OUT", secretOut)
 	clock := newFakeClock(time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC))
-	h := &harness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, noopd: noopdBin, caFile: caFile, secretOut: secretOut, box: &loginboxfake.Box{}, guestDirs: map[string]string{}}
+	h := &harness{t: t, root: root, bio: bio, prompt: pr, hyper: hyper, inet: inet, clock: clock, dist: dist, hellod: daemon, noopd: noopdBin, caFile: caFile, secretOut: secretOut, box: &loginboxfake.Box{}, guestDirs: map[string]string{}, guestSups: map[string]*supervisor.Supervisor{}}
 	if err := hyper.SetGuest(h.guest); err != nil {
 		t.Fatal(err)
 	}
@@ -348,6 +349,9 @@ func (h *harness) guest(g vmfake.GuestEnv) {
 	if err != nil {
 		return
 	}
+	h.guestMu.Lock()
+	h.guestSups[g.Vault()] = sup
+	h.guestMu.Unlock()
 	ag, err := agent.New(agent.Config{
 		Vault:      g.Vault(),
 		ToolsDir:   filepath.Join(dir, "tools"),
