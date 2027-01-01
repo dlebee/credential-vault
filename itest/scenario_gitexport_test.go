@@ -121,8 +121,28 @@ func TestScenarioGitExportFromData(t *testing.T) {
 	if st := statusText(h.Click("prod", "git", "hookup-on")); !strings.Contains(st, "result=ok") {
 		t.Fatalf("hookup on with approval: %s", st)
 	}
-	if b, err := os.ReadFile(gitconfig); err != nil || !strings.Contains(string(b), filepath.Join(exportRoot, "config")) {
+	include := filepath.Join(h.Root, "git-hookup", "config")
+	if b, err := os.ReadFile(gitconfig); err != nil || !strings.Contains(string(b), include) {
 		t.Fatalf("~/.gitconfig after approved on: %q %v", b, err)
+	}
+	// The included file is the app's, and names only the vault switched on.
+	if b, err := os.ReadFile(include); err != nil || strings.Count(string(b), "path = ") != 1 || !strings.Contains(string(b), "path = ../exports/git/prod.gitconfig\n") {
+		t.Fatalf("include after approved on: %q %v", b, err)
+	}
+	gitOut := func() string {
+		if gitBin == "" {
+			t.Skip("no git")
+		}
+		cmd := exec.Command(gitBin, "config", "--global", "--includes", "--list")
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git config: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	if out := gitOut(); !strings.Contains(out, "X-CV-Token: tok") {
+		t.Fatalf("git does not see the vault's settings:\n%s", out)
 	}
 	asked = len(h.Bio.Requests())
 	if st := statusText(h.Click("prod", "git", "hookup-off")); !strings.Contains(st, "result=ok") {
