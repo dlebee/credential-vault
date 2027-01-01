@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -118,3 +120,24 @@ func (e *Engine) MacHookup(vault, id, op string) string {
 	raw, _ := e.hostMacHookup(context.Background(), vault, id, &manifest.Manifest{ID: id, Repository: manifest.OfficialRepository}, req)
 	return string(raw)
 }
+
+// SwitchOn reads the record of a plugin's switch.
+func (e *Engine) SwitchOn(plugin, vault string) bool { return e.switchOn(plugin, vault) }
+
+// AsBeforePerVault puts back what an earlier version left: one record for
+// Azure CLI, and nothing said about any vault.
+func (e *Engine) AsBeforePerVault(sealed bool) error {
+	e.switchMu.Lock()
+	defer e.switchMu.Unlock()
+	e.moved = nil
+	if err := os.RemoveAll(filepath.Join(e.root, switchesDir)); err != nil {
+		return err
+	}
+	if !sealed {
+		return os.WriteFile(filepath.Join(e.root, azLegacyFile), []byte(`{"on":true,"mac":"00ff"}`), 0o600)
+	}
+	return e.writeSealed(azLegacyFile, azLegacyData())
+}
+
+// Follow brings the tools in line now.
+func (e *Engine) Follow() { e.follow() }

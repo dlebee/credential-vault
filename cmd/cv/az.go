@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,11 +26,12 @@ import (
 // first on PATH when the person switches on "Use this sign-in for az in
 // Terminal". Every az on the Mac then starts here:
 //
-//   - One open vault with Azure CLI: the person's own az program runs with a
+//   - An open vault with Azure CLI whose switch is on (the first one in the
+//     person's order of the vaults, or the one CV_VAULT names): the person's own
+//     az program runs with a
 //     folder of the vault's (placeholders, never a token) and the vault's
 //     proxy, which adds the token inside the vault.
 //   - None: the person's az runs as if this were not here.
-//   - Two or more: nothing runs until CV_VAULT names one.
 //
 // This process is replaced by az, so output, signals and exit codes are az's.
 // Windows has no such replacing: there it waits for az and ends as az did
@@ -170,7 +171,7 @@ func pickAZVault(root, want string) (string, error) {
 	if want == "" && len(served) == 0 {
 		return "", nil // no vault was ever set up for this: do not even ask
 	}
-	state, err := azVaultStates(root)
+	vaults, err := azVaults(root)
 	if err != nil {
 		if want != "" {
 			return "", fmt.Errorf("%s=%s: Credential Vault did not answer. Open it, then try again", azVaultEnv, want)
@@ -178,34 +179,27 @@ func pickAZVault(root, want string) (string, error) {
 		return "", nil // no app, so no open vault
 	}
 	if want != "" {
-		s, known := state[want]
+		i := slices.IndexFunc(vaults, func(v appsock.Vault) bool { return v.Name == want })
 		switch {
-		case !known:
+		case i < 0:
 			return "", fmt.Errorf("%s=%s: there is no such vault", azVaultEnv, want)
 		case !served[want]:
-			return "", fmt.Errorf("vault %s has no Azure CLI for "+device.This+": add the plugin to it, or update it, and open its tab", want)
-		case s != "open":
+			return "", fmt.Errorf("vault %s does not serve az on "+device.This+": switch it on in the vault's Azure CLI tab", want)
+		case vaults[i].State != "open":
 			return "", fmt.Errorf("vault %s is locked. Unlock it, then run the command again", want)
 		}
 		return want, nil
 	}
-	var open []string
-	for v := range served {
-		if state[v] == "open" {
-			open = append(open, v)
+	for _, v := range vaults {
+		if served[v.Name] && v.State == "open" {
+			return v.Name, nil
 		}
 	}
-	sort.Strings(open)
-	switch len(open) {
-	case 0:
-		return "", nil
-	case 1:
-		return open[0], nil
-	}
-	return "", fmt.Errorf("Azure CLI is open in vaults %s. Name the one to use: %s", strings.Join(open, " and "), azNaming(open[0]))
+	return "", nil
 }
 
-func azVaultStates(root string) (map[string]string, error) {
+// azVaults are the vaults in the person's order.
+func azVaults(root string) ([]appsock.Vault, error) {
 	c, err := appsock.Dial(filepath.Join(root, "run", "app.sock"))
 	if err != nil {
 		return nil, err
@@ -213,14 +207,7 @@ func azVaultStates(root string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), azAnswerWait)
 	defer cancel()
 	st, err := c.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]string{}
-	for _, v := range st.Vaults {
-		out[v.Name] = v.State
-	}
-	return out, nil
+	return st.Vaults, err
 }
 
 // azPrepare brings the vault's az folder up to date and points env at it

@@ -24,6 +24,9 @@ const (
 	// EventRules means the vault's network rules changed outside the page
 	// that shows them: a rule ended, or a paired app's rule was approved.
 	EventRules EventKind = "rules"
+	// EventList means the list of vaults should be read again: the person
+	// changed their order, or a tool now uses another vault.
+	EventList EventKind = "list"
 	// EventUnlockStep is one step of adding an unlock method or of setup:
 	// Reason is the step ("approve", "register", "seal", "pin"), State is
 	// active, done or failed, Error is a plain reason when it failed.
@@ -69,12 +72,22 @@ func (e *Engine) Events() <-chan Event {
 	return e.events
 }
 
+func (e *Engine) now() time.Time {
+	if e.clock == nil {
+		return time.Now().UTC()
+	}
+	return e.clock.Now().UTC()
+}
+
 func (e *Engine) emit(ev Event) {
 	if e == nil {
 		return
 	}
 	if ev.Time.IsZero() {
-		ev.Time = e.clock.Now().UTC()
+		ev.Time = e.now()
+	}
+	if ev.Kind == EventVault || ev.Kind == EventView {
+		e.followSoon()
 	}
 	select {
 	case e.events <- ev:

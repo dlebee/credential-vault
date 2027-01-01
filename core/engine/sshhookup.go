@@ -195,7 +195,8 @@ func (e *Engine) sshBlock(home string) rcBlock {
 }
 
 // sshConfig is the app's config for the servers of every vault that is on.
-// Each server is in one block: a *. pattern leaves out what another block has.
+// Each server is in one block: a *. pattern leaves out what another block has,
+// and of two vaults with the same server the first open one has it.
 // Match originalhost is Host that takes capitals and small letters as the same.
 func (e *Engine) sshConfig(home string, on map[string][]sshHost) (string, error) {
 	type entry struct {
@@ -203,9 +204,13 @@ func (e *Engine) sshConfig(home string, on map[string][]sshHost) (string, error)
 		vault string
 	}
 	var all []entry
-	for _, vault := range slices.Sorted(maps.Keys(on)) {
+	taken := map[string]bool{}
+	for _, vault := range e.preferred(slices.Collect(maps.Keys(on))) {
 		for _, h := range on[vault] {
-			all = append(all, entry{h, vault})
+			if name := strings.ToLower(h.Host); !taken[name] {
+				taken[name] = true
+				all = append(all, entry{h, vault})
+			}
 		}
 	}
 	slices.SortStableFunc(all, func(a, b entry) int { return cmp.Compare(a.Host, b.Host) })
@@ -358,13 +363,6 @@ func (e *Engine) sshMacHookup(vault, home string, p macHookupParams, req protoco
 	case "on", "sync":
 		if p.Op == "sync" && !on {
 			break
-		}
-		for v, theirs := range others {
-			for _, h := range p.Hosts {
-				if slices.ContainsFunc(theirs, func(o sshHost) bool { return strings.EqualFold(o.Host, h.Host) }) {
-					return fail(fmt.Errorf("%s already logs in with a key of vault %s. Take it out there first", h.Host, v))
-				}
-			}
 		}
 		if !on {
 			programs := "ssh, git"

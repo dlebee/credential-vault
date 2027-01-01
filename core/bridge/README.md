@@ -40,7 +40,8 @@ App → UI, push:
 
 | Command | Engine / store | Args |
 | --- | --- | --- |
-| `vault.list` | `ListVaults` | `{}` |
+| `vault.list` | `ListVaults`, `ToolUses` | `{}`. The vaults are in the person's order. `uses` says which vault `az`, `gh` and `wrangler` use now (`{plugin, tool, vault, over}`), and `git` and `ssh` per host that two open vaults share (`for`) |
+| `vault.order` | `SetVaultOrder` | `vaults`, every name in the new order |
 | `setup.start` | `Setup` | `{}` (the recovery code is shown and checked in native sheets) |
 | `vault.create` | `CreateVault` | `name`, optional `memoryMB`, `cpus`, `unlockFor` |
 | `vault.unlock` | `Unlock` | `vault`, optional `duration`. The prompt says "Unlock vault prod", and "for 30 minutes" when a duration is given |
@@ -97,7 +98,7 @@ Folder installs are refused unless `settings.catalog.developerFolder` is on.
 
 | Event | When |
 | --- | --- |
-| `vault.changed` | unlock, lock; and with state `listed` after setup, create, destroy, destroy all and recover, so every window reloads its vault list |
+| `vault.changed` | unlock, lock; and with state `listed` after setup, create, destroy, destroy all, recover, a new order and when a tool uses another vault, so every window reloads its vault list |
 | `install.progress` | during plugin.plan, plugin.install and plugin.update: phase download (item, done, total bytes), approve (downloads checked, Touch ID next), transfer (into the vault), done |
 | `vault.reminder` | unlock window reminder |
 | `plugin.view` | plugin view should be reloaded |

@@ -5,16 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
 // Kubernetes' "Use on this Mac" hookup: kubectl's default kubeconfig,
-// ~/.kube/config, becomes a link to Kubernetes' shared export, which
-// lists the clusters of every unlocked vault that shares them.
+// ~/.kube/config, becomes a link to <root>/kube-hookup/config, which lists the
+// clusters of every open vault whose switch is on, in the person's order. The
+// link comes with the first vault that is on and goes with the last.
+//
+// The shared export is another file, for people who set KUBECONFIG themselves:
+// what is in it is for the plugin's own switch to say (kubemerge.go). An
+// earlier version linked to it; such a link is taken to the app's file.
 //
 // On: the person's ~/.kube/config (a file, a link, or nothing) is renamed
 // to ~/.kube/config.credential-vault-original, never opened for writing,
@@ -22,13 +27,14 @@ import (
 // Off: the link is removed and the original is renamed back, so the file
 // is exactly as it was. Anything at ~/.kube/config that is not the app's
 // own link is never removed. On Windows the "link" is a file the app keeps
-// equal to the export (kubelink_windows.go).
+// equal to the app's (kubelink_windows.go).
 
 const kubeAsideSuffix = ".credential-vault-original"
 
 type kubeHookup struct {
 	path   string // ~/.kube/config
-	target string // <root>/exports/kubernetes/kube/config
+	target string // <root>/kube-hookup/config
+	old    string // <root>/exports/kubernetes/kube/config, an earlier version's
 	backup string // <root>/kube-hookup/backup
 	// inHome runs what touches path with the person's rights (Engine.inHome).
 	// target and backup are the app's own and stay outside it.
@@ -38,7 +44,8 @@ type kubeHookup struct {
 func (e *Engine) kubeHookupFor(home string) kubeHookup {
 	return kubeHookup{
 		path:   filepath.Join(home, ".kube", "config"),
-		target: filepath.Join(e.root, "exports", "kubernetes", "kube", "config"),
+		target: filepath.Join(e.root, "kube-hookup", "config"),
+		old:    filepath.Join(e.root, "exports", "kubernetes", "kube", "config"),
 		backup: filepath.Join(e.root, "kube-hookup", "backup"),
 		inHome: e.inHome,
 	}
@@ -179,50 +186,145 @@ func (k kubeHookup) off() error {
 	return nil
 }
 
-func (e *Engine) kubeMacHookup(vault, plugin, home, op string, req protocol.Request) (json.RawMessage, error) {
+// kubeMacHookup answers the vault's switch. approve asks the person before it
+// goes on.
+func (e *Engine) kubeMacHookup(vault, plugin, home, op string, req protocol.Request, approve func() error) (json.RawMessage, error) {
+	fail := func(err error) (json.RawMessage, error) {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
 	k := e.kubeHookupFor(home)
+	e.toolMu.Lock()
+	defer e.toolMu.Unlock()
 	switch op {
 	case "get":
 	case "on":
+		link, was := k.state(), e.switchOn(kubePlugin, vault)
+		if link == "on" && was {
+			break
+		}
+		if link != "conflict" {
+			e.toolMu.Unlock()
+			err := approve()
+			e.toolMu.Lock()
+			if err != nil {
+				return fail(err)
+			}
+		}
 		if err := k.on(); err != nil {
-			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+			return fail(err)
+		}
+		if link != "on" {
+			// The link was gone, so no vault was in use: this turns on one.
+			if err := e.switchOffOthers(kubePlugin, ""); err != nil {
+				return fail(errors.Join(err, k.off()))
+			}
+		}
+		err := e.switchSet(kubePlugin, vault, true)
+		if err != nil && link != "on" {
+			err = errors.Join(err, k.off())
+		}
+		if err == nil {
+			err = e.followKube(home)
+		}
+		if err != nil {
+			return fail(err)
 		}
 		e.auditHookup(vault, plugin, "on", k.path)
 	case "off":
-		if err := k.off(); err != nil {
-			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		if err := e.kubeOff(vault, home); err != nil {
+			return fail(err)
 		}
 		e.auditHookup(vault, plugin, "off", k.path)
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "op must be get, on or off")
 	}
-	return marshalResp(req.ID, map[string]any{"state": k.state(), "file": tildePath(k.path, home), "include": tildePath(k.target, home), "owner": tildePath(k.otherOwner(), home), "original": tildePath(k.aside(), home)}, 0, "")
+	state := k.state()
+	if state == "on" && !e.switchOn(kubePlugin, vault) {
+		state = "off"
+	}
+	return marshalResp(req.ID, map[string]any{"state": state, "perVault": true, "file": tildePath(k.path, home), "include": tildePath(k.target, home), "owner": tildePath(k.otherOwner(), home), "original": tildePath(k.aside(), home)}, 0, "")
 }
 
-// refreshKubeHookup brings ~/.kube/config up to the shared export where it is
-// a copy and not a link.
-func (e *Engine) refreshKubeHookup() {
-	home, err := e.hookupHome()
-	if err != nil {
-		return
+// kubeOff takes the vault out of kubectl's file, and with the last vault puts
+// the person's own file back. The caller holds toolMu.
+func (e *Engine) kubeOff(vault, home string) error {
+	if err := e.switchSet(kubePlugin, vault, false); err != nil {
+		return err
 	}
-	if err := e.kubeHookupFor(home).refresh(); err != nil {
-		log.Printf("kubernetes: update ~/.kube/config: %v", err)
-	}
-}
-
-// kubeHookupOffIfLast turns the hookup off when Kubernetes leaves its last
-// vault, so ~/.kube/config never stays a link to a file that is gone.
-func (e *Engine) kubeHookupOffIfLast(vault string) {
-	if len(e.vaultsWith("kubernetes", vault)) > 0 {
-		return
-	}
-	home, err := e.hookupHome()
-	if err != nil {
-		return
+	if len(e.switchVaults(kubePlugin)) > 0 {
+		return e.followKube(home)
 	}
 	k := e.kubeHookupFor(home)
-	if k.state() == "on" && k.off() == nil {
-		e.auditHookup(vault, "kubernetes", "off", k.path)
+	if err := k.off(); err != nil {
+		return err
 	}
+	return hookupRemove(k.target)
+}
+
+// kubeHookupDrop takes back the switch of a vault that Kubernetes left, so
+// ~/.kube/config never stays a link to a file that is gone.
+func (e *Engine) kubeHookupDrop(vault string) error {
+	e.toolMu.Lock()
+	defer e.toolMu.Unlock()
+	home, err := e.hookupHome()
+	if err != nil {
+		return nil // no window came: the next one brings it in line
+	}
+	was := e.kubeHookupFor(home).state() == "on" && e.switchOn(kubePlugin, vault)
+	err = e.kubeOff(vault, home)
+	if was && err == nil {
+		e.auditHookup(vault, kubePlugin, "off", e.kubeHookupFor(home).path)
+	}
+	return err
+}
+
+// kubeVaultFile is the vault's own kubeconfig.
+func (e *Engine) kubeVaultFile(vault string) string {
+	return filepath.Join(e.root, "exports", "kubernetes", "kube", vault+".config")
+}
+
+// kubeLegacy are the vaults kubectl on the computer used before each vault had
+// its switch: with the link there, those that were in the shared kubeconfig.
+// Nothing vouches for the link, and nothing has to: a program that can make it
+// can just as well name the exported file in KUBECONFIG.
+func (e *Engine) kubeLegacy(home string) []string {
+	k := e.kubeHookupFor(home)
+	if _, err := os.Stat(k.target); err == nil || !k.linked() {
+		return nil
+	}
+	return slices.DeleteFunc(e.vaultNamesWith(kubePlugin), func(v string) bool {
+		body, err := os.ReadFile(e.kubeVaultFile(v))
+		return err == nil && kubeMark(body) == "off"
+	})
+}
+
+// followKube writes the app's kubeconfig and brings ~/.kube/config to it. The
+// caller holds toolMu.
+func (e *Engine) followKube(home string) error {
+	k := e.kubeHookupFor(home)
+	var open []string
+	if e.canCheck() {
+		on := e.switchVaults(kubePlugin)
+		if len(e.switchRecords(kubePlugin)) == 0 && e.switchesMoved(kubePlugin) {
+			// Nothing is on: a link that is still there has no switch behind it.
+			return errors.Join(k.off(), hookupRemove(k.target))
+		}
+		open = slices.DeleteFunc(on, func(v string) bool { return !e.isOpen(v) })
+	} else if _, err := os.Stat(k.target); err != nil {
+		return nil // not ours to write before a switch can be read
+	}
+	files := map[string][]byte{}
+	for _, v := range open {
+		if body, err := os.ReadFile(e.kubeVaultFile(v)); err == nil && kubeMark(body) != "locked" {
+			files[v] = body
+		}
+	}
+	open = slices.DeleteFunc(open, func(v string) bool { return files[v] == nil })
+	if err := hookupWrite(k.target, e.renderKube(kubePlugin, open, files)); err != nil {
+		return err
+	}
+	if err := k.toTarget(); err != nil {
+		return err
+	}
+	return k.refresh()
 }

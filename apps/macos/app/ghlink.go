@@ -20,8 +20,9 @@ import (
 	"github.com/dlebee/credential-vault/core/engine"
 )
 
-// gh on the Mac follows the vaults. While exactly one open vault has the
-// GitHub CLI plugin, ~/.config/gh (gh's own folder) is a link to a folder
+// gh on the Mac follows the vaults. While an open vault serves gh (its GitHub
+// CLI plugin's switch is on; of several, the first in the person's order),
+// ~/.config/gh (gh's own folder) is a link to a folder
 // the app owns, <root>/gh-link/config:
 //
 //   - hosts.yml names the vault's login and the placeholder token
@@ -36,7 +37,7 @@ import (
 //
 // The user's folder is renamed to ~/.config/gh.credential-vault-original
 // and never opened for writing; a copy of it is kept in
-// <root>/gh-link/backup. When no such vault is open (locked, two open,
+// <root>/gh-link/backup. When no such vault is open (locked,
 // app quitting, or the app's next start after a crash) the link is
 // removed and the folder is renamed back. Anything that is not the app's
 // own link is left alone.
@@ -52,7 +53,7 @@ const (
 type ghLinker struct {
 	root  string
 	ghDir string
-	// open lists the open vaults' names.
+	// open lists the open vaults' names, in the person's order.
 	open func() ([]string, error)
 	// nudge, when set, asks for a step now (a vault or plugin changed).
 	nudge <-chan struct{}
@@ -133,26 +134,21 @@ func (g *ghLinker) reconcile() error {
 	if err != nil {
 		return g.unlink()
 	}
-	var withGh []string
 	for _, n := range names {
-		// With the switch off, gh stays on your own login for that vault.
-		if servesGh(g.root, n) {
-			withGh = append(withGh, n)
+		// With the switch off, gh does not use that vault.
+		if !servesGh(g.root, n) {
+			continue
 		}
-	}
-	if len(withGh) == 1 {
-		if err := g.link(withGh[0]); err != nil {
+		if err := g.link(n); err != nil {
 			return err
 		}
-		g.tell(withGh[0], "gh in Terminal now uses "+withGh[0]+"'s GitHub sign-in.")
+		g.tell(n, "gh in Terminal now uses "+n+"'s GitHub sign-in.")
 		return nil
 	}
 	if err := g.unlink(); err != nil {
 		return err
 	}
-	if len(withGh) > 1 {
-		g.tell("+"+strings.Join(withGh, ","), "GitHub CLI is open in "+strings.Join(withGh, " and ")+", so gh in Terminal uses your own login.")
-	} else if g.shownVault() {
+	if g.shownVault() {
 		g.tell("", "gh in Terminal is back on your own login.")
 	} else {
 		g.tell("", "") // quietly: gh was already on your own login
@@ -164,7 +160,7 @@ func (g *ghLinker) reconcile() error {
 func (g *ghLinker) shownVault() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.shown != "" && !strings.HasPrefix(g.shown, "+")
+	return g.shown != ""
 }
 
 // tell notifies when what gh uses changed since the last note.

@@ -35,6 +35,8 @@ func TestAzPath(t *testing.T) {
 	write(filepath.Join(theirs, "az.cmd"), "")
 	mark := filepath.Join(data, "someone", "az-on")
 	write(mark, "")
+	perVault := filepath.Join(data, "someone", "switches", "azure-cli", "dev.json")
+	write(perVault, "{}")
 	l := Layout{Program: prog, Data: data, envKey: &envKey{registry.CURRENT_USER, name}}
 	az := filepath.Join(prog, "bin", "az.exe")
 
@@ -86,6 +88,9 @@ func TestAzPath(t *testing.T) {
 	}
 	if err := l.dropAz(); err != nil || path() != before {
 		t.Fatalf("removed: %v %q", err, path())
+	}
+	if _, err := os.Stat(perVault); err == nil {
+		t.Error("a vault's switch is still on")
 	}
 	if _, err := os.Stat(mark); err == nil {
 		t.Fatal("somebody's switch is still on")

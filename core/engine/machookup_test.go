@@ -23,18 +23,19 @@ import (
 func TestGitHookupOnOff(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, ".gitconfig")
-	include := filepath.Join(home, ".cv rewrite", "exports", "git", "config")
+	e := &Engine{root: filepath.Join(home, ".cv rewrite")}
+	include := e.gitInclude()
 	orig := "[user]\n\tname = Lab\n\temail = dev@example.com\n[core]\n\teditor = vim" // no trailing newline
 	if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := gitHookupState(path, include, home); st != "off" {
+	if st, _ := e.gitBlockState(path, home); st != "off" {
 		t.Fatalf("state before %s", st)
 	}
-	if err := gitHookupOn(path, include, home); err != nil {
+	if err := gitHookupOn(path, include); err != nil {
 		t.Fatal(err)
 	}
-	if err := gitHookupOn(path, include, home); err != nil { // twice: one block
+	if err := gitHookupOn(path, include); err != nil { // twice: one block
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)
@@ -44,7 +45,7 @@ func TestGitHookupOnOff(t *testing.T) {
 	if fi, _ := os.Stat(path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode changed to %v", fi.Mode().Perm())
 	}
-	if st, _ := gitHookupState(path, include, home); st != "on" {
+	if st, _ := e.gitBlockState(path, home); st != "on" {
 		t.Fatalf("state on %s", st)
 	}
 	if err := gitHookupOff(path); err != nil {
@@ -60,10 +61,9 @@ func TestGitHookupOnOff(t *testing.T) {
 	if err := os.WriteFile(path, []byte(hand), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := gitHookupState(path, include, home); st != "manual" {
+	if st, _ := e.gitBlockState(path, home); st != "manual" {
 		t.Fatalf("hand-added state %s", st)
 	}
-	_ = gitHookupOn(path, include, home)
 	_ = gitHookupOff(path)
 	if raw, _ = os.ReadFile(path); string(raw) != hand {
 		t.Fatalf("hand-added include changed:\n%s", raw)
@@ -71,7 +71,7 @@ func TestGitHookupOnOff(t *testing.T) {
 
 	// No file yet: on creates it, off empties our part.
 	_ = os.Remove(path)
-	if err := gitHookupOn(path, include, home); err != nil {
+	if err := gitHookupOn(path, include); err != nil {
 		t.Fatal(err)
 	}
 	_ = gitHookupOff(path)
@@ -181,7 +181,7 @@ func TestGitMacHookupOnNeedsApproval(t *testing.T) {
 		t.Fatalf("reason %q vault %q", reason, appr.reqs[0].Vault)
 	}
 	got, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(got), hookupBegin) || !strings.Contains(string(got), quoteGitPath(filepath.Join(root, "exports", "git", "config"))) {
+	if err != nil || !strings.Contains(string(got), hookupBegin) || !strings.Contains(string(got), quoteGitPath(e.gitInclude())) {
 		t.Fatalf("~/.gitconfig after approved on: %q %v", got, err)
 	}
 
@@ -204,12 +204,13 @@ func TestGitMacHookupOnNeedsApproval(t *testing.T) {
 func TestGitHookupStateAndOffAgree(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, ".gitconfig")
-	include := filepath.Join(home, ".cv", "exports", "git", "config")
+	e := &Engine{root: filepath.Join(home, ".cv")}
+	include := e.gitShared() // an earlier version's block
 	edited := "[user]\n\tname = Lab\n  " + hookupBegin + " \n[include]\n\tpath = " + include + "\n\t" + hookupEnd + "\t\n[core]\n"
 	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := gitHookupState(path, include, home); st != "on" {
+	if st, _ := e.gitBlockState(path, home); st != "on" {
 		t.Fatalf("state of an indented block: %s", st)
 	}
 	if err := gitHookupOff(path); err != nil {
@@ -218,7 +219,7 @@ func TestGitHookupStateAndOffAgree(t *testing.T) {
 	if raw, _ := os.ReadFile(path); string(raw) != "[user]\n\tname = Lab\n[core]\n" {
 		t.Fatalf("after off:\n%q", raw)
 	}
-	if st, _ := gitHookupState(path, include, home); st != "off" {
+	if st, _ := e.gitBlockState(path, home); st != "off" {
 		t.Fatalf("state after off: %s", st)
 	}
 
@@ -226,7 +227,7 @@ func TestGitHookupStateAndOffAgree(t *testing.T) {
 	if err := os.WriteFile(path, []byte(quoted), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := gitHookupState(path, include, home); st != "off" {
+	if st, _ := e.gitBlockState(path, home); st != "off" {
 		t.Fatalf("a marker inside another line reads as %s", st)
 	}
 }
@@ -250,7 +251,7 @@ func TestGitHookupKeepsLinkedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	include := filepath.Join(home, ".cv", "exports", "git", "config")
-	if err := gitHookupOn(path, include, home); err != nil {
+	if err := gitHookupOn(path, include); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
@@ -287,7 +288,7 @@ func TestGitHookupWaitsForGitsLock(t *testing.T) {
 		_ = os.Rename(path+".lock", path)
 	}()
 	include := filepath.Join(home, ".cv", "exports", "git", "config")
-	if err := gitHookupOn(path, include, home); err != nil {
+	if err := gitHookupOn(path, include); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)

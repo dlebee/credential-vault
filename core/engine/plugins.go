@@ -224,11 +224,20 @@ func (e *Engine) Remove(ctx context.Context, vault, id, reason string) error {
 		if err := e.dropExports(vault, m, false); err != nil {
 			return fmt.Errorf("engine: remove %s exports: %w", id, err)
 		}
-		if m.ID == "kubernetes" && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
-			e.kubeHookupOffIfLast(vault)
+		if m.ID == kubePlugin && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.kubeHookupDrop(vault); err != nil {
+				return fmt.Errorf("engine: kubectl's settings: %w", err)
+			}
 		}
-		if m.ID == "azure-cli" && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
-			e.azHookupOffIfLast(vault)
+		if m.ID == azPlugin && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.azHookupDrop(vault); err != nil {
+				return fmt.Errorf("engine: az's settings: %w", err)
+			}
+		}
+		if m.ID == gitPlugin && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
+			if err := e.gitHookupDrop(vault); err != nil {
+				return fmt.Errorf("engine: git's settings: %w", err)
+			}
 		}
 		if m.ID == "wrangler" && strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 			if err := e.wranglerHookupDrop(ctx, vault); err != nil {
@@ -917,6 +926,9 @@ func (e *Engine) installedManifest(vault, id string) *manifest.Manifest {
 
 // vaultsWith lists the vaults other than skip that have plugin id installed.
 func (e *Engine) vaultsWith(id, skip string) []exports.Vault {
+	if e.vaults == nil || e.installer == nil {
+		return nil
+	}
 	list, err := e.vaults.List()
 	if err != nil {
 		return nil

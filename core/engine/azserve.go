@@ -13,22 +13,19 @@ import (
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
-// "az in Terminal" is one switch for the whole Mac, shown in every vault
-// with Azure CLI. When it changes in one vault's tab, every open vault
+// "az in Terminal" is one switch per vault. When it changes, the vault's az
 // follows at once.
 //
-// Off is the app's own doing and waits on no plugin: the exported files of
-// every open vault are emptied and its az channel is no longer served.
-// While the switch is off, whatever a plugin exports is written empty. Each
-// plugin is then told, in the background, so its daemon stops too.
+// Off is the app's own doing and waits on no plugin: the vault's exported
+// files are emptied and its az channel is no longer served. While the switch
+// is off, whatever the plugin exports is written empty.
 //
-// On: the channels are served again and each plugin is told, so it exports
-// its files. The app keeps what a plugin exported last, and writes it when
+// On: the channel is served again, and the plugin, whose tab was used, exports
+// its files. The app keeps what the plugin exported last, and writes it when
 // the plugin has nothing new to say.
 //
-// A plugin is only told from a goroutine that holds no lock but the
-// plugin's own. The change itself is made inside a call of the plugin whose
-// tab was used, so waiting there for another plugin could wait forever.
+// The plugin is only told from a goroutine that holds no lock but the
+// plugin's own: the change itself is made inside a call of that plugin.
 
 const azPlugin = "azure-cli"
 
@@ -53,52 +50,42 @@ type azRun struct {
 	run   *pluginRun
 }
 
-func (e *Engine) azRuns() []azRun {
+// azRunOf is the vault's running Azure CLI plugin.
+func (e *Engine) azRunOf(vault string) (azRun, bool) {
+	run := e.plugin(vault, azPlugin)
+	return azRun{vault, run}, e.officialRun(run) && run.manifest != nil
+}
+
+// azStopServing takes the vault away from az. The caller holds azMu and has
+// recorded that its switch is off.
+func (e *Engine) azStopServing(vault string) {
+	r, ok := e.azRunOf(vault)
+	if !ok {
+		return
+	}
+	_ = e.channels.Pause(vault, azPlugin)
+	names := azFiles(r)
+	slices.Reverse(names) // the address goes first
+	for _, name := range names {
+		e.azWrite(r, name, nil)
+	}
+}
+
+// azServeAgain serves the az channel that azStopServing paused, and has the
+// plugin's files written again. The caller holds azMu.
+func (e *Engine) azServeAgain(vault string) {
+	r, ok := e.azRunOf(vault)
+	if !ok {
+		return
+	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	var out []azRun
-	for vault, sess := range e.open {
-		if run := sess.plugins[azPlugin]; e.officialRun(run) && run.manifest != nil {
-			out = append(out, azRun{vault, run})
-		}
+	// Under e.mu, so a plugin that is being stopped or removed is not
+	// served again after its ports were paused or let go.
+	if sess := e.open[vault]; sess != nil && sess.plugins[azPlugin] == r.run {
+		_, _ = e.channels.Start(vault, r.run.manifest)
 	}
-	return out
-}
-
-// azStopServing takes the vaults away from az. The caller holds azMu and has
-// recorded that the switch is off.
-func (e *Engine) azStopServing() {
-	for _, r := range e.azRuns() {
-		_ = e.channels.Pause(r.vault, azPlugin)
-		names := azFiles(r)
-		slices.Reverse(names) // the address goes first
-		for _, name := range names {
-			e.azWrite(r, name, nil)
-		}
-	}
-}
-
-// azServeAgain serves the az channels that azStopServing paused. The caller
-// holds azMu.
-func (e *Engine) azServeAgain() {
-	for _, r := range e.azRuns() {
-		e.mu.Lock()
-		// Under e.mu, so a plugin that is being stopped or removed is not
-		// served again after its ports were paused or let go.
-		if sess := e.open[r.vault]; sess != nil && sess.plugins[azPlugin] == r.run {
-			_, _ = e.channels.Start(r.vault, r.run.manifest)
-		}
-		e.mu.Unlock()
-	}
-}
-
-// azTellAll brings every running Azure CLI plugin in line with the switch,
-// in the background. The vault whose tab was used is told only when self is
-// set: its plugin made the change and goes on by itself.
-func (e *Engine) azTellAll(vault string, self bool) {
-	for _, r := range e.azRuns() {
-		e.azBringInLine(r, self || r.vault != vault)
-	}
+	e.mu.Unlock()
+	e.azBringInLine(r, false)
 }
 
 func (e *Engine) azBringInLine(r azRun, tell bool) {
@@ -131,12 +118,12 @@ func (e *Engine) azBringInLine(r azRun, tell bool) {
 	}()
 }
 
-// azRestore writes the files as the plugin sent them last, where the switch
-// went off and on again before the plugin looked and it saw no change.
+// azRestore writes the files as the plugin sent them last, where the plugin
+// saw no change and sent nothing.
 func (e *Engine) azRestore(r azRun) {
 	azMu.Lock()
 	defer azMu.Unlock()
-	if !e.azOn(r.vault) || e.plugin(r.vault, azPlugin) != r.run {
+	if !e.switchOn(azPlugin, r.vault) || e.plugin(r.vault, azPlugin) != r.run {
 		return
 	}
 	for _, name := range azFiles(r) {
@@ -152,7 +139,7 @@ func (e *Engine) azExport(vault string, run *pluginRun, name string, body []byte
 	azMu.Lock()
 	defer azMu.Unlock()
 	write := body
-	if !e.azOn(vault) {
+	if !e.switchOn(azPlugin, vault) {
 		write = nil
 	}
 	if err := put(write); err != nil {

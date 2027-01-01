@@ -1,6 +1,10 @@
 package bridge
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/dlebee/credential-vault/core/engine"
+)
 
 // Request is one UI-to-app command.
 type Request struct {
@@ -28,6 +32,8 @@ type vaultListResult struct {
 	// Setup is true once the first vault and its recovery code exist. The UI
 	// shows the welcome flow while it is false.
 	Setup bool `json:"setup"`
+	// Uses says which vault az, gh, wrangler, git and ssh use now.
+	Uses []engine.ToolUse `json:"uses,omitempty"`
 }
 
 type vaultView struct {
@@ -44,6 +50,10 @@ type vaultView struct {
 	// PortWarnings are the engine's sentences about local ports of the
 	// vault that another program holds.
 	PortWarnings []string `json:"portWarnings,omitempty"`
+}
+
+type orderArgs struct {
+	Vaults []string `json:"vaults"`
 }
 
 type createArgs struct {

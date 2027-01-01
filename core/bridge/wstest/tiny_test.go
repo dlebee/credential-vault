@@ -25,9 +25,11 @@ func newTiny() *tinyCore {
 	return &tinyCore{events: make(chan engine.Event)}
 }
 
-func (s *tinyCore) ListVaults() ([]engine.Vault, error) { return []engine.Vault{}, nil }
-func (s *tinyCore) SetupDone() (bool, error)            { return false, nil }
-func (s *tinyCore) Setup(context.Context) error         { return nil }
+func (s *tinyCore) SetVaultOrder(context.Context, []string) error { return nil }
+func (s *tinyCore) ToolUses() []engine.ToolUse                    { return nil }
+func (s *tinyCore) ListVaults() ([]engine.Vault, error)           { return []engine.Vault{}, nil }
+func (s *tinyCore) SetupDone() (bool, error)                      { return false, nil }
+func (s *tinyCore) Setup(context.Context) error                   { return nil }
 func (s *tinyCore) CreateVault(context.Context, string, vaults.Options) (engine.Created, error) {
 	return engine.Created{}, nil
 }

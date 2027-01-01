@@ -28,10 +28,6 @@ func isAZ(string) bool {
 	return err == nil && strings.EqualFold(filepath.Base(exe), "az.exe")
 }
 
-func azNaming(vault string) string {
-	return `$env:` + azVaultEnv + `="` + vault + `"; az …`
-}
-
 func sameEnv(a, b string) bool { return strings.EqualFold(a, b) }
 
 // azFolder is in the person's own AppData: az writes there, and only the

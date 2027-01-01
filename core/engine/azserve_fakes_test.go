@@ -273,37 +273,37 @@ func (a *azSwitchHarness) isOff(vault string) bool {
 	return a.exported(vault) == "" && !a.served(vault)
 }
 
-// The switch is one for the whole Mac: changed in one vault's tab, every
-// open vault follows, with nobody opening its tab.
-func TestAZSwitchReachesEveryOpenVault(t *testing.T) {
+// Each vault has its own switch: changed in one vault's tab, the other stays
+// what it was.
+func TestAZSwitchIsPerVault(t *testing.T) {
 	a := newAZSwitch(t)
 	a.addVault("prod")
 	a.addVault("dev")
-
-	for range 2 {
-		a.toggle("prod", true)
-		for _, v := range []string{"prod", "dev"} {
-			if !within(10*time.Second, func() bool { return a.isOn(v) }) {
-				t.Fatalf("on in prod: %s has %q, served %v", v, a.exported(v), a.served(v))
-			}
-		}
-		a.toggle("prod", false)
-		for _, v := range []string{"prod", "dev"} {
-			if !a.isOff(v) { // at once, not after a plugin ran
-				t.Fatalf("off in prod: %s has %q, served %v", v, a.exported(v), a.served(v))
-			}
+	on := func(vault string) {
+		t.Helper()
+		if !within(10*time.Second, func() bool { return a.isOn(vault) }) {
+			t.Fatalf("on: %s has %q, served %v", vault, a.exported(vault), a.served(vault))
 		}
 	}
-	// Switched on in the other tab, it is on in the first one too.
+	a.toggle("prod", true)
+	on("prod")
+	if a.exported("dev") != "" {
+		t.Fatalf("on in prod: dev has %q", a.exported("dev"))
+	}
 	a.toggle("dev", true)
-	if !within(10*time.Second, func() bool { return a.isOn("prod") && a.isOn("dev") }) {
-		t.Fatalf("on in dev: prod has %q, dev %q", a.exported("prod"), a.exported("dev"))
+	on("dev")
+	for range 2 {
+		a.toggle("prod", false)
+		if !a.isOff("prod") || !a.isOn("dev") {
+			t.Fatalf("off in prod: prod has %q, dev %q", a.exported("prod"), a.exported("dev"))
+		}
+		a.toggle("prod", true)
+		on("prod")
 	}
 }
 
-// Off does not wait on another vault's plugin and does not depend on it:
-// not while it is busy, not when it then writes its files as if the switch
-// were still on, and not when it never returns.
+// Off does not wait on another vault's plugin and does not depend on the
+// plugin: what it writes afterwards, as if the switch were still on, is empty.
 func TestAZSwitchOffHoldsWithABusyPlugin(t *testing.T) {
 	old := engine.PluginCallLimit
 	engine.PluginCallLimit = 5 * time.Second
@@ -312,45 +312,21 @@ func TestAZSwitchOffHoldsWithABusyPlugin(t *testing.T) {
 	a.addVault("prod")
 	a.addVault("dev")
 	a.toggle("prod", true)
-	if !within(10*time.Second, func() bool { return a.isOn("dev") }) {
-		t.Fatalf("dev has %q", a.exported("dev"))
-	}
-
-	done := make(chan struct{})
-	go func() { a.click("dev", "wait-write"); close(done) }()
-	<-a.gate.asked
-	a.toggle("prod", false)
-	if !a.isOff("dev") {
-		t.Fatalf("off with dev busy: dev has %q, served %v", a.exported("dev"), a.served("dev"))
-	}
-	a.gate.open <- struct{}{}
-	<-done
-	if !a.isOff("dev") {
-		t.Fatalf("dev wrote its files after off: %q, served %v", a.exported("dev"), a.served("dev"))
-	}
-
-	// Off and on again while dev is busy: dev's plugin sees no change and
-	// writes nothing, and its files are there all the same.
-	a.toggle("prod", true)
-	if !within(10*time.Second, func() bool { return a.isOn("dev") }) {
-		t.Fatalf("on again: dev has %q, served %v", a.exported("dev"), a.served("dev"))
-	}
-	done = make(chan struct{})
-	go func() { a.click("dev", "wait"); close(done) }()
-	<-a.gate.asked
-	a.toggle("prod", false)
-	a.toggle("prod", true)
-	a.gate.open <- struct{}{}
-	<-done
-	if !within(10*time.Second, func() bool { return a.isOn("dev") }) {
-		t.Fatalf("off and on while dev was busy: dev has %q, served %v", a.exported("dev"), a.served("dev"))
-	}
+	a.toggle("dev", true)
 
 	go a.click("dev", "spin")
 	time.Sleep(200 * time.Millisecond)
 	a.toggle("prod", false)
-	if !a.isOff("dev") {
-		t.Fatalf("off with dev hung: dev has %q, served %v", a.exported("dev"), a.served("dev"))
+	if !a.isOff("prod") {
+		t.Fatalf("off with dev hung: prod has %q, served %v", a.exported("prod"), a.served("prod"))
+	}
+	done := make(chan struct{})
+	go func() { a.click("prod", "wait-write"); close(done) }()
+	<-a.gate.asked
+	a.gate.open <- struct{}{}
+	<-done
+	if !a.isOff("prod") {
+		t.Fatalf("prod wrote its files after off: %q, served %v", a.exported("prod"), a.served("prod"))
 	}
 }
 
@@ -401,10 +377,12 @@ func TestSwitchesGoOffWithTheLastVault(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a.toggle("prod", true)
-			a.approve(1)
-			if got := a.eng.MacHookup("prod", "kubernetes", "on"); !strings.Contains(got, `"state":"on"`) {
-				t.Fatalf("kubernetes: %s", got)
+			for _, v := range []string{"prod", "dev"} {
+				a.toggle(v, true)
+				a.approve(1)
+				if got := a.eng.MacHookup(v, "kubernetes", "on"); !strings.Contains(got, `"state":"on"`) {
+					t.Fatalf("kubernetes: %s", got)
+				}
 			}
 			there := func(path string) bool { _, err := os.Lstat(path); return err == nil }
 			link := filepath.Join(a.root, "bin", "az")
@@ -434,7 +412,7 @@ func TestSwitchesGoOffWithTheLastVault(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, path := range []string{link, filepath.Join(a.root, "az-mac"), filepath.Join(a.root, "az-terminal.json"), filepath.Join(a.home, ".kube", "config.credential-vault-original")} {
+			for _, path := range []string{link, filepath.Join(a.root, "az-mac"), filepath.Join(a.root, "switches", "azure-cli", "prod.json"), filepath.Join(a.root, "switches", "kubernetes", "dev.json"), filepath.Join(a.home, ".kube", "config.credential-vault-original")} {
 				if there(path) {
 					t.Errorf("%s is still there", path)
 				}
@@ -448,5 +426,142 @@ func TestSwitchesGoOffWithTheLastVault(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// After the update a vault that az, kubectl or git used stays used, one they
+// did not use stays out, and a vault made later starts off.
+func TestSwitchesCarryOver(t *testing.T) {
+	a := newAZSwitch(t)
+	a.addVault("prod")
+	a.addVault("dev")
+	kube := buildWasmPlugin(t, "kubernetes", "plugins/kubernetes", []string{"kube/config", "kube/{{vault}}.config"},
+		map[string][]string{"hellod": {"api"}}, "", "", "", "")
+	shared := filepath.Join(a.root, "exports", "kubernetes", "kube", "config")
+	for v, mark := range map[string]string{"prod": "locked", "dev": "off"} {
+		a.install(v, "kubernetes", kube)
+		own := filepath.Join(filepath.Dir(shared), v+".config")
+		if err := os.MkdirAll(filepath.Dir(own), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(own, []byte("# cv-shared: "+mark+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(a.home, ".kube", "config")
+	before := func(sealed bool) {
+		t.Helper()
+		_ = os.Remove(link)
+		_ = os.RemoveAll(filepath.Join(a.root, "kube-hookup"))
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(shared, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.eng.AsBeforePerVault(sealed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := filepath.Join(a.root, "az-terminal.json")
+	before(false)
+	if a.eng.SwitchOn("azure-cli", "prod") || a.eng.SwitchOn("azure-cli", "dev") {
+		t.Fatal("a record the app did not write was carried over")
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatal("Trust changed files has nothing left to trust")
+	}
+	before(true)
+	asked := len(a.bio.Requests())
+	if !a.eng.SwitchOn("azure-cli", "prod") || !a.eng.SwitchOn("azure-cli", "dev") {
+		t.Fatal("az was on for both vaults and is not now")
+	}
+	if !a.eng.SwitchOn("kubernetes", "prod") || a.eng.SwitchOn("kubernetes", "dev") {
+		t.Fatal("kubectl used prod, and dev was left out")
+	}
+	if _, err := os.Stat(legacy); err == nil {
+		t.Fatal("the earlier record stayed")
+	}
+	a.eng.Follow()
+	if to, err := os.Readlink(link); err != nil || to != filepath.Join(a.root, "kube-hookup", "config") {
+		t.Fatalf("~/.kube/config leads to %q %v", to, err)
+	}
+	if len(a.bio.Requests()) != asked {
+		t.Fatal("the person was asked")
+	}
+	a.addVault("lab")
+	if a.eng.SwitchOn("azure-cli", "lab") {
+		t.Fatal("a new vault is on")
+	}
+}
+
+// A record kept from a destroyed vault switches nothing on in a later vault of
+// the same name.
+func TestSwitchOfAnEarlierVault(t *testing.T) {
+	a := newAZSwitch(t)
+	a.addVault("prod")
+	a.toggle("prod", true)
+	file := filepath.Join(a.root, "switches", "azure-cli", "prod.json")
+	kept, err := os.ReadFile(file)
+	if err != nil || !a.eng.SwitchOn("azure-cli", "prod") {
+		t.Fatalf("not on: %v", err)
+	}
+	a.approve(1)
+	if err := a.eng.Destroy(context.Background(), "prod", ""); err != nil {
+		t.Fatal(err)
+	}
+	a.approve(1)
+	if _, err := a.eng.CreateVault(context.Background(), "prod", vaults.Options{UnlockFor: 15 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a.eng.SwitchOn("azure-cli", "prod") {
+		t.Fatal("the earlier vault's record is on in the new one")
+	}
+}
+
+// The order is the one vaults are listed in, and it lasts.
+func TestSetVaultOrder(t *testing.T) {
+	a := newAZSwitch(t)
+	for _, v := range []string{"prod", "dev", "lab"} {
+		a.addVault(v)
+	}
+	list := func() string {
+		t.Helper()
+		vs, err := a.eng.ListVaults()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, v := range vs {
+			names = append(names, v.Name)
+		}
+		return strings.Join(names, " ")
+	}
+	if got := list(); got != "dev lab prod" {
+		t.Fatalf("before any order: %s", got)
+	}
+	ctx := context.Background()
+	asked := len(a.bio.Requests())
+	if err := a.eng.SetVaultOrder(ctx, []string{"prod", "gone", "lab"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); got != "prod lab dev" || len(a.bio.Requests()) != asked {
+		t.Fatalf("after: %s, asked %d more", got, len(a.bio.Requests())-asked)
+	}
+	if err := a.eng.SetVaultOrder(ctx, []string{"prod", "prod"}); err == nil {
+		t.Fatal("a vault twice was taken")
+	}
+	a.approve(1)
+	if err := a.eng.Destroy(ctx, "prod", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); got != "lab dev" {
+		t.Fatalf("after prod went: %s", got)
 	}
 }

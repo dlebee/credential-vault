@@ -187,6 +187,12 @@ type Engine struct {
 	asUser        func(func() error) error
 	azPath        func(context.Context) error
 	wranglerEnv   func(ctx context.Context, base, token string) error
+	switchMu      sync.Mutex // carrying over the switches of an earlier version
+	moved         map[string]bool
+	toolMu        sync.Mutex    // git's, kubectl's and wrangler's settings (follow.go)
+	followDue     chan struct{} // nil without the worker, as in some tests
+	uses          []ToolUse     // as last told (follow.go)
+	router        wranglerRouter
 	sshMu         sync.Mutex // ssh's settings and the records of its switch
 	agentPipe     func(name, socket string, open bool) error
 	systemSSH     string
@@ -461,13 +467,9 @@ func New(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	ex.OnChange(func(plugin string) {
-		if plugin == "kubernetes" {
-			e.refreshKubeHookup()
-		}
-	})
+	e.followDue = make(chan struct{}, 1)
+	ex.OnChange(func(string) { e.followSoon() })
 	e.exports = ex
-	e.refreshKubeHookup() // the export may have changed while the app was closed
 
 	ch, err := channels.Open(cfg.Root)
 	if err != nil {
@@ -504,6 +506,11 @@ func New(cfg Config) (*Engine, error) {
 	e.stopWatch = stopWatch
 	go e.watchVaults(wctx)
 	go e.reconcileLoop(ctx)
+	e.follow() // the vaults may have been open when the app stopped
+	if e.wranglerListen() != nil {
+		e.appendLog(LogLine{Plugin: wranglerPlugin, Level: "warn", Message: "the address for wrangler could not be opened"})
+	}
+	go e.followLoop(ctx.Done())
 	e.holdPorts()
 	return e, nil
 }
@@ -657,6 +664,8 @@ func (e *Engine) Close() error {
 			first = err
 		}
 	}
+	e.follow() // every vault is locked now
+	e.wranglerClose()
 	if e.channels != nil {
 		if err := e.channels.Close(); err != nil && first == nil {
 			first = err
