@@ -71,7 +71,7 @@ func TestEngineFlow(t *testing.T) {
 	defer func() { _ = other.Close() }()
 	dir := folder("home", "home", h.kev.CA())
 	folder("elsewhere", "elsewhere", other.CA())
-	secondDir := folder("second", "second", h.kev.CA())
+	secondDir := filepath.Join(home, ".kevaso", "clusters", "second") // the app makes it
 
 	h.approve(1)
 	if err := h.eng.Setup(ctx); err != nil {
@@ -231,6 +231,11 @@ func TestEngineFlow(t *testing.T) {
 	toggle("second", true)
 	if _, err := kevaso.OpenKvoadm(home, secondDir); err != nil || !strings.HasPrefix(get(), "200") {
 		t.Fatalf("both on: %v", err)
+	}
+	if real != nil { // in the folder that the app made
+		if out, err := real(secondDir, "host", "list"); err != nil || !strings.Contains(out, "home1") {
+			t.Errorf("kvoadm host list in a new folder: %v\n%s", err, out)
+		}
 	}
 	out := func(name string) string {
 		return event(protocol.UIParams{Kind: protocol.UIClick, ID: "kevaso-admin-out:" + name})

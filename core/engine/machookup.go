@@ -153,8 +153,17 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		return e.kevasoAdminMacHookup(vault, home, p, req, kevasoAdminVault{
 			approve: func(reason string) error { return e.approveUse(ctx, vault, reason) },
 			cas:     func() (map[string]string, error) { return e.kevasoAdminCAs(ctx, sess) },
-			tell:    e.kevasoAdminTell(ctx, vault),
-			open:    func() bool { return e.session(vault) == sess },
+			about: func(cluster string) ([]string, string, error) {
+				all, err := e.kevasoAdminSignIns(ctx, sess)
+				for _, c := range all {
+					if c.Name == cluster {
+						return c.Servers, c.Cert, err
+					}
+				}
+				return nil, "", err
+			},
+			tell: e.kevasoAdminTell(ctx, vault),
+			open: func() bool { return e.session(vault) == sess },
 		})
 	}
 	return e.gitMacHookup(vault, plugin, home, p.Op, req, func() error {

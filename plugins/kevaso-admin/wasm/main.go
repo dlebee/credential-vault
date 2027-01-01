@@ -561,7 +561,7 @@ func clusterSection(c cluster, hook hookup) tree {
 			hint = "On until the vault locks. Any program you run can administer " + c.Name + " meanwhile: switch it off when you are done."
 		}
 		in = append(in, tree{"switch": tree{"id": switchID + c.Name, "label": "Use this sign-in for kvoadm in Terminal", "value": on, "hint": hint}})
-		if !on {
+		if !on && c.Folder != "" {
 			in = append(in, muted("Before you switch it on, take the certificate out of local.yaml in kvoadm's folder (the README has the steps), and keep another way in."))
 		}
 		if editing {

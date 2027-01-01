@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,7 +30,8 @@ import (
 // signing in itself: here the socket of the vault's kvoadm channel, and the
 // vault puts the sign-in in (guest/kvod/proxy.go). The app writes one file
 // there per vault. It has the folder, the CA's fingerprint and the socket, and
-// nothing secret. The person's own files are not touched.
+// nothing secret. The person's own files are not touched. A cluster that kvoadm
+// has no folder for gets one from the app (kevasoAdminNew).
 //
 // An administrator's sign-in can do anything in its cluster, so this switch
 // differs from Kevaso's (kevasohookup.go):
@@ -61,6 +64,7 @@ type kevasoAdminUse struct {
 type kevasoAdminVault struct {
 	approve func(reason string) error
 	cas     func() (map[string]string, error) // the clusters signed in to, and their CAs
+	about   func(cluster string) (servers []string, cert string, err error)
 	tell    func(w switchWord) (bool, error)
 	open    func() bool // it has not locked since the request came
 }
@@ -185,6 +189,50 @@ func (e *Engine) kevasoAdminFolder(folder, home string) (u kevasoAdminUse, err e
 	return u, nil
 }
 
+// kevasoAdminNew is what goes in the cluster's folder, when folder is where
+// kvoadm looks for the cluster and has nothing in it: nobody needs to have set
+// kvoadm up on this computer first. It has what the vault signed in to, nothing
+// secret, and stays when the switch goes off. nil is for a folder that is the
+// person's, or a plugin that does not say enough.
+func (e *Engine) kevasoAdminNew(folder, home, cluster, ca string, v kevasoAdminVault) (u kevasoAdminUse, body []byte, err error) {
+	dir := filepath.Join(home, ".kevaso", "clusters", cluster)
+	if folder = strings.TrimSpace(folder); folder != "~/.kevaso/clusters/"+cluster && filepath.Clean(folder) != dir || ca == "" {
+		return u, nil, nil
+	}
+	empty := true
+	if err := e.inHome(func() error {
+		for _, name := range []string{"cluster.yaml", "local.yaml"} {
+			if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+				empty = false
+			}
+		}
+		return nil
+	}); err != nil || !empty {
+		return u, nil, err
+	}
+	servers, cert, err := v.about(cluster)
+	if err != nil || len(servers) == 0 {
+		return u, nil, err
+	}
+	for i, s := range servers {
+		at, err := url.Parse("https://" + s)
+		if err != nil || at.Host != s || at.Port() == "" {
+			return u, nil, fmt.Errorf("cluster %s has an address that cannot be used", cluster)
+		}
+		servers[i] = at.String()
+	}
+	block, rest := pem.Decode([]byte(cert))
+	if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 || fmt.Sprintf("sha256:%x", sha256.Sum256(block.Bytes)) != ca {
+		return u, nil, nil
+	}
+	body, err = yaml.Marshal(struct {
+		Cluster string `yaml:"cluster"`
+		Server  string `yaml:"server"`
+		CA      string `yaml:"ca"`
+	}{cluster, strings.Join(servers, ","), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes}))})
+	return kevasoAdminUse{Dir: dir, Name: cluster, CA: ca}, body, err
+}
+
 // kevasoAdminTaken reports why u cannot be switched on: kvoadm refuses a folder
 // with two proxies, and one file cannot have a cluster's name twice. The caller
 // holds kevasoAdminMu.
@@ -227,11 +275,16 @@ func (e *Engine) kevasoAdminMacHookup(vault, home string, p macHookupParams, req
 	}
 
 	var add *kevasoAdminUse
+	var made []byte // the cluster.yaml of a new folder
 	if p.Op == "on" {
-		u, err := e.kevasoAdminFolder(p.Dir, home)
+		u, body, err := e.kevasoAdminNew(p.Dir, home, p.Cluster, cas[p.Cluster], v)
+		if err == nil && body == nil {
+			u, err = e.kevasoAdminFolder(p.Dir, home)
+		}
 		if err != nil {
 			return fail(err)
 		}
+		made = body
 		u.Cluster = p.Cluster
 		switch cas[p.Cluster] {
 		case "":
@@ -283,6 +336,19 @@ func (e *Engine) kevasoAdminMacHookup(vault, home string, p macHookupParams, req
 			return fail(err)
 		}
 		uses = append(uses, *add)
+	}
+	if made != nil {
+		// As the vault signed in, and where nothing was: not over a folder that
+		// appeared while the person looked at the approval.
+		if err := e.inHome(func() error {
+			file := filepath.Join(add.Dir, "cluster.yaml")
+			if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%s was made meanwhile: try again", tildePath(add.Dir, home))
+			}
+			return hookupWrite(file, made)
+		}); err != nil {
+			return fail(err)
+		}
 	}
 	if err := e.kevasoAdminChange(vault, home, uses, v.tell); err != nil {
 		return fail(err)
@@ -466,8 +532,14 @@ func (e *Engine) kevasoAdminVaults() []string {
 	return out
 }
 
-// kevasoAdminCAs asks the vault's daemon which clusters it is signed in to.
-func (e *Engine) kevasoAdminCAs(ctx context.Context, sess *session) (map[string]string, error) {
+// kevasoAdminSignIn is a cluster that the vault's daemon is signed in to.
+type kevasoAdminSignIn struct {
+	Name, CA, Cert string
+	Servers        []string
+}
+
+// kevasoAdminSignIns asks the vault's daemon which clusters it is signed in to.
+func (e *Engine) kevasoAdminSignIns(ctx context.Context, sess *session) ([]kevasoAdminSignIn, error) {
 	call, err := protocol.NewRequest(protocol.NumberID(1), "status", nil)
 	if err != nil {
 		return nil, err
@@ -479,14 +551,19 @@ func (e *Engine) kevasoAdminCAs(ctx context.Context, sess *session) (map[string]
 	if resp.Error != nil {
 		return nil, errors.New(resp.Error.Message)
 	}
-	var st struct {
-		Clusters []struct{ Name, CA string }
-	}
-	if err := json.Unmarshal(resp.Result, &st); err != nil {
+	var st struct{ Clusters []kevasoAdminSignIn }
+	err = json.Unmarshal(resp.Result, &st)
+	return st.Clusters, err
+}
+
+// kevasoAdminCAs are the CAs of the clusters the vault is signed in to.
+func (e *Engine) kevasoAdminCAs(ctx context.Context, sess *session) (map[string]string, error) {
+	all, err := e.kevasoAdminSignIns(ctx, sess)
+	if err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
-	for _, c := range st.Clusters {
+	for _, c := range all {
 		out[c.Name] = c.CA
 	}
 	return out, nil
