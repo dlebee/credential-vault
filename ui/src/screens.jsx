@@ -29,6 +29,7 @@ import { FINGERPRINT_ERROR, keepOpenLabel, normalizeDuration, withStoredOption }
 import { href } from "./routes.js";
 import { onWindows } from "./shell.js";
 import { Lock, toneColor, VaultLock } from "./lock.jsx";
+import { useReorder } from "./reorder.js";
 import {
   CopyButton,
   CatalogIcon,
@@ -433,7 +434,11 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
 /** VaultsScreen is a launcher: every vault in one compact list. Unlocking
  * a vault opens it; to work in another vault, come back here or pick it in
  * the sidebar. */
-export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, onLock, onUnlock, now, onDismissError, unlocking }) {
+export function VaultsScreen({ vaults, uses, onOrder, pluginsByVault, loading, error, onNew, onLock, onUnlock, now, onDismissError, unlocking }) {
+  const names = vaults.map(vaultName);
+  const sort = useReorder(names, onOrder || (() => {}));
+  const several = vaults.length > 1 && !!onOrder;
+  const rows = sort.names.map((n) => vaults[names.indexOf(n)]).filter(Boolean);
   return (
     <main class="page">
       <div class="page-head">
@@ -457,22 +462,42 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
           ) : null}
         </div>
       ) : null}
+      {several ? <p class="mut small">Drag to change the order. When several open vaults can serve a tool, the top one is used.</p> : null}
       {vaults.length > 0 ? (
-        <ul class="vlist" aria-label="Vaults">
-          {vaults.map((v) => {
+        <ul class="vlist" aria-label="Vaults" ref={sort.list}>
+          {rows.map((v, i) => {
             const name = vaultName(v);
             const open = vaultState(v) === "open";
             const soon = open && vaultStatusSoon(v, now);
             const plugs = asArray(pluginsByVault[name]);
             const busy = unlocking === name;
+            const used = usedNow(uses, name);
             return (
-              <li class="vrow" key={name}>
+              <li class={"vrow" + (sort.dragging === name ? " dragging" : "")} key={name}>
+                {several ? (
+                  <span class="vrow-move">
+                    <button type="button" class="vgrip" aria-label={"Move " + vaultLabel(v) + ": drag, or use the arrow keys"} title="Drag to change the order" {...sort.handle(name)}>
+                      <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                        {[3, 8, 13].map((y) => [2, 8].map((x) => <circle key={x + "," + y} cx={x} cy={y} r="1.4" />))}
+                      </svg>
+                    </button>
+                    <span class="vsteps">
+                      <button type="button" aria-label={"Move " + vaultLabel(v) + " up"} disabled={i === 0} onClick={(e) => sort.step(e, name, -1)}>
+                        ▲
+                      </button>
+                      <button type="button" aria-label={"Move " + vaultLabel(v) + " down"} disabled={i === rows.length - 1} onClick={(e) => sort.step(e, name, 1)}>
+                        ▼
+                      </button>
+                    </span>
+                  </span>
+                ) : null}
                 <VaultLock vault={v} size={34} now={now} waiting={busy} />
                 <a class="vrow-name" href={href("DVault", name)} aria-label={vaultLabel(v)}>
                   <span>{vaultLabel(v)}</span>
                   <small class="mono" style={{ color: toneColor(v, now) }}>
                     {!open ? "locked" : soon ? sidebarSoon(v, now) : openText(v, now)}
                   </small>
+                  {used ? <small class="mut">{used}</small> : null}
                 </a>
                 <span class="vrow-plugins">
                   {plugs.slice(0, 3).map((p) => (
@@ -505,6 +530,28 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
       ) : null}
     </main>
   );
+}
+
+/** usedNow says which tools use this vault although another open one could
+ * serve them too, or "". */
+export function usedNow(uses, name) {
+  const mine = asArray(uses).filter((u) => u.vault === name && asArray(u.over).length);
+  const tools = [...new Set(mine.map((u) => u.tool))];
+  return tools.length ? "used now by " + tools.join(", ") : "";
+}
+
+/** usedElsewhere says which vault above this one a plugin's tool uses now. */
+export function usedElsewhere(uses, name, plugin) {
+  const by = new Map();
+  for (const u of asArray(uses)) {
+    if (u.plugin !== plugin || !asArray(u.over).includes(name)) continue;
+    const key = u.tool + "\n" + u.vault;
+    by.set(key, [...(by.get(key) || []), ...(u.for ? [u.for] : [])]);
+  }
+  return [...by].map(([key, hosts]) => {
+    const [tool, vault] = key.split("\n");
+    return tool + (onWindows() ? " on this computer uses vault " : " on this Mac uses vault ") + vault + " now" + (hosts.length ? " for " + hosts.join(", ") : "") + ": it is above this one in All vaults.";
+  });
 }
 
 function vaultStatusSoon(v, now) {
@@ -581,6 +628,7 @@ export function UnlockCard({ vault, pending, onUnlock }) {
 export function PluginsScreen({
   vault,
   plugins,
+  uses,
   pluginViews,
   selected,
   view,
@@ -686,6 +734,11 @@ export function PluginsScreen({
                     </button>
                   </span>
                 </div>
+                {usedElsewhere(uses, name, pluginId(rec)).map((line) => (
+                  <p class="mut small" role="note" key={line}>
+                    {line}
+                  </p>
+                ))}
                 {updateCheck && updateCheck.error ? <ErrorBox text={updateCheck.error} onDismiss={onDismissCheck} /> : null}
                 {updating && updating.vault === name && updating.plugin === pluginId(rec) ? (
                   <InstallProgress progress={updating.progress} fallback="Getting the new version…" bar />

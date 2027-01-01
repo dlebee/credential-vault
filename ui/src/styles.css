@@ -346,6 +346,15 @@ main.page { padding: 14px 20px; gap: 10px; }
 .vlist { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; }
 .vrow { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
 .vrow + .vrow { border-top: 1px solid var(--line); }
+.vrow.dragging { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.vrow-move { display: flex; align-items: center; gap: 2px; margin-left: -4px; }
+.vrow-move button { border: 0; background: none; padding: 0; color: var(--ink-muted); cursor: pointer; border-radius: 4px; line-height: 1; }
+.vrow-move button:hover:not(:disabled) { color: var(--ink); }
+.vrow-move button:disabled { opacity: .3; cursor: default; }
+.vrow-move .vgrip { display: flex; padding: 6px 4px; cursor: grab; touch-action: none; }
+.vrow.dragging .vgrip { cursor: grabbing; }
+.vsteps { display: flex; flex-direction: column; }
+.vsteps button { width: 16px; height: 14px; font-size: 8px; }
 .vrow-name { display: flex; flex-direction: column; min-width: 140px; color: var(--ink); text-decoration: none; line-height: 16px; }
 .vrow-name span { font-weight: 500; }
 .vrow-name small { font-size: 11.5px; }
