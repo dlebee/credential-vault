@@ -155,11 +155,16 @@ func TestEngineFlow(t *testing.T) {
 	if v := click("wrangler-sign-out"); !strings.Contains(v, "wrangler is not signed in") || strings.Contains(v, `"level":"error"`) {
 		t.Fatalf("signed out: %s", v)
 	}
-	if got := call(); !strings.Contains(got, "wrangler in Terminal is switched off for vault prod") {
+	if got := call(); !strings.Contains(got, "wrangler in Terminal is switched off") {
 		t.Fatalf("signed out, through the vault: %s", got)
 	}
 	if _, err := os.Lstat(filepath.Join(home, ".zshrc")); err == nil {
 		t.Fatal("signing out left the switch on")
+	}
+	// On again, without a sign-in, and locked.
+	h.approve(1)
+	if v := toggle(true); strings.Contains(v, `"level":"error"`) {
+		t.Fatalf("switched on again: %s", v)
 	}
 	if err := h.eng.Lock("prod"); err != nil {
 		t.Fatal(err)
@@ -167,7 +172,6 @@ func TestEngineFlow(t *testing.T) {
 	if got := call(); !strings.Contains(got, `"errors":[{`) || !strings.Contains(got, "vault prod is locked") {
 		t.Fatalf("locked: %s", got)
 	}
-
 	if wrangler != nil {
 		if out, err := wrangler("deploy"); err == nil || !strings.Contains(out, "vault prod is locked") {
 			t.Fatalf("wrangler, locked: %v\n%s", err, out)
@@ -176,10 +180,6 @@ func TestEngineFlow(t *testing.T) {
 	h.approve(1)
 	if err := h.eng.Unlock(ctx, "prod", "unlock prod again", 0); err != nil {
 		t.Fatal(err)
-	}
-	h.approve(1)
-	if v := toggle(true); strings.Contains(v, `"level":"error"`) {
-		t.Fatalf("switched on again: %s", v)
 	}
 
 	// Removing the plugin takes the switch with it.
@@ -194,9 +194,9 @@ func TestEngineFlow(t *testing.T) {
 	}
 }
 
-// Moving the switch to another open vault ends the first vault's placeholder
-// at once, without its tab being opened.
-func TestMovingTheSwitchEndsTheOtherVault(t *testing.T) {
+// Every vault that is on takes the same placeholder. One that is switched off
+// takes it no longer, also at its own channel, and the others go on.
+func TestOffVaultTakesNoPlaceholder(t *testing.T) {
 	requireWasip1(t)
 	t.Setenv("HOME", t.TempDir())
 	h := newEngineHarness(t)
@@ -206,7 +206,7 @@ func TestMovingTheSwitchEndsTheOtherVault(t *testing.T) {
 		t.Fatal(err)
 	}
 	// on switches it on for a new vault and returns a call with what a
-	// terminal gets.
+	// terminal gets from that vault's channel.
 	on := func(vault string) func() string {
 		t.Helper()
 		h.approve(1)
@@ -241,8 +241,12 @@ func TestMovingTheSwitchEndsTheOtherVault(t *testing.T) {
 		if found == nil {
 			t.Fatalf("env.sh:\n%s", raw)
 		}
+		port, err := os.ReadFile(filepath.Join(h.root, "channels", vault, "wrangler", "api", "port"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		return func() string {
-			req, _ := http.NewRequest(http.MethodGet, found[1]+"/accounts", nil)
+			req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strings.TrimSpace(string(port))+"/client/v4/accounts", nil)
 			req.Header.Set("Authorization", "Bearer "+found[2])
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -259,9 +263,18 @@ func TestMovingTheSwitchEndsTheOtherVault(t *testing.T) {
 		t.Fatalf("prod, switched on: %s", got)
 	}
 	dev := on("dev")
-	waitUntil(t, func() bool { return strings.Contains(prod(), off) })
+	if got := prod(); strings.Contains(got, off) {
+		t.Fatalf("prod, after dev was switched on: %s", got)
+	}
+	no := false
+	if _, err := h.eng.PluginEvent(ctx, "prod", "wrangler", protocol.UIParams{Kind: protocol.UIToggle, ID: "wrangler-terminal", On: &no}); err != nil {
+		t.Fatal(err)
+	}
+	if got := prod(); !strings.Contains(got, off) {
+		t.Fatalf("prod, switched off: %s", got)
+	}
 	if got := dev(); strings.Contains(got, off) {
-		t.Fatalf("dev, switched on: %s", got)
+		t.Fatalf("dev, after prod was switched off: %s", got)
 	}
 }
 

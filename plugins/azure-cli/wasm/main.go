@@ -32,6 +32,7 @@ const (
 	varWritten = "written" // what the exports hold, to write only changes
 	varMac     = "mac"     // the "az in Terminal" switch: on, off, or unknown
 	varMacFile = "macFile" // the file the switch edits
+	varMacOwn  = "macOwn"  // set when each vault has its own switch
 )
 
 var nextID atomic.Int64
@@ -289,11 +290,16 @@ func macHookup(op string) error {
 		return fmt.Errorf("az in Terminal: %w", err)
 	}
 	var st struct {
-		State string `json:"state"`
-		File  string `json:"file"`
+		State    string `json:"state"`
+		File     string `json:"file"`
+		PerVault bool   `json:"perVault"` // not from an app before 0.19
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return err
+	}
+	pdk.SetVar(varMacOwn, nil)
+	if st.PerVault {
+		pdk.SetVar(varMacOwn, []byte("1"))
 	}
 	pdk.SetVar(varMac, []byte(st.State))
 	pdk.SetVar(varMacFile, []byte(st.File))
@@ -324,8 +330,8 @@ func hostRequest(method string, params any) (json.RawMessage, error) {
 	return resp.Result, nil
 }
 
-// macSection is the switch for az on the Mac. It is one switch for the
-// whole Mac, shown in every vault with this plugin.
+// macSection is the switch for az on the Mac. Each vault has its own. An
+// earlier app has one for the whole Mac, shown in every vault with this plugin.
 func macSection() []any {
 	state := string(pdk.GetVar(varMac))
 	if state == "" || len(pdk.GetVar(varAZ)) == 0 {
@@ -335,6 +341,9 @@ func macSection() []any {
 	hint := "Off: az in Terminal uses your own az login. On adds one line to " + string(pdk.GetVar(varMacFile)) + ", for new Terminal windows."
 	if state == "on" {
 		hint = "For the whole Mac. While " + vault + " is the one open vault with Azure CLI, az uses its sign-in; with none open, your own az login. The token stays in the vault. With two open, name one: CV_VAULT=" + vault + " az …"
+		if len(pdk.GetVar(varMacOwn)) > 0 {
+			hint = "While " + vault + " is open, az uses its sign-in; with no such vault open, your own az login. The token stays in the vault. With several open, the top one in All vaults is used. To name one: CV_VAULT=" + vault + " az …"
+		}
 	}
 	return []any{map[string]any{"section": map[string]any{
 		"title": "On this Mac",

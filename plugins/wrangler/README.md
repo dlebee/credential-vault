@@ -27,19 +27,23 @@ The plugin reaches `api.cloudflare.com` and `dash.cloudflare.com`, nothing else.
 
 | Variable | Holds |
 |---|---|
-| `CLOUDFLARE_API_BASE_URL` | the vault's `api` channel, `http://127.0.0.1:<port>/client/v4` |
+| `CLOUDFLARE_API_BASE_URL` | the app's address, `http://127.0.0.1:<port>/client/v4` |
 | `CLOUDFLARE_API_TOKEN` | a placeholder, `cv-vault-…` |
 
-They reach every wrangler: `npx wrangler`, `npm run deploy`, a global one. An address names one vault, so the switch is on for one vault at a time.
+They reach every wrangler: `npx wrangler`, `npm run deploy`, a global one.
+
+Each vault has its own switch, and off in one changes nothing in another. The address is the app's (`core/engine/wranglerhookup.go`). It passes each request on to the `api` channel of one vault: the top one in **All vaults** that is open and on. So a terminal that is already open follows when that vault locks or the order changes. The app reads and adds nothing on the way; the vault decides.
 
 - macOS: a marked line in `~/.zshrc` reads `<root>/wrangler/env.sh` (0600). A terminal that already has a Cloudflare token or key of your own keeps it. If you set a token later in a terminal that has the vault's address (`export`, direnv, or in front of one command), wrangler sends it to that address too: unset `CLOUDFLARE_API_BASE_URL` there first.
 - Windows: the two are your own environment variables. If you already have a `CLOUDFLARE_API_TOKEN` there, the switch refuses.
 
-Off, signing out, removing the plugin or removing the vault takes them out again (`core/engine/wranglerhookup.go`).
+Signing out, removing the plugin and removing the vault switch this vault off. Off in the last vault takes the two settings out again.
 
 The placeholder works only while the switch is on for this vault. The plugin tells the daemon so (`macSwitch`) at each unlock, whenever the tab is read and at each change; until then the daemon takes no placeholder. A request waits up to 10 seconds for the word, which covers the moment after an unlock. The state is kept next to the control socket (`cli/switch.go`), in memory, so a daemon that is started again while the vault is open knows it, and a lock forgets it.
 
-Each time the switch goes on there is a new placeholder, and a sign-out ends the current one, so a copy of an earlier one never works again. While the switch stays on the placeholder stays the same, over locks and app restarts: open terminals go on working. After switching off and on, or signing out and in, open a new terminal. If the switch is on and the vault has no placeholder left (a sign-out whose switching off failed, or the plugin's data in the vault was cleared), a new terminal gets the same settings and does not help: the answer then says to switch off and on again in the tab, which makes a new placeholder. When the switch moves to another vault, the first vault stops taking its placeholder when its tab is next read, or at its next unlock.
+The app makes the placeholder when the first vault is switched on, and gives the same one to each vault that is on. It stays the same over locks and app restarts, so open terminals go on working, and it ends with the last vault. A vault forgets it when it is switched off or signed out, and then refuses it: a copy of an earlier one never works again. After switching the last vault off and on, open a new terminal. If the switch is on and the vault has no placeholder left (the plugin's data in the vault was cleared), the next look at its tab gives it again.
+
+An app before 0.19 (Windows: 0.6) has one switch, on for one vault at a time, and the settings name that vault's channel. After the app's update the switch stays on for that vault; the tab of an older plugin asks you to update the plugin before you switch another one on. This plugin works with both: with an older app each vault makes its own placeholder (`macSetup`), and switching on moves the one switch here.
 
 What the proxy (`cli/apiproxy.go`) does with a request:
 
@@ -49,7 +53,7 @@ What the proxy (`cli/apiproxy.go`) does with a request:
 | `/user/tokens/verify` with the placeholder | answered here: wrangler asks it about any token, and Cloudflare knows only API tokens there |
 | with another token | sent on unchanged: uploads of files use a short-lived token of their own |
 | with no token, an old placeholder, or outside `/client/v4/` | refused |
-| with a placeholder while the switch is off or on for another vault | 403 that says so, before the token is read |
+| with a placeholder while the switch is off for this vault | 403 that says so, before the token is read |
 | with a method wrangler does not use (`TRACE`, `CONNECT`, `OPTIONS`, ...) | 405 before the token is read; `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` go on |
 | signed out, or the vault is locked | an error that names the vault, in the form wrangler shows |
 
@@ -59,7 +63,7 @@ An answer that holds the vault's token does not reach the computer: in any heade
 
 Limits:
 
-- A vault that was not opened since the app started has no address yet, so wrangler only says that the fetch failed. Unlock the vault.
+- Before the first unlock after the app started, wrangler only says that the fetch failed. Unlock a vault.
 - The variables win over a `CLOUDFLARE_API_TOKEN` in a project's `.env`. Other programs that read `CLOUDFLARE_API_TOKEN` (Terraform) get the placeholder, which Cloudflare refuses.
 - `wrangler r2 sql query` sends the token to another host, so it fails with the placeholder.
 - `wrangler login` and `wrangler logout` are not used while the switch is on, and `wrangler whoami` says "User API Token".
@@ -76,8 +80,9 @@ Newline-delimited JSON-RPC 2.0 on `CV_CONTROL_SOCKET`.
 | `signIn` | status with the code; a `signInDone` notification follows when it ends |
 | `cancel` | status |
 | `signOut` | status |
-| `macSetup` | `{token}`, a new placeholder; the earlier one ends |
-| `macSwitch` | params `{on}`: whether the switch is on for this vault |
+| `macSetup` | `{token}`, a new placeholder; the earlier one ends. For an app before 0.19 |
+| `macHeld` | `{token}`, the placeholder the vault has, or empty |
+| `macSwitch` | params `{on, token}`: whether the switch is on for this vault, and the app's placeholder. Off ends the one the vault has |
 | `uninstall` | `{signedOut}` |
 
 ## Tests

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -394,10 +395,12 @@ func (d *daemon) get(ctx context.Context, tok, path string, into any) error {
 }
 
 // The placeholder is what wrangler gets instead of a token, so only a program
-// that can read the person's settings can use the channel's sign-in. Each time
-// the person switches wrangler in Terminal on there is a new one, and a
-// sign-out ends it: a copy of an earlier one is worth nothing. As long as the
-// switch stays on it is kept, so open terminals go on working after a lock.
+// that can read the person's settings can use the channel's sign-in. The app
+// makes it when the first vault is switched on, and gives it to each vault that
+// is on (takePlaceholder); an app before 0.19 has the vault make one each time
+// (newPlaceholder). Switching off and signing out end it here: a copy of an
+// earlier one is worth nothing. As long as the switch stays on it is kept, so
+// open terminals go on working after a lock.
 
 func (d *daemon) placeholderFile() string { return filepath.Join(d.dataDir, "placeholder") }
 
@@ -414,6 +417,25 @@ func (d *daemon) newPlaceholder() (string, error) {
 	}
 	d.hold = hold
 	return hold, nil
+}
+
+var placeholderForm = regexp.MustCompile(`^` + placeholderMark + `[0-9a-f]{64}$`)
+
+// takePlaceholder takes the one the app gives.
+func (d *daemon) takePlaceholder(hold string) error {
+	if !placeholderForm.MatchString(hold) {
+		return errors.New("a placeholder in another form")
+	}
+	if now, err := d.placeholder(); err == nil && now == hold {
+		return nil
+	}
+	d.holdMu.Lock()
+	defer d.holdMu.Unlock()
+	if err := writeFile(d.placeholderFile(), []byte(hold)); err != nil {
+		return errDisk
+	}
+	d.hold = hold
+	return nil
 }
 
 // placeholder is the one that works now, or "" when there is none.

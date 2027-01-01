@@ -41,14 +41,15 @@ The tools table shows `az` as installed and `kubelogin` as optional. **Add** cal
 
 ## az on the Mac
 
-**Use this sign-in for az in Terminal** (tab, one switch for the whole Mac, off by default) makes the `az` installed on the Mac use an open vault's sign-in. The token stays in the vault.
+**Use this sign-in for az in Terminal** (tab, each vault has its own switch, off by default) makes the `az` installed on the Mac use this vault's sign-in while the vault is open. The token stays in the vault.
 
 What runs where:
 
-- The app puts `<root>/bin/az`, a link to its helper `cv`, first on PATH with a marked block in `~/.zshrc` (`core/engine/azhookup.go`). Switching on asks for approval; switching off puts the file back as it was. It covers new Terminal windows and programs that read `~/.zshrc`, such as Claude Code.
-- Switched in one vault's tab, every open vault follows without its tab being opened (`core/engine/azserve.go`). Off does not wait on the other vaults' plugins: the app empties their exports and stops serving their `az` channels itself, and while the switch is off it writes whatever the plugin exports as an empty file. The plugins are told right after, so their daemons stop too.
-- That the switch is on is a record of the app's own, `<root>/az-terminal.json`, written after the approval and checked with the state key (`core/engine/azrecord.go`). The block in `~/.zshrc` alone switches nothing on: a block without the record is taken out, and the switch reads as off until you switch it on. With the record, a block or link that went missing is put back.
-- `cv`, started as `az`, picks the vault and then runs the Mac's own `az` (`cmd/cv/az.go`). No open vault with Azure CLI: your own az login. Two open: it names them, choose with `CV_VAULT=<name> az …`. An `AZURE_CONFIG_DIR` you set yourself wins, unless `CV_VAULT` is set too.
+- The app puts `<root>/bin/az`, a link to its helper `cv`, first on PATH with a marked block in `~/.zshrc` (`core/engine/azhookup.go`). It goes in with the first vault that is switched on and out with the last, and the file is then as it was. Switching on asks for approval, for that vault only; switching off asks nothing. It covers new Terminal windows and programs that read `~/.zshrc`, such as Claude Code.
+- Off in one vault changes nothing in another. Off does not wait for the plugin: the app empties the vault's exports and stops serving its `az` channel itself (`core/engine/azserve.go`), and while the switch is off it writes whatever the plugin exports as an empty file. The plugin is told right after, so its daemon stops too.
+- That the switch is on is a record of the app's own, `<root>/switches/azure-cli/<vault>.json`, written after the approval and checked with the state key (`core/engine/switches.go`). The block in `~/.zshrc` alone switches nothing on: a block without a record is taken out. With a record, a block or link that went missing is put back.
+- An app before 0.19 (Windows: 0.6) has one switch for the whole Mac. When it was on, every vault with Azure CLI is on after the app's update; new vaults start off. This plugin works with both, and its tab says which it is.
+- `cv`, started as `az`, picks the vault and then runs the Mac's own `az` (`cmd/cv/az.go`). No open vault that is on: your own az login. Several: the top one in **All vaults**, or the one you name with `CV_VAULT=<name> az …`. An `AZURE_CONFIG_DIR` you set yourself wins, unless `CV_VAULT` is set too.
 - The `az` channel is az's HTTPS proxy (`cli/macproxy.go`). It ends TLS inside the vault with a certificate authority made and kept there; only that az process trusts it.
 
 Exports, per vault under `az/<vault>/`, empty while the switch is off:
@@ -60,7 +61,7 @@ Exports, per vault under `az/<vault>/`, empty while the switch is off:
 | `ca.pem` | the vault's certificate (public part) |
 | `proxy` | the channel's address |
 
-az writes in its folder, so the wrapper keeps a copy per vault in `<root>/az-mac/<vault>`, with your own `~/.azure/config` (defaults, output format) copied in. The copy goes when Azure CLI is removed from that vault or the vault is destroyed; with the last vault the switch goes off too. `~/.azure` is only read; extensions are shared through `AZURE_EXTENSION_DIR`.
+az writes in its folder, so the wrapper keeps a copy per vault in `<root>/az-mac/<vault>`, with your own `~/.azure/config` (defaults, output format) copied in. The copy goes when Azure CLI is removed from that vault or the vault is destroyed, and so does its switch. `~/.azure` is only read; extensions are shared through `AZURE_EXTENSION_DIR`.
 
 The wrapper checks these files before az sees them (`cmd/cv/az.go`), and refuses with a sentence naming the file otherwise:
 

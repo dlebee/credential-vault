@@ -20,10 +20,9 @@ import (
 	"github.com/dlebee/credential-vault/spec/protocol"
 )
 
-// A terminal's settings go on working for as long as the switch stays on
-// for their vault: over locks and over the app starting again. Once it is
-// off, or on for another vault, they are worth nothing, also after it is on
-// again.
+// A terminal's settings go on working for as long as a vault's switch stays
+// on: over locks, over the app starting again, and from one vault to the next.
+// Once no switch is on they are worth nothing, also after one is on again.
 func TestEngineSwitch(t *testing.T) {
 	requireWasip1(t)
 	home := t.TempDir()
@@ -81,7 +80,7 @@ func TestEngineSwitch(t *testing.T) {
 			t.Fatalf("%s: %s", when, b)
 		}
 	}
-	const works, off, old = inetfake.CloudflareAccountID, "wrangler in Terminal is switched off for vault dev", "this terminal has an old address"
+	const works, off, old = inetfake.CloudflareAccountID, "wrangler in Terminal is switched off", "this terminal has an old address"
 
 	h.approve(1)
 	must(h.eng.Setup(ctx))
@@ -131,13 +130,21 @@ func TestEngineSwitch(t *testing.T) {
 	expect("on again", second, works)
 	expect("the earlier settings", first, old)
 
-	// The switch moves to prod while dev is locked.
-	must(h.eng.Lock("dev"))
+	// prod has a switch of its own. It is not signed in, and with dev open
+	// by name comes after it.
 	unlock("prod")
 	toggle("prod", true)
-	unlock("dev")
-	expect("on for another vault", second, off)
-	toggle("dev", true)
-	expect("back again", open(), works)
-	expect("the settings from before the move", second, old)
+	if open() != second {
+		t.Fatal("another vault's switch changed the settings")
+	}
+	expect("on in both", second, works)
+	must(h.eng.SetVaultOrder(ctx, []string{"prod", "dev"}))
+	expect("prod first", second, "not signed in to Cloudflare in vault prod")
+	must(h.eng.Lock("prod"))
+	expect("prod locked", second, works)
+	unlock("prod")
+	toggle("prod", false)
+	expect("prod off", second, works)
+	toggle("dev", false)
+	expect("off in both", second, off)
 }
