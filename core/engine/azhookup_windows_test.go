@@ -51,21 +51,23 @@ func TestAZHookupOnWindows(t *testing.T) {
 	if r := appr.reqs[len(appr.reqs)-1].Reason; !strings.Contains(r, "az on this PC") || !strings.Contains(r, "system PATH") {
 		t.Fatalf("reason %q", r)
 	}
-	made := filepath.Join(home, "AppData", "Local", "Credential Vault", "az", "dev")
-	if err := os.MkdirAll(made, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	other := filepath.Join(home, "AppData", "Local", "Credential Vault", "window")
-	if err := os.MkdirAll(other, 0o700); err != nil {
-		t.Fatal(err)
+	app := filepath.Join(home, "AppData", "Local", "Credential Vault")
+	made := filepath.Join(app, "az", "dev")
+	others := []string{filepath.Join(app, "az", "prod"), filepath.Join(app, "window")}
+	for _, dir := range append([]string{made}, others...) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := call("off"); !strings.Contains(got, `"state":"off"`) || asPerson == 0 {
 		t.Fatalf("off: %s", got)
 	}
-	if _, err := os.Stat(filepath.Dir(made)); err == nil {
-		t.Fatal("az's folder is still there")
+	if _, err := os.Stat(made); err == nil {
+		t.Fatal("az's folder for the vault is still there")
 	}
-	if _, err := os.Stat(other); err != nil {
-		t.Fatal("off removed more than az's folder")
+	for _, dir := range others {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("off in dev removed %s", dir)
+		}
 	}
 }
