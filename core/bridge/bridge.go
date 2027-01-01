@@ -491,6 +491,8 @@ func (b *Bridge) pushEngine(ev engine.Event) {
 			"until": timeString(ev.Until),
 			"time":  timeString(ev.Time),
 		}})
+	case engine.EventList:
+		b.send(Event{Event: "vault.changed", Data: map[string]any{"vault": "", "state": "listed"}})
 	case engine.EventInstall:
 		b.send(Event{Event: "install.progress", Data: map[string]any{
 			"vault":  ev.Vault,

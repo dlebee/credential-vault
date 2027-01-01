@@ -31,10 +31,16 @@ const kubeMarker = "# cv-shared:"
 
 // kubeShared reports whether a vault's file belongs in the shared one. A
 // file without the marker does.
-func kubeShared(body []byte) bool {
+func kubeShared(body []byte) bool { return kubeMark(body) == "open" }
+
+// kubeMark is what a vault's file says: open, locked or off.
+func kubeMark(body []byte) string {
 	first, _, _ := bytes.Cut(body, []byte("\n"))
 	state, ok := strings.CutPrefix(strings.TrimSpace(string(first)), kubeMarker)
-	return !ok || strings.TrimSpace(state) == "open"
+	if !ok {
+		return "open"
+	}
+	return strings.TrimSpace(state)
 }
 
 // kubeMerger rebuilds the shared kubeconfig from the vaults' files, and
@@ -50,24 +56,29 @@ func (e *Engine) kubeMerger(vault, plugin string) exports.MergerFunc {
 	}
 }
 
-// renderSharedKube writes the shared kubeconfig: the vaults by name, each
-// with its entries in the order of its file. The current context is that of
-// the first vault that sets one.
+// renderSharedKube writes the shared kubeconfig: the vaults by name, without
+// those that are locked or that the person left out.
 func (e *Engine) renderSharedKube(plugin string, files map[string][]byte) []byte {
 	vaults := make([]string, 0, len(files))
 	for v := range files {
-		vaults = append(vaults, v)
+		if kubeShared(files[v]) {
+			vaults = append(vaults, v)
+		}
 	}
 	slices.Sort(vaults)
+	return e.renderKube(plugin, vaults, files)
+}
+
+// renderKube writes one kubeconfig with what the vaults' own files have, each
+// with its entries in the order of its file. The current context is that of
+// the first vault that sets one.
+func (e *Engine) renderKube(plugin string, vaults []string, files map[string][]byte) []byte {
 	var clusters, contexts, users strings.Builder
 	current := ""
 	for _, v := range vaults {
-		if !kubeShared(files[v]) {
-			continue // locked, or its switch is off
-		}
 		root, err := e.checkKubeconfig(v, plugin, files[v])
 		if err != nil {
-			e.appendLog(LogLine{Vault: v, Plugin: plugin, Level: "error", Message: "left out of the shared kubeconfig: " + err.Error()})
+			e.appendLog(LogLine{Vault: v, Plugin: plugin, Level: "error", Message: "left out of the kubeconfig: " + err.Error()})
 			continue
 		}
 		renderKubeList(&clusters, root, "clusters", "cluster", kubeClusterKeys)

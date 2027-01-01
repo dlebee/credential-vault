@@ -27,3 +27,7 @@ func (e *Engine) wranglerOff(ctx context.Context, _ string) error {
 	}
 	return e.wranglerEnv(ctx, "", "")
 }
+
+// wranglerSetHold is not known here: the service does not read the person's
+// environment.
+func (e *Engine) wranglerSetHold() string { return "" }

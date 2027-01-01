@@ -440,6 +440,7 @@ type fakeHost struct {
 	jobStatus   map[string]any
 	dropped     []string
 	mac         string // the macHookup state: on or off
+	before      bool   // the app is from before each vault had its own switch
 	dropPrompts int
 }
 
@@ -522,8 +523,12 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			if state == "" {
 				state = "off"
 			}
+			answer := map[string]any{"state": state, "file": "~/.kube/config", "original": "~/.kube/config.credential-vault-original"}
+			if !h.before {
+				answer["perVault"] = true
+			}
 			h.mu.Unlock()
-			resp, err := protocol.NewResult(got.ID, map[string]string{"state": state, "file": "~/.kube/config", "original": "~/.kube/config.credential-vault-original"})
+			resp, err := protocol.NewResult(got.ID, answer)
 			if err != nil {
 				return nil, err
 			}
@@ -929,25 +934,38 @@ func TestPluginWasmAddErrorSurvivesRefresh(t *testing.T) {
 }
 
 // The "kubectl on this Mac" switch reads the app's hookup on open and
-// asks the app to turn it on and off; the plugin never touches the file.
+// asks the app to turn it on and off; the plugin never touches the file. It is
+// this vault's own, or the whole Mac's in an app before 0.19.
 func TestPluginWasmKubectlOnMacSwitch(t *testing.T) {
 	requireWasip1(t)
 	wasm := buildPluginWasm(t)
-	h := newFakeHost()
-	p := loadPlugin(t, wasm, h.handle)
-	startPlugin(t, p)
-	view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
-	if !strings.Contains(view, `"id":"kube-on-mac"`) || !strings.Contains(view, "Off: kubectl uses your own ~/.kube/config.") {
-		t.Fatalf("no off switch: %s", view)
-	}
-	on, off := true, false
-	view = string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &on}))
-	if h.mac != "on" || !strings.Contains(view, "~/.kube/config.credential-vault-original") {
-		t.Fatalf("on: mac=%q %s", h.mac, view)
-	}
-	uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &off})
-	if h.mac != "off" {
-		t.Fatalf("off: mac=%q", h.mac)
+	for _, tc := range []struct {
+		name    string
+		before  bool
+		off, on string
+	}{
+		{"now", false, "Off: plain kubectl does not see prod's clusters.", "On: plain kubectl sees prod's clusters while prod is open"},
+		{"an earlier app", true, "Off: kubectl uses your own ~/.kube/config.", "On: ~/.kube/config is the shared kubeconfig"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost()
+			h.before = tc.before
+			p := loadPlugin(t, wasm, h.handle)
+			startPlugin(t, p)
+			view := string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIOpen}))
+			if !strings.Contains(view, `"id":"kube-on-mac"`) || !strings.Contains(view, tc.off) {
+				t.Fatalf("no off switch: %s", view)
+			}
+			on, off := true, false
+			view = string(uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &on}))
+			if h.mac != "on" || !strings.Contains(view, tc.on) || !strings.Contains(view, "~/.kube/config.credential-vault-original") {
+				t.Fatalf("on: mac=%q %s", h.mac, view)
+			}
+			uiCall(t, p, protocol.UIParams{Kind: protocol.UIToggle, ID: "kube-on-mac", On: &off})
+			if h.mac != "off" {
+				t.Fatalf("off: mac=%q", h.mac)
+			}
+		})
 	}
 }
 

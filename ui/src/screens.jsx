@@ -29,6 +29,7 @@ import { FINGERPRINT_ERROR, keepOpenLabel, normalizeDuration, withStoredOption }
 import { href } from "./routes.js";
 import { onWindows } from "./shell.js";
 import { Lock, toneColor, VaultLock } from "./lock.jsx";
+import { useReorder } from "./reorder.js";
 import {
   CopyButton,
   CatalogIcon,
@@ -433,7 +434,11 @@ export function SetupScreen({ step, pending, options, error, onStart, onChoose, 
 /** VaultsScreen is a launcher: every vault in one compact list. Unlocking
  * a vault opens it; to work in another vault, come back here or pick it in
  * the sidebar. */
-export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, onLock, onUnlock, now, onDismissError, unlocking }) {
+export function VaultsScreen({ vaults, uses, onOrder, pluginsByVault, loading, error, onNew, onLock, onUnlock, now, onDismissError, unlocking }) {
+  const names = vaults.map(vaultName);
+  const sort = useReorder(names, onOrder || (() => {}));
+  const several = vaults.length > 1 && !!onOrder;
+  const rows = sort.names.map((n) => vaults[names.indexOf(n)]).filter(Boolean);
   return (
     <main class="page">
       <div class="page-head">
@@ -457,22 +462,42 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
           ) : null}
         </div>
       ) : null}
+      {several ? <p class="mut small">Drag to change the order. When several open vaults can serve a tool, the top one is used.</p> : null}
       {vaults.length > 0 ? (
-        <ul class="vlist" aria-label="Vaults">
-          {vaults.map((v) => {
+        <ul class="vlist" aria-label="Vaults" ref={sort.list}>
+          {rows.map((v, i) => {
             const name = vaultName(v);
             const open = vaultState(v) === "open";
             const soon = open && vaultStatusSoon(v, now);
             const plugs = asArray(pluginsByVault[name]);
             const busy = unlocking === name;
+            const used = usedNow(uses, name);
             return (
-              <li class="vrow" key={name}>
+              <li class={"vrow" + (sort.dragging === name ? " dragging" : "")} key={name}>
+                {several ? (
+                  <span class="vrow-move">
+                    <button type="button" class="vgrip" aria-label={"Move " + vaultLabel(v) + ": drag, or use the arrow keys"} title="Drag to change the order" {...sort.handle(name)}>
+                      <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                        {[3, 8, 13].map((y) => [2, 8].map((x) => <circle key={x + "," + y} cx={x} cy={y} r="1.4" />))}
+                      </svg>
+                    </button>
+                    <span class="vsteps">
+                      <button type="button" aria-label={"Move " + vaultLabel(v) + " up"} disabled={i === 0} onClick={(e) => sort.step(e, name, -1)}>
+                        ▲
+                      </button>
+                      <button type="button" aria-label={"Move " + vaultLabel(v) + " down"} disabled={i === rows.length - 1} onClick={(e) => sort.step(e, name, 1)}>
+                        ▼
+                      </button>
+                    </span>
+                  </span>
+                ) : null}
                 <VaultLock vault={v} size={34} now={now} waiting={busy} />
                 <a class="vrow-name" href={href("DVault", name)} aria-label={vaultLabel(v)}>
                   <span>{vaultLabel(v)}</span>
                   <small class="mono" style={{ color: toneColor(v, now) }}>
                     {!open ? "locked" : soon ? sidebarSoon(v, now) : openText(v, now)}
                   </small>
+                  {used ? <small class="mut">{used}</small> : null}
                 </a>
                 <span class="vrow-plugins">
                   {plugs.slice(0, 3).map((p) => (
@@ -505,6 +530,28 @@ export function VaultsScreen({ vaults, pluginsByVault, loading, error, onNew, on
       ) : null}
     </main>
   );
+}
+
+/** usedNow says which tools use this vault although another open one could
+ * serve them too, or "". */
+export function usedNow(uses, name) {
+  const mine = asArray(uses).filter((u) => u.vault === name && asArray(u.over).length);
+  const tools = [...new Set(mine.map((u) => u.tool))];
+  return tools.length ? "used now by " + tools.join(", ") : "";
+}
+
+/** usedElsewhere says which vault above this one a plugin's tool uses now. */
+export function usedElsewhere(uses, name, plugin) {
+  const by = new Map();
+  for (const u of asArray(uses)) {
+    if (u.plugin !== plugin || !asArray(u.over).includes(name)) continue;
+    const key = u.tool + "\n" + u.vault;
+    by.set(key, [...(by.get(key) || []), ...(u.for ? [u.for] : [])]);
+  }
+  return [...by].map(([key, hosts]) => {
+    const [tool, vault] = key.split("\n");
+    return tool + (onWindows() ? " on this computer uses vault " : " on this Mac uses vault ") + vault + " now" + (hosts.length ? " for " + hosts.join(", ") : "") + ": it is above this one in All vaults.";
+  });
 }
 
 function vaultStatusSoon(v, now) {
@@ -581,6 +628,7 @@ export function UnlockCard({ vault, pending, onUnlock }) {
 export function PluginsScreen({
   vault,
   plugins,
+  uses,
   pluginViews,
   selected,
   view,
@@ -686,6 +734,11 @@ export function PluginsScreen({
                     </button>
                   </span>
                 </div>
+                {usedElsewhere(uses, name, pluginId(rec)).map((line) => (
+                  <p class="mut small" role="note" key={line}>
+                    {line}
+                  </p>
+                ))}
                 {updateCheck && updateCheck.error ? <ErrorBox text={updateCheck.error} onDismiss={onDismissCheck} /> : null}
                 {updating && updating.vault === name && updating.plugin === pluginId(rec) ? (
                   <InstallProgress progress={updating.progress} fallback="Getting the new version…" bar />
@@ -1893,7 +1946,7 @@ function BuddyPreview({ now, keepOpenAdds, slim }) {
         <div class="mut small">
           <p>Floats above other apps where you put it, and comes back there. The arrow on top opens Credential Vault. When the buddy is not showing, <b>Show vault buddy</b> in the menu of the menu bar or tray icon brings it back.</p>
           <p>
-            Each vault is a lock that empties with the time left. Press it to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. Unlock and Keep open ask for your approval.
+            Each vault is a lock that empties with the time left. Press it to <b>Lock</b> or <b>Unlock</b>; the key locks every vault. With more than three vaults it shows the open ones; press the number under them to see all. Unlock and Keep open ask for your approval.
           </p>
           <p>
             Before a vault locks, a bubble pops out beside the buddy with <b>{keepOpenLabel(keepOpenAdds)}</b>; its × lets it lock.
@@ -1969,7 +2022,7 @@ const IconOpen = () => (
 /** BuddyDial is one vault: its name above, and its lock, which empties with
  * the time left. A press unlocks or locks it. Locking soon adds a small Keep
  * open button at its side. */
-function BuddyDial({ v, now, soon, slim, working, asking, onLock, onUnlock, onKeep, onOpen }) {
+function BuddyDial({ v, now, soon, slim, small, working, asking, onLock, onUnlock, onKeep, onOpen }) {
   const name = vaultName(v);
   const open = vaultState(v) === "open";
   const state = !open ? "locked" : soon ? "soon" : "open";
@@ -1978,7 +2031,7 @@ function BuddyDial({ v, now, soon, slim, working, asking, onLock, onUnlock, onKe
   const busy = working === name;
   // One lock for every state, under the button, so it can move from one to
   // the next.
-  const lock = <VaultLock vault={v} now={now} size={slim ? 32 : 40} waiting={asking || (busy && !open)} busy={busy && open} />;
+  const lock = <VaultLock vault={v} now={now} size={small ? 26 : slim ? 32 : 40} waiting={asking || (busy && !open)} busy={busy && open} />;
   return (
     <div class={"dial " + state} title={vaultLabel(v) + " · " + status}>
       <div class="dial-face">
@@ -2001,9 +2054,11 @@ function BuddyDial({ v, now, soon, slim, working, asking, onLock, onUnlock, onKe
       <span class="dial-name" title="Double-click to open the app" onDblClick={() => onOpen && onOpen()}>
         {vaultLabel(v)}
       </span>
-      <span class="dial-time mono" style={{ color: toneColor(v, now) }}>
-        {asking ? "asking" : busy ? (slim ? "wait" : "waiting") : open ? left : "locked"}
-      </span>
+      {small && !asking && !busy && !open ? null : (
+        <span class="dial-time mono" style={{ color: toneColor(v, now) }}>
+          {asking ? "asking" : busy ? (slim ? "wait" : "waiting") : open ? left : "locked"}
+        </span>
+      )}
       <span class="sr-only">{status}</span>
     </div>
   );
@@ -2057,6 +2112,16 @@ function AskBubble({ approval, side }) {
   );
 }
 
+// BUDDY_ALL is how many vaults the pill shows in full. With more it shows the
+// open ones and a count, and the count opens the grid with every vault.
+const BUDDY_ALL = 3;
+
+const IconFold = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4 9h5V4M20 15h-5v5M9 9 3 3M15 15l6 6" />
+  </svg>
+);
+
 export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockAll, onUnlock, onKeep, reminder, preview, onDismissReminder, onOpen, keepOpenAdds, onDragStart, cardRef, working, side, bubbleHidden, onDismissBubble, note, onDismissNote, approval, slim }) {
   const anyOpen = vaults.some((v) => vaultState(v) === "open");
   const soonOf = (v) => {
@@ -2075,6 +2140,19 @@ export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockA
   const ask = approval && (approval.vault || approval.app) ? approval : null;
   const showBubble = !ask && bubble;
   const showNote = !ask && !bubble && note;
+  const many = vaults.length > BUDDY_ALL;
+  const [all, setAll] = useState(false);
+  const wide = many && all;
+  // The grid folds once a vault opens: that is what it was opened for.
+  const openNames = vaults.filter((v) => vaultState(v) === "open").map(vaultName);
+  const wasOpen = useRef(openNames);
+  useEffect(() => {
+    if (openNames.some((n) => !wasOpen.current.includes(n))) setAll(false);
+    wasOpen.current = openNames;
+  }, [openNames.join("\n")]);
+  // A locked vault stays in the pill while it is being unlocked.
+  const dials = many && !wide ? vaults.filter((v) => vaultState(v) === "open" || working === vaultName(v) || (ask && ask.vault === vaultName(v))) : vaults;
+  const rest = vaults.length - dials.length;
   return (
     <div class={"buddy-wrap" + (slim ? " slim" : "") + (ask || bubble || showNote ? " has-bubble" : "") + (side === "left" ? " side-left" : "")} ref={cardRef}>
       {ask ? <AskBubble approval={ask} side={side} /> : null}
@@ -2092,7 +2170,7 @@ export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockA
         </div>
       ) : null}
       <div
-        class={"buddy bud" + (onDragStart ? " drag" : "")}
+        class={"buddy bud" + (wide ? " wide" : "") + (onDragStart ? " drag" : "")}
         role={preview ? undefined : "dialog"}
         aria-label={preview ? undefined : "Vault buddy"}
         onPointerDown={onDragStart}
@@ -2105,13 +2183,26 @@ export function BuddyCard({ vaults, none = "No vaults yet", now, onLock, onLockA
         <button type="button" class="bud-ib bud-open" aria-label="Open Credential Vault" title="Open Credential Vault" onClick={() => onOpen && onOpen()}>
           <IconOpen />
         </button>
+        {wide ? (
+          <button type="button" class="bud-ib bud-fold" aria-label="Show open vaults only" title="Show open vaults only" onClick={() => setAll(false)}>
+            <IconFold />
+          </button>
+        ) : null}
         <span class="bud-line" />
         {vaults.length === 0 && none ? <p class="empty">{none}</p> : null}
-        {vaults.map((v) => {
-          const name = vaultName(v);
-          const soon = soonOf(v);
-          return <BuddyDial key={name} v={v} now={now} soon={soon} slim={slim} working={working} asking={!!ask && ask.vault === name} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
-        })}
+        <div class="bud-dials" style={wide ? { gridTemplateColumns: "repeat(" + (vaults.length > 8 ? 3 : 2) + ", 68px)" } : undefined}>
+          {dials.map((v) => {
+            const name = vaultName(v);
+            const soon = soonOf(v);
+            return <BuddyDial key={name} v={v} now={now} soon={soon} slim={slim} small={wide} working={working} asking={!!ask && ask.vault === name} onLock={onLock} onUnlock={onUnlock} onKeep={onKeep} onOpen={onOpen} />;
+          })}
+        </div>
+        {many && !wide ? (
+          <button type="button" class="bud-more" aria-label={"Show all " + vaults.length + " vaults"} title="Show all vaults" onClick={() => setAll(true)}>
+            <b>{rest ? "+" + rest : vaults.length}</b>
+            {rest ? "locked" : "all"}
+          </button>
+        ) : null}
         <span class="bud-line" />
         <div class="bud-foot">
           <button

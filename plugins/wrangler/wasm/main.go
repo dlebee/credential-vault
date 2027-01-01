@@ -52,9 +52,15 @@ type status struct {
 
 // hookup is the app's answer about wrangler in Terminal.
 type hookup struct {
-	State string `json:"state"` // on, off, or other: on for another vault
+	// State is on or off. An app before 0.19 has one switch for all vaults, and
+	// says other when it is on for another one.
+	State string `json:"state"`
 	Vault string `json:"vault"`
 	File  string `json:"file"`
+	// PerVault says that each vault has its own switch, and Placeholder is then
+	// what the terminals send: the app makes it, the same for every vault.
+	PerVault    bool   `json:"perVault"`
+	Placeholder string `json:"placeholder"`
 }
 
 type tree = map[string]any
@@ -99,7 +105,7 @@ func ui() int32 {
 		if len(pdk.GetVar(varBusy)) == 0 {
 			keep(load())
 		} else {
-			_ = macHookup(map[string]string{"op": "get"})
+			_ = macHookup("get", "")
 		}
 	case protocol.UIClick:
 		pdk.SetVar(varError, nil)
@@ -153,7 +159,7 @@ func load() error {
 	pdk.SetVar(varError, nil)
 	// The switch first: wrangler in a terminal may be waiting for it, and the
 	// status may ask Cloudflare. The switch is hidden when this fails.
-	_ = macHookup(map[string]string{"op": "get"})
+	_ = macHookup("get", "")
 	raw, err := daemonCall("status", tree{})
 	if err != nil {
 		return err
@@ -187,48 +193,67 @@ func saved() status {
 	return st
 }
 
-// setWrangler has the app point wrangler at this vault, or stop doing so. The
-// app asks for approval and does the edit. Each time it is switched on there is
-// a new placeholder; one that is on already keeps the one the terminals have.
+// setWrangler has the app let wrangler use this vault, or stop doing so. The
+// app asks for approval and does the edit.
 func setWrangler(on bool) error {
 	if !on {
-		return macHookup(map[string]string{"op": "off"})
+		return macHookup("off", "")
 	}
-	if err := macHookup(map[string]string{"op": "get"}); err != nil || switchState() == "on" {
+	if err := macHookup("get", ""); err != nil || switchState() == "on" {
 		return err
 	}
-	raw, err := daemonCall("macSetup", tree{})
+	if hooked().PerVault {
+		return macHookup("on", "")
+	}
+	// An earlier app takes the vault's placeholder, a new one each time; one
+	// that is on already keeps the one the terminals have.
+	token, err := daemonToken("macSetup")
 	if err != nil {
 		return err
 	}
-	var setup struct {
+	return macHookup("on", token)
+}
+
+// daemonToken is the placeholder a daemon method answers with.
+func daemonToken(method string) (string, error) {
+	raw, err := daemonCall(method, tree{})
+	if err != nil {
+		return "", err
+	}
+	var got struct {
 		Token string `json:"token"`
 	}
-	if err := json.Unmarshal(raw, &setup); err != nil {
-		return err
-	}
-	return macHookup(map[string]string{"op": "on", "token": setup.Token})
+	err = json.Unmarshal(raw, &got)
+	return got.Token, err
 }
 
 // macHookup asks the app to read, turn on or turn off wrangler in Terminal,
 // and tells the daemon what the state is now: the daemon takes the
 // placeholder only while the switch is on for this vault.
-func macHookup(params map[string]string) error {
-	raw, err := hostRequest("macHookup", params)
+func macHookup(op, token string) error {
+	if op == "get" {
+		// What the vault has shows the app that it was on before the app gave
+		// each vault its own switch.
+		token, _ = daemonToken("macHeld")
+	}
+	raw, err := hostRequest("macHookup", tree{"op": op, "token": token, "follow": true})
 	if err != nil {
 		return fmt.Errorf("wrangler in Terminal: %w", err)
 	}
 	pdk.SetVar(varSwitch, raw)
-	_, err = daemonCall("macSwitch", tree{"on": switchState() == "on"})
+	_, err = daemonCall("macSwitch", tree{"on": switchState() == "on", "token": hooked().Placeholder})
 	return err
 }
 
-// switchState is on, off or other, as the app last said it.
-func switchState() string {
+// hooked is what the app last said about the switch.
+func hooked() hookup {
 	var h hookup
 	_ = json.Unmarshal(pdk.GetVar(varSwitch), &h)
-	return h.State
+	return h
 }
+
+// switchState is on, off or other, as the app last said it.
+func switchState() string { return hooked().State }
 
 func view() tree {
 	if busy := string(pdk.GetVar(varBusy)); busy != "" {
@@ -291,6 +316,12 @@ func wranglerSection() []any {
 		hint = "New Terminal windows use " + vault + " for wrangler, npx wrangler and npm scripts. While " + vault + " is locked, wrangler says so. Switch off to use your own Cloudflare login; signing out here switches it off too."
 	case "other":
 		hint = "Vault " + h.Vault + " is used now. On moves it to " + vault + ", for new Terminal windows."
+	}
+	if h.PerVault {
+		hint = "Off: wrangler in Terminal does not use " + vault + ". On adds two settings to " + h.File + ", for new Terminal windows. The sign-in stays in the vault."
+		if h.State == "on" {
+			hint = "wrangler, npx wrangler and npm scripts in Terminal use " + vault + " while it is open. With several such vaults open, the top one in All vaults is used. With none open, wrangler says so. Your own Cloudflare login is used again when this is off in every vault; signing out here switches it off."
+		}
 	}
 	return []any{tree{"section": tree{
 		"title": "On this Mac",

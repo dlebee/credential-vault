@@ -111,7 +111,19 @@ func TestPluginWasm(t *testing.T) {
 	}
 	if got := toggle(true); h.mac != "on" || !strings.Contains(got, "CV_VAULT=prod") {
 		t.Fatalf("switched on (%s) %s", h.mac, got)
+	} else if !strings.Contains(got, "the top one in All vaults") || strings.Contains(got, "whole Mac") {
+		t.Fatalf("not this vault's own switch: %s", got)
 	}
+	// An app before 0.19 has one switch for the whole Mac.
+	h.mu.Lock()
+	h.before = true
+	h.mu.Unlock()
+	if got := toggle(true); !strings.Contains(got, "For the whole Mac.") {
+		t.Fatalf("in an earlier app: %s", got)
+	}
+	h.mu.Lock()
+	h.before = false
+	h.mu.Unlock()
 	// The files for az on the Mac follow the switch and the sign-in, and
 	// are written once.
 	if h.exports["az/prod/proxy"] != "http://127.0.0.1:41020\n" || h.exports["az/prod/azureProfile.json"] != "lab-profile" ||
@@ -230,6 +242,7 @@ type fakeHost struct {
 	exports map[string]string
 	writes  int
 	mac     string // the macHookup state: on or off
+	before  bool   // the app is from before each vault had its own switch
 }
 
 func newFakeHost() *fakeHost {
@@ -341,9 +354,12 @@ func (h *fakeHost) handle(_ context.Context, req json.RawMessage) (json.RawMessa
 			if params.Op != "get" {
 				h.mac = params.Op
 			}
-			state := h.mac
+			answer := map[string]any{"state": h.mac, "file": "~/.zshrc"}
+			if !h.before {
+				answer["perVault"] = true
+			}
 			h.mu.Unlock()
-			resp, err := protocol.NewResult(got.ID, map[string]string{"state": state, "file": "~/.zshrc"})
+			resp, err := protocol.NewResult(got.ID, answer)
 			if err != nil {
 				return nil, err
 			}

@@ -14,7 +14,7 @@ import (
 )
 
 // A normal Windows user cannot make a symlink. ~/.kube/config is instead a
-// file the app makes and rewrites whenever the shared export changes. Which
+// file the app makes and rewrites whenever its kubeconfig changes. Which
 // file is the app's is known by its file id, which a program that edits it in
 // place keeps and one that replaces it does not.
 
@@ -125,7 +125,7 @@ func (k kubeHookup) unlink() error {
 	return os.Remove(k.marker())
 }
 
-// refresh copies the shared export into ~/.kube/config while the switch is on.
+// refresh copies the app's kubeconfig into ~/.kube/config while the switch is on.
 func (k kubeHookup) refresh() error {
 	f, err := k.openOurs(os.O_RDWR)
 	if err != nil {
@@ -144,3 +144,6 @@ func (k kubeHookup) otherOwner() string { return "" }
 
 // linkDest is never asked for: there is no other copy to take over from.
 func (k kubeHookup) linkDest() (string, error) { return "", errors.New("not a link") }
+
+// toTarget has nothing to do: refresh copies from the app's file.
+func (k kubeHookup) toTarget() error { return nil }

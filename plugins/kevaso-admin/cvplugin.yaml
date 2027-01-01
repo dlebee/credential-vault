@@ -1,7 +1,7 @@
 manifest: 1
 id: kevaso-admin
 name: Kevaso Admin
-version: "0.1.0"
+version: "0.2.0"
 protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault

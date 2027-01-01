@@ -1,7 +1,7 @@
 manifest: 1
 id: wrangler
 name: Wrangler
-version: "0.1.2"
+version: "0.2.0"
 protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault

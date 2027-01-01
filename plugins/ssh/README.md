@@ -37,9 +37,10 @@ Match originalhost "github.com"
 ```
 
 - Your own settings for these servers (user, port, jump host) still count.
+- Two vaults can have the same server. The open one is used, and of two open ones the top one in **All vaults**. That vault's keys are offered to the server, and no others.
 - Every other server is as before, with whatever agent you use for it.
 - Locked, a login to one of these servers fails at once. No other agent is asked instead. Capitals make no difference: `ssh GitHub.com` is `github.com`.
-- Switching off, removing the plugin or removing the vault takes the line out, and `~/.ssh/config` is again exactly what it was (`core/engine/sshhookup.go`). Taking the line out yourself switches it off. Each approval has an id that the vault keeps too, so putting old files back does not switch it on again.
+- Switching off, removing the plugin or removing the vault takes this vault out, and the line with the last one. `~/.ssh/config` is then again exactly what it was (`core/engine/sshhookup.go`). Taking the line out yourself switches it off. Each approval has an id that the vault keeps too, so putting old files back does not switch it on again.
 
 A program that does not read `~/.ssh/config` can use the agent with the `SSH_AUTH_SOCK=…` line in the tab. It is offered every key of the vault.
 

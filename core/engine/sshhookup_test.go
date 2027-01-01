@@ -195,9 +195,7 @@ func TestSSHHookupOnAndOff(t *testing.T) {
 		}
 	}
 
-	// A second vault. A server has one key.
-	r.want(r.call("home", "on", testHost(t, "github.com", "k")), "vault work", "github.com")
-	r.want(r.call("home", "sync"), `"state":"off"`)
+	// A second vault.
 	nas := testHost(t, "nas.lab.example", "k")
 	r.want(r.call("home", "on", nas), `"state":"on"`)
 	if runtime.GOOS != "windows" {
@@ -205,12 +203,29 @@ func TestSSHHookupOnAndOff(t *testing.T) {
 			t.Errorf("a server of its own under another vault's pattern: %v", got["identityfile"])
 		}
 	}
-	// A new server that is taken leaves the rest as it was.
-	r.told = nil
-	r.want(r.call("home", "sync", nas, testHost(t, "github.com", "k")), "already logs in with a key of vault work")
-	if !slices.Equal(r.told, []bool{true}) || strings.Count(r.read(filepath.Join(r.e.sshDir(r.home), "config")), "github.com") != 1 {
-		t.Fatal("a refused server changed something")
+	// A server of two vaults: the first open one in the person's order has it.
+	r.want(r.call("home", "sync", nas, testHost(t, "github.com", "k")), `"state":"on"`)
+	server := func(want string) {
+		t.Helper()
+		r.e.follow()
+		config := r.read(filepath.Join(r.e.sshDir(r.home), "config"))
+		if strings.Count(config, `originalhost "github.com`) != 1 {
+			t.Fatalf("github.com is not there once:\n%s", config)
+		}
+		_, block, _ := strings.Cut(config, `originalhost "github.com`)
+		block, _, _ = strings.Cut(block, "\nMatch")
+		if !strings.Contains(block, "/keys/"+want+"/") {
+			t.Fatalf("github.com is not vault %s's:\n%s", want, config)
+		}
 	}
+	server("home") // none is open and no order was chosen: by name
+	setOrder(t, r.e, "work", "home")
+	server("work")
+	r.e.open = map[string]*session{"home": {}}
+	server("home")
+	r.e.open["work"] = &session{}
+	server("work")
+	r.e.open = nil
 
 	r.want(r.call("work", "off"), `"state":"off"`)
 	if got := files(filepath.Join(r.e.sshDir(r.home), "keys")); !slices.Equal(got, []string{"home/k.pub"}) {
@@ -222,6 +237,9 @@ func TestSSHHookupOnAndOff(t *testing.T) {
 	if got := r.read(r.config()); got != sshMine {
 		t.Fatalf("not what it was:\n%s", got)
 	}
+	// The order of the vaults is not ssh's.
+	_ = os.Remove(r.e.statePath(orderFile))
+	_ = os.RemoveAll(r.e.statePath(switchesDir))
 	if got := files(r.home); !slices.Equal(got, []string{".ssh/config"}) {
 		t.Fatalf("left behind: %v", got)
 	}
@@ -361,7 +379,11 @@ func TestSSHHookupLineGoneThenOn(t *testing.T) {
 func TestSSHHookupCapitals(t *testing.T) {
 	r := newSSHRig(t)
 	r.want(r.call("work", "on", testHost(t, "Prod", "a"), testHost(t, "a.lab.example", "a")), `"state":"on"`)
-	r.want(r.call("home", "on", testHost(t, "prod", "b")), "vault work")
+	setOrder(t, r.e, "work", "home")
+	r.want(r.call("home", "on", testHost(t, "prod", "b")), `"state":"on"`)
+	if got := strings.ToLower(r.read(filepath.Join(r.e.sshDir(r.home), "config"))); strings.Count(got, `"prod`) != 1 || strings.Contains(got, "/keys/home/") {
+		t.Fatalf("prod is not vault work's alone:\n%s", got)
+	}
 	for _, name := range []string{"GitHub.com", "*.LAB.example", "FE80::1"} {
 		r.want(r.call("home", "on", testHost(t, name, "b")), "invalid macHookup params")
 	}

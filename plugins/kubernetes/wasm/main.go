@@ -46,6 +46,7 @@ const (
 	varMacFile     = "macFile"
 	varMacOriginal = "macOriginal"
 	varMacOwner    = "macOwner"
+	varMacOwn      = "macOwn" // set when each vault has its own switch
 	varK9s         = "k9s"
 
 	screenHome = "home"
@@ -158,7 +159,7 @@ func stop() int32 {
 	if body, name := pdk.GetVar(varExported), string(pdk.GetVar(varExportName)); len(body) > 0 && name != "" && string(pdk.GetVar(varSharedOff)) != "1" {
 		_ = exportFile(name, []byte(sharedMarker(markerLocked)+string(body)))
 	}
-	for _, k := range []string{varVault, varExports, varChannel, varScreen, varStatus, varLevel, varClusters, varDiscover, varPicked, varFilter, varFrom, varProgress, varError, varSelected, varJob, varExported, varExportName, varSharedOff, varMac, varMacFile, varMacOriginal, varMacOwner} {
+	for _, k := range []string{varVault, varExports, varChannel, varScreen, varStatus, varLevel, varClusters, varDiscover, varPicked, varFilter, varFrom, varProgress, varError, varSelected, varJob, varExported, varExportName, varSharedOff, varMac, varMacFile, varMacOriginal, varMacOwner, varMacOwn} {
 		pdk.SetVar(k, nil)
 	}
 	if err := pdk.OutputJSON(map[string]any{}); err != nil {
@@ -1416,7 +1417,11 @@ func useLines(rows []clusterRow) []any {
 		"value": path,
 	}})
 	on := string(pdk.GetVar(varSharedOff)) != "1"
-	hint := "kubectl's shared file has " + vault + "'s clusters while " + vault + " is unlocked, and drops them when it locks. This vault's own file above always has them."
+	file := "kubectl's shared file"
+	if len(pdk.GetVar(varMacOwn)) > 0 {
+		file = "The shared file below, for a KUBECONFIG of your own,"
+	}
+	hint := file + " has " + vault + "'s clusters while " + vault + " is unlocked, and drops them when it locks. This vault's own file above always has them."
 	if !on {
 		hint = "Off: the shared file never lists " + vault + "'s clusters. Use this vault's own file above."
 	}
@@ -1433,9 +1438,10 @@ func useLines(rows []clusterRow) []any {
 }
 
 // macLines is the "kubectl on this Mac" switch: the app makes kubectl's
-// default kubeconfig a link to the shared one, and puts the person's own
-// file back as it was when it goes off. It is one switch for the Mac,
-// the same in every vault.
+// default kubeconfig a link to one with the open vaults that are on, and puts
+// the person's own file back as it was when the last one goes off. Each vault
+// has its own. An earlier app has one for the whole Mac, the same in every
+// vault, and links to the shared kubeconfig.
 func macLines() []any {
 	state := string(pdk.GetVar(varMac))
 	file := string(pdk.GetVar(varMacFile))
@@ -1443,10 +1449,19 @@ func macLines() []any {
 		return nil
 	}
 	orig := string(pdk.GetVar(varMacOriginal))
+	vault, own := string(pdk.GetVar(varVault)), len(pdk.GetVar(varMacOwn)) > 0
+	label := "kubectl on this Mac uses the shared kubeconfig"
 	hint := "Off: kubectl uses your own " + file + "."
+	if own {
+		label = "kubectl on this Mac uses " + vault + "'s clusters"
+		hint = "Off: plain kubectl does not see " + vault + "'s clusters. On makes " + file + " a list of the clusters of the open vaults that are on, in place of your own file."
+	}
 	switch state {
 	case "on":
 		hint = "On: " + file + " is the shared kubeconfig, so plain kubectl sees the clusters of every unlocked vault. Your own file is kept as " + orig + " and comes back unchanged when you turn this off. A KUBECONFIG set in your shell still wins."
+		if own {
+			hint = "On: plain kubectl sees " + vault + "'s clusters while " + vault + " is open, beside those of other open vaults that are on. Your own " + file + " is kept as " + orig + " and comes back unchanged when this is off in every vault. A KUBECONFIG set in your shell still wins."
+		}
 	case "other":
 		hint = file + " is in use by another Credential Vault on this computer (its data is in " + string(pdk.GetVar(varMacOwner)) + "). Turn this on to use this one instead. Your own file stays kept as " + orig + " and comes back when the switch goes off."
 	case "conflict":
@@ -1454,7 +1469,7 @@ func macLines() []any {
 	}
 	return []any{map[string]any{"switch": map[string]any{
 		"id":       "kube-on-mac",
-		"label":    "kubectl on this Mac uses the shared kubeconfig",
+		"label":    label,
 		"value":    state == "on",
 		"hint":     hint,
 		"disabled": state == "conflict",
@@ -1493,9 +1508,14 @@ func macHookup(op string) error {
 		File     string `json:"file"`
 		Original string `json:"original"`
 		Owner    string `json:"owner"`
+		PerVault bool   `json:"perVault"` // not from an app before 0.19
 	}
 	if err := json.Unmarshal(resp.Result, &st); err != nil {
 		return err
+	}
+	pdk.SetVar(varMacOwn, nil)
+	if st.PerVault {
+		pdk.SetVar(varMacOwn, []byte("1"))
 	}
 	pdk.SetVar(varMac, []byte(st.State))
 	pdk.SetVar(varMacFile, []byte(st.File))

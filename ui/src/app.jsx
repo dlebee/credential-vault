@@ -20,6 +20,8 @@ export function App({ bridge }) {
   const [route, setRoute] = useState(() => parseRoute(typeof location !== "undefined" ? location.hash : ""));
   const [now, setNow] = useState(engineNow());
   const [vaults, setVaults] = useState([]);
+  // Which vault az, gh, wrangler, git and ssh on the computer use now.
+  const [uses, setUses] = useState([]);
   const [setupDone, setSetupDone] = useState(null);
   const [setupStep, setSetupStep] = useState(0);
   // The setup screen stays up while a method's steps run and until its last
@@ -103,6 +105,7 @@ export function App({ bridge }) {
     setListed(true);
     setShellVaults(list.filter((v) => pick(v, "shells", "Shells")).map((v) => vaultName(v)));
     setVaults(list);
+    setUses(asArray(pick(res, "uses", "Uses")));
     const setup = pick(res, "setup", "Setup");
     setSetupDone(setup !== false);
     if (setup === false && !setupPendingRef.current && !setupHoldRef.current) setSetupStep(0);
@@ -329,6 +332,7 @@ export function App({ bridge }) {
     page = (
       <VaultsContainer
         vaults={vaults}
+        uses={uses}
         pluginsByVault={pluginsByVault}
         rulesByVault={rulesByVault}
         now={now}
@@ -410,6 +414,7 @@ export function App({ bridge }) {
         bridge={bridge}
         route={route}
         vaults={vaults}
+        uses={uses}
         pluginsByVault={pluginsByVault}
         rulesByVault={rulesByVault}
         setRulesByVault={setRulesByVault}

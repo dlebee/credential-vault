@@ -105,13 +105,14 @@ func TestAZPicksTheVault(t *testing.T) {
 	}
 
 	m.export(t, "prod", nil)
-	if out, code := m.az(t, nil, "group", "list"); code != 1 || strings.Contains(out, "own az:") || !strings.Contains(out, "dev and prod") || !strings.Contains(out, "CV_VAULT=dev") {
+	// Of two open vaults the first in the app's list, which has the person's order.
+	if out, code := m.az(t, nil, "group", "list"); code != 7 || !strings.Contains(out, "AZURE_CONFIG_DIR="+filepath.Join(m.root, "az-mac", "dev")) {
 		t.Fatalf("two open vaults: %d\n%s", code, out)
 	}
 	if out, code := m.az(t, []string{"CV_VAULT=prod"}, "group", "list"); code != 7 || !strings.Contains(out, "AZURE_CONFIG_DIR="+filepath.Join(m.root, "az-mac", "prod")) {
 		t.Fatalf("CV_VAULT=prod: %d\n%s", code, out)
 	}
-	for name, says := range map[string]string{"old": "vault old is locked", "git": "has no Azure CLI", "nope": "no such vault"} {
+	for name, says := range map[string]string{"old": "vault old is locked", "git": "does not serve az", "nope": "no such vault"} {
 		if out, code := m.az(t, []string{"CV_VAULT=" + name}, "group", "list"); code != 1 || !strings.Contains(out, says) || strings.Contains(out, "own az:") {
 			t.Errorf("CV_VAULT=%s: %d\n%s", name, code, out)
 		}

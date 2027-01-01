@@ -45,6 +45,8 @@ func (b *Bridge) run(ctx context.Context, cmd string, args json.RawMessage) (any
 		return b.setupRecovery(ctx, args)
 	case "setup.finish":
 		return b.setupFinish(ctx, args)
+	case "vault.order":
+		return b.vaultOrder(ctx, args)
 	case "vault.create":
 		return b.vaultCreate(ctx, args)
 	case "vault.unlock":
@@ -232,7 +234,24 @@ func (b *Bridge) vaultList(args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return vaultListResult{Vaults: out, Setup: setup}, nil
+	return vaultListResult{Vaults: out, Setup: setup, Uses: b.core.ToolUses()}, nil
+}
+
+// vaultOrder saves the person's order of the vaults.
+func (b *Bridge) vaultOrder(ctx context.Context, args json.RawMessage) (any, error) {
+	var a orderArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	for _, v := range a.Vaults {
+		if err := checkVault(v); err != nil {
+			return nil, err
+		}
+	}
+	if err := b.core.SetVaultOrder(ctx, a.Vaults); err != nil {
+		return nil, err
+	}
+	return map[string]any{}, nil
 }
 
 func (b *Bridge) setupStart(ctx context.Context, args json.RawMessage) (any, error) {

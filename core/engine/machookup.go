@@ -9,6 +9,7 @@ import (
 	"github.com/dlebee/credential-vault/core/gitconfig"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dlebee/credential-vault/core/audit"
@@ -26,20 +27,25 @@ import (
 // approver: a click is only an event plugin.wasm receives, so plugin.wasm
 // asking for "on" is not the person's consent. Turning one off is free.
 //
-// git: a marked include block in ~/.gitconfig pointing at Git's shared
-// export, which covers every vault with Git.
+// Each switch belongs to one vault, and the app's own record says that it is
+// on (switches.go). What is shared, an edit of a file of the person's, comes
+// with the first vault that is on and goes with the last. Where a tool can use
+// one vault only, the person's order picks it (vaultorder.go).
 //
-// kubernetes: ~/.kube/config becomes a link to Kubernetes' shared
-// kubeconfig (see kubehookup.go). The person's own file is set aside and
-// put back unchanged when the switch goes off.
+// git: a marked include block in ~/.gitconfig pointing at a file of the app's
+// that includes the vaults whose switch is on (follow.go).
+//
+// kubernetes: ~/.kube/config becomes a link to a kubeconfig of the app's with
+// the open vaults whose switch is on (see kubehookup.go). The person's own
+// file is set aside and put back unchanged when the last switch goes off.
 //
 // azure-cli: <root>/bin/az becomes a link to the app's helper, and a
 // marked block in ~/.zshrc puts <root>/bin first on PATH (azhookup.go).
-// That it is on is the app's own record, not the block (azrecord.go). On
+// On
 // Windows it is a program first on the system PATH (azhookup_windows.go).
 //
-// wrangler: two environment settings send wrangler to one vault's channel
-// (wranglerhookup.go).
+// wrangler: two environment settings send wrangler to an address of the app's,
+// which passes it on to a vault (wranglerhookup.go).
 //
 // ssh: the servers the person chose log in through the vault's agent, with a
 // config of the app's own that ~/.ssh/config includes (sshhookup.go).
@@ -59,8 +65,10 @@ const (
 // ssh and kevaso sync.
 type macHookupParams struct {
 	Op string `json:"op"`
-	// Token is the placeholder wrangler sends (wrangler, op on).
-	Token string `json:"token,omitempty"`
+	// Follow says that the plugin takes the app's placeholder, and Token is
+	// the one its vault has now (wrangler).
+	Follow bool   `json:"follow,omitempty"`
+	Token  string `json:"token,omitempty"`
 	// Hosts are the servers of the vault's keys (ssh, op on and sync).
 	Hosts []sshHost `json:"hosts,omitempty"`
 	// Clusters are the clusters the vault is signed in to (kevaso, op on
@@ -91,15 +99,6 @@ func (e *Engine) inHome(f func() error) error {
 	return e.asUser(f)
 }
 
-// homeHookupState is gitHookupState with the person's rights.
-func (e *Engine) homeHookupState(path, include, home string) (state string, err error) {
-	err = e.inHome(func() (err error) {
-		state, err = gitHookupState(path, include, home)
-		return err
-	})
-	return state, err
-}
-
 func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, req protocol.Request) (json.RawMessage, error) {
 	if m == nil || (m.ID != "git" && m.ID != "kubernetes" && m.ID != "azure-cli" && m.ID != "wrangler" && m.ID != sshPlugin && m.ID != kevasoPlugin && m.ID != kevasoAdminPlugin) || !strings.EqualFold(m.Repository, manifest.OfficialRepository) {
 		return marshalResp(req.ID, nil, protocol.CodeMethodNotFound, "this plugin has no Mac hookup")
@@ -112,13 +111,13 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 	if err != nil {
 		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
 	}
+	if p.Op != "get" {
+		defer e.followSoon()
+	}
 	if m.ID == "kubernetes" {
-		if st := e.kubeHookupFor(home).state(); p.Op == "on" && (st == "off" || st == "other") {
-			if err := e.approveHookup(ctx, vault, plugin, m, "kubectl", "~/.kube/config"); err != nil {
-				return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
-			}
-		}
-		return e.kubeMacHookup(vault, plugin, home, p.Op, req)
+		return e.kubeMacHookup(vault, plugin, home, p.Op, req, func() error {
+			return e.approveHookup(ctx, vault, plugin, m, "kubectl", "~/.kube/config")
+		})
 	}
 	if m.ID == "azure-cli" {
 		return e.azMacHookup(ctx, vault, plugin, home, p.Op, req, func() error {
@@ -154,52 +153,139 @@ func (e *Engine) hostMacHookup(ctx context.Context, vault, plugin string, m *man
 		return e.kevasoAdminMacHookup(vault, home, p, req, kevasoAdminVault{
 			approve: func(reason string) error { return e.approveUse(ctx, vault, reason) },
 			cas:     func() (map[string]string, error) { return e.kevasoAdminCAs(ctx, sess) },
-			tell:    e.kevasoAdminTell(ctx, vault),
-			open:    func() bool { return e.session(vault) == sess },
+			about: func(cluster string) ([]string, string, error) {
+				all, err := e.kevasoAdminSignIns(ctx, sess)
+				for _, c := range all {
+					if c.Name == cluster {
+						return c.Servers, c.Cert, err
+					}
+				}
+				return nil, "", err
+			},
+			tell: e.kevasoAdminTell(ctx, vault),
+			open: func() bool { return e.session(vault) == sess },
 		})
 	}
-	path := filepath.Join(home, ".gitconfig")
-	include := filepath.Join(e.root, "exports", "git", "config")
-	switch p.Op {
+	return e.gitMacHookup(vault, plugin, home, p.Op, req, func() error {
+		return e.approveHookup(ctx, vault, plugin, m, "git", "~/.gitconfig")
+	})
+}
+
+// gitMacHookup answers Git's switch. approve asks the person before it goes on.
+func (e *Engine) gitMacHookup(vault, plugin, home, op string, req protocol.Request, approve func() error) (json.RawMessage, error) {
+	fail := func(err error) (json.RawMessage, error) {
+		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	}
+	path, include := filepath.Join(home, ".gitconfig"), e.gitInclude()
+	e.toolMu.Lock()
+	defer e.toolMu.Unlock()
+	// state is the vault's: on needs the block and the record. manual is the
+	// shared export included by hand, which is for every vault and which off
+	// leaves alone.
+	state := func() (block, state string, err error) {
+		err = e.inHome(func() (err error) { block, err = e.gitBlockState(path, home); return err })
+		if state = block; block == "on" && !e.switchOn(gitPlugin, vault) {
+			state = "off"
+		}
+		return block, state, err
+	}
+	block, now, err := state()
+	if err != nil {
+		return fail(err)
+	}
+	switch op {
 	case "get":
 	case "on":
-		state, err := e.homeHookupState(path, include, home)
-		if err != nil {
-			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
-		}
-		if state != "off" {
+		if now != "off" {
 			break // already on, or added by hand: nothing to change
 		}
-		if err := e.approveHookup(ctx, vault, plugin, m, "git", "~/.gitconfig"); err != nil {
-			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		e.toolMu.Unlock()
+		err := approve()
+		e.toolMu.Lock()
+		if err != nil {
+			return fail(err)
 		}
-		if err := e.inHome(func() error { return gitHookupOn(path, include, home) }); err != nil {
-			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		if block != "on" {
+			// The person took the block out by hand: this turns on one vault.
+			if err := e.switchOffOthers(gitPlugin, ""); err != nil {
+				return fail(err)
+			}
+		}
+		if err := e.switchSet(gitPlugin, vault, true); err != nil {
+			return fail(err)
+		}
+		if err = e.followGit(home); err == nil {
+			err = e.inHome(func() error { return gitHookupOn(path, include) })
+		}
+		if err != nil {
+			return fail(errors.Join(err, e.switchSet(gitPlugin, vault, false)))
 		}
 		e.auditHookup(vault, plugin, "on", path)
 	case "off":
-		if err := e.inHome(func() error { return gitHookupOff(path) }); err != nil {
-			return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+		if err := e.gitOff(vault, home); err != nil {
+			return fail(err)
 		}
 		e.auditHookup(vault, plugin, "off", path)
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "op must be get, on or off")
 	}
-	state, err := e.homeHookupState(path, include, home)
-	if err != nil {
-		return marshalResp(req.ID, nil, protocol.CodeInternalError, err.Error())
+	if _, now, err = state(); err != nil {
+		return fail(err)
 	}
-	return marshalResp(req.ID, map[string]any{"state": state, "file": tildePath(path, home), "include": tildePath(include, home)}, 0, "")
+	return marshalResp(req.ID, map[string]any{"state": now, "perVault": true, "file": tildePath(path, home), "include": tildePath(include, home)}, 0, "")
+}
+
+// gitOff takes the vault out of git's file, and the block out of ~/.gitconfig
+// with the last vault. The caller holds toolMu.
+func (e *Engine) gitOff(vault, home string) error {
+	if err := e.switchSet(gitPlugin, vault, false); err != nil {
+		return err
+	}
+	if len(e.switchVaults(gitPlugin)) > 0 {
+		return e.followGit(home)
+	}
+	path := filepath.Join(home, ".gitconfig")
+	err := e.inHome(func() error {
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if block := gitBlock(string(raw)); gitNames(block, e.gitInclude(), home) || gitNames(block, e.gitShared(), home) {
+			return gitHookupOff(path)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return hookupRemove(e.gitInclude())
+}
+
+// gitHookupDrop takes back the switch of a vault that Git left.
+func (e *Engine) gitHookupDrop(vault string) error {
+	e.toolMu.Lock()
+	defer e.toolMu.Unlock()
+	if !slices.Contains(e.switchRecords(gitPlugin), vault) {
+		return nil
+	}
+	home, err := e.hookupHome()
+	if err != nil {
+		return err
+	}
+	return e.gitOff(vault, home)
 }
 
 // approveHookup asks the person, with the app's own Touch ID prompt, to
-// let plugin's exports be used by tool on this Mac. Only Approved passes.
+// let tool on this Mac use the vault through plugin. Only Approved passes.
 func (e *Engine) approveHookup(ctx context.Context, vault, plugin string, m *manifest.Manifest, tool, file string) error {
 	name := m.Name
 	if name == "" {
 		name = plugin
 	}
-	return e.approveUse(ctx, vault, fmt.Sprintf("Let plugin %s (%s) be used by %s on "+device.This+": the app adds it to %s.", name, plugin, tool, file))
+	return e.approveUse(ctx, vault, fmt.Sprintf("Let %s on "+device.This+" use vault %s through plugin %s (%s): the app adds it to %s.", tool, vault, name, plugin, file))
 }
 
 var errUseNotApproved = errors.New("Use on " + device.This + " was not approved")
@@ -220,9 +306,11 @@ func (e *Engine) approveUse(ctx context.Context, vault, reason string) error {
 	return nil
 }
 
-// gitHookupState is on (our block is there), manual (the include is there
-// but not in our block: added by hand, which off leaves alone) or off.
-func gitHookupState(path, include, home string) (string, error) {
+// gitBlockState is on (our block is there), manual (the shared export is
+// included, but not by our block: added by hand, which off leaves alone) or
+// off. Another copy of the app, with its own folder, may have the block: that
+// is off, and switching on takes it over.
+func (e *Engine) gitBlockState(path, home string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "off", nil
@@ -230,32 +318,58 @@ func gitHookupState(path, include, home string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return gitHookupStateOf(string(raw), include, home), nil
+	text := string(raw)
+	block := gitBlock(text)
+	switch {
+	case gitNames(block, e.gitInclude(), home) || gitNames(block, e.gitShared(), home):
+		return "on", nil
+	case block == "" && gitNames(text, e.gitShared(), home):
+		return "manual", nil
+	}
+	return "off", nil
 }
 
-// gitHookupStateOf is gitHookupState for the file's text. "on" is read
-// from the block's first line the way gitHookupOff finds it, so a block
-// that reads as on can be taken out, or is refused as changed, and never
-// silently left.
-func gitHookupStateOf(text, include, home string) string {
-	if gitconfig.HasBlock(text, hookupBegin) {
-		return "on"
+// gitBlock is our block in a git config, from its first line, or "". One
+// without its last line goes on to the end of the file. The first line is read
+// the way gitHookupOff finds it, so a block that reads as on can be taken out,
+// or is refused as changed, and never silently left.
+func gitBlock(text string) string {
+	at := 0
+	for _, l := range strings.SplitAfter(text, "\n") {
+		if gitconfig.HasBlock(l, hookupBegin) {
+			rest := text[at:]
+			if end := strings.Index(rest, hookupEnd); end >= 0 {
+				rest = rest[:end]
+			}
+			return rest
+		}
+		at += len(l)
 	}
-	for _, p := range []string{include, tildePath(include, home)} {
+	return ""
+}
+
+// gitNames reports whether a git config's text has the path include.
+func gitNames(text, include, home string) bool {
+	for _, p := range []string{include, strings.Trim(quoteGitPath(include), `"`), tildePath(include, home)} {
 		if strings.Contains(text, p) {
-			return "manual"
+			return true
 		}
 	}
-	return "off"
+	return false
 }
 
-// gitHookupOn adds the app's block to the git config at path. The file is
-// changed as git changes it (gitconfig.Edit): under git's own lock, so a
-// git config command at the same moment is not lost, and through a link.
-func gitHookupOn(path, include, home string) error {
+// gitHookupOn puts the app's block in the git config at path, in place of one
+// that is there. The file is changed as git changes it (gitconfig.Edit): under
+// git's own lock, so a git config command at the same moment is not lost, and
+// through a link.
+func gitHookupOn(path, include string) error {
 	return gitconfig.Edit(path, func(text string) (string, error) {
-		if gitHookupStateOf(text, include, home) != "off" {
+		if gitNames(gitBlock(text), include, "") {
 			return text, nil
+		}
+		text, err := gitconfig.RemoveBlock(text, hookupBegin, hookupEnd)
+		if err != nil {
+			return "", fmt.Errorf("the block in %s was changed: remove its lines yourself", path)
 		}
 		if text != "" && !strings.HasSuffix(text, "\n") {
 			text += "\n"

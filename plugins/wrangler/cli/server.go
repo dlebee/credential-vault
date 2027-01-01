@@ -264,7 +264,8 @@ func (d *daemon) handle(ctx context.Context, line []byte) *rpcResponse {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
 		Params struct {
-			On *bool `json:"on"`
+			On    *bool  `json:"on"`
+			Token string `json:"token"`
 		} `json:"params"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
@@ -301,14 +302,35 @@ func (d *daemon) handle(ctx context.Context, line []byte) *rpcResponse {
 			break
 		}
 		out.Result = map[string]string{"token": hold}
+	case "macHeld":
+		hold, err := d.placeholder()
+		if err != nil {
+			fail(err)
+			break
+		}
+		out.Result = map[string]string{"token": hold}
 	case "macSwitch":
 		if req.Params.On == nil {
 			out.Error = &rpcError{codeInvalidParams, "on is required"}
 			break
 		}
+		if *req.Params.On && req.Params.Token != "" {
+			if err := d.takePlaceholder(req.Params.Token); err != nil {
+				fail(err)
+				break
+			}
+		}
 		if err := d.mac.set(*req.Params.On); err != nil {
 			fail(err)
 			break
+		}
+		if !*req.Params.On {
+			// A placeholder is worth nothing once the person switched off, and
+			// what the vault has shows the app that it was on.
+			if err := d.endPlaceholder(); err != nil {
+				fail(errDisk)
+				break
+			}
 		}
 		out.Result = map[string]bool{"on": *req.Params.On}
 	case "uninstall":

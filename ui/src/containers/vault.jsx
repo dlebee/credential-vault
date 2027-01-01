@@ -27,6 +27,7 @@ export function VaultContainer({
   bridge,
   route,
   vaults,
+  uses,
   pluginsByVault,
   rulesByVault,
   setRulesByVault,
@@ -589,6 +590,7 @@ export function VaultContainer({
       <PluginsScreen
         vault={vault}
         plugins={installedPlugins}
+        uses={uses}
         pluginViews={pluginViews}
         selected={selectedPlugin}
         view={view}

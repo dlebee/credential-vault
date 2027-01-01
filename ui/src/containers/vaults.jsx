@@ -1,13 +1,34 @@
 import { useState } from "preact/hooks";
 import { href } from "../routes.js";
 import { VaultsScreen } from "../screens.jsx";
+import { vaultName, vaultState } from "../format.js";
 import { handVaultError, useScreenState } from "./state.js";
 import { plainError } from "../errors.js";
 
 /** VaultsContainer runs the All vaults launcher. Unlocking a vault opens it. */
-export function VaultsContainer({ vaults, pluginsByVault, now, setupDone, onNew, bridge, refreshVaults, onTouchId }) {
+export function VaultsContainer({ vaults, uses, pluginsByVault, now, setupDone, onNew, bridge, refreshVaults, onTouchId }) {
   const screen = useScreenState();
   const [unlocking, setUnlocking] = useState("");
+
+  // The order the person just chose, shown until the list has it.
+  const [order, setOrder] = useState(null);
+  const shown = order ? [...vaults].sort((a, b) => place(order, a) - place(order, b)) : vaults;
+
+  const onOrder = (names) => {
+    if (names.join() === shown.map(vaultName).join()) return undefined;
+    setOrder(names);
+    return screen
+      .run(
+        "order",
+        async () => {
+          await bridge.call("vault.order", { vaults: names });
+          await refreshVaults();
+        },
+        // With a vault open the app can save it without asking.
+        { touchId: !vaults.some((v) => vaultState(v) === "open"), onTouchId }
+      )
+      .finally(() => setOrder((now) => (now === names ? null : now)));
+  };
 
   const onLock = (name) =>
     screen.run("lock", async () => {
@@ -55,7 +76,9 @@ export function VaultsContainer({ vaults, pluginsByVault, now, setupDone, onNew,
 
   return (
     <VaultsScreen
-      vaults={vaults}
+      vaults={shown}
+      uses={uses}
+      onOrder={onOrder}
       pluginsByVault={pluginsByVault}
       loading={false}
       error={screen.error}
@@ -67,4 +90,10 @@ export function VaultsContainer({ vaults, pluginsByVault, now, setupDone, onNew,
       now={now}
     />
   );
+}
+
+// place is where a vault is in order; one that is not there comes last.
+function place(order, v) {
+  const i = order.indexOf(vaultName(v));
+  return i < 0 ? order.length : i;
 }

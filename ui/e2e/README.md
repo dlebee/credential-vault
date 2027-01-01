@@ -60,6 +60,7 @@ Touch ID reasons, and read a channel address.
 | `lock-channels.spec.ts` | all-plugins | Lock, then dial the kubectl channel |
 | `settings-tabs.spec.ts` | two-vaults | General, Vault buddy, Paired apps, Recovery, About |
 | `destroy-all.spec.ts` | two-vaults | Destroy all vaults |
+| `vault-order.spec.ts` | two-vaults | Order the vaults by dragging, keys and buttons; the top open one serves wrangler |
 | `recover.spec.ts` | recovery | Recover with the scripted native prompt |
 
 Each scenario writes key-state screenshots under `out/`. `toHaveScreenshot`

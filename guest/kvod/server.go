@@ -446,6 +446,8 @@ type clusterStatus struct {
 	// folder's, and for the tab.
 	CA     string `json:"ca,omitempty"`
 	Folder string `json:"folder,omitempty"`
+	// Cert is the CA itself, for the cluster folder the app makes.
+	Cert string `json:"cert,omitempty"`
 	// Machine is for the app, which compares the server key, and for the tab.
 	Machine *machine `json:"machine,omitempty"`
 }
@@ -456,7 +458,7 @@ func (d *daemon) status() status {
 		s, fault := c.get()
 		cs := clusterStatus{Name: s.Name, User: s.User, Servers: s.Servers, Admin: s.Admin, Role: s.Role, Ended: s.Refresh == "", Error: fault}
 		if d.Admin {
-			cs.CA, cs.Folder, cs.Machine = c.fingerprint(), s.Folder, s.Machine
+			cs.CA, cs.Folder, cs.Cert, cs.Machine = c.fingerprint(), s.Folder, s.CA, s.Machine
 		}
 		st.Clusters = append(st.Clusters, cs)
 	}

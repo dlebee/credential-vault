@@ -53,7 +53,6 @@ type Created struct {
 	Shown bool   `json:"shown"`
 }
 
-// ListVaults returns every vault.
 // SetupDone reports whether the shared sign-in exists: Setup saved the
 // recovery code. It is false again after DestroyAll.
 func (e *Engine) SetupDone() (bool, error) {
@@ -64,6 +63,7 @@ func (e *Engine) SetupDone() (bool, error) {
 	return ok, err
 }
 
+// ListVaults returns every vault, in the person's order.
 func (e *Engine) ListVaults() ([]Vault, error) {
 	if e == nil {
 		return nil, errors.New("engine: nil engine")
@@ -72,9 +72,14 @@ func (e *Engine) ListVaults() ([]Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Vault, len(list))
+	names := make([]string, len(list))
 	for i, v := range list {
-		out[i] = Vault{
+		names[i] = v.Name
+	}
+	names = e.inOrder(names)
+	out := make([]Vault, len(list))
+	for _, v := range list {
+		out[slices.Index(names, v.Name)] = Vault{
 			Name:      v.Name,
 			Label:     v.Label,
 			Created:   v.Created,
@@ -664,7 +669,6 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 			e.setPortWarnings(vault, r.ID, nil)
 		}
 	}
-	switches := e.macSwitches(vault)
 	if err := e.vaults.DestroyAfter(ctx, vault, "Destroy vault "+vault, stop); err != nil {
 		return err
 	}
@@ -675,49 +679,35 @@ func (e *Engine) Destroy(ctx context.Context, vault, reason string) error {
 			failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: remove %s exports: %w", vault, m.ID, err))
 		}
 	}
-	e.switchesOffIfLast(vault, switches)
-	if err := e.wranglerHookupDrop(ctx, vault); err != nil {
-		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: wrangler's settings: %w", vault, err))
+	if err := e.dropSwitches(ctx, vault); err != nil {
+		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: %w", vault, err))
 	}
-	if err := e.sshHookupDrop(vault); err != nil {
-		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: ssh's settings: %w", vault, err))
-	}
-	if err := e.kevasoHookupDrop(vault); err != nil {
-		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: kvo's contexts: %w", vault, err))
-	}
-	if err := e.kevasoAdminHookupDrop(vault); err != nil {
-		failed = errors.Join(failed, fmt.Errorf("engine: destroy %s: kvoadm's settings: %w", vault, err))
-	}
+	e.orderDrop(vault)
+	e.followSoon()
 	return failed
 }
 
-// macSwitches lists the plugins of vault whose "Use on this Mac" switch is
-// one for the whole Mac and goes off with the last vault that has them.
-// When the vault's plugins cannot be read it lists every such plugin.
-func (e *Engine) macSwitches(vault string) []string {
-	all := []string{"kubernetes", azPlugin}
-	recs, err := e.installer.Installed(vault)
-	if err != nil {
-		return all
-	}
-	return slices.DeleteFunc(all, func(id string) bool {
-		return !slices.ContainsFunc(recs, func(r installer.Record) bool { return r.ID == id })
-	})
-}
-
-// switchesOffIfLast does for a destroyed vault what Remove does for each of
-// its plugins in ids. The switches of Wrangler, SSH, Kevaso and Kevaso Admin
-// are tied to a vault and have their own (wranglerHookupDrop, sshHookupDrop,
-// kevasoHookupDrop, kevasoAdminHookupDrop).
-func (e *Engine) switchesOffIfLast(vault string, ids []string) {
-	for _, id := range ids {
-		switch id {
-		case "kubernetes":
-			e.kubeHookupOffIfLast(vault)
-		case azPlugin:
-			e.azHookupOffIfLast(vault)
+// dropSwitches does for a destroyed vault what Remove does for each of its
+// plugins: no tool on the computer goes to it any more.
+func (e *Engine) dropSwitches(ctx context.Context, vault string) error {
+	var failed error
+	for _, d := range []struct {
+		what string
+		drop func(vault string) error
+	}{
+		{"az", e.azHookupDrop},
+		{"git", e.gitHookupDrop},
+		{"kubectl", e.kubeHookupDrop},
+		{"wrangler", func(vault string) error { return e.wranglerHookupDrop(ctx, vault) }},
+		{"ssh", e.sshHookupDrop},
+		{"kvo", e.kevasoHookupDrop},
+		{"kvoadm", e.kevasoAdminHookupDrop},
+	} {
+		if err := d.drop(vault); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("%s's settings: %w", d.what, err))
 		}
 	}
+	return failed
 }
 
 // DestroyAll removes every vault after an approval that says "Destroy all
@@ -739,29 +729,25 @@ func (e *Engine) DestroyAll(ctx context.Context, reason string) error {
 			e.stopChannels(v.Name)
 		}
 	}
-	switches := map[string][]string{}
-	for _, v := range list {
-		switches[v.Name] = e.macSwitches(v.Name)
-	}
 	if err := e.vaults.DestroyAllAfter(ctx, "Destroy all vaults", stop); err != nil {
 		return err
 	}
+	gone := map[string]bool{}
 	for _, v := range list {
-		e.switchesOffIfLast(v.Name, switches[v.Name])
+		gone[v.Name] = true
+	}
+	for _, v := range slices.Concat(e.sshVaults(), e.kevasoVaults(), e.kevasoAdminVaults()) {
+		gone[v] = true
 	}
 	var failed error
-	for _, v := range e.sshVaults() {
-		failed = errors.Join(failed, e.sshHookupDrop(v))
+	for v := range gone {
+		failed = errors.Join(failed, e.dropSwitches(ctx, v))
 	}
-	for _, v := range e.kevasoVaults() {
-		failed = errors.Join(failed, e.kevasoHookupDrop(v))
-	}
-	for _, v := range e.kevasoAdminVaults() {
-		failed = errors.Join(failed, e.kevasoAdminHookupDrop(v))
-	}
-	if v := e.wranglerVault(); v != "" {
-		failed = errors.Join(failed, e.wranglerHookupDrop(ctx, v))
-	}
+	// The next installation has a state key of its own.
+	e.switchMu.Lock()
+	e.moved = nil
+	failed = errors.Join(failed, os.RemoveAll(filepath.Join(e.root, switchesDir)), hookupRemove(e.statePath(orderFile)))
+	e.switchMu.Unlock()
 	return failed
 }
 

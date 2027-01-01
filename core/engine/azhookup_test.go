@@ -256,6 +256,9 @@ func TestAZMacHookupRequest(t *testing.T) {
 	}
 }
 
+// azDev is the record of the switch in the vault the tests use.
+var azDev = switchFile(azPlugin, "dev")
+
 // azSwitchLab is an engine with a state key, and what its plugin would call.
 func azSwitchLab(t *testing.T) (e *Engine, a azHookup, appr *stubApprover, call func(op string) string) {
 	t.Helper()
@@ -301,7 +304,7 @@ func TestAZSwitchIsNotTheBlock(t *testing.T) {
 	if raw, _ := os.ReadFile(a.profile); string(raw) != before {
 		t.Errorf("the leftover block stayed: %q", raw)
 	}
-	for _, p := range []string{a.link, a.config, e.azRecordPath()} {
+	for _, p := range []string{a.link, a.config, e.statePath(azDev)} {
 		if _, err := os.Lstat(p); err == nil {
 			t.Errorf("%s is there", p)
 		}
@@ -311,7 +314,7 @@ func TestAZSwitchIsNotTheBlock(t *testing.T) {
 	if got := call("on"); !strings.Contains(got, "not approved") || !strings.Contains(call("get"), `"state":"off"`) {
 		t.Fatalf("on without approval: %s", got)
 	}
-	if _, err := os.Lstat(e.azRecordPath()); err == nil {
+	if _, err := os.Lstat(e.statePath(azDev)); err == nil {
 		t.Fatal("a record was written without approval")
 	}
 	appr.result = biometric.Approved
@@ -328,7 +331,7 @@ func TestAZSwitchIsNotTheBlock(t *testing.T) {
 	if got := call("off"); !strings.Contains(got, `"state":"off"`) {
 		t.Fatalf("off: %s", got)
 	}
-	if _, err := os.Lstat(e.azRecordPath()); err == nil {
+	if _, err := os.Lstat(e.statePath(azDev)); err == nil {
 		t.Error("off left the record")
 	}
 	if raw, _ := os.ReadFile(a.profile); string(raw) != before {
@@ -345,7 +348,7 @@ func TestAZSwitchRecordIsChecked(t *testing.T) {
 	if got := call("on"); !strings.Contains(got, `"state":"on"`) {
 		t.Fatalf("on: %s", got)
 	}
-	good, err := os.ReadFile(e.azRecordPath())
+	good, err := os.ReadFile(e.statePath(azDev))
 	if err != nil || !strings.Contains(string(good), `"mac"`) {
 		t.Fatalf("record %q %v", good, err)
 	}
@@ -354,22 +357,22 @@ func TestAZSwitchRecordIsChecked(t *testing.T) {
 		"made-up MAC": `{"on":true,"mac":"00ff"}`,
 		"not JSON":    "on",
 	} {
-		if err := os.WriteFile(e.azRecordPath(), []byte(forged), 0o600); err != nil {
+		if err := os.WriteFile(e.statePath(azDev), []byte(forged), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if got := call("get"); !strings.Contains(got, `"state":"off"`) {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
-	if got := e.keys.Refused(); len(got) != 1 || got[0] != azRecordFile {
+	if got := e.keys.Refused(); len(got) != 1 || got[0] != azDev {
 		t.Errorf("refused files %v", got)
 	}
 	// A refused record that says on is sealed by "Trust changed files".
-	if err := os.WriteFile(e.azRecordPath(), []byte(`{"on":true,"mac":"00ff"}`), 0o600); err != nil {
+	if err := os.WriteFile(e.statePath(azDev), []byte(`{"on":true,"mac":"00ff"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	files, err := e.keys.RunAdopters()
-	if err != nil || len(files) != 1 || files[0] != azRecordFile {
+	if err != nil || len(files) != 1 || files[0] != azDev {
 		t.Fatalf("adopt %v %v", files, err)
 	}
 	if got := call("get"); !strings.Contains(got, `"state":"on"`) {
@@ -382,7 +385,7 @@ func TestAZSwitchRecordIsChecked(t *testing.T) {
 		t.Errorf("another key: %s", got)
 	}
 	// No key in memory: not checked, so off, and nothing is touched.
-	if err := os.WriteFile(e.azRecordPath(), good, 0o600); err != nil {
+	if err := os.WriteFile(e.statePath(azDev), good, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e.keys = statemac.New()
@@ -390,7 +393,7 @@ func TestAZSwitchRecordIsChecked(t *testing.T) {
 	if got := call("get"); !strings.Contains(got, `"state":"off"`) || a.state() != "on" {
 		t.Errorf("no key: %s, block %s", got, a.state())
 	}
-	if raw, _ := os.ReadFile(e.azRecordPath()); string(raw) != string(good) {
+	if raw, _ := os.ReadFile(e.statePath(azDev)); string(raw) != string(good) {
 		t.Errorf("the record was changed: %q", raw)
 	}
 	if len(appr.reqs) != 1 {
@@ -432,7 +435,7 @@ func TestAZSwitchOffWithABrokenBlock(t *testing.T) {
 	if got := call("off"); !strings.Contains(got, "remove its lines yourself") {
 		t.Fatalf("off: %s", got)
 	}
-	if _, err := os.Lstat(e.azRecordPath()); err == nil {
+	if _, err := os.Lstat(e.statePath(azDev)); err == nil {
 		t.Error("the record stayed")
 	}
 }

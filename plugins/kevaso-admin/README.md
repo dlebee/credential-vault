@@ -67,7 +67,9 @@ Select a row for that cluster's switch, folder, user and **Sign out**, and what 
 
 ## kvoadm on the computer
 
-**Use this sign-in for kvoadm in Terminal** is a switch for each cluster, off by default. kvoadm works from a cluster's folder, the one with `cluster.yaml`. The tab proposes `~/.kevaso/clusters/NAME`; choose another with **Change folder…**.
+**Use this sign-in for kvoadm in Terminal** is a switch for each cluster, off by default. kvoadm works from a cluster's folder, the one with `cluster.yaml`. The app makes it in `~/.kevaso/clusters/NAME` when you switch on and nothing is there, so kvoadm needs no setup of its own on this computer. It then has the cluster's name, addresses and CA, and no credential, and it stays when the switch goes off. `kvoadm host sync --cluster NAME` fills in the hosts. To use a folder you have, choose it with **Change folder…**.
+
+An app before 0.19 (Windows: 0.6) makes no folder: it asks for one you have.
 
 Switching on:
 
@@ -173,7 +175,7 @@ As [Kevaso's](../kevaso/README.md#daemon-protocol-control), with these differenc
 
 | Method | Result |
 |---|---|
-| `status` | each cluster also has `ca`, its CA's fingerprint, `folder`, and `machine`, the control plane's address and server key, who logged in and the SSH key's fingerprint; `link` is the `id` of the last `signInOverSSH` that is over |
+| `status` | each cluster also has `ca`, its CA's fingerprint, `cert`, the CA itself, `folder`, and `machine`, the control plane's address and server key, who logged in and the SSH key's fingerprint; `link` is the `id` of the last `signInOverSSH` that is over |
 | `signInOverSSH` | params `{login: {id, host, port, user, hostKey, key, name}}`; status, then a `signInDone` notification. From the app only |
 | `addressesOpen` | params `{id, why}`; the answer to the `sshAddresses` notification `{id, name, servers}`; empty `why` is yes. From the app only |
 | `prepare`, `forget`, `signInWith` | not there: it takes no login line and no code |

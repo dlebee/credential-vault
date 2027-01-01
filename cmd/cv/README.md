@@ -48,9 +48,10 @@ key`.
 
 Started under the name `az` (`<root>/bin/az`, a link the app makes when "Use
 this sign-in for az in Terminal" is on), it runs the next `az` on PATH and
-never itself: `<root>/bin` leaves PATH first. With one open vault with Azure
-CLI, az gets that vault's folder and proxy; with none, nothing is changed;
-with two or more it stops and names them. `CV_VAULT=<name>` picks one. See
+never itself: `<root>/bin` leaves PATH first. With an open vault whose
+switch is on, az gets that vault's folder and proxy; with none, nothing is
+changed; with several, the first in the app's order of the vaults is used.
+`CV_VAULT=<name>` picks one. See
 `plugins/azure-cli/README.md`.
 
 `cv status` prints the app's status JSON.

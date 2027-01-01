@@ -18,6 +18,8 @@ import (
 // [*engine.Engine] implements it.
 type Core interface {
 	ListVaults() ([]engine.Vault, error)
+	SetVaultOrder(ctx context.Context, names []string) error
+	ToolUses() []engine.ToolUse
 	// SetupDone reports whether Setup saved the recovery code.
 	SetupDone() (bool, error)
 	Setup(ctx context.Context) error

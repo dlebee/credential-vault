@@ -120,10 +120,12 @@ func TestGhLinkFollowsTheVault(t *testing.T) {
 		t.Fatalf("after switch:\n%s", h)
 	}
 
-	// Two open: ambiguous, so the user's own gh.
+	// Two open: the first in the person's order.
 	f.open = []string{"dev", "team"}
 	must(t, f.g.reconcile())
-	f.assertUserBack(t)
+	if h := read(t, filepath.Join(f.g.ghDir, "hosts.yml")); !strings.Contains(h, "user: dev") {
+		t.Fatalf("two open:\n%s", h)
+	}
 
 	// Locked again after being linked.
 	f.open = []string{"dev"}
@@ -247,14 +249,15 @@ func TestGhLinkNotes(t *testing.T) {
 	step()
 	step("dev")
 	step("dev")
-	step("dev", "team")
-	step("team")
+	step("dev", "team") // the first in the order stays
+	step("team", "dev") // the order changed
+	step("dev")
 	step()
 	step()
 	want := []string{
 		"gh in Terminal now uses dev's GitHub sign-in.",
-		"GitHub CLI is open in dev and team, so gh in Terminal uses your own login.",
 		"gh in Terminal now uses team's GitHub sign-in.",
+		"gh in Terminal now uses dev's GitHub sign-in.",
 		"gh in Terminal is back on your own login.",
 	}
 	if strings.Join(notes, "|") != strings.Join(want, "|") {

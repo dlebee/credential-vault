@@ -94,11 +94,11 @@ Off by default. While off, git on the Mac never touches the vault. Switching **g
 ```
 # >>> credential-vault: git through your vaults (the app adds and removes this block)
 [include]
-	path = <app data>/exports/git/config
+	path = <app data>/git-hookup/config
 # <<< credential-vault
 ```
 
-git then sends the exact hosts Git serves (github.com, dev.azure.com, ...) through the vaults; while a vault is locked those commands fail instead of using the person's own login. **Turn off** (op `off`) removes that block and nothing else. An include the person added by hand reads as `manual` and is left alone. The app does the edit, not plugin.wasm, and only for the official Git plugin; each change is audited as `mac.hookup.on` / `mac.hookup.off`. Turning it on asks for Touch ID in the app's own prompt ("Let plugin Git (git) be used by git on this Mac: the app adds it to ~/.gitconfig."): the switch is only an event plugin.wasm receives, so its request alone does not turn the hookup on. Turning it off asks nothing.
+Each vault has its own switch. The file in the block is the app's and includes the settings of the vaults that are on, so git sends the exact hosts Git serves there (github.com, dev.azure.com, ...) through them; while such a vault is locked and no other open vault that is on has the host, those commands fail instead of using the person's own login. When two vaults have the same host, git uses the open one, and of two open ones the top one in **All vaults**; the same goes for the signing key. Off in one vault changes nothing in another. The block goes in with the first vault and out with the last, and nothing else in the file changes. An include of the shared `exports/git/config` that the person added by hand reads as `manual` and is left alone. The app does the edit, not plugin.wasm, and only for the official Git plugin; each change is audited as `mac.hookup.on` / `mac.hookup.off`. Turning it on asks for Touch ID in the app's own prompt ("Let git on this Mac use vault prod through plugin Git (git): the app adds it to ~/.gitconfig."): the switch is only an event plugin.wasm receives, so its request alone does not turn the hookup on. Turning it off asks nothing. An app before 0.19 (Windows: 0.6) has one switch for all vaults; when it was on, every vault with Git is on after the app's update.
 
 ## Exports
 

@@ -26,9 +26,10 @@ import (
 // what it was. If the app is deleted, the link leads nowhere and the shell
 // goes on to the next az.
 //
-// Whether the switch is on is the app's own record (azrecord.go), never
-// the block: any program can write a block. A block of ours without the
-// record is a leftover and is taken out.
+// Each vault has its own switch. The link and the block come with the first
+// vault that is on and go with the last. Whether one is on is the app's own
+// record (switches.go), never the block: any program can write a block. A
+// block of ours without a record is a leftover and is taken out.
 
 // azHookupFile is what the switch edits, as the approval names it.
 const azHookupFile = "~/.zshrc"
@@ -125,17 +126,17 @@ func (e *Engine) azMacHookup(_ context.Context, vault, plugin, home, op string, 
 	defer azMu.Unlock()
 	switch op {
 	case "get":
-		switch e.azRecordState(vault) {
-		case azRecordOn:
+		if e.switchOn(azPlugin, vault) {
 			_ = a.relink()      // the app may have moved
 			_ = a.block().add() // or the block was taken out by hand
-		case azRecordNone:
+		} else {
 			e.azLeftoverOff(vault, plugin, a)
 		}
 	case "on":
-		if e.azRecordState(vault) != azRecordOn {
+		was := e.switchOn(azPlugin, vault)
+		if !was {
 			// The prompt is not held under the lock: another vault's tab
-			// may read the switch meanwhile.
+			// may read its switch meanwhile.
 			azMu.Unlock()
 			err := approve()
 			azMu.Lock()
@@ -146,75 +147,84 @@ func (e *Engine) azMacHookup(_ context.Context, vault, plugin, home, op string, 
 		if err := a.on(); err != nil {
 			return fail(err)
 		}
-		if !e.azOn(vault) {
-			if err := e.writeAZRecord(); err != nil {
-				_ = a.off()
+		if !was {
+			if err := e.switchSet(azPlugin, vault, true); err != nil {
+				if len(e.switchRecords(azPlugin)) == 0 {
+					_ = a.off()
+				}
 				return fail(fmt.Errorf("az in Terminal was not switched on: %w", err))
 			}
-			e.azServeAgain()
-			e.azTellAll(vault, false)
+			e.azServeAgain(vault)
 		}
 		e.auditHookup(vault, plugin, op, a.profile)
 	case "off":
 		// The record goes first: the switch is off even when the block
 		// cannot be taken out.
-		was := e.azOn(vault)
-		if err := e.removeAZRecord(); err != nil {
+		was := e.switchOn(azPlugin, vault)
+		if err := e.switchSet(azPlugin, vault, false); err != nil {
 			return fail(err)
 		}
-		e.azStopServing()
+		e.azStopServing(vault)
 		e.auditHookup(vault, plugin, op, a.profile)
-		err := a.off()
-		if was {
-			// After an error the plugin whose tab was used stops there, so it
-			// is told as well.
-			e.azTellAll(vault, err != nil)
+		err := os.RemoveAll(filepath.Join(a.config, vault))
+		if len(e.switchVaults(azPlugin)) == 0 {
+			err = errors.Join(err, a.off())
 		}
 		if err != nil {
+			if r, ok := e.azRunOf(vault); was && ok {
+				// After an error the plugin stops there, so it is told.
+				e.azBringInLine(r, true)
+			}
 			return fail(err)
 		}
 	default:
 		return marshalResp(req.ID, nil, protocol.CodeInvalidParams, "op must be get, on or off")
 	}
 	state := "off"
-	if e.azOn(vault) {
+	if e.switchOn(azPlugin, vault) {
 		state = "on"
 	}
-	return marshalResp(req.ID, map[string]any{"state": state, "file": tildePath(a.profile, home)}, 0, "")
+	return marshalResp(req.ID, map[string]any{"state": state, "perVault": true, "file": tildePath(a.profile, home)}, 0, "")
 }
 
 // azLeftoverOff takes out a block of ours that no record stands behind:
 // one left by a version that kept no record, or written by another
 // program. The caller holds azMu.
 func (e *Engine) azLeftoverOff(vault, plugin string, a azHookup) {
+	if !e.canCheck() || !e.switchesMoved(azPlugin) || len(e.switchRecords(azPlugin)) > 0 {
+		return
+	}
 	if a.state() == "on" && a.off() == nil {
 		e.auditHookup(vault, plugin, "off", a.profile)
 	}
 }
 
-// azHookupOffIfLast removes az's own folder of a vault that Azure CLI left,
-// and turns the hookup off when that was its last vault, so nothing of it
-// stays in ~/.zshrc.
-func (e *Engine) azHookupOffIfLast(vault string) {
-	if vault != "" {
-		_ = os.RemoveAll(filepath.Join(e.root, "az-mac", vault))
-	}
-	if len(e.vaultsWith("azure-cli", vault)) > 0 {
-		return
-	}
-	home, err := e.hookupHome()
-	if err != nil {
-		return
-	}
-	a := e.azHookupFor(home)
+// azHookupDrop takes back the switch of a vault that Azure CLI left, and az's
+// own folder for it. With the last vault nothing of it stays in ~/.zshrc.
+func (e *Engine) azHookupDrop(vault string) error {
 	azMu.Lock()
 	defer azMu.Unlock()
-	if e.azRecordState(vault) == azRecordNone && a.state() == "off" {
-		return
+	err := errors.Join(e.switchSet(azPlugin, vault, false), os.RemoveAll(filepath.Join(e.root, "az-mac", vault)))
+	last := len(e.vaultsWith(azPlugin, vault)) == 0
+	if !last && len(e.switchVaults(azPlugin)) > 0 {
+		return err
 	}
-	if e.removeAZRecord() == nil && a.off() == nil {
-		e.auditHookup(vault, "azure-cli", "off", a.profile)
+	home, homeErr := e.hookupHome()
+	if homeErr != nil {
+		return errors.Join(err, homeErr)
 	}
+	a := e.azHookupFor(home)
+	if last {
+		err = errors.Join(err, e.switchOffOthers(azPlugin, ""), e.removeSealed(azLegacyFile))
+	}
+	if _, none := os.Lstat(a.link); none != nil && a.state() == "off" {
+		return errors.Join(err, os.RemoveAll(a.config))
+	}
+	if off := a.off(); off != nil {
+		return errors.Join(err, off)
+	}
+	e.auditHookup(vault, azPlugin, "off", a.profile)
+	return err
 }
 
 // shellPath is path for a line of the shell file, through $HOME when it can.

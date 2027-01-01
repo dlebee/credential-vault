@@ -137,7 +137,7 @@ func TestAZOnWindows(t *testing.T) {
 		t.Errorf("locked: %d\n%s", code, out)
 	}
 	m.export(t, "prod", nil)
-	if out, code := m.az(t, nil, "version"); code != 1 || !strings.Contains(out, `$env:CV_VAULT="dev"; az`) {
+	if out, code := m.az(t, nil, "version"); code != 7 || !strings.Contains(out, filepath.Join("az", "dev")) {
 		t.Errorf("two open: %d\n%s", code, out)
 	}
 	if out, code := m.az(t, []string{"cv_vault=prod"}, "version"); code != 7 || !strings.Contains(out, filepath.Join("az", "prod")) {

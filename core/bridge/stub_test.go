@@ -18,7 +18,8 @@ import (
 )
 
 type stubCore struct {
-	mu sync.Mutex
+	order []string // as SetVaultOrder got it
+	mu    sync.Mutex
 	// installReason and installChoices are the last Install's.
 	installReason  string
 	installChoices installer.Choices
@@ -101,6 +102,17 @@ func (s *stubCore) ListVaults() ([]engine.Vault, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]engine.Vault(nil), s.vaults...), nil
+}
+
+func (s *stubCore) SetVaultOrder(_ context.Context, names []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.order = names
+	return nil
+}
+
+func (s *stubCore) ToolUses() []engine.ToolUse {
+	return []engine.ToolUse{{Plugin: "azure-cli", Tool: "az", Vault: "prod", Over: []string{"dev"}}}
 }
 
 func (s *stubCore) CreateVault(_ context.Context, name string, opt vaults.Options) (engine.Created, error) {

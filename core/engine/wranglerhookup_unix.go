@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 // wranglerHookupFile is what the switch edits, as the approval names it.
@@ -47,4 +48,14 @@ esac
 func (e *Engine) wranglerOff(_ context.Context, home string) error {
 	block, _ := e.wranglerBlock(home)
 	return block.remove()
+}
+
+var wranglerSetToken = regexp.MustCompile(`(?m)^\s*export ` + wranglerTokenEnv + `='(cv-vault-[0-9a-f]{64})'$`)
+
+// wranglerSetHold is the placeholder in the settings an earlier version wrote.
+func (e *Engine) wranglerSetHold() string {
+	if found := wranglerSetToken.FindStringSubmatch(e.wranglerFile("env.sh")); found != nil {
+		return found[1]
+	}
+	return ""
 }

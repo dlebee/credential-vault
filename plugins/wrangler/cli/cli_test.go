@@ -496,6 +496,57 @@ func TestPlaceholderFollowsTheSwitch(t *testing.T) {
 	expect("a copy, once there is a new one", d, second, 401, old)
 }
 
+// The app gives every vault that is on the same placeholder. The vault keeps it
+// over a lock, and has none left once it is switched off.
+func TestPlaceholderFromTheApp(t *testing.T) {
+	d, cf := lab(t)
+	signIn(t, d, cf)
+	srv := httptest.NewServer(d.apiHandler())
+	defer srv.Close()
+	call := func(method, params string) *rpcResponse {
+		return d.handle(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":`+params+`}`))
+	}
+	held := func() string {
+		t.Helper()
+		out := call("macHeld", `{}`)
+		got, ok := out.Result.(map[string]string)
+		if !ok {
+			t.Fatalf("macHeld: %+v", out)
+		}
+		return got["token"]
+	}
+	hold := "cv-vault-" + strings.Repeat("ab", 32)
+	if got := held(); got != "" {
+		t.Fatalf("held before it was on: %q", got)
+	}
+	for _, bad := range []string{"cv-vault-ab", "cloudflare-token", hold + "\\n"} {
+		if out := call("macSwitch", `{"on":true,"token":"`+bad+`"}`); out.Error == nil || held() != "" {
+			t.Fatalf("took %q", bad)
+		}
+	}
+	if out := call("macSwitch", `{"on":true,"token":"`+hold+`"}`); out.Error != nil {
+		t.Fatal(out.Error.Message)
+	}
+	if held() != hold {
+		t.Fatal("the vault does not have the app's placeholder")
+	}
+	if resp, body := send(t, "GET", srv.URL+"/client/v4/user", "Bearer "+hold); resp.StatusCode != 200 {
+		t.Fatalf("on: %d %s", resp.StatusCode, body)
+	}
+	if raw, err := os.ReadFile(d.placeholderFile()); err != nil || string(raw) != hold {
+		t.Fatalf("not kept for after a lock: %v", err)
+	}
+	if out := call("macSwitch", `{"on":false}`); out.Error != nil {
+		t.Fatal(out.Error.Message)
+	}
+	if held() != "" {
+		t.Fatal("switched off, the vault still has the placeholder")
+	}
+	if resp, body := send(t, "GET", srv.URL+"/client/v4/user", "Bearer "+hold); resp.StatusCode != 403 {
+		t.Fatalf("off: %d %s", resp.StatusCode, body)
+	}
+}
+
 // A vault that had the switch on before the vault's daemon knew of it keeps
 // its placeholder.
 func TestPlaceholderFromBefore(t *testing.T) {

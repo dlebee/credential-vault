@@ -30,6 +30,9 @@ type kevasoAdminRig struct {
 	told switchWord        // what the daemon heard last
 	late func()            // while the person looks at the approval
 	shut bool              // the vault locked
+
+	servers []string // what the daemon says of a cluster
+	cert    string
 }
 
 func newKevasoAdminRig(t *testing.T) *kevasoAdminRig {
@@ -78,7 +81,8 @@ func (r *kevasoAdminRig) call(vault, op, cluster, dir string) string {
 			}
 			return nil
 		},
-		cas: func() (map[string]string, error) { return maps.Clone(r.cas), nil },
+		cas:   func() (map[string]string, error) { return maps.Clone(r.cas), nil },
+		about: func(string) ([]string, string, error) { return slices.Clone(r.servers), r.cert, nil },
 		tell: func(w switchWord) (bool, error) {
 			if r.deaf {
 				return false, errors.New("no answer")
@@ -250,6 +254,70 @@ func TestKevasoAdminFolders(t *testing.T) {
 	if err := r.e.kevasoAdminHookupDrop("play"); err != nil || r.file("play") == nil {
 		t.Fatalf("%v %v", err, r.file("play"))
 	}
+}
+
+// A cluster that kvoadm has no folder for gets one, with what the vault signed
+// in to. Nothing is made before the approval, and never over what is there.
+func TestKevasoAdminMakesTheFolder(t *testing.T) {
+	r := newKevasoAdminRig(t)
+	pemOf := func(ca string) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(ca)}))
+	}
+	file := filepath.Join(r.dir("new"), "cluster.yaml")
+	r.cas["new"] = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("three")))
+	r.servers, r.cert = []string{"192.0.2.7:6443", "[2001:db8::1]:6443"}, pemOf("three")
+
+	r.yes = false
+	r.refused(r.call("work", "on", "new", "~/.kevaso/clusters/new"), "not approved")
+	if _, err := os.Lstat(r.dir("new")); err == nil {
+		t.Fatal("made without an approval")
+	}
+	r.yes = true
+	r.refused(r.call("work", "on", "new", r.dir("elsewhere")), "no cluster.yaml") // only where kvoadm looks
+	for why, bad := range map[string]func(){
+		"no cluster.yaml": func() { r.cert = pemOf("other") },
+		"cannot be used":  func() { r.servers = []string{"192.0.2.7:6443/x"} },
+	} {
+		servers, cert := r.servers, r.cert
+		bad()
+		r.refused(r.call("work", "on", "new", "~/.kevaso/clusters/new"), why)
+		r.servers, r.cert = servers, cert
+	}
+
+	r.must(r.call("work", "on", "new", "~/.kevaso/clusters/new"), "new")
+	raw, err := os.ReadFile(file)
+	var got struct{ Cluster, Server, CA string }
+	if err != nil || yaml.Unmarshal(raw, &got) != nil || got.Cluster != "new" || got.Server != "https://192.0.2.7:6443,https://[2001:db8::1]:6443" || got.CA != pemOf("three") {
+		t.Fatalf("%v %s", err, raw)
+	}
+	if c := r.file("work")["new"]; c.Dir != r.dir("new") || c.CA != r.cas["new"] {
+		t.Fatalf("%+v", c)
+	}
+
+	// What kvoadm adds stays, and it goes on again as any folder.
+	more := append(raw, "hosts: {}\n"...)
+	if err := os.WriteFile(file, more, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.must(r.call("work", "off", "new", ""))
+	r.must(r.call("work", "on", "new", "~/.kevaso/clusters/new"), "new")
+	if now, _ := os.ReadFile(file); string(now) != string(more) {
+		t.Fatalf("changed: %s", now)
+	}
+	r.must(r.call("work", "off", "new", ""))
+
+	// A folder that is the person's, before or while they look at the approval.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	r.late = func() { _ = hookupWrite(file, []byte("mine")) }
+	r.refused(r.call("work", "on", "new", "~/.kevaso/clusters/new"), "made meanwhile")
+	r.late = nil
+	_ = os.Remove(file)
+	if err := hookupWrite(filepath.Join(r.dir("new"), "local.yaml"), []byte("key: admin.key\n")); err != nil {
+		t.Fatal(err)
+	}
+	r.refused(r.call("work", "on", "new", "~/.kevaso/clusters/new"), "no cluster.yaml")
 }
 
 // A sign-out ends it, and so does a sign-in to another cluster by that name.

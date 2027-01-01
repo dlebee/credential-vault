@@ -1,7 +1,7 @@
 manifest: 1
 id: kubernetes
 name: Kubernetes
-version: "0.3.1"
+version: "0.4.0"
 protocol: cv.plugin.v1
 author: credential-vault
 repository: github.com/dlebee/credential-vault

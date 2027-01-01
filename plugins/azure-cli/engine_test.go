@@ -302,50 +302,68 @@ func azWait(t *testing.T, what string, fn func() bool) {
 	}
 }
 
-// az in Terminal is one switch for the whole Mac: switched in one vault's
-// tab, another open vault serves az, or stops, with nobody opening its tab.
-func TestEngineSwitchReachesTheOtherVault(t *testing.T) {
+// az in Terminal is a switch of its own in each vault: on in prod, dev
+// exports nothing. With both on, off in prod ends prod only.
+func TestEngineSwitchIsPerVault(t *testing.T) {
 	l := newAZLab(t)
 	l.addVault(t, "prod")
 	l.addVault(t, "dev")
-	// az asks the vault's proxy for a sign-in page, with what dev exported
-	// while it was on.
-	var client *http.Client
-	answers := func() bool {
-		resp, err := client.Get("https://login.microsoftonline.com/common/discovery/instance?api-version=1.1")
+	// az asks the vault's proxy for a sign-in page, with what the vault
+	// exported while it was on.
+	client := func(vault string) *http.Client {
+		t.Helper()
+		if !strings.Contains(l.exported(vault, "msal_token_cache.json"), "cv-placeholder-") {
+			t.Fatalf("%s has an address and no placeholders", vault)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(l.exported(vault, "ca.pem"))) {
+			t.Fatalf("no certificate from %s", vault)
+		}
+		proxy, err := url.Parse(strings.TrimSpace(l.exported(vault, "proxy")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool}, DisableKeepAlives: true}}
+	}
+	answers := func(c *http.Client) bool {
+		resp, err := c.Get("https://login.microsoftonline.com/common/discovery/instance?api-version=1.1")
 		if err != nil {
 			return false
 		}
 		resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	}
-	for range 2 {
-		l.toggle(t, "prod", true)
-		azWait(t, "dev to export its files", func() bool { return l.exported("dev", "proxy") != "" })
-		if !strings.Contains(l.exported("dev", "msal_token_cache.json"), "cv-placeholder-") {
-			t.Fatal("dev has an address and no placeholders")
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM([]byte(l.exported("dev", "ca.pem"))) {
-			t.Fatal("no certificate from dev")
-		}
-		proxy, err := url.Parse(strings.TrimSpace(l.exported("dev", "proxy")))
-		if err != nil {
-			t.Fatal(err)
-		}
-		client = &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool}, DisableKeepAlives: true}}
-		if !answers() {
-			t.Fatal("switched on in prod, dev does not answer az")
-		}
-		l.toggle(t, "prod", false)
+	silent := func(vault string) {
+		t.Helper()
 		for _, name := range []string{"proxy", "ca.pem", "azureProfile.json", "msal_token_cache.json"} {
-			if got := l.exported("dev", name); got != "" {
-				t.Fatalf("switched off in prod, dev's %s holds %q", name, got)
+			if got := l.exported(vault, name); got != "" {
+				t.Fatalf("%s is off and its %s holds %q", vault, name, got)
 			}
 		}
-		if answers() {
-			t.Fatal("switched off in prod, dev still answers az")
-		}
+	}
+
+	l.toggle(t, "prod", true)
+	azWait(t, "prod to export its files", func() bool { return l.exported("prod", "proxy") != "" })
+	prod := client("prod")
+	if !answers(prod) {
+		t.Fatal("switched on, prod does not answer az")
+	}
+	silent("dev")
+
+	l.toggle(t, "dev", true)
+	azWait(t, "dev to export its files", func() bool { return l.exported("dev", "proxy") != "" })
+	dev := client("dev")
+	if !answers(dev) || !answers(prod) {
+		t.Fatal("both on, one of them does not answer az")
+	}
+
+	l.toggle(t, "prod", false)
+	silent("prod")
+	if answers(prod) {
+		t.Fatal("switched off, prod still answers az")
+	}
+	if !answers(dev) || l.exported("dev", "proxy") == "" {
+		t.Fatal("prod was switched off and dev stopped too")
 	}
 }
 

@@ -263,7 +263,11 @@ export function createFakeBridge(overrides = {}) {
     if (state.fail[cmd]) throw new Error(state.fail[cmd]);
     switch (cmd) {
       case "vault.list":
-        return { vaults: state.vaults, setup: state.setup !== false };
+        return { vaults: state.vaults, setup: state.setup !== false, uses: state.uses || [] };
+      case "vault.order":
+        state.orders = [...(state.orders || []), args.vaults];
+        state.vaults = args.vaults.map((n) => state.vaults.find((v) => v.name === n));
+        return {};
       case "setup.start":
         state.setup = true;
         return { done: true };

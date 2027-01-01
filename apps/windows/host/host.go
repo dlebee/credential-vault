@@ -177,7 +177,7 @@ func folders(root string) error {
 		return err
 	}
 	for dir, rights := range map[string]string{
-		"channels": winsec.Read, "exports": winsec.Read, "mcp": winsec.Read, "gh-link": winsec.Read,
+		"channels": winsec.Read, "exports": winsec.Read, "mcp": winsec.Read, "gh-link": winsec.Read, "git-hookup": winsec.Read,
 		"run": winsec.Connect, "sockets": winsec.Connect,
 	} {
 		if err := winsec.ShareDir(filepath.Join(root, dir), rights); err != nil {

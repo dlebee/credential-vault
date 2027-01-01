@@ -137,9 +137,11 @@ func (l Layout) refreshAz() error {
 // dropAz takes the folder off the system PATH and turns everybody's switch
 // off: without the program there is nothing left to switch.
 func (l Layout) dropAz() error {
-	marks, _ := filepath.Glob(filepath.Join(l.Data, "*", "az-on"))
-	for _, m := range marks {
-		_ = os.Remove(m)
+	for _, name := range []string{"az-on", filepath.Join("switches", "azure-cli", "*.json")} {
+		marks, _ := filepath.Glob(filepath.Join(l.Data, "*", name))
+		for _, m := range marks {
+			_ = os.Remove(m)
+		}
 	}
 	return l.changePath(func(raw string) string { return without(raw, l.azDir()) })
 }

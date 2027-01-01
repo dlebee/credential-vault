@@ -17,8 +17,6 @@ const (
 
 func isAZ(argv0 string) bool { return filepath.Base(argv0) == "az" }
 
-func azNaming(vault string) string { return azVaultEnv + "=" + vault + " az …" }
-
 func sameEnv(a, b string) bool { return a == b }
 
 // azFolder is the folder az gets for vault.

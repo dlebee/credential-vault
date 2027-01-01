@@ -129,6 +129,34 @@ func TestMalformedAndOversized(t *testing.T) {
 	})
 }
 
+// The page saves the order of the vaults, and the list says which vault a
+// tool uses now.
+func TestVaultOrderAndUses(t *testing.T) {
+	stub := newStub()
+	_, mem := startBridge(t, stub)
+	got := call(t, mem, "a", "vault.order", `{"vaults":["prod","dev"]}`)
+	if got["ok"] != true {
+		t.Fatalf("%v", got)
+	}
+	stub.mu.Lock()
+	saved := strings.Join(stub.order, " ")
+	stub.mu.Unlock()
+	if saved != "prod dev" {
+		t.Fatalf("saved %q", saved)
+	}
+	if got := call(t, mem, "b", "vault.order", `{"vaults":["../prod"]}`); got["ok"] != false {
+		t.Fatalf("a name that is no vault's: %v", got)
+	}
+	list := call(t, mem, "c", "vault.list", "{}")
+	uses, _ := list["result"].(map[string]any)["uses"].([]any)
+	if len(uses) != 1 {
+		t.Fatalf("uses %v", list)
+	}
+	if use := uses[0].(map[string]any); use["tool"] != "az" || use["vault"] != "prod" {
+		t.Fatalf("uses %v", use)
+	}
+}
+
 func TestStubListCreateAndSettings(t *testing.T) {
 	_, mem := startBridge(t, newStub())
 	got := call(t, mem, "a", "vault.list", "{}")

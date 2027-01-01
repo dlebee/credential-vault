@@ -46,11 +46,13 @@ function useFitPanel(ref) {
     if (!el || typeof ResizeObserver === "undefined") return undefined;
     let last = "";
     const report = () => {
-      // With the bubble out, the app also needs the pill's width so the
-      // pill stays where it is and the bubble opens toward the room.
+      // With the bubble or the grid out, the app also needs the pill's width so
+      // the pill stays where it is and they open toward the room.
       const pill = el.querySelector(".buddy.bud");
-      const msg = el.querySelector(".bud-bubble") && pill
-        ? "buddyBubble:" + Math.ceil(el.offsetWidth) + ":" + Math.ceil(el.offsetHeight) + ":" + Math.ceil(pill.offsetWidth)
+      const wide = !!pill && pill.classList.contains("wide");
+      const width = wide ? (el.classList.contains("slim") ? 48 : 68) : pill ? pill.offsetWidth : 0;
+      const msg = pill && (wide || el.querySelector(".bud-bubble"))
+        ? "buddyBubble:" + Math.ceil(el.offsetWidth) + ":" + Math.ceil(el.offsetHeight) + ":" + Math.ceil(width)
         : "buddySize:" + Math.ceil(el.offsetWidth) + ":" + Math.ceil(el.offsetHeight);
       if (msg !== last) {
         last = msg;
