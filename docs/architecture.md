@@ -71,9 +71,27 @@ The client's name in every prompt and audit entry comes from its pairing, never 
 
 `cv shell <vault>` always asks for a **fresh** Touch ID, even inside an open window, then opens a shell inside the vault. It's how you sign in the first time (`az login --use-device-code`) and fix things by hand. The shell times out on its own, and every command typed in it goes to the audit log. Agents can't open one. Shell requests from a terminal are asked one at a time, and three in a row that were not approved pause them for 10 minutes; shells opened in the app's window are not paused.
 
+## Tools on this Mac: one switch per vault, and the order of the vaults
+
+Every plugin that serves a tool on the Mac has its switch per vault: off in one vault never changes another. A tool works with the vaults that are open and on.
+
+| Tool | More than one vault is open and on |
+|---|---|
+| az, gh, wrangler | the top one is used; for az, `CV_VAULT=<name>` names another |
+| git, ssh | all of them; for a host that two vaults have, the top one |
+| kubectl, kvo | all of them; the order is only the order they are listed in |
+| kvoadm | one cluster and folder per approval, as before |
+
+"Top" is the order of the vaults in **All vaults**, which you change by dragging, with the arrow keys or with the small buttons. New vaults come last. When the top vault locks, the next open one takes over. A tab says so when another vault above it is used.
+
+- **Switches** (`core/engine/switches.go`, for az, git, kubectl and wrangler): `<root>/switches/<plugin>/<vault>.json`, written after the app's own approval, with a MAC over the plugin, the vault and this creation of the vault. `plugin.wasm` can ask for the approval and can switch off; it cannot switch on by itself. ssh, kvo and kvoadm have records of their own of the same kind. gh's is a setting of its plugin, on by default ([R10](known-risks.md)).
+- **What the tool's own file gets** (a block in `~/.zshrc` or `~/.gitconfig`, the link at `~/.kube/config`, wrangler's two settings) goes in with the first vault and out with the last. It only says where the app is. The app's own files behind it are written again when a vault opens or locks, a switch changes or the order changes (`core/engine/follow.go`); `cv` and wrangler's address look at each run and each request.
+- **The order** (`core/engine/vaultorder.go`): `<root>/vault-order.json`, with a MAC. Changing it needs no approval: it gives no program anything, it only picks among vaults you already switched on and opened. The MAC is there so that no other program picks for you; an order that does not check out is not used, and the vaults are then by name. Right after the app starts, before the first unlock, saving it may ask once, to load the key for the MAC.
+- **From an earlier version** (one switch for the whole Mac): what was served stays served, and what was not stays off. az: every vault with Azure CLI, when the app's own record says it was on; a record that does not check out stays off and is left for **Trust changed files**. git: every vault with Git, when the app's include was in `~/.gitconfig`. kubectl: every vault whose clusters were in the shared kubeconfig while it was open, when `~/.kube/config` was the app's link. wrangler: the one vault it was on for, when that vault has the placeholder that the settings have. The marks for git and kubectl carry no MAC, and that is enough: a program that can write them can just as well include the vault's exported file itself. This is done once per plugin, and nobody is asked.
+
 ## gh in Terminal
 
-gh on the Mac uses the sign-in of the one open vault that has the GitHub CLI, unless the switch in that vault's GitHub CLI tab is off. The app points `~/.config/gh` at a folder of its own that holds your gh settings, the path of the vault's socket and a placeholder token. gh sends its API calls to that socket; the vault drops the placeholder and adds the real token, only for GitHub's own hosts. While the switch is off, or before the app has said it is on, the socket answers 403 without reading the token. The sign-in is changed from the tab, not from the Mac's gh. The [plugin's README](../plugins/github-cli/README.md) has the details, [known-risks R10](known-risks.md) what this leaves open.
+gh on the Mac uses the sign-in of an open vault that has the GitHub CLI, unless the switch in that vault's GitHub CLI tab is off. The app points `~/.config/gh` at a folder of its own that holds your gh settings, the path of the vault's socket and a placeholder token. gh sends its API calls to that socket; the vault drops the placeholder and adds the real token, only for GitHub's own hosts. While the switch is off, or before the app has said it is on, the socket answers 403 without reading the token. The sign-in is changed from the tab, not from the Mac's gh. The [plugin's README](../plugins/github-cli/README.md) has the details, [known-risks R10](known-risks.md) what this leaves open.
 
 ## Audit log
 
