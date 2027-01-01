@@ -324,6 +324,9 @@ static NSString *const kBuddyTopLeft = @"CVBuddyTopLeft";
 // gBuddyPillX is how far the pill sits from the panel's left edge: 0 unless
 // the bubble is out on the pill's left.
 static double gBuddyPillX = 0;
+// gBuddyPillY is how far the panel was raised so that what is out beside the
+// pill, or the grid, ends above the bottom of the screen.
+static double gBuddyPillY = 0;
 
 static NSScreen *buddyScreenFor(NSRect f) {
     NSScreen *best = nil;
@@ -370,13 +373,14 @@ static void buddyKeepOnScreen(void) {
 static void buddySavePlace(void) {
     if (!gBuddyPanel) return;
     NSRect f = gBuddyPanel.frame;
-    [[NSUserDefaults standardUserDefaults] setObject:@[ @(NSMinX(f) + gBuddyPillX), @(NSMaxY(f)) ] forKey:kBuddyTopLeft];
+    [[NSUserDefaults standardUserDefaults] setObject:@[ @(NSMinX(f) + gBuddyPillX), @(NSMaxY(f) - gBuddyPillY) ] forKey:kBuddyTopLeft];
 }
 
 static void buddyRestorePlace(void) {
     if (!gBuddyPanel) return;
     NSRect f = gBuddyPanel.frame;
     gBuddyPillX = 0;
+    gBuddyPillY = 0;
     f.size = NSMakeSize(68, NSHeight(f));
     id saved = [[NSUserDefaults standardUserDefaults] objectForKey:kBuddyTopLeft];
     if ([saved isKindOfClass:[NSArray class]] && [saved count] == 2) {
@@ -475,6 +479,7 @@ void cv_buddy_move(double dx, double dy) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gBuddyPanel) return;
         NSRect f = gBuddyPanel.frame;
+        gBuddyPillY = 0; // the person puts it here
         f.origin = NSMakePoint(f.origin.x + dx, f.origin.y - dy);
         [gBuddyPanel setFrame:buddyClamp(f) display:YES];
         buddySavePlace();
@@ -485,7 +490,8 @@ void cv_buddy_size(double w, double h) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gBuddyPanel) return;
         NSRect f = gBuddyPanel.frame;
-        double top = NSMaxY(f);
+        double top = NSMaxY(f) - gBuddyPillY;
+        gBuddyPillY = 0;
         // The bubble went away: the panel shrinks back onto the pill.
         f.origin.x += gBuddyPillX;
         gBuddyPillX = 0;
@@ -502,14 +508,15 @@ void cv_buddy_bubble(double w, double h, double pw) {
         if (!gBuddyPanel) return;
         NSRect f = gBuddyPanel.frame;
         double pillLeft = NSMinX(f) + gBuddyPillX;
-        double top = NSMaxY(f);
+        double top = NSMaxY(f) - gBuddyPillY;
         NSRect pillRect = NSMakeRect(pillLeft, top - h, pw, h);
         NSRect v = buddyScreenFor(pillRect).visibleFrame;
         // Like k8s buddy: the bubble opens toward the middle of the screen,
         // so a pill on the right half shows it on its left and vice versa.
         BOOL left = pillLeft + pw / 2 > NSMidX(v);
         gBuddyPillX = left ? w - pw : 0;
-        f = NSMakeRect(pillLeft - gBuddyPillX, top - h, w, h);
+        gBuddyPillY = MAX(0, MIN(NSMinY(v) - (top - h), NSMaxY(v) - top));
+        f = NSMakeRect(pillLeft - gBuddyPillX, top - h + gBuddyPillY, w, h);
         [gBuddyPanel setFrame:f display:YES];
         NSString *js = left ? @"window.__cvBuddySide && window.__cvBuddySide('left')" : @"window.__cvBuddySide && window.__cvBuddySide('right')";
         [gBuddyView evaluateJavaScript:js completionHandler:nil];

@@ -400,6 +400,20 @@ main.page { padding: 14px 20px; gap: 10px; }
 .bud-ib svg { width: 14px; height: 14px; }
 .bud-open { border-color: transparent; margin-bottom: -6px; }
 .bud-line { align-self: stretch; height: 1px; background: var(--line); }
+.bud-dials { display: flex; flex-direction: column; align-items: center; gap: inherit; }
+.bud-dials:empty { display: none; }
+.bud-more { all: unset; cursor: pointer; box-sizing: border-box; padding: 2px 4px; border-radius: 8px; text-align: center; font-size: 10px; line-height: 12px; color: var(--ink-muted); }
+.bud-more b { display: block; font-size: 15px; line-height: 18px; font-weight: 500; color: var(--ink); }
+.bud-more:hover { background: var(--surface-raised); }
+.bud-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The grid with every vault, opened from the count. */
+.buddy-wrap .buddy.bud.wide { position: relative; width: auto; border-radius: 20px; padding: 7px 8px; gap: 8px; }
+.wide .bud-open { align-self: flex-start; }
+.wide .bud-fold { position: absolute; right: 8px; top: 7px; border-color: transparent; }
+.wide .bud-dials { display: grid; align-items: start; gap: 10px 4px; }
+.buddy.wide .dial-face { width: 30px; height: 30px; }
+.buddy.wide .dial-face > .lk { left: 2px; top: 2px; }
+.buddy.wide .dial-name { max-width: 66px; white-space: normal; text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
 /* The bubble beside the pill when a vault is about to lock. The pill stays
  * put; the bubble opens toward the side of the screen with room. */
