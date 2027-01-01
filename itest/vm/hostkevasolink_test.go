@@ -148,23 +148,30 @@ func TestHostKevasoLinkThroughVault(t *testing.T) {
 	if b := kev.Bindings(); len(b) != 1 || b["clusterrolebindings/ann-clusterrole-editor"].User != "ann" || len(kev.Invites()) != 0 {
 		t.Fatalf("%v, %d invites left", b, len(kev.Invites()))
 	}
-	// The vault's report of the call reaches the activity, without the code.
-	entries, err := h.Engine.Audit(vault, audit.Filter{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The vault's report of the calls reaches the activity, without the code.
+	// The last call, invite-done, follows the sign-in, so wait for it.
 	calls, logins := 0, 0
-	for _, e := range entries {
-		if e.Kind == "integration.call" && strings.HasPrefix(e.Fields["call"], "cv/kevaso/v1/invite") && e.Fields["ok"] == "true" {
-			calls++
+	for end := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		entries, err := h.Engine.Audit(vault, audit.Filter{})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if e.Kind == "integration.call" && e.Fields["call"] == "cv/kevaso-admin/v1/login" && e.Fields["ok"] == "true" {
-			logins++
-		}
-		for _, v := range e.Fields {
-			if strings.Contains(v, "kvi_") {
-				t.Fatal("an invite code in the activity")
+		calls, logins = 0, 0
+		for _, e := range entries {
+			if e.Kind == "integration.call" && strings.HasPrefix(e.Fields["call"], "cv/kevaso/v1/invite") && e.Fields["ok"] == "true" {
+				calls++
 			}
+			if e.Kind == "integration.call" && e.Fields["call"] == "cv/kevaso-admin/v1/login" && e.Fields["ok"] == "true" {
+				logins++
+			}
+			for _, v := range e.Fields {
+				if strings.Contains(v, "kvi_") {
+					t.Fatal("an invite code in the activity")
+				}
+			}
+		}
+		if calls >= 2 && logins >= 1 || time.Now().After(end) {
+			break
 		}
 	}
 	if calls != 2 || logins != 1 {
